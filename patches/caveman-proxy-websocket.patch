@@ -116,15 +116,6 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  		}
  		rawRetried = true
  		logicalSent = logicalBody
-@@ -431,7 +439,7 @@
- 		w.Header().Set("x-caveman-tokens-after", strconv.Itoa(comp.after))
- 		w.Header().Set("x-caveman-token-count-basis", "estimated_engine_o200k")
- 	}
--	respCapture := &cappedBuffer{limit: chatGPTCaptureLimit}
-+	respCapture := chatGPTResponseCapture(resp.Header, logicalBody != nil && resp.StatusCode >= 200 && resp.StatusCode < 300)
- 	responsesStreamRoute := (rc.AgentSlug == "pi" || rc.AgentSlug == "codex" || rc.AgentSlug == "opencode" || rc.AgentSlug == "hermes") &&
- 		r.Method == http.MethodPost && suffix == "/responses"
- 	requestBodyComplete := chatGPTRequestHashComplete(requestBodyFullyRead, r.ContentLength, reqCapture, requestBodyTracker)
 @@ -439,7 +447,9 @@
  	stream := streamingResponse(resp.Header) || responsesStreamRequested
  	var responseBody io.Reader = resp.Body
@@ -136,7 +127,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  		resp.StatusCode < http.StatusBadRequest {
  		// The request's own stream flag is not proof the RESPONSE is SSE. A 200
  		// carrying a genuine JSON body has no terminal Responses event, so the
-@@ -460,8 +470,18 @@
+@@ -460,6 +470,16 @@
  			w.Header().Del("Content-Length")
  		}
  	}
@@ -144,25 +135,26 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
 +		reader := &chatGPTSSECompletionReader{source: responseBody, observeOnly: true}
 +		completionTracker, responseBody = reader, reader
 +	}
- 	w.WriteHeader(resp.StatusCode)
--	counter, errCode := s.streamResponse(w, r, io.TeeReader(responseBody, respCapture), stream, requestID, completionTracker)
-+	var scanner *providers.UsageScanner
-+	var capture io.Writer = respCapture
-+	if logicalBody != nil {
-+		scanner = adapter.NewUsageScanner(resp.Header)
-+		capture = io.MultiWriter(respCapture, scanner)
++	if completionTracker == nil && logicalBody != nil && !isChatGPTEventStream(resp.Header) {
++		if reader := newResponsesJSONReader(responseBody, encoding); reader != nil {
++			defer reader.close()
++			completionTracker, responseBody = reader, reader
++		}
 +	}
-+	counter, errCode := s.streamResponse(w, r, io.TeeReader(responseBody, capture), stream, requestID, completionTracker)
+ 	w.WriteHeader(resp.StatusCode)
+ 	counter, errCode := s.streamResponse(w, r, io.TeeReader(responseBody, respCapture), stream, requestID, completionTracker)
  	respBytes := counter.n
+@@ -482,11 +502,13 @@
+ 	}
  
- 	// The streaming path forwarded the request without ever holding it whole, so it
-@@ -485,8 +505,11 @@
- 	// The cache tripwire, as on the generic route (prefix_monitor.go). Only a
- 	// body this route read whole and decoded can be compared.
+ 	requestHashComplete := chatGPTRequestHashComplete(requestBodyFullyRead, r.ContentLength, reqCapture, requestBodyTracker)
+-	// The cache tripwire, as on the generic route (prefix_monitor.go). Only a
+-	// body this route read whole and decoded can be compared.
++	// Compare prefixes only after the relay proves an application success.
  	cacheBustCause := ""
 -	if logicalBody != nil && resp.StatusCode < 400 {
 -		cacheBustCause = s.observeCachedPrefix(adapter, meta, logicalBody, logicalSent, buildAcceptance(
-+	if scanner != nil && responsesAccepted(resp.Header, resp.StatusCode, errCode, chatGPTResponseUsage(resp.Header, respCapture, scanner), completionTracker) {
++	if logicalBody != nil && responsesAccepted(resp.StatusCode, errCode, completionTracker) {
 +		if rejectedForPin != nil {
 +			s.pinRaw(adapter, meta, route, logicalBody, rejectedForPin)
 +		}
@@ -170,26 +162,15 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  			rawRetried, false, false, comp, sentSeq, evidence.SessionID, requestID,
  		))
  	}
-@@ -521,7 +544,7 @@
- 	var usage providers.UsageObservation
- 	// Opportunistic and honest: a truncated capture is never parsed — partial
- 	// SSE could yield partial counters, and no number beats a wrong number.
--	if respCapture != nil && !respCapture.truncated && errCode != "cave_upstream_body_read_failed" && errCode != "cave_client_canceled" {
-+	if respCapture != nil && !respCapture.truncated && respCapture.total <= chatGPTCaptureLimit && errCode != "cave_upstream_body_read_failed" && errCode != "cave_client_canceled" {
- 		providers.ParseUsageBytes("openai", respCapture.buf.Bytes(), &usage)
- 	}
- 	var originalLogicalBody []byte
-@@ -745,7 +768,8 @@
+@@ -745,27 +767,36 @@
  	return false
  }
  
 -const chatGPTSSEEventLimit = 4 << 20
-+// Match the default proof budget of the generic Responses body buffer.
-+const chatGPTSSEEventLimit = 64 << 20
- 
+-
  // chatGPTSSECompletionReader keeps streaming response bytes unchanged while
  // confirming that Pi and Codex receive a terminal Responses event. Their SSE parsers only
-@@ -753,19 +777,26 @@
+ // dispatch events terminated by a blank line, so a complete terminal JSON
  // event at EOF gets the missing delimiter. An EOF without a terminal event is a
  // truncated response, even when the HTTP body closed cleanly.
  type chatGPTSSECompletionReader struct {
@@ -203,9 +184,13 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
 -	ending        []byte
 -	endingErr     error
 +	source             io.Reader
-+	event              []byte
-+	eventOverflow      bool
-+	eventTypeHint      bool
++	proof              responsesJSONProof
++	eventName          string
++	field              [32]byte
++	fieldLen           int
++	fieldKind          byte
++	dataSeen           bool
++	bom                uint8
 +	terminal           bool
 +	successful         bool
 +	delivered          bool
@@ -237,12 +222,15 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  func isChatGPTEventStream(header http.Header) bool {
  	mediaType, _, err := mime.ParseMediaType(header.Get("Content-Type"))
  	return err == nil && strings.EqualFold(mediaType, "text/event-stream")
-@@ -809,15 +844,18 @@
+@@ -809,15 +844,21 @@
  	}
  
  	r.eof = true
 -	if !r.terminal {
 -		if r.finalEventIsTerminal() {
++	if r.lineHasData {
++		r.endLine()
++	}
 +	if !r.terminal && !r.observeOnly {
 +		if terminal, successful := r.eventOutcome(); terminal {
  			r.terminal = true
@@ -260,9 +248,19 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  			r.endingErr = io.ErrUnexpectedEOF
  		}
  	}
-@@ -832,90 +870,109 @@
+@@ -831,126 +872,113 @@
+ }
  
  func (r *chatGPTSSECompletionReader) scan(p []byte) {
++	const bom = "\xef\xbb\xbf"
++	for len(p) != 0 && r.bom < uint8(len(bom)) {
++		if p[0] != bom[r.bom] {
++			r.bom = uint8(len(bom))
++			break
++		}
++		r.bom++
++		p = p[1:]
++	}
  	for len(p) > 0 {
 -		if r.eventOverflow {
 -			if len(r.event) > 0 && r.event[len(r.event)-1] == '\n' && p[0] == '\n' {
@@ -286,25 +284,26 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
 +		}
 +		i := bytes.IndexAny(p, "\r\n")
 +		if i < 0 {
-+			r.appendEvent(p)
++			r.scanLine(p)
 +			r.lineHasData = true
  			return
  		}
 -
 -		if len(r.event) > 0 && r.event[len(r.event)-1] == '\n' && p[0] == '\n' {
--			r.finishEvent()
--			p = p[1:]
--			continue
--		}
--		if i := bytes.Index(p, []byte("\n\n")); i >= 0 {
 +		if i > 0 || r.lineHasData {
- 			r.appendEvent(p[:i])
-+			r.appendEvent([]byte{'\n'})
++			r.scanLine(p[:i])
++			r.endLine()
 +		} else {
  			r.finishEvent()
--			p = p[i+2:]
+-			p = p[1:]
 -			continue
  		}
+-		if i := bytes.Index(p, []byte("\n\n")); i >= 0 {
+-			r.appendEvent(p[:i])
+-			r.finishEvent()
+-			p = p[i+2:]
+-			continue
+-		}
 -		r.appendEvent(p)
 -		return
 +		r.lineHasData = false
@@ -313,106 +312,150 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  	}
  }
  
- func (r *chatGPTSSECompletionReader) appendEvent(p []byte) {
+-func (r *chatGPTSSECompletionReader) appendEvent(p []byte) {
 -	if len(p) == 0 {
-+	if len(p) == 0 || r.eventOverflow {
- 		return
+-		return
++// A data line can span any number of reads. Keep the field name and event
++// type, but feed data directly into the JSON proof instead of keeping the line.
++func (r *chatGPTSSECompletionReader) scanLine(p []byte) {
++	for len(p) != 0 && r.fieldKind == 0 {
++		c := p[0]
++		p = p[1:]
++		if c == ':' {
++			switch string(r.field[:r.fieldLen]) {
++			case "data":
++				r.startData()
++				r.fieldKind = 'D'
++			case "event":
++				r.fieldKind = 'e'
++			default:
++				r.fieldKind = '-'
++			}
++			r.fieldLen = 0
++		} else if r.fieldLen == len(r.field) {
++			r.fieldKind = '-'
++		} else {
++			r.field[r.fieldLen] = c
++			r.fieldLen++
++		}
  	}
- 	if len(p) > chatGPTSSEEventLimit-len(r.event) {
+-	if len(p) > chatGPTSSEEventLimit-len(r.event) {
 -		combined := append(append([]byte(nil), r.event...), p...)
 -		r.eventTypeHint = chatGPTSSEPrefixIsTerminal(combined)
-+		r.eventTypeHint = chatGPTSSEPrefixIsTerminal(r.event[:min(len(r.event), chatGPTSSESniffLimit)])
- 		r.eventOverflow = true
+-		r.eventOverflow = true
 -		if len(combined) > 0 && combined[len(combined)-1] == '\n' {
 -			r.event = []byte{'\n'}
--		} else {
++	if len(p) != 0 && r.fieldKind == 'D' {
++		r.fieldKind = 'd'
++		if p[0] == ' ' {
++			p = p[1:]
++		}
++	}
++	switch r.fieldKind {
++	case 'd':
++		r.proof.feed(p)
++	case 'e':
++		if len(p) > len(r.field)-r.fieldLen {
++			r.fieldKind = 'E'
+ 		} else {
 -			r.event = nil
--		}
-+		r.event = nil
- 		return
++			r.fieldLen += copy(r.field[r.fieldLen:], p)
+ 		}
+-		return
  	}
- 	r.event = append(r.event, p...)
+-	r.event = append(r.event, p...)
  }
  
- func (r *chatGPTSSECompletionReader) finishEvent() {
+-func (r *chatGPTSSECompletionReader) finishEvent() {
 -	if r.eventTypeHint || (!r.eventOverflow && chatGPTSSEEventIsTerminal(r.event)) {
 -		r.terminal = true
-+	if terminal, successful := r.eventOutcome(); terminal || r.eventTypeHint {
-+		r.terminal, r.successful = true, successful
++func (r *chatGPTSSECompletionReader) startData() {
++	if r.dataSeen {
++		r.proof.feed([]byte{'\n'})
  	}
- 	r.event = nil
- 	r.eventOverflow = false
- 	r.eventTypeHint = false
+-	r.event = nil
+-	r.eventOverflow = false
+-	r.eventTypeHint = false
++	r.dataSeen = true
  }
  
 -func (r *chatGPTSSECompletionReader) finalEventIsTerminal() bool {
 -	return !r.eventOverflow && chatGPTSSEEventIsTerminal(r.event)
-+func (r *chatGPTSSECompletionReader) eventOutcome() (terminal, successful bool) {
-+	if r.eventOverflow {
-+		return false, false
-+	}
-+	return chatGPTSSEEventOutcome(r.event)
- }
- 
+-}
+-
 -func chatGPTSSEEventIsTerminal(frame []byte) bool {
-+func chatGPTSSEEventOutcome(frame []byte) (terminal, successful bool) {
- 	var data []byte
-+	var eventName string
- 	for _, line := range bytes.Split(frame, []byte{'\n'}) {
- 		line = bytes.TrimSuffix(line, []byte{'\r'})
-+		if bytes.HasPrefix(line, []byte("event:")) {
-+			eventName = strings.TrimSpace(string(line[len("event:"):]))
-+		}
- 		if bytes.HasPrefix(line, []byte("data:")) {
+-	var data []byte
+-	for _, line := range bytes.Split(frame, []byte{'\n'}) {
+-		line = bytes.TrimSuffix(line, []byte{'\r'})
+-		if bytes.HasPrefix(line, []byte("data:")) {
 -			if data != nil {
 -				data = append(data, '\n')
-+			value := bytes.TrimSpace(line[len("data:"):])
-+			if data == nil {
-+				data = value[:len(value):len(value)]
-+			} else {
-+				data = append(append(data, '\n'), value...)
- 			}
+-			}
 -			data = append(data, bytes.TrimSpace(line[len("data:"):])...)
- 		}
+-		}
++func (r *chatGPTSSECompletionReader) endLine() {
++	switch {
++	case r.fieldKind == 'e':
++		r.eventName = strings.TrimSpace(string(r.field[:r.fieldLen]))
++	case r.fieldKind == 'E' || r.fieldKind == 0 && string(r.field[:r.fieldLen]) == "event":
++		r.eventName = ""
++	case r.fieldKind == 0 && string(r.field[:r.fieldLen]) == "data":
++		r.startData()
  	}
- 	if len(data) == 0 {
+-	if len(data) == 0 {
 -		return false
-+		return false, false
- 	}
- 	var event struct {
+-	}
+-	var event struct {
 -		Type string `json:"type"`
-+		Type     string          `json:"type"`
-+		Error    json.RawMessage `json:"error"`
-+		Response *struct {
-+			ID     string          `json:"id"`
-+			Usage  map[string]any  `json:"usage"`
-+			Status string          `json:"status"`
-+			Error  json.RawMessage `json:"error"`
-+		} `json:"response"`
- 	}
+-	}
 -	return json.Unmarshal(data, &event) == nil && terminalChatGPTResponseEvent(event.Type)
-+	if json.Unmarshal(data, &event) != nil {
-+		return false, false
-+	}
-+	if event.Type == "" {
-+		event.Type = eventName
-+	}
-+	if !terminalChatGPTResponseEvent(event.Type) {
-+		return false, false
-+	}
-+	noError := func(raw json.RawMessage) bool {
-+		return len(raw) == 0 || bytes.Equal(raw, []byte("null"))
-+	}
-+	if event.Response == nil {
-+		return true, false
-+	}
-+	compatible := event.Response.Status == "" && (event.Response.ID != "" || len(event.Response.Usage) != 0)
-+	success := event.Response.Status == "completed" && (event.Type == "response.completed" || event.Type == "response.done") ||
-+		event.Type == "response.completed" && compatible
-+	return true, success && noError(event.Error) && noError(event.Response.Error)
++	r.fieldKind, r.fieldLen = 0, 0
  }
  
- func chatGPTSSEPrefixIsTerminal(frame []byte) bool {
+-func chatGPTSSEPrefixIsTerminal(frame []byte) bool {
+-	var data []byte
+-	for _, line := range bytes.Split(frame, []byte{'\n'}) {
+-		line = bytes.TrimSuffix(line, []byte{'\r'})
+-		if bytes.HasPrefix(line, []byte("data:")) {
+-			data = bytes.TrimSpace(line[len("data:"):])
+-			break
+-		}
++func (r *chatGPTSSECompletionReader) finishEvent() {
++	if terminal, successful := r.eventOutcome(); terminal {
++		r.terminal, r.successful = true, successful
+ 	}
+-	if len(data) == 0 {
+-		return false
+-	}
+-	decoder := json.NewDecoder(bytes.NewReader(data))
+-	opening, err := decoder.Token()
+-	if err != nil || opening != json.Delim('{') {
+-		return false
+-	}
+-	key, err := decoder.Token()
+-	if err != nil || key != "type" {
+-		return false
+-	}
+-	typeToken, err := decoder.Token()
+-	typeName, ok := typeToken.(string)
+-	return err == nil && ok && terminalChatGPTResponseEvent(typeName)
++	r.proof = responsesJSONProof{}
++	r.dataSeen = false
++	r.eventName = ""
+ }
+ 
+-func terminalChatGPTResponseEvent(eventType string) bool {
+-	switch eventType {
+-	case "response.completed", "response.incomplete", "response.done", "response.failed", "error":
+-		return true
+-	default:
+-		return false
+-	}
++func (r *chatGPTSSECompletionReader) eventOutcome() (bool, bool) {
++	return r.proof.eventOutcome(r.eventName)
+ }
+ 
+ func (c *cappedBuffer) Write(p []byte) (int, error) {
 diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/chatgpt_auto.go
 --- a/proxy/internal/gateway/chatgpt_auto.go
 +++ b/proxy/internal/gateway/chatgpt_auto.go
@@ -532,12 +575,7 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
  			&chatGPTRoute{from: AutoModel, answer: route, model: model}, evidence)
  	}
  	if err != nil {
-@@ -327,22 +342,27 @@
- 	stream := streamingResponse(resp.Header)
- 	identity := resp.Header.Get("Content-Encoding") == "" || strings.EqualFold(resp.Header.Get("Content-Encoding"), "identity")
- 	// The capture reads the provider's own bytes: usage and last come from them.
--	respCapture := &cappedBuffer{limit: chatGPTCaptureLimit}
-+	respCapture := chatGPTResponseCapture(resp.Header, candidate && resp.StatusCode >= 200 && resp.StatusCode < 300)
+@@ -331,18 +346,23 @@
  	var served servedModel
  	sink := io.MultiWriter(respCapture, &served)
  	var scanner *providers.UsageScanner
@@ -562,7 +600,20 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
  	default:
  		data, rerr := io.ReadAll(src)
  		if rerr != nil {
-@@ -369,19 +389,27 @@
+@@ -359,6 +379,12 @@
+ 		resp.Header.Set("Content-Length", strconv.Itoa(len(data)))
+ 		src = bytes.NewReader(data)
+ 	}
++	if completionTracker == nil && candidate && !isChatGPTEventStream(resp.Header) {
++		if reader := newResponsesJSONReader(src, resp.Header.Get("Content-Encoding")); reader != nil {
++			defer reader.close()
++			completionTracker, src = reader, reader
++		}
++	}
+ 	copySafeResponseHeaders(w.Header(), resp.Header)
+ 	if comp != nil {
+ 		w.Header().Set("x-cave-mode", rc.RuntimeMode)
+@@ -369,19 +395,27 @@
  		w.Header().Set("x-caveman-routed-from", AutoModel)
  	}
  	w.WriteHeader(resp.StatusCode)
@@ -580,7 +631,7 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
  	}
 +	// A 2xx can carry a failed or truncated Responses stream. Keep cache
 +	// evidence off the relay's first-byte path and require application success.
-+	if candidate && responsesAccepted(resp.Header, resp.StatusCode, errCode, usage, completionTracker) {
++	if candidate && responsesAccepted(resp.StatusCode, errCode, completionTracker) {
 +		if rejectedForPin != nil {
 +			s.pinRaw(adapter, meta, cacheTarget, base, rejectedForPin)
 +		}
@@ -592,55 +643,25 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
 -	if run != nil && !run.auxiliary && run.key != "" && resp.StatusCode < 300 && errCode == "" && !respCapture.truncated {
 -		var usage providers.UsageObservation
 -		providers.ParseUsageBytes("openai", respCapture.buf.Bytes(), &usage)
-+	if run != nil && !run.off && !run.auxiliary && run.key != "" && resp.StatusCode < 300 && errCode == "" && !usage.ProviderError && (!respCapture.truncated && respCapture.total <= chatGPTCaptureLimit || usage.Complete()) {
++	if run != nil && !run.off && !run.auxiliary && run.key != "" && resp.StatusCode < 300 && errCode == "" && !usage.ProviderError && (!respCapture.truncated || usage.Complete()) {
  		if run.effort == "" {
  			run.effort = effortInForce("/v1/responses", sent)
  		}
-@@ -397,6 +425,51 @@
+@@ -397,6 +431,21 @@
  	}
  }
  
-+func responsesAccepted(headers http.Header, status int, copyError string, usage providers.UsageObservation, completion streamCompletionTracker) bool {
-+	if status < 200 || status >= 300 || copyError != "" || usage.ProviderError {
-+		return false
-+	}
-+	if completion != nil {
-+		return completion.successfulTerminalDelivered()
-+	}
-+	// Accounting may decode an opaque stream but cannot prove frame delivery.
-+	return !isChatGPTEventStream(headers) && usage.ResponsesCompleted
-+}
-+
-+func chatGPTResponseCapture(headers http.Header, prove bool) *cappedBuffer {
-+	limit := chatGPTCaptureLimit
-+	if prove && !streamingResponse(headers) {
-+		limit = max(limit, env.Int("CAVE_MAX_RESPONSE_BUFFER_BYTES", 64<<20))
-+	}
-+	return &cappedBuffer{limit: limit}
++func responsesAccepted(status int, copyError string, completion streamCompletionTracker) bool {
++	return status >= 200 && status < 300 && copyError == "" &&
++		completion != nil && completion.successfulTerminalDelivered()
 +}
 +
 +func chatGPTResponseUsage(headers http.Header, capture *cappedBuffer, scanner *providers.UsageScanner) (usage providers.UsageObservation) {
 +	encoding := headers.Get("Content-Encoding")
-+	if !capture.truncated && capture.total <= chatGPTCaptureLimit && (encoding == "" || strings.EqualFold(encoding, "identity")) {
++	if !capture.truncated && (encoding == "" || strings.EqualFold(encoding, "identity")) {
 +		providers.ParseUsageBytes("openai", capture.buf.Bytes(), &usage)
 +	} else if scanner != nil {
 +		usage = scanner.Usage()
-+	}
-+	if !capture.truncated && !streamingResponse(headers) && !usage.ResponsesCompleted {
-+		if data, ok := providers.DecodeBody(capture.buf.Bytes(), encoding, capture.limit); ok {
-+			var proof struct {
-+				Object string          `json:"object"`
-+				Status string          `json:"status"`
-+				Type   *string         `json:"type"`
-+				Error  json.RawMessage `json:"error"`
-+			}
-+			if json.Unmarshal(data, &proof) == nil && proof.Object == "response" && proof.Type == nil {
-+				if len(proof.Error) != 0 && !bytes.Equal(proof.Error, []byte("null")) {
-+					usage.ProviderError = true
-+				}
-+				usage.ResponsesCompleted = proof.Status == "completed" && !usage.ProviderError
-+			}
-+		}
 +	}
 +	return usage
 +}
@@ -659,19 +680,25 @@ diff --git a/proxy/internal/gateway/chatgpt_auto_test.go b/proxy/internal/gatewa
  	"encoding/json"
  	"fmt"
  	"io"
-@@ -586,7 +587,10 @@
+@@ -582,11 +583,16 @@
+ // An accepted replay of the fallback model's own bytes pins the conversation
+ // raw, as on a named model: the provider cached those bytes.
+ func TestChatGPTAutoAcceptedReplayPinsTheConversationRaw(t *testing.T) {
++	t.Setenv("CAVE_MAX_RESPONSE_BUFFER_BYTES", "4194304")
++	large := strings.Replace(completedResponsesFixture, `"output":[]`, `"output":[{"text":"`+strings.Repeat("x", 5<<20)+`"}]`, 1)
+ 	first, second, third := strings.Repeat("codex first output ", 40), strings.Repeat("codex second output ", 40), strings.Repeat("codex third output ", 40)
  	turn := func(model string, texts ...string) string {
  		return strings.Replace(chatGPTTurn(texts...), "gpt-5.5", model, 1)
  	}
 -	rt := &captureTransport{statuses: []int{http.StatusOK, http.StatusBadRequest, http.StatusOK, http.StatusOK}}
 +	rt := &captureTransport{
 +		statuses:  []int{http.StatusOK, http.StatusBadRequest, http.StatusOK, http.StatusOK},
-+		responses: []string{"", "", completedResponsesFixture},
++		responses: []string{"", "", large},
 +	}
  	srv := chatGPTCompressServer(rt)
  	serveChatGPT(srv, turn(AutoModel, first))
  	serveChatGPT(srv, turn(AutoModel, first, second))
-@@ -597,8 +601,32 @@
+@@ -597,8 +603,32 @@
  	if string(rt.bodies[3]) != turn("gpt-6.1-sol", first, second, third) {
  		t.Fatalf("the turn after an accepted replay must go out as sent:\n%s", rt.bodies[3])
  	}
@@ -704,7 +731,7 @@ diff --git a/proxy/internal/gateway/chatgpt_auto_test.go b/proxy/internal/gatewa
  // A 429 without Retry-After on the routed model and on the replay: the
  // decision is rejected, so the agent's own retries send one request each.
  func TestChatGPTAutoRateLimitedReplayDoesNotDoubleTheAgentsRetries(t *testing.T) {
-@@ -786,6 +814,46 @@
+@@ -786,6 +816,46 @@
  	}
  }
  
@@ -1723,49 +1750,32 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		evidence.acceptedBody = body
  		transformedHash = rawHash
  		providerCachePrefixSHA256, providerCacheComponentSHA256, cacheBoundaryKnown = providerPrefixEvidence(adapter, body, meta)
-@@ -1085,7 +1184,7 @@
- 	// compressed answer is left as it is.
- 	encoding := strings.TrimSpace(resp.Header.Get("Content-Encoding"))
- 	moved := meta.Model != agentModel && (encoding == "" || strings.EqualFold(encoding, "identity"))
--	var shown []byte
-+	var shown, fullResponse []byte
- 	if !meta.Stream {
- 		data, rerr := readUpstreamBody(resp)
- 		if rerr != nil {
-@@ -1097,6 +1196,7 @@
- 			s.record(start, 0, requestID, traceID, rc, meta, authMode, http.StatusBadGateway, 0, len(body), rawHash, transformedHash, "cave_upstream_body_read_failed", transform.OptimizerIDs, providers.UsageObservation{CacheStatus: "unknown"}, comp, toolSchemaHandle, false, estimate, evidence, providerCachePrefixSHA256, providerCacheComponentSHA256, cacheBoundaryKnown, cacheBustCause, compressionEligible)
- 			return
- 		}
-+		fullResponse = data
- 		resp.Body = io.NopCloser(bytes.NewReader(data))
- 		resp.Header.Set("Content-Length", strconv.Itoa(len(data)))
- 		if moved {
-@@ -1162,7 +1262,12 @@
+@@ -1162,7 +1261,19 @@
  	case moved && meta.Stream:
  		src = newShownModel(src, meta.Model, agentModel)
  	}
 -	counter, copyErrCode := s.streamResponse(w, r, src, meta.Stream, requestID, nil)
 +	var completion streamCompletionTracker
-+	if cacheTarget != (cacheRoute{}) && isChatGPTEventStream(resp.Header) && (encoding == "" || strings.EqualFold(encoding, "identity")) {
-+		reader := &chatGPTSSECompletionReader{source: src, observeOnly: true}
-+		completion, src = reader, reader
++	if cacheTarget != (cacheRoute{}) {
++		if isChatGPTEventStream(resp.Header) {
++			if encoding == "" || strings.EqualFold(encoding, "identity") {
++				reader := &chatGPTSSECompletionReader{source: src, observeOnly: true}
++				completion, src = reader, reader
++			}
++		} else if reader := newResponsesJSONReader(src, encoding); reader != nil {
++			defer reader.close()
++			completion, src = reader, reader
++		}
 +	}
 +	counter, copyErrCode := s.streamResponse(w, r, src, meta.Stream, requestID, completion)
  	ttfb := time.Since(start).Milliseconds()
  	if !counter.firstByteAt.IsZero() {
  		ttfb = counter.firstByteAt.Sub(start).Milliseconds()
-@@ -1175,6 +1280,23 @@
+@@ -1175,6 +1286,16 @@
  		errCode = copyErrCode
  	}
  	finalUsage := usageScanner.Usage()
-+	cacheUsage := finalUsage
-+	if cacheTarget != (cacheRoute{}) && !finalUsage.ResponsesCompleted && !finalUsage.ProviderError && fullResponse != nil &&
-+		resp.StatusCode >= 200 && resp.StatusCode < 300 && !isChatGPTEventStream(resp.Header) {
-+		if data, ok := providers.DecodeBody(fullResponse, encoding, env.Int("CAVE_MAX_RESPONSE_BUFFER_BYTES", 64<<20)); ok {
-+			providers.ParseUsageBytes("openai", data, &cacheUsage)
-+		}
-+	}
-+	if cacheTarget != (cacheRoute{}) && !recovery.unresolved && responsesAccepted(resp.Header, resp.StatusCode, copyErrCode, cacheUsage, completion) {
++	if cacheTarget != (cacheRoute{}) && !recovery.unresolved && responsesAccepted(resp.StatusCode, copyErrCode, completion) {
 +		if rejectedForPin != nil {
 +			s.pinRaw(adapter, meta, cacheTarget, cacheBody, rejectedForPin)
 +		}
@@ -1778,7 +1788,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	if errCode == "" && finalUsage.ProviderError {
  		// Provider SDKs raise on these events even though HTTP headers already
  		// committed status 200. Keep the wire intact and record the failed call.
-@@ -1242,7 +1364,7 @@
+@@ -1242,7 +1363,7 @@
  		combinedUsage.CallObservations = append(append([]providers.UsageObservation{}, retrieveCalls...), finalUsage)
  	}
  	estimateWG.Wait() // join the observe estimate; overlapped the upstream round-trip + response stream
@@ -1787,7 +1797,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	if copyErrCode != "" {
  		// Headers are committed. Abort HTTP framing instead of returning a clean
  		// EOF for an incomplete SSE/gzip body; never replay a partial response.
-@@ -1490,7 +1612,7 @@
+@@ -1490,7 +1611,7 @@
  // only ever saw client-caused divergence, and its one action — forwarding the
  // original bytes — moved that divergence earlier, to the first block it had
  // compressed (#1105). A partial/invalid framework declaration fails closed.
@@ -1796,7 +1806,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	epoch := strings.TrimSpace(r.Header.Get("x-cave-cache-epoch"))
  	digest := strings.TrimSpace(r.Header.Get("x-cave-cache-prefix-sha256"))
  	if epoch == "" && digest == "" {
-@@ -1499,8 +1621,16 @@
+@@ -1499,8 +1620,16 @@
  	if epoch == "" || digest == "" || s.cacheGuard == nil {
  		return false
  	}
@@ -1814,7 +1824,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		PrefixSHA256:  digest,
  		BoundaryKnown: true,
  		AdapterKnown:  s.prefixStabilized(adapter),
-@@ -1748,7 +1878,7 @@
+@@ -1748,7 +1877,7 @@
  	requestID string,
  	lockedRoutes []compiledRoute,
  ) *compressionOutcome {
@@ -1823,7 +1833,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  }
  
  // rewriteRequest is compressRequest with the new-compression veto exposed:
-@@ -1763,6 +1893,7 @@
+@@ -1763,6 +1892,7 @@
  	lockedRoutes []compiledRoute,
  	allowNew bool,
  	sessionID string,
@@ -1831,7 +1841,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  ) *compressionOutcome {
  	if s.compressor == nil {
  		return nil
-@@ -1822,7 +1953,7 @@
+@@ -1822,7 +1952,7 @@
  		epochPending     map[[32]byte]compactedEpochEntry
  	)
  	if s.epoch != nil && len(lockedRoutes) == 0 && s.prefixCache != nil {
@@ -1840,7 +1850,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		epochEcon = epochEconomicsFor(meta.Provider, meta.Model, body)
  		epochTTLExpired, epochTurnCount, epochLastCompact, _, epochFrozen = s.epoch.beginTurn(epochConvKey, epochEcon)
  	}
-@@ -1886,6 +2017,7 @@
+@@ -1886,6 +2016,7 @@
  			route := lockedRoutes[routeByBlock[i]]
  			cacheScope = "locked:" + route.SegmentKind + ":" + route.SegmentID + ":" + route.TransformID + s.toolSchemaCacheScope()
  		}
@@ -1848,7 +1858,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		// Live-zone duplicate-read collapsing (dedup.go): when a large tool_result
  		// repeats byte-for-byte in the SAME conversation, route its 2nd+ occurrence
  		// through a separate deterministic scope (`|dup`) so:
-@@ -2781,6 +2913,7 @@
+@@ -2781,6 +2912,7 @@
  type streamCompletionTracker interface {
  	markClientWrite()
  	terminalDelivered() bool
@@ -2181,6 +2191,594 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
  		var sum [32]byte
  		d.h.Sum(sum[:0])
  		d.sums = append(d.sums, sum)
+diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gateway/responses_completion.go
+--- /dev/null
++++ b/proxy/internal/gateway/responses_completion.go
+@@ -0,0 +1,470 @@
++package gateway
++
++import (
++	"encoding/json"
++	"io"
++	"math"
++	"strconv"
++	"strings"
++)
++
++type proofField uint8
++
++const (
++	proofUnknown proofField = iota
++	proofType
++	proofObject
++	proofStatus
++	proofError
++	proofResponse
++	proofID
++	proofUsage
++	proofInput
++	proofOutput
++)
++
++const (
++	proofRoot = iota + 1
++	proofResponseObject
++	proofUsageObject
++	proofEventUsageObject
++)
++
++type proofFrame struct {
++	state byte
++	zone  uint8
++	key   proofField
++	seen  uint16
++}
++
++// responsesJSONProof validates one JSON object incrementally. It retains only
++// protocol fields, never the output. The stack is bounded by nesting, not by
++// document size; excess nesting or ambiguous proof fields fail closed.
++type responsesJSONProof struct {
++	stack                                           [128]proofFrame
++	depth                                           int
++	done, invalid                                   bool
++	lex, number, hex                                byte
++	literal                                         string
++	escaped, key, capture, overflow                 bool
++	token                                           [128]byte
++	size                                            int
++	object, eventType, status, eventStatus          string
++	hasType, hasStatus                              bool
++	providerError, hasResponse, eventID, eventUsage bool
++	input, output, invalidUsage                     bool
++}
++
++func (p *responsesJSONProof) feed(data []byte) {
++	for _, c := range data {
++		if p.invalid {
++			return
++		}
++		if p.lex != 0 && p.tokenByte(c) {
++			continue
++		}
++		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
++			continue
++		}
++		if p.done {
++			p.invalid = true
++			return
++		}
++		if p.depth == 0 {
++			if c != '{' {
++				p.invalid = true
++				return
++			}
++			p.push('{', proofRoot)
++			continue
++		}
++		f := &p.stack[p.depth-1]
++		switch f.state {
++		case '{', 'k': // object key (or end of empty object)
++			if c == '}' && f.state == '{' {
++				p.pop()
++			} else if c == '"' {
++				p.startToken('"', true, f.zone != 0)
++				if f.zone == proofEventUsageObject {
++					p.eventUsage = true
++				}
++			} else {
++				p.invalid = true
++			}
++		case ':':
++			p.invalid = c != ':'
++			f.state = 'v'
++		case 'v', '[', 'a': // object value or array element
++			if c == ']' && f.state == '[' {
++				p.pop()
++				continue
++			}
++			object := f.state == 'v'
++			f.state = ']'
++			if object {
++				f.state = '}'
++			}
++			p.startValue(f, c)
++		case '}', ']':
++			if c == f.state {
++				p.pop()
++			} else if c == ',' {
++				if f.state == '}' {
++					f.state = 'k'
++				} else {
++					f.state = 'a'
++				}
++			} else {
++				p.invalid = true
++			}
++		}
++	}
++}
++
++func (p *responsesJSONProof) push(state byte, zone uint8) {
++	if p.depth == len(p.stack) {
++		p.invalid = true
++		return
++	}
++	p.stack[p.depth] = proofFrame{state: state, zone: zone}
++	p.depth++
++}
++
++func (p *responsesJSONProof) pop() {
++	p.depth--
++	p.done = p.depth == 0
++}
++
++func (p *responsesJSONProof) startValue(f *proofFrame, c byte) {
++	key := f.key
++	var zone uint8
++	switch key {
++	case proofResponse:
++		p.hasResponse = c == '{'
++		zone = proofResponseObject
++	case proofUsage:
++		zone = proofUsageObject
++		if f.zone == proofResponseObject {
++			zone = proofEventUsageObject
++		}
++	case proofError:
++		p.providerError = p.providerError || c != 'n'
++	case proofObject, proofStatus, proofType, proofID:
++		if c != '"' && c != 'n' {
++			p.invalid = true
++		}
++	case proofInput, proofOutput:
++		p.invalidUsage = p.invalidUsage || c != '-' && (c < '0' || c > '9')
++	}
++	switch c {
++	case '{':
++		p.push(c, zone)
++	case '[':
++		p.push(c, 0)
++	case '"':
++		p.startToken(c, false, key == proofObject || key == proofStatus || key == proofType || key == proofID)
++	case 'n', 't', 'f':
++		p.startToken('l', false, false)
++		switch c {
++		case 'n':
++			p.literal = "ull"
++		case 't':
++			p.literal = "rue"
++		case 'f':
++			p.literal = "alse"
++		}
++	default:
++		p.startToken('n', false, key == proofInput || key == proofOutput)
++		p.number = '-'
++		if c != '-' {
++			p.numberByte(c)
++		}
++		p.keep(c)
++	}
++}
++
++func (p *responsesJSONProof) startToken(lex byte, key, capture bool) {
++	p.lex, p.key, p.capture = lex, key, capture
++	p.size, p.hex, p.escaped, p.overflow = 0, 0, false, false
++}
++
++func (p *responsesJSONProof) keep(c byte) {
++	if !p.capture || p.overflow {
++		return
++	}
++	if p.size == len(p.token) {
++		p.overflow = true
++		return
++	}
++	p.token[p.size] = c
++	p.size++
++}
++
++// tokenByte returns false only when a number ends before the current byte.
++func (p *responsesJSONProof) tokenByte(c byte) bool {
++	switch p.lex {
++	case 'l':
++		if c != p.literal[0] {
++			p.invalid = true
++		} else if p.literal = p.literal[1:]; p.literal == "" {
++			p.lex = 0
++		}
++	case 'n':
++		if c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\r' || c == '\n' {
++			p.finishNumber()
++			return false
++		}
++		p.numberByte(c)
++		p.keep(c)
++	case '"':
++		switch {
++		case p.hex > 0:
++			p.invalid = !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F')
++			p.hex--
++		case p.escaped:
++			p.escaped = false
++			if c == 'u' {
++				p.hex = 4
++			} else {
++				p.invalid = !strings.ContainsRune(`"\\/bfnrt`, rune(c))
++			}
++		case c == '"':
++			p.finishString()
++			return true
++		case c == '\\':
++			p.escaped = true
++		default:
++			p.invalid = c < 0x20
++		}
++		p.keep(c)
++	}
++	return true
++}
++
++func (p *responsesJSONProof) numberByte(c byte) {
++	digit := c >= '0' && c <= '9'
++	switch {
++	case p.number == '-' && digit:
++		p.number = 'i'
++		if c == '0' {
++			p.number = '0'
++		}
++	case (p.number == '0' || p.number == 'i') && c == '.':
++		p.number = '.'
++	case p.number == '.' && digit:
++		p.number = 'f'
++	case (p.number == '0' || p.number == 'i' || p.number == 'f') && (c == 'e' || c == 'E'):
++		p.number = 'e'
++	case p.number == 'e' && (c == '+' || c == '-'):
++		p.number = 's'
++	case (p.number == 'e' || p.number == 's') && digit:
++		p.number = 'x'
++	case (p.number == 'i' || p.number == 'f' || p.number == 'x') && digit:
++	default:
++		p.invalid = true
++	}
++}
++
++func (p *responsesJSONProof) finishNumber() {
++	p.lex = 0
++	if !strings.ContainsRune("0ifx", rune(p.number)) {
++		p.invalid = true
++		return
++	}
++	if !p.capture {
++		return
++	}
++	value, err := strconv.ParseFloat(string(p.token[:p.size]), 64)
++	if err != nil || p.overflow || value < 0 || math.Trunc(value) != value || value >= 1<<63 {
++		p.invalidUsage = true
++		return
++	}
++	if p.stack[p.depth-1].key == proofInput {
++		p.input = true
++	} else {
++		p.output = true
++	}
++}
++
++func (p *responsesJSONProof) finishString() {
++	p.lex = 0
++	f := &p.stack[p.depth-1]
++	if p.key {
++		f.key, f.state = proofUnknown, ':'
++	}
++	if !p.capture {
++		return
++	}
++	text := "!" // an oversized token cannot match a protocol name
++	if !p.overflow {
++		value := p.token[:p.size]
++		if strings.ContainsRune(string(value), '\\') {
++			var quoted [130]byte
++			quoted[0], quoted[p.size+1] = '"', '"'
++			copy(quoted[1:], value)
++			if json.Unmarshal(quoted[:p.size+2], &text) != nil {
++				p.invalid = true
++				return
++			}
++		} else {
++			text = string(value)
++		}
++	}
++	if p.key {
++		key := responseProofKey(f.zone, text)
++		if key != proofUnknown {
++			bit := uint16(1) << key
++			p.invalid = f.seen&bit != 0
++			f.seen |= bit
++			f.key = key
++		}
++		return
++	}
++	switch f.key {
++	case proofObject:
++		p.object = text
++	case proofType:
++		p.eventType, p.hasType = text, true
++	case proofStatus:
++		if f.zone == proofRoot {
++			p.status, p.hasStatus = text, true
++		} else {
++			p.eventStatus = text
++		}
++	case proofID:
++		p.eventID = text != ""
++	}
++}
++
++func responseProofKey(zone uint8, key string) proofField {
++	switch zone {
++	case proofRoot:
++		switch key {
++		case "type":
++			return proofType
++		case "object":
++			return proofObject
++		case "status":
++			return proofStatus
++		case "error":
++			return proofError
++		case "response":
++			return proofResponse
++		case "usage":
++			return proofUsage
++		}
++	case proofResponseObject:
++		switch key {
++		case "status":
++			return proofStatus
++		case "error":
++			return proofError
++		case "id":
++			return proofID
++		case "usage":
++			return proofUsage
++		}
++	case proofUsageObject:
++		switch key {
++		case "input_tokens", "prompt_tokens":
++			return proofInput
++		case "output_tokens", "completion_tokens":
++			return proofOutput
++		}
++	}
++	return proofUnknown
++}
++
++func (p *responsesJSONProof) documentSucceeded() bool {
++	return p.done && !p.invalid && !p.providerError && p.object == "response" && !p.hasType &&
++		(p.status == "completed" || !p.hasStatus && p.input && p.output && !p.invalidUsage)
++}
++
++func (p *responsesJSONProof) eventOutcome(eventName string) (terminal, successful bool) {
++	if !p.done || p.invalid {
++		return false, false
++	}
++	eventType := p.eventType
++	if eventType == "" {
++		eventType = eventName
++	}
++	switch eventType {
++	case "response.completed", "response.done":
++		return true, !p.providerError && p.hasResponse && (p.eventStatus == "completed" ||
++			eventType == "response.completed" && p.eventStatus == "" && (p.eventID || p.eventUsage))
++	case "response.failed", "response.incomplete", "error":
++		return true, false
++	default:
++		return false, false
++	}
++}
++
++// The caller also requires a clean relay copy. Unlike SSE, a closing brace
++// is not deliverable proof before upstream EOF rules out trailing data.
++type responsesJSONReader struct {
++	source         io.Reader
++	proof          responsesJSONProof
++	eof            bool
++	encoded        *io.PipeWriter
++	result         chan bool
++	decodedSuccess bool
++}
++
++// Decode only for evidence; the relay still sends the original wire bytes.
++// The pipe adds backpressure without retaining a second response body.
++func newResponsesJSONReader(source io.Reader, encoding string) *responsesJSONReader {
++	r := &responsesJSONReader{source: source}
++	switch strings.ToLower(strings.TrimSpace(encoding)) {
++	case "", "identity":
++	case "gzip", "x-gzip", "deflate", "zstd":
++		input, output := io.Pipe()
++		r.encoded, r.result = output, make(chan bool, 1)
++		go func() {
++			defer input.Close()
++			decoded, ok := decodedReader(input, encoding)
++			if !ok {
++				r.result <- false
++				return
++			}
++			defer decoded.Close()
++			proof := responsesJSONReader{source: decoded}
++			_, err := io.Copy(io.Discard, &proof)
++			r.result <- err == nil && proof.successfulTerminalDelivered()
++		}()
++	default:
++		return nil
++	}
++	return r
++}
++
++func (r *responsesJSONReader) close() {
++	r.finishEncoded(io.ErrUnexpectedEOF)
++}
++
++func (r *responsesJSONReader) finishEncoded(err error) {
++	if r.encoded != nil {
++		_ = r.encoded.CloseWithError(err)
++		r.decodedSuccess = <-r.result
++		r.encoded = nil
++	}
++}
++
++func (r *responsesJSONReader) Read(p []byte) (int, error) {
++	n, err := r.source.Read(p)
++	if r.encoded == nil {
++		r.proof.feed(p[:n])
++	} else {
++		_, _ = r.encoded.Write(p[:n])
++		if err != nil {
++			r.finishEncoded(err)
++		}
++	}
++	r.eof = err == io.EOF
++	return n, err
++}
++
++func (r *responsesJSONReader) markClientWrite()        {}
++func (r *responsesJSONReader) terminalDelivered() bool { return false }
++func (r *responsesJSONReader) successfulTerminalDelivered() bool {
++	return r.eof && (r.decodedSuccess || r.proof.documentSucceeded())
++}
+diff --git a/proxy/internal/gateway/responses_completion_test.go b/proxy/internal/gateway/responses_completion_test.go
+--- /dev/null
++++ b/proxy/internal/gateway/responses_completion_test.go
+@@ -0,0 +1,110 @@
++package gateway
++
++import (
++	"bytes"
++	"errors"
++	"io"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	"testing/iotest"
++)
++
++func TestResponsesCompletionJSON(t *testing.T) {
++	const completed = `{"output":[false,true,null,-3,0,2.3e-5,{"status":"failed"}],"object":"response","st\u0061tus":"completed"}`
++	for _, tc := range []struct {
++		name, body string
++		accepted   bool
++	}{
++		{"completed", completed + " \r\n", true},
++		{"legacy usage", `{"object":"response","status":null,"usage":{"input_tokens":0,"output_tokens":2}}`, true},
++		{"legacy partial usage", `{"object":"response","usage":{"output_tokens":2}}`, false},
++		{"legacy explicitly empty status", `{"object":"response","status":"","usage":{"input_tokens":1,"output_tokens":2}}`, false},
++		{"queued", `{"object":"response","status":"queued"}`, false},
++		{"error", `{"object":"response","status":"completed","error":{"message":"failure"}}`, false},
++		{"trailing document", completed + ` {}`, false},
++		{"trailing comma", completed[:len(completed)-1] + `,}`, false},
++		{"truncated", completed[:len(completed)-1], false},
++		{"ambiguous status", completed[:len(completed)-1] + `,"status":"completed"}`, false},
++		{"bad escape", `{"object":"response","status":"completed","output":"\q"}`, false},
++		{"bad number", `{"object":"response","status":"completed","output":01}`, false},
++		{"bad array", `{"object":"response","status":"completed","output":[0,]}`, false},
++		{"deep ignored output", `{"object":"response","status":"completed","output":` + strings.Repeat("[", 128) + "0" + strings.Repeat("]", 128) + `}`, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			r := responsesJSONReader{source: strings.NewReader(tc.body)}
++			buf := make([]byte, 1) // exercise every token boundary
++			for {
++				_, err := r.Read(buf)
++				if err == io.EOF {
++					break
++				}
++				if err != nil || r.successfulTerminalDelivered() {
++					t.Fatalf("settled JSON before clean EOF: %v", err)
++				}
++			}
++			if got := r.successfulTerminalDelivered(); got != tc.accepted {
++				t.Fatalf("accepted = %v, want %v", got, tc.accepted)
++			}
++		})
++	}
++}
++
++func TestResponsesCompletionLargeOutput(t *testing.T) {
++	chunk := bytes.Repeat([]byte{'x'}, 64<<10)
++	var jsonProof responsesJSONProof
++	jsonProof.feed([]byte(`{"output":"`))
++	sse := chatGPTSSECompletionReader{}
++	sse.scan([]byte(`data: {"response":{"output":"`))
++	for range 1025 { // cross the former 64 MiB cap without allocating that much
++		jsonProof.feed(chunk)
++		sse.scan(chunk)
++	}
++	jsonProof.feed([]byte(`","object":"response","status":"completed"}`))
++	sse.scan([]byte("\",\"status\":\"completed\"},\"type\":\"response.completed\"}\r\n"))
++	sse.markClientWrite()
++	if sse.successfulTerminalDelivered() {
++		t.Fatal("SSE success before the blank line")
++	}
++	sse.scan([]byte("\r\n"))
++	if sse.successfulTerminalDelivered() {
++		t.Fatal("SSE success before the delimiter write")
++	}
++	sse.markClientWrite()
++	if !jsonProof.documentSucceeded() || !sse.successfulTerminalDelivered() {
++		t.Fatal("valid terminal after large output was not recognized")
++	}
++}
++
++func TestResponsesCompletionRequiresDelivery(t *testing.T) {
++	const event = "\xef\xbb\xbf" + "event: response.completed\r\ndata: {\"response\":\r\ndata: {\"status\":\"completed\"}}"
++	for _, failAt := range []int{-1, len(event), len(event) + 1} {
++		r := &chatGPTSSECompletionReader{source: iotest.OneByteReader(strings.NewReader(event))}
++		w := &responseProofWriter{ResponseRecorder: httptest.NewRecorder(), failAt: failAt}
++		_, err := copyFlush(&countingWriter{w: w}, r, r)
++		if (err == nil) != (failAt < 0) || r.successfulTerminalDelivered() != (failAt < 0) {
++			t.Fatalf("stop after %d bytes: success=%v err=%v", failAt, r.successfulTerminalDelivered(), err)
++		}
++	}
++	broken := errors.New("upstream failed after closing brace")
++	j := &responsesJSONReader{source: io.MultiReader(strings.NewReader(`{"object":"response","status":"completed"}`), iotest.ErrReader(broken))}
++	w := &responseProofWriter{ResponseRecorder: httptest.NewRecorder(), failAt: -1}
++	_, err := copyFlush(&countingWriter{w: w}, j, j)
++	if !errors.Is(err, broken) || j.successfulTerminalDelivered() {
++		t.Fatalf("closed JSON without clean EOF: success=%v err=%v", j.successfulTerminalDelivered(), err)
++	}
++}
++
++type responseProofWriter struct {
++	*httptest.ResponseRecorder
++	body   bytes.Buffer
++	failAt int
++}
++
++func (w *responseProofWriter) Write(p []byte) (int, error) {
++	if w.failAt >= 0 && w.body.Len()+len(p) > w.failAt {
++		n, _ := w.body.Write(p[:w.failAt-w.body.Len()])
++		return n, errors.New("client write interrupted")
++	}
++	return w.body.Write(p)
++}
 diff --git a/proxy/internal/gateway/retrieve_tool.go b/proxy/internal/gateway/retrieve_tool.go
 --- a/proxy/internal/gateway/retrieve_tool.go
 +++ b/proxy/internal/gateway/retrieve_tool.go
@@ -2697,7 +3295,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal/gateway/websocket_transform_test.go
 --- a/proxy/internal/gateway/websocket_transform_test.go
 +++ b/proxy/internal/gateway/websocket_transform_test.go
-@@ -2,21 +2,445 @@
+@@ -2,21 +2,449 @@
  
  import (
  	"bytes"
@@ -3012,11 +3610,15 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +		{"/chatgpt/responses", "terminal with empty response", "data: {\"type\":\"response.completed\",\"response\":{}}\n\n", false, false, false},
 +		{"/v1/responses", "large JSON", large, true, false, true},
 +		{"/chatgpt/responses", "large JSON", large, true, false, true},
++		{"/chatgpt/responses", "large gzip JSON", large, true, true, true},
 +		{"/chatgpt/responses", "large invalid JSON", large + "{}", true, false, false},
 +		{"/chatgpt/responses", "large terminal SSE", largeTerminal, false, false, true},
 +	} {
 +		t.Run(tc.path+"/"+tc.name, func(t *testing.T) {
 +			t.Setenv("CAVE_USAGE_SCAN_MAX_BYTES", "2097152")
++			if tc.path == "/chatgpt/responses" {
++				t.Setenv("CAVE_MAX_RESPONSE_BUFFER_BYTES", "4194304")
++			}
 +			rt := &captureTransport{statuses: []int{400, 200, 200}, responses: []string{"", tc.response, completedResponsesFixture}}
 +			transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 +				resp, err := rt.RoundTrip(r)
@@ -3145,7 +3747,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  func (m *memReadWriteCloser) Write(p []byte) (int, error) { return m.written.Write(p) }
  func (m *memReadWriteCloser) Close() error                { return nil }
  
-@@ -45,8 +469,9 @@
+@@ -45,8 +473,9 @@
  	defer store.Close()
  
  	srv := New(Config{
@@ -3157,7 +3759,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	})
  
  	var logLines strings.Builder
-@@ -72,7 +497,9 @@
+@@ -72,7 +501,9 @@
  	frame := encodeMaskedWSTextFrame(rawPayload)
  
  	sink := &memReadWriteCloser{}
@@ -3168,7 +3770,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +523,382 @@
+@@ -96,10 +527,382 @@
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -3552,7 +4154,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +909,7 @@
+@@ -110,7 +913,7 @@
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
