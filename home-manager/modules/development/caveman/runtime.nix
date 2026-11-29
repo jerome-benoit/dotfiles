@@ -20,12 +20,15 @@ let
   platform =
     platforms.${stdenvNoCC.hostPlatform.system}
       or (throw "Caveman runtime is unsupported on ${stdenvNoCC.hostPlatform.system}");
+  proxyPatch = ../../../../patches/caveman-proxy-websocket.patch;
   proxy = pkgs.buildGoModule {
     pname = "caveman-proxy";
     version = pins.runtimeVersion;
     inherit src;
     vendorHash = pins.proxyVendorHash;
-    patches = [ ../../../../patches/caveman-proxy-websocket.patch ];
+    patches = [ proxyPatch ];
+    # The gateway patch does not change Go dependencies.
+    overrideModAttrs = _: prev: { patches = lib.remove proxyPatch prev.patches; };
     subPackages = [ "proxy/cmd/caveman-proxy" ];
     env.CGO_ENABLED = "1";
     # Match the upstream Linux resolver choices without disabling tree-sitter.
