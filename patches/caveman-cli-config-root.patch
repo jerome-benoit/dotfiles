@@ -1,22 +1,34 @@
-# base: JuliusBrussee/caveman e74a11ccdb38b98d15c9f9545787c907dd15f0ab
+# base: JuliusBrussee/caveman 4df9715b97f1e7bfb2d5ca8a25a3a4526a8f977e
 # prerequisites: caveman-opencode-shrink-workdir.patch
 # intent: require raw absolute OpenCode override with existing root precedence.
-# upstream: https://github.com/JuliusBrussee/caveman/pull/1507 open; raw trailing spaces already preserved in pin.
+# upstream: https://github.com/JuliusBrussee/caveman/pull/1507; raw trailing spaces already preserved in pin.
 # issues: https://github.com/JuliusBrussee/caveman/issues/1485 historical; absolute-root refusal is local policy.
 # removal: remove both CLI and installer root patches when their pinned upstream sources enforce the raw absolute-root contract.
-diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
---- a/packages/cli/src/index.ts
-+++ b/packages/cli/src/index.ts
-@@ -9608,9 +9608,9 @@ function geminiNativeMutations(gw: string, mcpBinary: string): NativeMutation[]
- // variable installed into a root the host never reads, while still reporting
- // success (#1441); the installer and the mode plugin resolve it the same way.
- function opencodeConfigDir(): string {
--  const selected = process.env.OPENCODE_CONFIG_DIR ?? "";
+diff --git a/packages/cli/src/harnesses/opencode.ts b/packages/cli/src/harnesses/opencode.ts
+--- a/packages/cli/src/harnesses/opencode.ts
++++ b/packages/cli/src/harnesses/opencode.ts
+@@ -1,19 +1,18 @@
+ import { existsSync, readFileSync } from "node:fs";
+ import { homedir } from "node:os";
+-import { join, resolve } from "node:path";
++import { isAbsolute, join } from "node:path";
+ import { parseJsoncObject } from "./shared.js";
+ import type { HarnessAdapter, HarnessConfigValidation, HarnessDoctorReport } from "./types.js";
+ 
+-// OpenCode reads OPENCODE_CONFIG_DIR when set to a non-whitespace value
+-// (preserving trailing spaces in directory names per #1485), else
++// OpenCode reads the raw absolute OPENCODE_CONFIG_DIR when nonempty, else
+ // $XDG_CONFIG_HOME/opencode, else ~/.config/opencode on every platform.
+ export function opencodeConfigDir(
+   env: NodeJS.ProcessEnv = process.env,
+   _platform: NodeJS.Platform = process.platform,
+ ): string {
+-  const selected = env.OPENCODE_CONFIG_DIR ?? "";
 -  if (selected.trim()) return resolve(selected);
--  return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
-+  const root = process.env.OPENCODE_CONFIG_DIR || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
+-  return join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
++  const root = env.OPENCODE_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
 +  if (!isAbsolute(root)) throw new Error("OpenCode config root must be absolute");
 +  return root;
  }
  
- function opencodeConfigPath(): string {
+ // OpenCode prefers opencode.jsonc over opencode.json when both exist.

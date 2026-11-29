@@ -1,4 +1,4 @@
-# base: JuliusBrussee/caveman e74a11ccdb38b98d15c9f9545787c907dd15f0ab
+# base: JuliusBrussee/caveman 4df9715b97f1e7bfb2d5ca8a25a3a4526a8f977e
 # prerequisites: caveman-nix-managed-install.patch, caveman-nix-registration-paths.patch, caveman-hermes-native-yaml.patch
 # intent: exclude Hermes from Code Mode launch and MCP discovery.
 # upstream: https://github.com/JuliusBrussee/caveman/pull/1565 fixes flow-style YAML writeback (#1563), not Hermes MCP filter handling.
@@ -6,7 +6,7 @@
 diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
 --- a/packages/cli/src/codemode.ts
 +++ b/packages/cli/src/codemode.ts
-@@ -1236,8 +1236,8 @@ export function discoverKiloOwnServerNames(
+@@ -1236,8 +1236,8 @@
  }
  
  /**
@@ -17,10 +17,12 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
   * supporting both stdio commands and remote Streamable HTTP URLs while
   * excluding disabled and self-referential Caveman servers.
   *
-@@ -1278,15 +1278,6 @@ export function discoverCodemodeServers(
+@@ -1276,15 +1276,6 @@
+     try {
+       const openclawDoc = parseJsonRelaxed(readFileSync(openclawPath, "utf8")) as { mcp?: { servers?: unknown } };
        merge(parseJsonServers(openclawDoc?.mcp?.servers));
-     } catch { /* absent */ }
- 
+-    } catch { /* absent */ }
+-
 -    const hermesDir = expandHomeOverride(env.HERMES_HOME, homeDir, env)
 -      ?? (process.platform === "win32"
 -        ? join(env.LOCALAPPDATA?.trim() || join(homeDir, "AppData", "Local"), "hermes")
@@ -28,15 +30,13 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
 -    try {
 -      const hermesYaml = readFileSync(join(hermesDir, "config.yaml"), "utf8");
 -      merge(parseHermesMcpServersYaml(hermesYaml));
--    } catch { /* absent */ }
--
+     } catch { /* absent */ }
+ 
      for (const p of openCodeConfigPaths(workspaceDir, homeDir, env, trustWorkspace)) {
-       try {
-         const opencodeDoc = parseJsonRelaxed(readFileSync(p, "utf8")) as { mcp?: unknown };
 diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
 --- a/packages/cli/src/index.ts
 +++ b/packages/cli/src/index.ts
-@@ -36,7 +36,6 @@ import { request as httpRequest } from "node:http";
+@@ -36,7 +36,6 @@
  import {
    applyKiloCodemodeOverlay,
    applyOpenCodeCodemodeOverlay,
@@ -44,7 +44,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    detectOpenCodeConfigSchema,
    discoverCodemodeServers,
    discoverKiloOwnServerNames,
-@@ -45,7 +44,6 @@ import {
+@@ -45,7 +44,6 @@
    patchEphemeralOpenClawCodemode,
    patchEphemeralQwenCodemode,
    stripExternalCodexMcpTables,
@@ -52,7 +52,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    writeEphemeralCodemodeConfig,
    writeGeminiCodemodeSettingsOverlay,
    type CodemodeServerConfig,
-@@ -134,7 +132,6 @@ type WrapMode = "local" | "managed";
+@@ -152,7 +150,6 @@
  export type OverlayBuilderContext = { mode: WrapMode; gatewayUrl: string; env: NodeJS.ProcessEnv; upstreams?: PublishedUpstreams | undefined };
  export const overlayBuilders: Record<string, (agent: AgentProfile, baseConfig: unknown, ctx: OverlayBuilderContext) => unknown> = {};
  const wrapTempDirs = new Set<string>();
@@ -60,7 +60,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
  
  // The standalone proxy listens here; `caveman start` launches it and
  // `caveman wrap` points agents at it.
-@@ -6915,7 +6912,11 @@ async function spawnWrapped(
+@@ -6931,7 +6928,11 @@
    // detail itself — i.e. it has the caveman MCP retrieve tool installed (run
    // `caveman mcp install <agent>`). When it does, signal the proxy to use MCP
    // recovery (which lets it compress streams); otherwise streams pass through.
@@ -73,7 +73,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    const codemodeRequested = Boolean(!direct && opts.codemode && agent && codemodeSupportedAgents.has(agent.id));
    const ephemeralMcp = !direct && agent && (agent.id === "claude" || agent.id === "codex" || codemodeRequested)
      && !opts.minimal && (opts.mcpMode === "auto" || opts.mcpMode === "codemode" || opts.codemode) && wrapRecoveryEligible(opts)
-@@ -7225,10 +7226,6 @@ async function spawnWrapped(
+@@ -7241,10 +7242,6 @@
          );
        } else if (agent.id === "openclaw" && env.OPENCLAW_CONFIG_PATH) {
          patchEphemeralOpenClawCodemode(env.OPENCLAW_CONFIG_PATH, cmEntry);
@@ -84,7 +84,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
        }
      }
      if (!direct && codemodeOverlayApplied) {
-@@ -13511,11 +13508,6 @@ function applyConfigFileInjection(env: NodeJS.ProcessEnv, agent: AgentProfile, i
+@@ -13473,11 +13470,6 @@
  function cleanupWrapTempDirs() {
    for (const dir of [...wrapTempDirs]) {
      try {

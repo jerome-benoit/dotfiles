@@ -1,4 +1,4 @@
-# base: JuliusBrussee/caveman e74a11ccdb38b98d15c9f9545787c907dd15f0ab
+# base: JuliusBrussee/caveman 4df9715b97f1e7bfb2d5ca8a25a3a4526a8f977e
 # prerequisites: none
 # intent: refuse executable installation and self-update in the CLI, durable npm installer and module downloader.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/863 managed capability context, not an exact generic bug fix.
@@ -6,7 +6,7 @@
 diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
 --- a/packages/cli/src/index.ts
 +++ b/packages/cli/src/index.ts
-@@ -3253,6 +3253,9 @@ const BINARY_INSTALL_LOCK_STALE_MS = 10 * 60_000;
+@@ -3271,6 +3271,9 @@ const BINARY_INSTALL_LOCK_STALE_MS = 10 * 60_000;
  // `explicit`: `setup --install` and `update`, which restart an outdated
  // runtime even while agents use it.
  async function setupInstall(json: boolean, options: { continuing?: boolean; explicit?: boolean } = {}) {
@@ -16,7 +16,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    const lock = join(ensureCavemanHome(), ".install.lock");
    const deadline = Date.now() + BINARY_INSTALL_WAIT_MS;
    for (let told = false; ; await sleep(250)) {
-@@ -4185,6 +4188,9 @@ function applyWithDurableCli(selection: Record<string, boolean>, agents: string[
+@@ -4203,6 +4206,9 @@ function applyWithDurableCli(selection: Record<string, boolean>, agents: string[
  // version. Returns the command hints should name. Throws when neither works:
  // nothing is wired then.
  async function installDurableCli(): Promise<string> {

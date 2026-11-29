@@ -50,11 +50,9 @@ in
               OLLAMA_FLASH_ATTENTION = lib.mkDefault "1";
               OLLAMA_KV_CACHE_TYPE = lib.mkDefault "q8_0";
             }
-            # Ollama admits an integrated GPU only when this variable is set
-            # explicitly, and never admits a Vulkan one by default. A false
-            # value would also withdraw the CUDA integrated GPUs admitted by
-            # default, so the flag stays unset elsewhere; a host preferring
-            # its discrete device overrides it with lib.mkForce.
+            # Integrated Vulkan GPUs need explicit opt-in. Leave the flag
+            # unset for CUDA and ROCm so their upstream device policies apply;
+            # a host preferring its discrete device overrides it with lib.mkForce.
             // lib.optionalAttrs (gpu.acceleration == "vulkan") {
               OLLAMA_IGPU_ENABLE = lib.mkDefault "1";
             }

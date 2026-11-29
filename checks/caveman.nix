@@ -6,8 +6,8 @@ let
   };
   # Pi supplies TypeBox when loading extensions; use the real module here too.
   typebox = pkgs.fetchzip {
-    url = "https://registry.npmjs.org/typebox/-/typebox-1.3.18.tgz";
-    hash = "sha256-U998vnfjsMa2RLRI+zYrIScZxTdy+Aj6IeaqF5JTUuw=";
+    url = "https://registry.npmjs.org/typebox/-/typebox-1.3.27.tgz";
+    hash = "sha256-jSS8N0rICvkZKQxKDLzR4yO6Fh5nQU2+/NfWCpdx2gg=";
   };
   # Chrome cannot nest its sandbox inside Nix's; only this check uses the launcher.
   testChrome = pkgs.writeShellScript "caveman-test-chrome" ''

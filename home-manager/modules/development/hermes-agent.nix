@@ -33,7 +33,7 @@ let
     printf '%s' "$PATH"
   '';
   # Workaround: pnpm's macOS clone probe leaves an empty directory in the store.
-  # Remove when upstream excludes virtual-store artifacts from the archive.
+  # Remove when Hermes selects the fetcher that excludes virtual-store artifacts.
   hermesCallPackage =
     if isDarwin then
       pkgs.newScope {
