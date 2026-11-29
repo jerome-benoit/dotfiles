@@ -83,7 +83,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  				compressEligible = allowNew
  				transform.Body = logicalBody
 -				comp = s.rewriteRequest(adapter, logicalBody, meta, &transform, requestID, lockedRoutes, allowNew, evidence.SessionID)
-+				comp = s.rewriteRequest(adapter, logicalBody, meta, &transform, requestID, lockedRoutes, allowNew, evidence.SessionID, "")
++				comp = s.rewriteRequest(adapter, logicalBody, meta, &transform, requestID, lockedRoutes, allowNew, evidence.SessionID, route.replacementScope())
  				applyZoneHeadCanonicalTools(&transform, meta, rc.Optimizers[providers.CanonicalToolOrderOptimizerID], lockedRoutes)
  				effortRewritten := false
  				if len(lockedRoutes) == 0 && rc.Optimizers[providers.TurnEffortOptimizerID] && suffix == "/responses" {
@@ -326,7 +326,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  		if bytes.HasPrefix(line, []byte("data:")) {
  			if data != nil {
  				data = append(data, '\n')
-@@ -910,12 +944,31 @@
+@@ -910,12 +944,37 @@
  		}
  	}
  	if len(data) == 0 {
@@ -337,7 +337,9 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
 -		Type string `json:"type"`
 +		Type     string          `json:"type"`
 +		Error    json.RawMessage `json:"error"`
-+		Response struct {
++		Response *struct {
++			ID     string          `json:"id"`
++			Usage  map[string]any  `json:"usage"`
 +			Status string          `json:"status"`
 +			Error  json.RawMessage `json:"error"`
 +		} `json:"response"`
@@ -355,8 +357,12 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
 +	noError := func(raw json.RawMessage) bool {
 +		return len(raw) == 0 || bytes.Equal(raw, []byte("null"))
 +	}
++	if event.Response == nil {
++		return true, false
++	}
++	compatible := event.Response.Status == "" && (event.Response.ID != "" || len(event.Response.Usage) != 0)
 +	success := event.Response.Status == "completed" && (event.Type == "response.completed" || event.Type == "response.done") ||
-+		event.Type == "response.completed" && event.Response.Status == ""
++		event.Type == "response.completed" && compatible
 +	return true, success && noError(event.Error) && noError(event.Response.Error)
  }
  
@@ -426,7 +432,7 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
 +	compressionEligible := false
 +	if candidate && !pinned {
 +		compressionEligible = s.cacheEpochAllows(r, adapter, meta, cacheTarget)
-+		comp = s.rewriteRequest(adapter, base, meta, &transform, requestID, lockedRoutes, compressionEligible, evidence.SessionID, "")
++		comp = s.rewriteRequest(adapter, base, meta, &transform, requestID, lockedRoutes, compressionEligible, evidence.SessionID, cacheTarget.replacementScope())
 +	}
 +	sent := transform.Body
 +	compressed := sent
@@ -1207,10 +1213,10 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
 +					markerOnlyAllowed = responsesRecoveryChoiceAllows(body, false)
 +				}
 +				epochRoute := target
-+				poolScope := ""
++				replacementScope := target.replacementScope()
 +				if pool := responsesPool; pool != nil && target == (cacheRoute{}) {
 +					epochRoute = poolCacheRoute(pool, r.Header)
-+					poolScope = "|responses-pool:" + hex.EncodeToString(epochRoute[:])
++					replacementScope = "|responses-pool:" + hex.EncodeToString(epochRoute[:])
 +					// The direct retrieval loop cannot run on a pool target.
 +					serverRetrieve, serverRetrieveAllowed = false, false
 +					if pool.Via != "cloud" && pool.Wire != translate.Responses {
@@ -1244,7 +1250,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
 +					// the eligibility denominator counts candidates, not wins.
 +					allowNew := s.cacheEpochAllows(r, adapter, meta, epochRoute)
 +					compressionEligible = allowNew
-+					comp = s.rewriteRequest(adapter, body, meta, &transform, requestID, lockedRoutes, allowNew, evidence.SessionID, poolScope)
++					comp = s.rewriteRequest(adapter, body, meta, &transform, requestID, lockedRoutes, allowNew, evidence.SessionID, replacementScope)
 +				}
 +				if serverRetrieveAllowed {
 +					if injected, ok := injectRetrieveTool(meta.Provider, meta.Endpoint, transform.Body); ok {
@@ -1603,20 +1609,23 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		resp = retryResp
  		upstreamHeaders = retryHeaders
  		if run != nil {
-@@ -1034,22 +1134,21 @@
+@@ -1034,22 +1134,20 @@
  	// of transforms is skipped: its raw bytes are the caller's choice, not ours.
  	// Splitting two large bodies is not free, so it runs alongside the response
  	// stream; estimateWG is joined before every record() that reads the cause.
 -	if resp.StatusCode < 400 && effectiveRuntimeMode == rc.RuntimeMode {
 +	if cacheTarget == (cacheRoute{}) && resp.StatusCode < 400 && effectiveRuntimeMode == rc.RuntimeMode {
  		estimateWG.Add(1)
- 		go func(meta providers.RequestMetadata, accepted []byte, rawRetried bool, comp *compressionOutcome, sessionID string) {
+-		go func(meta providers.RequestMetadata, accepted []byte, rawRetried bool, comp *compressionOutcome, sessionID string) {
++		accepted := buildAcceptance(rawRetried, streamRaw, stripFrozen, comp, sentSeq, evidence.SessionID, requestID)
++		go func(meta providers.RequestMetadata, original, sent []byte, accepted acceptance) {
  			defer estimateWG.Done()
 -			cacheBustCause = s.observeCachedPrefix(adapter, meta, body, accepted, buildAcceptance(
-+			cacheBustCause = s.observeCachedPrefix(adapter, meta, cacheTarget, cacheBody, accepted, buildAcceptance(
- 				rawRetried, streamRaw, stripFrozen, comp, sentSeq, sessionID, requestID,
- 			))
- 		}(meta, transform.Body, rawRetried, comp, evidence.SessionID)
+-				rawRetried, streamRaw, stripFrozen, comp, sentSeq, sessionID, requestID,
+-			))
+-		}(meta, transform.Body, rawRetried, comp, evidence.SessionID)
++			cacheBustCause = s.observeCachedPrefix(adapter, meta, cacheRoute{}, original, sent, accepted)
++		}(meta, cacheBody, transform.Body, accepted)
  	}
  	var retrieveCalls []providers.UsageObservation
 -	var retrieved bool
@@ -1631,7 +1640,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		if run != nil {
  			run.effort = ""
  		}
-@@ -1059,6 +1158,7 @@
+@@ -1059,6 +1157,7 @@
  			evidence.route = RouteAnswer{Outcome: "degraded", Reason: "replayed_original"}
  		}
  		transform = providers.TransformResult{Body: body, OptimizerIDs: []string{}}
@@ -1639,7 +1648,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		evidence.acceptedBody = body
  		transformedHash = rawHash
  		providerCachePrefixSHA256, providerCacheComponentSHA256, cacheBoundaryKnown = providerPrefixEvidence(adapter, body, meta)
-@@ -1085,7 +1185,7 @@
+@@ -1085,7 +1184,7 @@
  	// compressed answer is left as it is.
  	encoding := strings.TrimSpace(resp.Header.Get("Content-Encoding"))
  	moved := meta.Model != agentModel && (encoding == "" || strings.EqualFold(encoding, "identity"))
@@ -1648,7 +1657,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	if !meta.Stream {
  		data, rerr := readUpstreamBody(resp)
  		if rerr != nil {
-@@ -1097,6 +1197,7 @@
+@@ -1097,6 +1196,7 @@
  			s.record(start, 0, requestID, traceID, rc, meta, authMode, http.StatusBadGateway, 0, len(body), rawHash, transformedHash, "cave_upstream_body_read_failed", transform.OptimizerIDs, providers.UsageObservation{CacheStatus: "unknown"}, comp, toolSchemaHandle, false, estimate, evidence, providerCachePrefixSHA256, providerCacheComponentSHA256, cacheBoundaryKnown, cacheBustCause, compressionEligible)
  			return
  		}
@@ -1656,7 +1665,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		resp.Body = io.NopCloser(bytes.NewReader(data))
  		resp.Header.Set("Content-Length", strconv.Itoa(len(data)))
  		if moved {
-@@ -1162,7 +1263,12 @@
+@@ -1162,7 +1262,12 @@
  	case moved && meta.Stream:
  		src = newShownModel(src, meta.Model, agentModel)
  	}
@@ -1670,7 +1679,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	ttfb := time.Since(start).Milliseconds()
  	if !counter.firstByteAt.IsZero() {
  		ttfb = counter.firstByteAt.Sub(start).Milliseconds()
-@@ -1175,6 +1281,23 @@
+@@ -1175,6 +1280,23 @@
  		errCode = copyErrCode
  	}
  	finalUsage := usageScanner.Usage()
@@ -1694,7 +1703,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	if errCode == "" && finalUsage.ProviderError {
  		// Provider SDKs raise on these events even though HTTP headers already
  		// committed status 200. Keep the wire intact and record the failed call.
-@@ -1242,7 +1365,7 @@
+@@ -1242,7 +1364,7 @@
  		combinedUsage.CallObservations = append(append([]providers.UsageObservation{}, retrieveCalls...), finalUsage)
  	}
  	estimateWG.Wait() // join the observe estimate; overlapped the upstream round-trip + response stream
@@ -1703,7 +1712,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	if copyErrCode != "" {
  		// Headers are committed. Abort HTTP framing instead of returning a clean
  		// EOF for an incomplete SSE/gzip body; never replay a partial response.
-@@ -1490,7 +1613,7 @@
+@@ -1490,7 +1612,7 @@
  // only ever saw client-caused divergence, and its one action — forwarding the
  // original bytes — moved that divergence earlier, to the first block it had
  // compressed (#1105). A partial/invalid framework declaration fails closed.
@@ -1712,7 +1721,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	epoch := strings.TrimSpace(r.Header.Get("x-cave-cache-epoch"))
  	digest := strings.TrimSpace(r.Header.Get("x-cave-cache-prefix-sha256"))
  	if epoch == "" && digest == "" {
-@@ -1499,8 +1622,16 @@
+@@ -1499,8 +1621,16 @@
  	if epoch == "" || digest == "" || s.cacheGuard == nil {
  		return false
  	}
@@ -1730,7 +1739,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		PrefixSHA256:  digest,
  		BoundaryKnown: true,
  		AdapterKnown:  s.prefixStabilized(adapter),
-@@ -1748,7 +1879,7 @@
+@@ -1748,7 +1878,7 @@
  	requestID string,
  	lockedRoutes []compiledRoute,
  ) *compressionOutcome {
@@ -1739,32 +1748,32 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  }
  
  // rewriteRequest is compressRequest with the new-compression veto exposed:
-@@ -1763,6 +1894,7 @@
+@@ -1763,6 +1893,7 @@
  	lockedRoutes []compiledRoute,
  	allowNew bool,
  	sessionID string,
-+	poolScope string,
++	replacementScope string,
  ) *compressionOutcome {
  	if s.compressor == nil {
  		return nil
-@@ -1822,7 +1954,7 @@
+@@ -1822,7 +1953,7 @@
  		epochPending     map[[32]byte]compactedEpochEntry
  	)
  	if s.epoch != nil && len(lockedRoutes) == 0 && s.prefixCache != nil {
 -		epochConvKey = epochConversationKey(sessionID, meta.Provider, meta.Model, blocks)
-+		epochConvKey = epochConversationKey(sessionID, meta.Provider, meta.Model, blocks) + poolScope
++		epochConvKey = epochConversationKey(sessionID, meta.Provider, meta.Model, blocks) + replacementScope
  		epochEcon = epochEconomicsFor(meta.Provider, meta.Model, body)
  		epochTTLExpired, epochTurnCount, epochLastCompact, _, epochFrozen = s.epoch.beginTurn(epochConvKey, epochEcon)
  	}
-@@ -1886,6 +2018,7 @@
+@@ -1886,6 +2017,7 @@
  			route := lockedRoutes[routeByBlock[i]]
  			cacheScope = "locked:" + route.SegmentKind + ":" + route.SegmentID + ":" + route.TransformID + s.toolSchemaCacheScope()
  		}
-+		cacheScope += poolScope
++		cacheScope += replacementScope
  		// Live-zone duplicate-read collapsing (dedup.go): when a large tool_result
  		// repeats byte-for-byte in the SAME conversation, route its 2nd+ occurrence
  		// through a separate deterministic scope (`|dup`) so:
-@@ -2781,6 +2914,7 @@
+@@ -2781,6 +2913,7 @@
  type streamCompletionTracker interface {
  	markClientWrite()
  	terminalDelivered() bool
@@ -1775,9 +1784,11 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
 diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.go
 --- a/proxy/internal/gateway/raw_pin.go
 +++ b/proxy/internal/gateway/raw_pin.go
-@@ -5,10 +5,13 @@
+@@ -4,11 +4,15 @@
+ 	"bytes"
  	"crypto/sha256"
  	"encoding/binary"
++	"encoding/hex"
  	"hash"
 +	"net/http"
  	"slices"
@@ -1789,17 +1800,17 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
  )
  
  // A raw pin records that the provider rejected a request in transformed form
-@@ -34,7 +37,8 @@
+@@ -34,7 +38,8 @@
  // memory (a failing store cannot unpin a conversation this process pinned).
  // The store never evicts pin rows (RawPinHandle).
  const (
 -	rawPinScope = "rawpin"
 +	rawPinScope     = "rawpin"
-+	rawRequestScope = "raw-request-v2"
++	rawRequestScope = "raw-request-v3"
  	// rawPinSlots bounds the pins kept per conversation identity.
  	rawPinSlots = 64
  	// rawPinIdentities bounds the in-memory copy; the store keeps the rest.
-@@ -51,6 +55,53 @@
+@@ -51,6 +56,106 @@
  	lineageMemory = 65536
  )
  
@@ -1841,19 +1852,72 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
 +	_, _ = h.Write([]byte(value))
 +}
 +
-+func (route cacheRoute) exactRequestKey(body []byte, omit jsonsplice.Span) (key [sha256.Size]byte) {
++func (route cacheRoute) replacementScope() string {
++	if route == (cacheRoute{}) {
++		return ""
++	}
++	return "|responses-direct-v1:" + hex.EncodeToString(route[:])
++}
++
++// exactRequestKey hashes the logical request in field order without copying
++// values. It ignores transport controls, not generation controls.
++func (route cacheRoute) exactRequestKey(body []byte, envelope jsonsplice.Span) (key [sha256.Size]byte, ok bool) {
++	ws := envelope.End != 0
++	if !ws {
++		envelope, ok = jsonsplice.Root(body)
++		if !ok {
++			return key, false
++		}
++	}
++	fields, ok := jsonsplice.ObjectFields(body, envelope)
++	if !ok {
++		return key, false
++	}
 +	h := sha256.New()
 +	_, _ = h.Write(route[:])
-+	_, _ = h.Write(body[:omit.Start])
-+	_, _ = h.Write(body[omit.End:])
++	var seenType, seenStream, seenStreamID bool
++	for _, field := range fields {
++		value := body[field.Value.Start:field.Value.End]
++		switch field.Key {
++		case "type":
++			if ws {
++				if seenType {
++					return key, false
++				}
++				seenType = true
++				continue
++			}
++		case "stream_id":
++			if ws {
++				if seenStreamID || len(value) < 2 || value[0] != '"' {
++					return key, false
++				}
++				seenStreamID = true
++				continue
++			}
++		case "stream":
++			if seenStream {
++				return key, false
++			}
++			seenStream = true
++			if bytes.Equal(value, []byte("true")) || !ws && bytes.Equal(value, []byte("false")) {
++				continue
++			}
++		}
++		writeCacheKeyPart(h, field.Key)
++		var size [8]byte
++		binary.BigEndian.PutUint64(size[:], uint64(len(value)))
++		_, _ = h.Write(size[:])
++		_, _ = h.Write(value)
++	}
 +	h.Sum(key[:0])
-+	return key
++	return key, true
 +}
 +
  // RawPinHandle marks a PrefixCache row holding a raw pin. The store keeps these
  // out of its LRU eviction: losing one re-substitutes over the raw prefix the
  // provider cached.
-@@ -75,7 +126,7 @@
+@@ -75,7 +180,7 @@
  }
  
  func (p rawPin) matches(prefix *prefixDigests) bool {
@@ -1862,7 +1926,7 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
  }
  
  // rawPins holds the pins of each conversation identity this process has seen.
-@@ -146,19 +197,29 @@
+@@ -146,19 +251,32 @@
  // after rejecting transformed. It pins only a conversation's own bytes, and
  // only when the two differ inside what body caches; otherwise the next turn's
  // substitutions already extend it.
@@ -1876,7 +1940,10 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
 +	if !ok {
 +		// The provider accepted this exact request, not a standalone prefix.
 +		if route != (cacheRoute{}) && !bytes.Equal(body, transformed) {
-+			key := route.exactRequestKey(body, jsonsplice.Span{})
++			key, ok := route.exactRequestKey(body, jsonsplice.Span{})
++			if !ok {
++				return
++			}
 +			if _, err := s.prefixCache.RememberReplacement(rawRequestScope, key[:], nil, RawDecisionHandle); err != nil {
 +				s.unpersistedRaw.add(rawRequestScope, key[:])
 +			}
@@ -1896,7 +1963,7 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
  	identity := prefix.at(shared + 1)
  	pin := rawPin{n: uint32(cached), digest: prefix.at(cached)}
  	s.pinsFor(identity) // merge with the stored pins before adding this one
-@@ -174,15 +235,40 @@
+@@ -174,15 +292,33 @@
  
  // rawPinned reports whether body must go out raw: it extends a raw pin and no
  // longer prefix of it went out replaced (the longest lineage wins).
@@ -1926,24 +1993,17 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
 +		if route == (cacheRoute{}) {
 +			return false
 +		}
-+		var omit jsonsplice.Span
-+		if createEnvelope.End != 0 {
-+			// Only the WS message type is transport metadata. Keep the POST's
-+			// exact key and hash the rest of the frame without re-encoding it.
-+			var ok bool
-+			omit, ok = jsonsplice.ObjectFieldDeletion(body, createEnvelope, "type")
-+			if !ok {
-+				return false
-+			}
++		key, ok := route.exactRequestKey(body, createEnvelope)
++		if !ok {
++			return false
 +		}
-+		key := route.exactRequestKey(body, omit)
 +		_, handle, hit := s.prefixCache.LookupReplacement(rawRequestScope, key[:])
 +		return hit && handle == RawDecisionHandle || s.unpersistedRaw.has(rawRequestScope, key[:])
 +	}
  	pinned := s.rawPinCoverage(adapter, prefix)
  	if pinned == 0 {
  		return false
-@@ -194,15 +280,15 @@
+@@ -194,15 +330,15 @@
  // heldRawByStream reports whether the longest lineage body extends was cached
  // raw by a PAYG stream, so the server-side retrieve path must not start
  // compressing it.
@@ -1962,7 +2022,7 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
  	return form == lineageStreamRaw
  }
  
-@@ -210,7 +296,7 @@
+@@ -210,7 +346,7 @@
  // request extends covers, 0 when it extends none.
  func (s *Server) rawPinCoverage(adapter providers.Adapter, prefix *prefixDigests) int {
  	shared := sharedComponents(adapter)
@@ -1971,7 +2031,7 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
  		return 0
  	}
  	n := 0
-@@ -269,11 +355,16 @@
+@@ -269,11 +405,16 @@
  
  // recordLineage records that an accepted request cached its prefix
  // [:cached] (client components) in form. The first record of a prefix wins.
@@ -1990,7 +2050,7 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
  	if s.lineages.put(digest, form) {
  		_, _ = s.prefixCache.RememberReplacement(lineageScope, digest[:], []byte{form}, lineageHandle)
  	}
-@@ -283,7 +374,7 @@
+@@ -283,7 +424,7 @@
  // request, longer than above, that an accepted request recorded as a lineage;
  // 0 when there is none.
  func (s *Server) longestLineage(prefix *prefixDigests, above int) (int, byte) {
@@ -1999,7 +2059,7 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
  		digest := prefix.at(n)
  		form, ok := s.lineages.form(digest)
  		if !ok {
-@@ -368,17 +459,34 @@
+@@ -368,17 +509,34 @@
  // digestComponents(components[:n]), and each component is hashed once.
  type prefixDigests struct {
  	components [][]byte
@@ -2529,7 +2589,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 -		if applyZoneHeadCanonicalTools(&transform, meta, true, nil) {
 -			changed = true
 -		}
-+	comp := w.srv.rewriteRequest(wsOpenAIAdapter, payload, meta, &transform, "ws-responses", w.lockedRoutes, allowNew, w.sessionID, "")
++	comp := w.srv.rewriteRequest(wsOpenAIAdapter, payload, meta, &transform, "ws-responses", w.lockedRoutes, allowNew, w.sessionID, w.cacheRoute.replacementScope())
 +	canonical := applyZoneHeadCanonicalTools(&transform, meta, w.canonical, w.lockedRoutes)
 +	changed := canonical || comp != nil
 +	if !changed || len(transform.Body) == 0 || !json.Valid(transform.Body) || bytes.Equal(transform.Body, payload) {
@@ -2553,7 +2613,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal/gateway/websocket_transform_test.go
 --- a/proxy/internal/gateway/websocket_transform_test.go
 +++ b/proxy/internal/gateway/websocket_transform_test.go
-@@ -2,21 +2,418 @@
+@@ -2,21 +2,441 @@
  
  import (
  	"bytes"
@@ -2862,6 +2922,9 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +		{"/v1/responses", "gzip valid JSON", completedResponsesFixture, true, true, true},
 +		{"/v1/responses", "trailing JSON", completedResponsesFixture + "\n{}", true, false, false},
 +		{"/v1/responses", "multiline CR terminal", multiline, false, false, true},
++		{"/v1/responses", "terminal without response", "data: {\"type\":\"response.completed\"}\n\n", false, false, false},
++		{"/v1/responses", "terminal with null response", "data: {\"type\":\"response.completed\",\"response\":null}\n\n", false, false, false},
++		{"/chatgpt/responses", "terminal with empty response", "data: {\"type\":\"response.completed\",\"response\":{}}\n\n", false, false, false},
 +		{"/v1/responses", "large JSON", large, true, false, true},
 +	} {
 +		t.Run(tc.path+"/"+tc.name, func(t *testing.T) {
@@ -2924,6 +2987,26 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +	}
 +}
 +
++func TestResponsesReplacementsStayOnDirectDestination(t *testing.T) {
++	rt := &captureTransport{}
++	srv := chatGPTCompressServer(rt)
++	defer srv.Close()
++	body := chatGPTTurn(strings.Repeat("same context ", 100))
++	send := func(account, digest, payload string) {
++		if rec := serveChatGPT(srv, payload, "ChatGPT-Account-Id", account, "x-cave-cache-epoch", "same-epoch", "x-cave-cache-prefix-sha256", strings.Repeat(digest, 64)); rec.Code != 200 {
++			t.Fatalf("status %d: %s", rec.Code, rec.Body)
++		}
++	}
++	send("account-a", "a", body)
++	send("account-b", "a", chatGPTTurn("unrelated seed"))
++	send("account-b", "b", body)
++	send("account-a", "b", body)
++	if len(rt.bodies) != 4 || !bytes.Contains(rt.bodies[0], []byte("<<ccr:")) ||
++		string(rt.bodies[2]) != body || !bytes.Equal(rt.bodies[3], rt.bodies[0]) {
++		t.Fatal("veto should preserve only the replacement established on its own destination")
++	}
++}
++
 +func TestResponsesEpochIsScopedToDestination(t *testing.T) {
 +	srv := New(Config{PrefixCache: newTestPrefixCache()})
 +	defer srv.Close()
@@ -2974,7 +3057,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  func (m *memReadWriteCloser) Write(p []byte) (int, error) { return m.written.Write(p) }
  func (m *memReadWriteCloser) Close() error                { return nil }
  
-@@ -45,8 +442,9 @@
+@@ -45,8 +465,9 @@
  	defer store.Close()
  
  	srv := New(Config{
@@ -2986,7 +3069,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	})
  
  	var logLines strings.Builder
-@@ -72,7 +470,9 @@
+@@ -72,7 +493,9 @@
  	frame := encodeMaskedWSTextFrame(rawPayload)
  
  	sink := &memReadWriteCloser{}
@@ -2997,7 +3080,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +496,382 @@
+@@ -96,10 +519,382 @@
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -3304,8 +3387,8 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +					if err != nil {
 +						t.Fatal(err)
 +					}
-+					postBody = string(body)
-+					wirePayload = `{"type":"response.create",` + postBody[1:]
++					postBody = `{"stream":true,` + string(body[1:])
++					wirePayload = `{"type":"response.create","stream_id":"main",` + string(body[1:])
 +				} else {
 +					wsReq.Header.Set("x-cave-cache-epoch", "shared-epoch")
 +					wsReq.Header.Set("x-cave-cache-prefix-sha256", strings.Repeat("b", 64))
@@ -3381,7 +3464,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +882,7 @@
+@@ -110,7 +905,7 @@
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
@@ -3463,6 +3546,30 @@ diff --git a/proxy/internal/store/prefix_cache_test.go b/proxy/internal/store/pr
  // TestPrefixReplacementRoundTripAndDurability pins the property the whole cross-turn
  // cache-prefix fix rests on: the same original always resolves to the same stored
  // replacement bytes, in this process and in the next one.
+diff --git a/proxy/internal/store/toon_prefix_restart_test.go b/proxy/internal/store/toon_prefix_restart_test.go
+--- a/proxy/internal/store/toon_prefix_restart_test.go
++++ b/proxy/internal/store/toon_prefix_restart_test.go
+@@ -23,7 +23,7 @@
+ func TestTOONPrefixReplayAfterDisabledRestart(t *testing.T) {
+ 	const original = `{"rows":[{"id":1,"name":"ana","city":"boulder"},{"id":2,"name":"luis","city":"denver"}]}`
+ 	const fresh = `{"rows":[{"id":3,"name":"new","city":"seattle"}]}`
+-	const replacement = "rows[2]{id,name,city}:\n 1,ana,boulder\n 2,luis,denver\n<<ccr:ccr_toon>>"
++	const replacement = `rows[2]{id,name,city}:\n 1,ana,boulder\n 2,luis,denver\n<<ccr:ccr_toon>>`
+ 	quote := func(value string) string {
+ 		encoded, err := json.Marshal(value)
+ 		if err != nil {
+@@ -108,9 +108,8 @@
+ 				return transport.body
+ 			}
+ 			first := append([]byte(nil), send(original)...)
+-			stored, _, ok := memo.LookupReplacement("unlocked", []byte(original))
+-			if !ok || string(stored) != replacement || comp.calls != 1 {
+-				t.Fatalf("initial compression = %q, hit=%v calls=%d", stored, ok, comp.calls)
++			if bytes.Contains(first, []byte(quote(original))) || !bytes.Contains(first, []byte(`"`+replacement+`"`)) || comp.calls != 1 {
++				t.Fatalf("initial request did not include the TOON replacement: %s (calls=%d)", first, comp.calls)
+ 			}
+ 			if err := srv.Close(); err != nil {
+ 				t.Fatal(err)
 diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
 --- a/proxy/providers/adapter.go
 +++ b/proxy/providers/adapter.go

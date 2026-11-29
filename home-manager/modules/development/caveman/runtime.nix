@@ -40,9 +40,9 @@ let
     nativeCheckInputs = lib.optionals stdenvNoCC.hostPlatform.isDarwin [ pkgs.darwin.ps ];
     postCheck = ''
       (
-        checkFlags=(-count=1 -run '^(TestCachePrefixInvariantResponses|TestWebSocketResponsesFrameCompressionAndPassthrough|TestResponsesWebSocket.*|TestChatGPTResponsesWebSocketRelayAndOriginGuard|TestChatGPTAcceptedRawRetryPinsTheConversation|TestChatGPTContinuationRawRetryPinsOnlyExactRequest|TestChatGPTAuto(AcceptedReplayPinsTheConversationRaw|KeepsUsageFromCompleteCapture|DeliveredTerminalPinsCanceledReplay|EpochVetoKeepsMcpSubstitutions|RespectsRestrictedToolChoice)|TestResponses(ServerContextSkipsInternalRetrieve|AutoUsesSelectedCacheModel|CompatPinsOnlyTheForwardedTenant|PinPreservesRoutingProtocol|PoolFallback(KeepsFreshCompression|UsesDirectEpoch)|RetryPinsOnlyOnAcceptedResponse|RetrieveLineageRequiresResolution|EpochIsScopedToDestination))$')
+        checkFlags=(-count=1 -run '^(TestCachePrefixInvariantResponses|TestLargeRetrieveResponseReplaysOriginalAndClearsClaims|TestWebSocketResponsesFrameCompressionAndPassthrough|TestResponsesWebSocket.*|TestChatGPTResponsesWebSocketRelayAndOriginGuard|TestChatGPTAcceptedRawRetryPinsTheConversation|TestChatGPTContinuationRawRetryPinsOnlyExactRequest|TestChatGPTAuto(AcceptedReplayPinsTheConversationRaw|KeepsUsageFromCompleteCapture|DeliveredTerminalPinsCanceledReplay|EpochVetoKeepsMcpSubstitutions|RespectsRestrictedToolChoice)|TestResponses(ServerContextSkipsInternalRetrieve|AutoUsesSelectedCacheModel|CompatPinsOnlyTheForwardedTenant|PinPreservesRoutingProtocol|PoolFallback(KeepsFreshCompression|UsesDirectEpoch)|RetryPinsOnlyOnAcceptedResponse|RetrieveLineageRequiresResolution|EpochIsScopedToDestination|ReplacementsStayOnDirectDestination))$')
         buildGoDir test ./proxy/internal/gateway
-        checkFlags=(-count=1 -run '^TestPrefixReplacementIgnoresLegacyOpenAIProofs$')
+        checkFlags=(-count=1 -run '^(TestPrefixReplacementIgnoresLegacyOpenAIProofs|TestTOONPrefixReplayAfterDisabledRestart)$')
         buildGoDir test ./proxy/internal/store
         checkFlags=(-count=1 -run '^TestCachedPrefix(ComponentsRejectsAllItemReferenceForms|ViewMatchesDurableDigests)$')
         buildGoDir test ./proxy/providers/openai
