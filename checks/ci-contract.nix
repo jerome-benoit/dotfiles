@@ -17,6 +17,11 @@ let
   primeAgentRuntimeProject = lib.importTOML "${primeAgentRuntimeRoot}/pyproject.toml";
   primeAgentRuntimeLock = lib.importTOML "${primeAgentRuntimeRoot}/uv.lock";
   cavemanSource = self.inputs.caveman;
+  cavemanProxy = self.packages.${pkgs.stdenv.hostPlatform.system}.caveman.runtime.proxy;
+  proxyVendorProbe = import ../scripts/caveman-proxy-vendor-probe.nix {
+    flake = self;
+    system = pkgs.stdenv.hostPlatform.system;
+  };
   binaryRelease = builtins.match "bin-v([^\n]+)\n?" (
     builtins.readFile "${cavemanSource}/packages/cli/BINARY_RELEASE"
   );
@@ -175,8 +180,7 @@ let
         runtime
         licenses
         ;
-      proxyVendorHash =
-        self.packages.${pkgs.stdenv.hostPlatform.system}.caveman.runtime.proxy.goModules.outputHash;
+      proxyVendorHash = cavemanProxy.goModules.outputHash;
       src = {
         inherit (cavemanSource) rev narHash;
       };
@@ -320,6 +324,17 @@ let
           exit 1
           ;;
       esac
+    elif [ "$#" -eq 5 ] && [ "$1" = build ] && [ "$2" = --impure ] && [ "$3" = --no-link ] \
+      && [ "$4" = --file ] && [ "$NIX_HASH_FIX_ROOT" = "$MOCK_FLAKE_ROOT" ] \
+      && [ "$5" = "$MOCK_FLAKE_ROOT/scripts/caveman-proxy-vendor-probe.nix" ]; then
+      name=caveman-proxy-vendor-go-modules
+      if [ -n "''${MOCK_PROXY_VENDOR_WRONG_MISMATCH:-}" ]; then
+        name=unrelated-go-modules
+      fi
+      printf "error: hash mismatch in fixed-output derivation '/nix/store/00000000000000000000000000000000-%s.drv':\n" "$name" >&2
+      printf '         specified: sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n' >&2
+      printf '            got:    sha256-VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV=\n' >&2
+      exit 1
     elif [ "$#" -eq 5 ] && [ "$1" = build ] && [ "$2" = --impure ] \
       && [ "$3" = --no-link ] && [ "$4" = --expr ]; then
       if [[ "$5" == *"src = flake.inputs.caveman;"* ]]; then
@@ -334,17 +349,6 @@ let
         printf "error: hash mismatch in fixed-output derivation '/nix/store/00000000000000000000000000000000-%s.drv':\n" "$name" >&2
         printf '         specified: sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n' >&2
         printf '            got:    sha256-NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN=\n' >&2
-        exit 1
-      fi
-      if [ "$NIX_HASH_FIX_ROOT" = "$MOCK_FLAKE_ROOT" ] \
-        && [[ "$5" == *".caveman.runtime.proxy"* ]]; then
-        name=caveman-proxy-vendor-go-modules
-        if [ -n "''${MOCK_PROXY_VENDOR_WRONG_MISMATCH:-}" ]; then
-          name=unrelated-go-modules
-        fi
-        printf "error: hash mismatch in fixed-output derivation '/nix/store/00000000000000000000000000000000-%s.drv':\n" "$name" >&2
-        printf '         specified: sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n' >&2
-        printf '            got:    sha256-VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV=\n' >&2
         exit 1
       fi
       if [ -n "''${NIX_HASH_FIX_BLOCKS_URL:-}" ]; then
@@ -477,6 +481,11 @@ assert builtins.attrNames rlmPackages == sources.primeAgent.rlmExtraPackages;
 assert builtins.all consumerContractValid consumerSystems;
 assert blocksRelease != null && sources.caveman.blocks.version == builtins.head blocksRelease;
 assert binaryRelease != null && sources.caveman.runtimeVersion == builtins.head binaryRelease;
+assert proxyVendorProbe.name == "caveman-proxy-vendor-go-modules";
+assert proxyVendorProbe.outputHash == lib.fakeHash;
+assert proxyVendorProbe.outputHashMode == "recursive";
+assert proxyVendorProbe.src == cavemanProxy.goModules.src;
+assert proxyVendorProbe.patches == cavemanProxy.goModules.patches;
 pkgs.runCommandLocal "check-ci-contract"
   {
     nativeBuildInputs = [

@@ -16,7 +16,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  	"strings"
  	"sync"
  
-@@ -28,22 +30,27 @@ var wsOpenAIAdapter = openai.Adapter{}
+@@ -28,22 +30,28 @@ var wsOpenAIAdapter = openai.Adapter{}
  // non-shrinking frame is forwarded verbatim byte-for-byte (fail-closed).
  type wsClientFrameRewriter struct {
  	io.ReadWriteCloser
@@ -37,7 +37,8 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 -	buf []byte
 +	mu          sync.Mutex
 +	buf         []byte
-+	passthrough int64 // remaining payload bytes of an oversized frame
++	passthrough int64  // remaining payload bytes of an oversized frame
++	fragment    []byte // unmasked copy of a fragmented client text message, for correlation only
 +	lineage     wsLineageObserver
  }
  
@@ -52,7 +53,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  ) io.ReadWriteCloser {
  	maxBytes := env.Int("CAVE_MAX_REQUEST_BYTES", 33554432)
  	if maxBytes <= 0 {
-@@ -52,19 +59,41 @@ func newWSClientFrameRewriter(
+@@ -52,19 +60,41 @@ func newWSClientFrameRewriter(
  	return &wsClientFrameRewriter{
  		ReadWriteCloser: inner,
  		srv:             srv,
@@ -95,7 +96,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  
  	w.buf = append(w.buf, p...)
  	for len(w.buf) >= 2 {
-@@ -72,14 +101,19 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
+@@ -72,28 +102,47 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
  		if needMore {
  			break
  		}
@@ -107,6 +108,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 -			if err := writeAll(w.ReadWriteCloser, w.buf); err != nil {
 -				w.buf = w.buf[:0]
 +			w.lineage.stop()
++			w.fragment = nil
 +			n := min(payloadLen, int64(len(w.buf)-headerLen))
 +			end := headerLen + int(n)
 +			if err := writeAll(w.ReadWriteCloser, w.buf[:end]); err != nil {
@@ -120,21 +122,41 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  		}
  		if int64(len(w.buf)) < frameLen {
  			break
-@@ -92,9 +126,10 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
- 			for i := range payload {
- 				payload[i] ^= maskKey[i&3]
+ 		}
+ 		rawFrame := w.buf[:frameLen]
+ 		var outFrame []byte
+-		if fin && rsv == 0 && opcode == 1 && masked && payloadLen > 0 {
+-			payload := make([]byte, payloadLen)
+-			copy(payload, rawFrame[headerLen:frameLen])
+-			for i := range payload {
+-				payload[i] ^= maskKey[i&3]
++		if opcode < 8 {
++			switch {
++			case rsv != 0 || !masked:
++				w.lineage.stop()
++			case opcode == 1 && w.fragment == nil && fin:
++				outFrame = w.handleCreate(appendUnmasked(nil, rawFrame[headerLen:], maskKey), true)
++			case opcode == 1 && w.fragment == nil:
++				if w.tracksLineage() {
++					w.fragment = appendUnmasked([]byte{}, rawFrame[headerLen:], maskKey)
++				}
++			case opcode == 0 && w.fragment != nil && int64(len(w.fragment))+payloadLen <= int64(w.maxPayload):
++				w.fragment = appendUnmasked(w.fragment, rawFrame[headerLen:], maskKey)
++				if fin {
++					w.handleCreate(w.fragment, false)
++					w.fragment = nil
++				}
++			default:
++				w.lineage.stop()
  			}
 -			if transformed, changed := w.transformCreatePayload(payload); changed {
 -				outFrame = encodeMaskedWSTextFrame(transformed)
--			}
-+			outFrame = w.rewriteFrame(payload)
-+		} else if opcode < 8 {
-+			// An uninspected data message may contain a create for any lane.
-+			w.lineage.stop()
++			if w.lineage.stopped.Load() {
++				w.fragment = nil
+ 			}
  		}
  		if len(outFrame) == 0 {
- 			outFrame = rawFrame
-@@ -109,20 +144,36 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
+@@ -109,20 +158,53 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
  		}
  		w.buf = w.buf[:remaining]
  	}
@@ -145,8 +167,20 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 -func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte, bool) {
 -	if w.srv == nil || w.srv.compressor == nil {
 -		return nil, false
--	}
-+func (w *wsClientFrameRewriter) rewriteFrame(payload []byte) []byte {
++func appendUnmasked(dst, payload []byte, mask [4]byte) []byte {
++	n := len(dst)
++	dst = append(dst, payload...)
++	for i := range payload {
++		dst[n+i] ^= mask[i&3]
+ 	}
++	return dst
++}
++
++func (w *wsClientFrameRewriter) tracksLineage() bool {
++	return w.srv != nil && w.srv.prefixCache != nil && !w.lineage.stopped.Load()
++}
++
++func (w *wsClientFrameRewriter) handleCreate(payload []byte, rewrite bool) []byte {
  	root, ok := jsonsplice.Root(payload)
  	if !ok {
 -		return nil, false
@@ -158,8 +192,12 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 -		return nil, false
 +		return nil
 +	}
-+	transformed, pending := w.transformCreatePayload(payload, root)
-+	if w.srv != nil && w.srv.prefixCache != nil {
++	var transformed []byte
++	var pending wsPendingCreate
++	if rewrite {
++		transformed, pending = w.transformCreatePayload(payload, root)
++	}
++	if w.tracksLineage() {
 +		// Queue before writing: the reader can see the reply before Write returns.
 +		w.lineage.sent(payload, root, pending)
 +	}
@@ -178,11 +216,12 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  	}
  	model, _ := jsonsplice.StringField(payload, root, "model")
  	meta := providers.RequestMetadata{
-@@ -130,24 +181,28 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -130,24 +212,40 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  		Endpoint: w.endpoint,
  		Model:    model,
  	}
-+	if w.srv.rawPinned(wsOpenAIAdapter, meta, payload) {
++	complete := wsHasFullInput(payload, root)
++	if complete && w.srv.rawPinned(wsOpenAIAdapter, meta, payload) {
 +		return nil, wsPendingCreate{}
 +	}
 +	allowNew := w.srv.cacheEpochAllows(w.request, wsOpenAIAdapter, meta, payload, w.sessionID)
@@ -198,7 +237,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 +		return nil, wsPendingCreate{}
 +	}
 +	var pending wsPendingCreate
-+	if w.srv.prefixCache != nil && !w.lineage.stopped.Load() {
++	if complete && w.tracksLineage() {
 +		client, cached, ok := cachedPrefix(wsOpenAIAdapter, meta, payload)
 +		if ok && cached > sharedComponents(wsOpenAIAdapter) {
 +			wire, _, valid := cachedPrefix(wsOpenAIAdapter, meta, transform.Body)
@@ -210,7 +249,17 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 -	comp := w.srv.rewriteRequest(wsOpenAIAdapter, transform.Body, meta, &transform, "ws-responses", nil, true, w.sessionID)
 -	if comp != nil && len(transform.Body) > 0 && !bytes.Equal(transform.Body, payload) {
 -		changed = true
--	}
++	return transform.Body, pending
++}
++
++// A parent or server-side conversation prepends input not present on the wire.
++// Such a suffix is not evidence about any standalone prompt.
++func wsHasFullInput(body []byte, root jsonsplice.Span) bool {
++	for _, field := range [...]string{"previous_response_id", "conversation"} {
++		if span, ok := jsonsplice.Field(body, root, field); ok && !bytes.Equal(body[span.Start:span.End], []byte("null")) {
++			return false
++		}
+ 	}
 -	if !changed || len(transform.Body) == 0 || !json.Valid(transform.Body) {
 -		return nil, false
 -	}
@@ -218,14 +267,14 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 -		return nil, false
 -	}
 -	return transform.Body, true
-+	return transform.Body, pending
++	return true
  }
  
  func parseWSFrameHeader(buf []byte) (frameLen int64, headerLen int, fin bool, rsv byte, opcode byte, masked bool, maskKey [4]byte, payloadLen int64, needMore bool) {
 diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal/gateway/websocket_transform_test.go
 --- a/proxy/internal/gateway/websocket_transform_test.go
 +++ b/proxy/internal/gateway/websocket_transform_test.go
-@@ -5,18 +5,25 @@ import (
+@@ -5,21 +5,42 @@ import (
  	"encoding/json"
  	"fmt"
  	"io"
@@ -234,6 +283,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +	"strconv"
  	"strings"
  	"testing"
++	"time"
  
  	"github.com/JuliusBrussee/caveman/engine"
  	"github.com/JuliusBrussee/caveman/engine/ccr"
@@ -253,7 +303,23 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  func (m *memReadWriteCloser) Write(p []byte) (int, error) { return m.written.Write(p) }
  func (m *memReadWriteCloser) Close() error                { return nil }
  
-@@ -45,8 +52,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
++type blockedWSLineageCache struct {
++	PrefixCache
++	started, release chan struct{}
++}
++
++func (c blockedWSLineageCache) RememberReplacement(scope string, original, replacement []byte, handle string) ([]byte, error) {
++	if scope == lineageScope {
++		close(c.started)
++		<-c.release
++	}
++	return c.PrefixCache.RememberReplacement(scope, original, replacement, handle)
++}
++
+ func decodeMaskedWSTextFrame(t *testing.T, raw []byte) string {
+ 	t.Helper()
+ 	frameLen, headerLen, fin, rsv, opcode, masked, maskKey, payloadLen, needMore := parseWSFrameHeader(raw)
+@@ -45,8 +66,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	defer store.Close()
  
  	srv := New(Config{
@@ -265,7 +331,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	})
  
  	var logLines strings.Builder
-@@ -72,7 +80,8 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -72,7 +94,8 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	frame := encodeMaskedWSTextFrame(rawPayload)
  
  	sink := &memReadWriteCloser{}
@@ -275,7 +341,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +105,226 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -96,10 +119,313 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -301,13 +367,16 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +			t.Fatal(err)
 +		}
 +		for _, tc := range []struct {
-+			event   string
-+			wantRaw bool
++			name, event, other               string
++			wantRaw, incremental, fragmented bool
 +		}{
-+			{"response.completed", false},
-+			{"response.failed", true},
++			{name: "completed", event: "response.completed"},
++			{name: "failed", event: "response.failed", wantRaw: true},
++			{name: "incremental", event: "response.completed", incremental: true, wantRaw: true},
++			{name: "named error after fragmentation", event: "response.completed", other: "error", fragmented: true},
++			{name: "steering successor", event: "response.completed", other: "response.steer.accepted"},
 +		} {
-+			t.Run(tc.event, func(t *testing.T) {
++			t.Run(tc.name, func(t *testing.T) {
 +				proxy := New(Config{
 +					Compressor:  &dedupTestCompressor{eng: engine.New(store, nil), store: store},
 +					PrefixCache: newMemPrefixCache(), RecoveryViaMCP: true,
@@ -342,19 +411,63 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +						t.Fatal("reply bytes changed")
 +					}
 +				}
-+				send(frame)
++				event := func(typ, id string) ws.Frame {
++					return ws.NewTextFrame([]byte(`{"type":"` + typ + `","response":{"id":"` + id + `"}}`))
++				}
++				if tc.fragmented {
++					body := []byte(`{"type":"response.create","input":"untouched"}`)
++					var wire bytes.Buffer
++					for _, fragment := range []ws.Frame{
++						ws.NewFrame(ws.OpText, false, body[:16]),
++						ws.NewFrame(ws.OpPing, true, nil),
++						ws.NewFrame(ws.OpContinuation, true, body[16:]),
++					} {
++						if err := ws.WriteFrame(&wire, ws.MaskFrame(fragment)); err != nil {
++							t.Fatal(err)
++						}
++					}
++					send(wire.Bytes())
++					if !bytes.Equal(sink.written.Bytes(), wire.Bytes()) {
++						t.Fatal("fragmented request bytes changed")
++					}
++					sink.written.Reset()
++				}
++				if tc.incremental {
++					send(encodeMaskedWSTextFrame(append([]byte(`{"previous_response_id":"parent",`), rawPayload[1:]...)))
++				} else {
++					send(frame)
++				}
 +				first := decodeMaskedWSTextFrame(t, sink.written.Bytes())
 +				if !strings.Contains(first, "<<ccr:") {
 +					t.Fatal("initial turn was not compressed")
 +				}
 +				send(encodeMaskedWSTextFrame([]byte(`{"type":"response.create","stream_id":"other","input":"untouched"}`)))
 +				proxy.pinRaw(wsOpenAIAdapter, meta, short, []byte(first))
-+				reply(ws.NewTextFrame([]byte(`{"type":"response.completed","stream_id":"other","response":{"id":"other"}}`)))
++				if tc.fragmented {
++					reply(event("response.created", "raw"), event("response.completed", "raw"))
++				}
++				reply(ws.NewTextFrame([]byte(`{"type":"response.created","stream_id":"other","response":{"id":"other"}}`)))
++				switch tc.other {
++				case "error":
++					reply(ws.NewTextFrame([]byte(`{"type":"error","stream_id":"other","error":{"code":"previous_response_not_found"}}`)))
++				case "response.steer.accepted":
++					for _, message := range []string{
++						`{"type":"response.steer.accepted","stream_id":"other","steer":{"previous_response_id":"other"}}`,
++						`{"type":"response.completed","stream_id":"other","response":{"id":"other"}}`,
++						`{"type":"response.created","stream_id":"other","response":{"id":"successor"}}`,
++						`{"type":"response.completed","stream_id":"other","response":{"id":"successor"}}`,
++					} {
++						reply(ws.NewTextFrame([]byte(message)))
++					}
++				default:
++					reply(ws.NewTextFrame([]byte(`{"type":"response.completed","stream_id":"other","response":{"id":"other"}}`)))
++				}
 +				sink.written.Reset()
 +				send(frame)
 +				if !bytes.Equal(sink.written.Bytes(), frame) {
 +					t.Fatal("another lane's completion wrongly authorized this lineage")
 +				}
++				reply(event("response.created", "main"))
 +				terminal := []byte(`{"type":"` + tc.event + `","response":{"id":"main"}}`)
 +				reply(
 +					ws.NewFrame(ws.OpText, false, terminal[:10]),
@@ -365,12 +478,52 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +				send(frame)
 +				if tc.wantRaw {
 +					if !bytes.Equal(sink.written.Bytes(), frame) {
-+						t.Fatal("a failed turn must not override the raw pin")
++						t.Fatal("an unproven standalone lineage must not override the raw pin")
 +					}
 +				} else if got := decodeMaskedWSTextFrame(t, sink.written.Bytes()); got != first {
 +					t.Fatal("the accepted WebSocket lineage was not replayed byte-identically")
 +				}
 +			})
++		}
++	})
++
++	t.Run("terminal delivery does not wait for durable lineage", func(t *testing.T) {
++		cache := blockedWSLineageCache{newMemPrefixCache(), make(chan struct{}), make(chan struct{})}
++		proxy := New(Config{
++			Compressor:  &dedupTestCompressor{eng: engine.New(store, nil), store: store},
++			PrefixCache: cache, RecoveryViaMCP: true,
++		})
++		defer proxy.Close()
++		defer close(cache.release)
++		sink := &memReadWriteCloser{}
++		rw := newWSClientFrameRewriter(sink, proxy, request, "", true, nil)
++		if _, err := rw.Write(frame); err != nil {
++			t.Fatal(err)
++		}
++		for _, typ := range []string{"response.created", "response.completed"} {
++			if err := ws.WriteFrame(&sink.incoming, ws.NewTextFrame([]byte(`{"type":"`+typ+`","response":{"id":"main"}}`))); err != nil {
++				t.Fatal(err)
++			}
++		}
++		want := bytes.Clone(sink.incoming.Bytes())
++		result := make(chan []byte, 1)
++		go func() {
++			got, _ := io.ReadAll(rw)
++			result <- got
++		}()
++		deadline := time.After(2 * time.Second)
++		select {
++		case <-cache.started:
++		case <-deadline:
++			t.Fatal("durable lineage write did not start")
++		}
++		select {
++		case got := <-result:
++			if !bytes.Equal(got, want) {
++				t.Fatal("terminal bytes changed")
++			}
++		case <-deadline:
++			t.Fatal("terminal waited for durable lineage")
 +		}
 +	})
 +
@@ -503,7 +656,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +335,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -110,7 +436,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
@@ -604,23 +757,27 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
 diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.go
 --- a/proxy/internal/gateway/raw_pin.go
 +++ b/proxy/internal/gateway/raw_pin.go
-@@ -273,7 +273,10 @@ func (s *Server) recordLineage(adapter providers.Adapter, client [][]byte, cache
- 	if s.prefixCache == nil || cached <= sharedComponents(adapter) {
- 		return
+@@ -275,10 +275,14 @@ func (s *Server) recordLineage(adapter providers.Adapter, client [][]byte, cache
  	}
--	digest := digestComponents(client[:cached])
-+	s.recordLineageDigest(digestComponents(client[:cached]), form)
+ 	digest := digestComponents(client[:cached])
+ 	if s.lineages.put(digest, form) {
+-		_, _ = s.prefixCache.RememberReplacement(lineageScope, digest[:], []byte{form}, lineageHandle)
++		s.persistLineage(digest, form)
+ 	}
+ }
+ 
++func (s *Server) persistLineage(digest [32]byte, form byte) {
++	_, _ = s.prefixCache.RememberReplacement(lineageScope, digest[:], []byte{form}, lineageHandle)
 +}
 +
-+func (s *Server) recordLineageDigest(digest [32]byte, form byte) {
- 	if s.lineages.put(digest, form) {
- 		_, _ = s.prefixCache.RememberReplacement(lineageScope, digest[:], []byte{form}, lineageHandle)
- 	}
+ // longestLineage returns the length and form of the longest prefix of the
+ // request, longer than above, that an accepted request recorded as a lineage;
+ // 0 when there is none.
 diff --git a/proxy/internal/gateway/websocket_lineage.go b/proxy/internal/gateway/websocket_lineage.go
 new file mode 100644
 --- /dev/null
 +++ b/proxy/internal/gateway/websocket_lineage.go
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,274 @@
 +package gateway
 +
 +import (
@@ -638,13 +795,14 @@ new file mode 100644
 +
 +// Responses events match creates in FIFO order within each stream_id, not
 +// across the connection. Track raw creates as well so an ACK cannot be used
-+// for a different turn. Stop observing if a message cannot be correlated;
-+// observation never changes the bytes relayed in either direction.
++// for a different turn. Lose correlation only for the affected lane when the
++// provider identifies it. Observation never changes the bytes relayed.
 +type wsLineageObserver struct {
-+	stopped atomic.Bool
-+	mu      sync.Mutex
-+	pending map[string][]wsPendingCreate
-+	count   int
++	stopped  atomic.Bool
++	mu       sync.Mutex
++	pending  map[string][]wsPendingCreate
++	disabled map[string]struct{}
++	count    int
 +
 +	// Owned by the upstream reader.
 +	frame   []byte
@@ -652,13 +810,15 @@ new file mode 100644
 +}
 +
 +type wsPendingCreate struct {
-+	digest   [32]byte
-+	replaced bool
++	digest     [32]byte
++	replaced   bool
++	responseID string
 +}
 +
 +func (o *wsLineageObserver) stopLocked() {
 +	o.stopped.Store(true)
 +	o.pending = nil
++	o.disabled = nil
 +	o.count = 0
 +}
 +
@@ -666,6 +826,19 @@ new file mode 100644
 +	o.mu.Lock()
 +	defer o.mu.Unlock()
 +	o.stopLocked()
++}
++
++func (o *wsLineageObserver) disableLaneLocked(stream string) {
++	o.count -= len(o.pending[stream])
++	delete(o.pending, stream)
++	if len(o.disabled) == wsMaxPendingCreates {
++		o.stopLocked()
++		return
++	}
++	if o.disabled == nil {
++		o.disabled = make(map[string]struct{})
++	}
++	o.disabled[stream] = struct{}{}
 +}
 +
 +func wsStreamID(body []byte, root jsonsplice.Span) (string, bool) {
@@ -690,6 +863,9 @@ new file mode 100644
 +		o.stopLocked()
 +		return
 +	}
++	if _, disabled := o.disabled[stream]; disabled {
++		return
++	}
 +	if o.pending == nil {
 +		o.pending = make(map[string][]wsPendingCreate)
 +	}
@@ -697,7 +873,7 @@ new file mode 100644
 +	o.count++
 +}
 +
-+func (o *wsLineageObserver) terminal(s *Server, body []byte) {
++func (o *wsLineageObserver) event(s *Server, body []byte) {
 +	root, ok := jsonsplice.Root(body)
 +	if !ok {
 +		o.stop()
@@ -705,12 +881,9 @@ new file mode 100644
 +	}
 +	typ, _ := jsonsplice.StringField(body, root, "type")
 +	switch typ {
-+	case "response.completed", "response.failed", "response.incomplete":
-+	case "error", "response.done":
-+		// An error can be connection-scoped or reject an enqueued create;
-+		// it is not proof that the oldest create in a lane left the queue.
-+		o.stop()
-+		return
++	case "response.created", "response.completed", "response.failed", "response.incomplete",
++		"response.steer.accepted", "error", "response.done":
++		// These events affect the lane's ordering or identify its active response.
 +	default:
 +		return
 +	}
@@ -720,13 +893,47 @@ new file mode 100644
 +		o.mu.Unlock()
 +		return
 +	}
++	if !ok || (typ == "error" && stream == "") {
++		o.stopLocked() // connection-scoped or ambiguous error
++		o.mu.Unlock()
++		return
++	}
++	if _, disabled := o.disabled[stream]; disabled {
++		o.mu.Unlock()
++		return
++	}
++	if typ == "response.steer.accepted" || typ == "error" || typ == "response.done" {
++		// A named error need not reject the head of the queue. Accepted
++		// steering can create a successor without any client create.
++		o.disableLaneLocked(stream)
++		o.mu.Unlock()
++		return
++	}
++	var id string
++	if span, ok := jsonsplice.Field(body, root, "response"); ok {
++		id, _ = jsonsplice.StringField(body, span, "id")
++	}
 +	queue := o.pending[stream]
-+	if !ok || len(queue) == 0 {
-+		o.stopLocked()
++	if len(queue) == 0 || id == "" || len(id) > 256 {
++		o.disableLaneLocked(stream)
++		o.mu.Unlock()
++		return
++	}
++	if typ == "response.created" {
++		if queue[0].responseID != "" {
++			o.disableLaneLocked(stream)
++		} else {
++			queue[0].responseID = id
++		}
 +		o.mu.Unlock()
 +		return
 +	}
 +	turn := queue[0]
++	if turn.responseID != id {
++		o.disableLaneLocked(stream)
++		o.mu.Unlock()
++		return
++	}
 +	if len(queue) == 1 {
 +		delete(o.pending, stream)
 +	} else {
@@ -735,7 +942,60 @@ new file mode 100644
 +	o.count--
 +	o.mu.Unlock()
 +	if typ == "response.completed" && turn.replaced {
-+		s.recordLineageDigest(turn.digest, lineageReplaced)
++		s.recordWSLineage(turn.digest)
++	}
++}
++
++const wsLineageQueueSize = 64
++
++// Keep durable writes off the upgraded connection's read path. A saturated
++// queue retains the in-memory proof, just as an unavailable store does.
++type wsLineageWrites struct {
++	mu     sync.Mutex
++	queue  chan [32]byte
++	done   chan struct{}
++	closed bool
++}
++
++func (s *Server) recordWSLineage(digest [32]byte) {
++	if !s.lineages.put(digest, lineageReplaced) {
++		return
++	}
++	w := &s.wsLineageWrites
++	w.mu.Lock()
++	defer w.mu.Unlock()
++	if w.closed {
++		return
++	}
++	if w.queue == nil {
++		queue := make(chan [32]byte, wsLineageQueueSize)
++		done := make(chan struct{})
++		w.queue, w.done = queue, done
++		go func() {
++			defer close(done)
++			for digest := range queue {
++				s.persistLineage(digest, lineageReplaced)
++			}
++		}()
++	}
++	select {
++	case w.queue <- digest:
++	default:
++	}
++}
++
++func (w *wsLineageWrites) close() {
++	w.mu.Lock()
++	if !w.closed {
++		w.closed = true
++		if w.queue != nil {
++			close(w.queue)
++		}
++	}
++	done := w.done
++	w.mu.Unlock()
++	if done != nil {
++		<-done
 +	}
 +}
 +
@@ -769,7 +1029,7 @@ new file mode 100644
 +				break
 +			}
 +			if fin {
-+				o.terminal(s, payload)
++				o.event(s, payload)
 +			} else {
 +				o.message = append([]byte{}, payload...)
 +			}
@@ -780,7 +1040,7 @@ new file mode 100644
 +			}
 +			o.message = append(o.message, payload...)
 +			if fin {
-+				o.terminal(s, o.message)
++				o.event(s, o.message)
 +				o.message = nil
 +			}
 +		case 8, 9, 10: // close, ping, pong
@@ -792,3 +1052,36 @@ new file mode 100644
 +		o.message = nil
 +	}
 +}
+diff --git a/proxy/internal/gateway/server.go b/proxy/internal/gateway/server.go
+--- a/proxy/internal/gateway/server.go
++++ b/proxy/internal/gateway/server.go
+@@ -458,7 +458,8 @@ type Server struct {
+ 	// recorder finishes rows off the request path (Config.AsyncRecord).
+ 	recorder *recorder
+ 	// websockets owns upgraded streams, which http.Server.Shutdown cannot drain.
+-	websockets websocketSessions
++	websockets      websocketSessions
++	wsLineageWrites wsLineageWrites
+ 	// fanout staggers sibling children on one new prefix (route_cache.go).
+ 	fanout fanout
+ 	// warmer keeps Anthropic prompt-cache entries warm while a session pauses
+@@ -578,7 +579,7 @@ type Config struct {
+ 	EpochCompact string
+ 	// EpochClock overrides time.Now for epoch TTL checks (tests only).
+ 	EpochClock func() time.Time
+-	HTTPClient     *http.Client
++	HTTPClient *http.Client
+ 	// SessionMarkerKey validates local native-hook correlation markers. Valid
+ 	// markers are stripped before provider inspection and forwarding.
+ 	SessionMarkerKey []byte
+diff --git a/proxy/internal/gateway/recorder.go b/proxy/internal/gateway/recorder.go
+--- a/proxy/internal/gateway/recorder.go
++++ b/proxy/internal/gateway/recorder.go
+@@ -200,6 +200,7 @@ func (s *Server) Flush() {
+ // sink closes; a request still running after Close finishes its row inline.
+ func (s *Server) Close() error {
+ 	s.websockets.close()
++	s.wsLineageWrites.close()
+ 	if s.warmer != nil {
+ 		s.warmer.close() // first: a warm in flight still records a row
+ 	}

@@ -479,16 +479,8 @@ caveman_proxy_vendor_hash() {
   local root=$1 log hash
   log=$(mktemp)
   if NIX_HASH_FIX_ROOT="$root" \
-    nix build --impure --no-link --expr '
-      let
-        flake = builtins.getFlake ("git+file://" + builtins.getEnv "NIX_HASH_FIX_ROOT");
-        system = builtins.currentSystem;
-        proxy = flake.packages.${system}.caveman.runtime.proxy;
-      in (proxy.overrideAttrs {
-        name = "caveman-proxy-vendor";
-        vendorHash = flake.inputs.nixpkgs.lib.fakeHash;
-      }).goModules
-    ' > /dev/null 2> "$log"; then
+    nix build --impure --no-link --file "$root/scripts/caveman-proxy-vendor-probe.nix" \
+      > /dev/null 2> "$log"; then
     rm -f "$log"
     fail "Caveman proxy vendor fake-hash probe unexpectedly succeeded"
   fi

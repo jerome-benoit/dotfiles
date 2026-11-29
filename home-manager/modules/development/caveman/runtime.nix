@@ -40,7 +40,7 @@ let
     nativeCheckInputs = lib.optionals stdenvNoCC.hostPlatform.isDarwin [ pkgs.darwin.ps ];
     postCheck = ''
       (
-        checkFlags=(-count=1 -run '^TestWebSocketResponsesFrameCompressionAndPassthrough$')
+        checkFlags=(-count=1 -run '^(TestWebSocketResponsesFrameCompressionAndPassthrough|TestResponsesWebSocket.*|TestChatGPTResponsesWebSocketRelayAndOriginGuard)$')
         buildGoDir test ./proxy/internal/gateway
       )
     '';
