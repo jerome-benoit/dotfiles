@@ -105,7 +105,7 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
  	var run *routeRun
  	var await func() RouteAnswer
  	var last *RouteLast
-@@ -203,35 +203,38 @@
+@@ -203,35 +203,43 @@
  			ContextTokens: int(float64(len(asked)) * s.routes.tokensPerByte(run.key, run.parent)),
  		})
  	}
@@ -159,14 +159,19 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
 +	}
 +	sent := transform.Body
 +	compressed := sent
-+	if await != nil && !pinned {
-+		sent = s.applyEffort(run, "openai", "/v1/responses", model, sent, route)
++	if await != nil {
++		if pinned {
++			run.off = route.Outcome == "off"
++		} else {
++			sent = s.applyEffort(run, "openai", "/v1/responses", model, sent, route)
++		}
 +	}
 +	rawRetried := false
++	var rejectedForPin []byte
  	for _, name := range []string{"Content-Length", "Content-Encoding", "accept-encoding"} {
  		header.Del(name) // the body goes decoded; the answer comes back identity for its model rewrite
  	}
-@@ -288,8 +291,11 @@
+@@ -288,8 +296,11 @@
  		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
  		_ = resp.Body.Close()
  		answered := route
@@ -178,27 +183,22 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
  		sent, model, comp = asked, fallback, nil
  		transform.OptimizerIDs = []string{}
  		if run != nil {
-@@ -297,8 +303,8 @@
+@@ -297,8 +308,8 @@
  		}
  		resp, err = send(asked)
  		served := err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300
 -		if served {
 -			s.pinRaw(adapter, meta, asked, compressed)
 +		if served && sameModel {
-+			s.pinRaw(adapter, meta, cacheTarget, asked, compressed)
++			rejectedForPin = compressed
  		}
  		switch {
  		case served && modelOnly:
-@@ -310,12 +316,18 @@
+@@ -310,12 +321,13 @@
  			answered.reject(served && modelOnly)
  		}
  	}
 +	cacheBustCause := ""
-+	if eligible && err == nil && resp.StatusCode < 400 {
-+		cacheBustCause = s.observeCachedPrefix(adapter, meta, cacheTarget, base, sent, buildAcceptance(
-+			rawRetried, false, false, comp, sentSeq, evidence.SessionID, requestID,
-+		))
-+	}
  	reqCapture := &cappedBuffer{limit: chatGPTCaptureLimit}
  	_, _ = reqCapture.Write(sent)
  	rawHash := sha256.Sum256(body)
@@ -209,6 +209,66 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
  			&chatGPTRoute{from: AutoModel, answer: route, model: model}, evidence)
  	}
  	if err != nil {
+@@ -331,7 +343,7 @@
+ 	var served servedModel
+ 	sink := io.MultiWriter(respCapture, &served)
+ 	var scanner *providers.UsageScanner
+-	if model != fallback {
++	if model != fallback || eligible {
+ 		// The adapter's scanner keeps the tail, so an answer past the capture
+ 		// that completed still reads as complete (routedAttemptFailed).
+ 		scanner = adapter.NewUsageScanner(resp.Header)
+@@ -370,18 +382,30 @@
+ 	}
+ 	w.WriteHeader(resp.StatusCode)
+ 	counter, errCode := s.streamResponse(w, r, src, stream, requestID, nil)
++	var usage providers.UsageObservation
+ 	if scanner != nil {
+ 		// A provider error event or an upstream break before usage moves the
+ 		// ask back (never blames the model); a client cancel is no failure.
+-		usage := scanner.Usage()
+-		if routedAttemptFailed(resp.StatusCode, usage.ProviderError, errCode == "cave_upstream_body_read_failed", usage) {
++		usage = scanner.Usage()
++		if model != fallback && routedAttemptFailed(resp.StatusCode, usage.ProviderError, errCode == "cave_upstream_body_read_failed", usage) {
+ 			route.reject(false)
+ 		}
+ 	}
++	// A 2xx can carry a failed or truncated Responses stream. Keep cache
++	// evidence off the relay's first-byte path and require application success.
++	if eligible && resp.StatusCode >= 200 && resp.StatusCode < 300 && errCode == "" && usage.ResponsesCompleted && !usage.ProviderError {
++		if rejectedForPin != nil {
++			s.pinRaw(adapter, meta, cacheTarget, base, rejectedForPin)
++		}
++		cacheBustCause = s.observeCachedPrefix(adapter, meta, cacheTarget, base, sent, buildAcceptance(
++			rawRetried, false, false, comp, sentSeq, evidence.SessionID, requestID,
++		))
++	}
+ 	record(resp.StatusCode, errCode, respCapture, counter.n, stream)
+-	if run != nil && !run.auxiliary && run.key != "" && resp.StatusCode < 300 && errCode == "" && !respCapture.truncated {
+-		var usage providers.UsageObservation
+-		providers.ParseUsageBytes("openai", respCapture.buf.Bytes(), &usage)
++	if run != nil && !run.off && !run.auxiliary && run.key != "" && resp.StatusCode < 300 && errCode == "" && !respCapture.truncated {
++		if scanner == nil {
++			providers.ParseUsageBytes("openai", respCapture.buf.Bytes(), &usage)
++		}
+ 		if run.effort == "" {
+ 			run.effort = effortInForce("/v1/responses", sent)
+ 		}
+diff --git a/proxy/internal/gateway/chatgpt_auto_test.go b/proxy/internal/gateway/chatgpt_auto_test.go
+--- a/proxy/internal/gateway/chatgpt_auto_test.go
++++ b/proxy/internal/gateway/chatgpt_auto_test.go
+@@ -586,7 +586,10 @@
+ 	turn := func(model string, texts ...string) string {
+ 		return strings.Replace(chatGPTTurn(texts...), "gpt-5.5", model, 1)
+ 	}
+-	rt := &captureTransport{statuses: []int{http.StatusOK, http.StatusBadRequest, http.StatusOK, http.StatusOK}}
++	rt := &captureTransport{
++		statuses:  []int{http.StatusOK, http.StatusBadRequest, http.StatusOK, http.StatusOK},
++		responses: []string{"", "", completedResponsesFixture},
++	}
+ 	srv := chatGPTCompressServer(rt)
+ 	serveChatGPT(srv, turn(AutoModel, first))
+ 	serveChatGPT(srv, turn(AutoModel, first, second))
 diff --git a/proxy/internal/gateway/chatgpt_test.go b/proxy/internal/gateway/chatgpt_test.go
 --- a/proxy/internal/gateway/chatgpt_test.go
 +++ b/proxy/internal/gateway/chatgpt_test.go
@@ -387,7 +447,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	var comp *compressionOutcome
  	var lockedRoutes []compiledRoute
  	// toolSchemaHandle is the CCR handle of the original tool catalog, set only
-@@ -408,144 +426,221 @@
+@@ -408,144 +426,220 @@
  	// its forwarding was decided: one still in flight then (a fork's raw retry,
  	// say) may not have been cached, or pinned, yet.
  	sentSeq := s.prefixSeq.Add(1)
@@ -441,12 +501,11 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
 -		if subscriptionPassthrough {
 -			break
 +	}
-+	var pinnedResponses bool
++	pinnedResponses := transformTarget != (cacheRoute{}) && effectiveRuntimeMode != "record" && s.rawPinned(adapter, cacheMeta, transformTarget, cacheBody)
 +	prepare := func(body []byte, meta providers.RequestMetadata, target cacheRoute) {
 +		transform = providers.TransformResult{Body: body, OptimizerIDs: []string{}}
 +		comp, lockedRoutes, toolSchemaHandle = nil, nil, ""
 +		stripFrozen, streamRaw, breakpointPlanned, retrieveInjected, compressionEligible = false, false, false, false, false
-+		pinnedResponses = target != (cacheRoute{}) && effectiveRuntimeMode != "record" && s.rawPinned(adapter, meta, target, body)
 +		if pinnedResponses {
 +			return
  		}
@@ -731,7 +790,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  					RuntimeMode: rc.RuntimeMode,
  					AuthMode:    string(authMode),
  					Optimizers:  rc.Optimizers,
-@@ -553,13 +648,21 @@
+@@ -553,13 +647,21 @@
  				})
  				if terr != nil {
  					if s.logger != nil {
@@ -757,7 +816,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  			if s.breakpointPlanAllowed(evidence.SessionID) {
  				if planned, ok := s.planBreakpoints(adapter, transform.Body, meta, authMode == AuthModePAYG); ok {
  					transform.Body = planned
-@@ -567,77 +670,29 @@
+@@ -567,77 +669,29 @@
  					breakpointPlanned = true
  				}
  			}
@@ -851,68 +910,44 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		// An Anthropic message thread binds server-side message IDs to Anthropic's
  		// own server (never route thread:create or thread:continue to a pool target)
  		// and locks the thread fingerprint to Turn 1's model on continuation.
-@@ -690,35 +745,42 @@
+@@ -690,6 +744,14 @@
  			}
  			w.Header().Del("x-caveman-routed-from")
  			answer.reject(false) // the rest of this ask stays on the asked model
 +			if responsesRoute != nil && effectiveRuntimeMode != "record" {
-+				prepare(body, meta, cacheTarget)
++				pinnedResponses = s.rawPinned(adapter, meta, cacheTarget, body)
++				// Keep fresh compression accounting when the direct path
++				// permits the same body. Only re-prepare for a different form.
++				if pinnedResponses || retrieveInjected && s.heldRawByStream(adapter, meta, cacheTarget, body) {
++					prepare(body, meta, cacheTarget)
++				}
 +			}
  			// The asked model runs at the answered effort, as a non-pool answer
  			// would, fitted to that model's levels (the word was chosen for the target).
  			answer = RouteAnswer{Outcome: "degraded", Reason: result.errMsg, DecisionID: answer.DecisionID,
- 				Effort: translate.FitEffort(grammarOf(meta.Endpoint), meta.Model, answer.Effort, transform.Body), EffortMode: answer.EffortMode, DefaultEffort: answer.DefaultEffort}
+@@ -713,12 +775,18 @@
+ 		if (answer.Outcome != "off" || answer.Reason != "") && !s.routes.keyRefused(run.key) {
+ 			transform.Body = run.withCacheKey(meta.Provider, transform.Body)
  		}
--		// The harness's own path: reasoning another host wrote earlier in the
--		// conversation goes no further than that host; a body without any goes
--		// byte for byte.
--		transform.Body = nativeHistory(meta.Provider, meta.Endpoint, transform.Body)
--		if answer.Model != "" && answer.Model != meta.Model {
--			if routed, ok := setModel(transform.Body, answer.Model); ok {
--				transform.Body = routed
--				meta.Model = answer.Model
--				w.Header().Set("x-caveman-routed-from", agentModel)
--			} else {
--				answer = RouteAnswer{Outcome: "degraded", Reason: "model_field_unreadable"}
-+		if !pinnedResponses {
-+			// The harness's own path: reasoning another host wrote earlier in the
-+			// conversation goes no further than that host; a body without any goes
-+			// byte for byte.
-+			transform.Body = nativeHistory(meta.Provider, meta.Endpoint, transform.Body)
-+			if answer.Model != "" && answer.Model != meta.Model {
-+				if routed, ok := setModel(transform.Body, answer.Model); ok {
-+					transform.Body = routed
-+					meta.Model = answer.Model
-+					w.Header().Set("x-caveman-routed-from", agentModel)
-+				} else {
-+					answer = RouteAnswer{Outcome: "degraded", Reason: "model_field_unreadable"}
-+				}
- 			}
-+			// Routing off or signed out stays byte for byte, and so does a session
-+			// whose key a provider refused.
-+			if (answer.Outcome != "off" || answer.Reason != "") && !s.routes.keyRefused(run.key) {
-+				transform.Body = run.withCacheKey(meta.Provider, transform.Body)
-+			}
-+			transform.Body = s.applyEffort(run, meta.Provider, meta.Endpoint, meta.Model, transform.Body, answer)
- 		}
--		// Routing off or signed out stays byte for byte, and so does a session
--		// whose key a provider refused.
--		if (answer.Outcome != "off" || answer.Reason != "") && !s.routes.keyRefused(run.key) {
--			transform.Body = run.withCacheKey(meta.Provider, transform.Body)
--		}
 -		transform.Body = s.applyEffort(run, meta.Provider, meta.Endpoint, meta.Model, transform.Body, answer)
++		if pinnedResponses {
++			run.off = answer.Outcome == "off"
++		} else {
++			transform.Body = s.applyEffort(run, meta.Provider, meta.Endpoint, meta.Model, transform.Body, answer)
++		}
  		evidence.route = answer
-+	} else if pinnedResponses {
-+		// Leave pinned Responses bytes alone, including provider-native rewrites.
  	} else if run != nil {
  		transform.Body = nativeHistory(meta.Provider, meta.Endpoint, transform.Body)
- 		if !countTokens && rc.Optimizers[providers.TurnEffortOptimizerID] &&
+-		if !countTokens && rc.Optimizers[providers.TurnEffortOptimizerID] &&
 -			effectiveRuntimeMode == "compress" && len(lockedRoutes) == 0 && !s.rawPinned(adapter, meta, body) {
++		if pinnedResponses {
++			run.off = true // without an active routing decision there is no RouteLast update
++		} else if !countTokens && rc.Optimizers[providers.TurnEffortOptimizerID] &&
 +			effectiveRuntimeMode == "compress" && len(lockedRoutes) == 0 && !s.rawPinned(adapter, meta, cacheTarget, body) {
  			run.localTurnEffort = true
  			run.key = localTurnEffortSessionKey(run, adapter, meta, transform.Body)
  			answer, active := planLocalTurnEffort(meta.Provider, meta.Endpoint, meta.Model, transform.Body)
-@@ -757,7 +819,9 @@
+@@ -757,7 +825,9 @@
  	cacheBustCause := ""
  	rawRetried := false
  
@@ -923,7 +958,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	if err != nil {
  		if errors.Is(err, providers.ErrGoogleRequestCredentials) {
  			httpx.Error(w, r, http.StatusBadRequest, "cave_provider_credentials_conflict", providers.ErrGoogleRequestCredentials.Error())
-@@ -770,16 +834,18 @@
+@@ -770,16 +840,18 @@
  	if !statsPricingOriginKnown(meta.Provider, upstreamURL) {
  		evidence.statsPricingUnsupportedReason = "custom_provider_origin"
  	}
@@ -948,7 +983,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	switch {
  	case meta.Model != agentModel:
  		// An identity answer, so the agent's copy can name the model it asked for.
-@@ -971,8 +1037,17 @@
+@@ -971,8 +1043,17 @@
  			return
  		}
  		retryServed := retryResp.StatusCode >= 200 && retryResp.StatusCode < 300
@@ -968,7 +1003,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		}
  		// Only a served retry is evidence: when the refused bytes differed from
  		// the original in the model alone, the provider refused that model
-@@ -988,6 +1063,7 @@
+@@ -988,6 +1069,7 @@
  			evidence.route.reject(refused) // the rest of this ask stays on the asked model and the request's own effort
  		}
  		rawRetried = true
@@ -976,7 +1011,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		resp = retryResp
  		upstreamHeaders = retryHeaders
  		if run != nil {
-@@ -1038,7 +1114,7 @@
+@@ -1038,7 +1120,7 @@
  		estimateWG.Add(1)
  		go func(meta providers.RequestMetadata, accepted []byte, rawRetried bool, comp *compressionOutcome, sessionID string) {
  			defer estimateWG.Done()
@@ -1535,7 +1570,11 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal/gateway/websocket_transform_test.go
 --- a/proxy/internal/gateway/websocket_transform_test.go
 +++ b/proxy/internal/gateway/websocket_transform_test.go
-@@ -5,18 +5,154 @@
+@@ -2,21 +2,218 @@
+ 
+ import (
+ 	"bytes"
++	"encoding/base64"
  	"encoding/json"
  	"fmt"
  	"io"
@@ -1582,6 +1621,8 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +	}
 +}
 +
++const completedResponsesFixture = `{"id":"resp_fixture","object":"response","status":"completed","output":[],"usage":{"input_tokens":100,"output_tokens":5}}`
++
 +func TestResponsesAutoUsesSelectedCacheModel(t *testing.T) {
 +	for _, path := range []string{"/v1/responses", "/chatgpt/responses"} {
 +		for _, pinned := range []string{"gpt-6.1-sol", "gpt-6-astra"} {
@@ -1619,36 +1660,94 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +				}
 +			})
 +		}
-+		t.Run(path+"/accepted-lineage", func(t *testing.T) {
-+			rt := &captureTransport{statuses: []int{200, 200, 400, 200, 200}}
-+			srv := New(Config{
-+				Adapters: []providers.Adapter{openai.New("https://api.openai.com")},
-+				Auth:     stubAuth{rc: RequestContext{RuntimeMode: "compress"}}, Creds: stubCreds{key: "sk-payg"},
-+				ChatGPTUpstream: "https://chatgpt.test/backend-api/codex",
-+				HTTPClient:      &http.Client{Transport: rt}, PrefixCache: newTestPrefixCache(),
-+				Compressor: &liveZoneCompressor{}, RecoveryViaMCP: true,
-+				Cloud: &fakeCloud{answer: RouteAnswer{Model: "gpt-6-astra", Outcome: "routed"}},
-+			})
-+			defer srv.Close()
-+			first, second := strings.Repeat("long first item ", 100), strings.Repeat("long second item ", 100)
-+			named := func(body string) string { return strings.Replace(body, "gpt-5.5", "gpt-6-astra", 1) }
-+			long, short := chatGPTTurn(first, second), named(chatGPTTurn(first))
-+			for _, body := range []string{short, strings.Replace(long, "gpt-5.5", AutoModel, 1), short, named(long)} {
-+				req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
-+				req.Header.Set("Authorization", "Bearer sk-payg")
-+				rec := httptest.NewRecorder()
-+				srv.Handler().ServeHTTP(rec, req)
-+				if rec.Code != 200 {
-+					t.Fatalf("status %d: %s", rec.Code, rec.Body)
++		for _, outcome := range []string{"completed", "failed", "truncated"} {
++			if path != "/chatgpt/responses" && outcome != "completed" {
++				continue
++			}
++			t.Run(path+"/lineage/"+outcome, func(t *testing.T) {
++				rt := &captureTransport{statuses: []int{200, 200, 400, 200, 200}, responses: []string{"", completedResponsesFixture}}
++				if outcome == "failed" {
++					rt.responses[1] = responsesStream["failed"]
++				} else if outcome == "truncated" {
++					rt.responses[1] = responsesStream["start"] + responsesStream["delta"]
 +				}
-+			}
-+			if len(rt.bodies) != 5 || string(rt.bodies[3]) != short || !bytes.Contains(rt.bodies[2], []byte("<<ccr:")) {
-+				t.Fatalf("test requires a rejected transformed short turn and an accepted raw retry; got %d calls", len(rt.bodies))
-+			}
-+			if !bytes.Contains(rt.bodies[4], []byte("<<ccr:")) {
-+				t.Fatal("the shorter raw pin overrode the selected model's longer accepted Auto lineage")
-+			}
-+		})
++				transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
++					resp, err := rt.RoundTrip(r)
++					if len(rt.bodies) == 2 && outcome != "completed" {
++						resp.Header.Set("Content-Type", "text/event-stream")
++					}
++					return resp, err
++				})
++				srv := New(Config{
++					Adapters: []providers.Adapter{openai.New("https://api.openai.com")},
++					Auth:     stubAuth{rc: RequestContext{RuntimeMode: "compress"}}, Creds: stubCreds{key: "sk-payg"},
++					ChatGPTUpstream: "https://chatgpt.test/backend-api/codex",
++					HTTPClient:      &http.Client{Transport: transport}, PrefixCache: newTestPrefixCache(),
++					Compressor: &liveZoneCompressor{}, RecoveryViaMCP: true,
++					Cloud: &fakeCloud{answer: RouteAnswer{Model: "gpt-6-astra", Outcome: "routed"}},
++				})
++				defer srv.Close()
++				first, second := strings.Repeat("long first item ", 100), strings.Repeat("long second item ", 100)
++				named := func(body string) string { return strings.Replace(body, "gpt-5.5", "gpt-6-astra", 1) }
++				long, short := chatGPTTurn(first, second), named(chatGPTTurn(first))
++				for _, body := range []string{short, strings.Replace(long, "gpt-5.5", AutoModel, 1), short, named(long)} {
++					req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
++					req.Header.Set("Authorization", "Bearer sk-payg")
++					rec := httptest.NewRecorder()
++					srv.Handler().ServeHTTP(rec, req)
++					if rec.Code != 200 {
++						t.Fatalf("status %d: %s", rec.Code, rec.Body)
++					}
++				}
++				if len(rt.bodies) != 5 || string(rt.bodies[3]) != short || !bytes.Contains(rt.bodies[2], []byte("<<ccr:")) {
++					t.Fatalf("test requires a rejected transformed short turn and an accepted raw retry; got %d calls", len(rt.bodies))
++				}
++				if compressed := bytes.Contains(rt.bodies[4], []byte("<<ccr:")); compressed != (outcome == "completed") {
++					t.Fatalf("compression after the shorter pin = %v for outcome %s", compressed, outcome)
++				}
++			})
++		}
++	}
++}
++
++func TestResponsesPinPreservesRoutingProtocol(t *testing.T) {
++	rt := &captureTransport{}
++	srv := New(Config{
++		Adapters: []providers.Adapter{openai.New("https://api.openai.com")},
++		Auth:     stubAuth{rc: RequestContext{RuntimeMode: "compress"}}, Creds: stubCreds{key: "sk-byok"},
++		HTTPClient: &http.Client{Transport: rt}, PrefixCache: newTestPrefixCache(),
++		Cloud: &fakeCloud{answer: RouteAnswer{Outcome: "off", Reason: "stateful_chain"}},
++	})
++	defer srv.Close()
++	short := []byte(`{"model":"gpt-6.1-sol","input":[` + rA + `]}`)
++	meta := providers.RequestMetadata{Provider: "openai", Endpoint: "/v1/responses", Model: "gpt-6.1-sol"}
++	headers := http.Header{"Authorization": {"Bearer sk-byok"}}
++	srv.pinRaw(srv.adapters[0], meta, newCacheRoute("https://api.openai.com/v1/responses", headers), short, bytes.ReplaceAll(short, []byte("migration"), []byte("different")))
++	envelope := base64.StdEncoding.EncodeToString([]byte(`{"caveman":"v1","route":"openai-login","blob":"foreign"}`))
++	body := `{"model":"gpt-6.1-sol","input":[` + rA + `,{"type":"reasoning","encrypted_content":"` + envelope + `"},` + rC + `]}`
++	if rec := postResponses(t, srv, body); rec.Code != 200 {
++		t.Fatalf("status %d: %s", rec.Code, rec.Body)
++	}
++	if len(rt.bodies) != 1 || bytes.Contains(rt.bodies[0], []byte(envelope)) ||
++		!bytes.Contains(rt.bodies[0], []byte(openai.SessionCacheKey("codex-1"))) {
++		t.Fatalf("expected native history and affinity on the pinned turn, got %q", rt.bodies)
++	}
++}
++
++func TestResponsesPoolFallbackKeepsFreshCompression(t *testing.T) {
++	rt := &captureTransport{statuses: []int{503, 200}}
++	srv := New(Config{
++		Adapters: []providers.Adapter{openai.New("https://api.openai.com")},
++		Auth:     stubAuth{rc: RequestContext{RuntimeMode: "compress"}}, Creds: stubCreds{key: "sk-byok"},
++		HTTPClient: &http.Client{Transport: rt}, PrefixCache: newTestPrefixCache(),
++		Compressor: &liveZoneCompressor{}, RecoveryViaMCP: true,
++		Cloud: &fakeCloud{answer: RouteAnswer{Outcome: "routed", Target: cloudTarget()}},
++	})
++	defer srv.Close()
++	rec := postResponses(t, srv, chatGPTTurn(strings.Repeat("compressible context ", 100)))
++	if rec.Code != 200 || len(rt.bodies) != 2 || !bytes.Contains(rt.bodies[1], []byte("<<ccr:")) ||
++		rec.Header().Get("x-caveman-tokens-before") != "100" || rec.Header().Get("x-caveman-tokens-after") != "40" {
++		t.Fatalf("fallback lost the body or its fresh compression counters: status %d, sends %d, headers %v", rec.Code, len(rt.bodies), rec.Header())
 +	}
 +}
 +
@@ -1692,7 +1791,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  func (m *memReadWriteCloser) Write(p []byte) (int, error) { return m.written.Write(p) }
  func (m *memReadWriteCloser) Close() error                { return nil }
  
-@@ -45,8 +181,9 @@
+@@ -45,8 +242,9 @@
  	defer store.Close()
  
  	srv := New(Config{
@@ -1704,7 +1803,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	})
  
  	var logLines strings.Builder
-@@ -72,7 +209,9 @@
+@@ -72,7 +270,9 @@
  	frame := encodeMaskedWSTextFrame(rawPayload)
  
  	sink := &memReadWriteCloser{}
@@ -1715,7 +1814,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +235,275 @@
+@@ -96,10 +296,275 @@
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -1992,7 +2091,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +514,7 @@
+@@ -110,7 +575,7 @@
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
@@ -2012,7 +2111,7 @@ diff --git a/proxy/internal/store/prefix_cache_test.go b/proxy/internal/store/pr
  	"fmt"
  	"path/filepath"
  	"strings"
-@@ -10,8 +11,50 @@
+@@ -10,8 +11,61 @@
  	"time"
  
  	"github.com/JuliusBrussee/caveman/proxy/internal/gateway"
@@ -2058,11 +2157,101 @@ diff --git a/proxy/internal/store/prefix_cache_test.go b/proxy/internal/store/pr
 +	if _, _, ok := db.LookupReplacement("lineage", newKey[:]); ok {
 +		t.Fatal("standalone prefix must not match the legacy proof")
 +	}
++	chat, _, ok := openai.CachedPrefixComponents([]byte(`{"messages":[{"role":"user","content":"standalone"}]}`))
++	if !ok {
++		t.Fatal("Chat Completions prefix did not split")
++	}
++	d := sha256.New()
++	for _, part := range chat {
++		d.Write(part)
++	}
++	if value, handle, hit := db.LookupReplacement("lineage", d.Sum(nil)); !hit || handle != "lineage" || !bytes.Equal(value, []byte{'r'}) {
++		t.Fatal("Chat Completions did not find the pre-upgrade lineage on disk")
++	}
 +}
 +
  // TestPrefixReplacementRoundTripAndDurability pins the property the whole cross-turn
  // cache-prefix fix rests on: the same original always resolves to the same stored
  // replacement bytes, in this process and in the next one.
+diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
+--- a/proxy/providers/adapter.go
++++ b/proxy/providers/adapter.go
+@@ -277,6 +277,9 @@
+ 	// It contains no provider message or caller data. Usage completeness remains
+ 	// independent: an unsuccessful call can still carry authoritative billed usage.
+ 	ProviderError bool
++	// ResponsesCompleted records application success, independently of HTTP
++	// status and token accounting. Failed and incomplete events cannot set it.
++	ResponsesCompleted bool
+ 	// RawUsage is the provider's usage fields exactly as reported, MERGED
+ 	// across every usage-bearing chunk seen for a non-streaming body or an SSE
+ 	// stream (re-marshaled from the parsed values, so key order/whitespace may
+@@ -449,18 +452,18 @@
+ 	// Code-Mode (`caveman-codemode`) and Companion (`caveman-tools`) MCP server
+ 	// recovery spellings across Claude Code, Codex, OpenCode, Kilo, Hermes, Gemini, Qwen.
+ 	// Note: Hermes sanitizes `-` to `_` (`mcp__<server>__<tool>` and legacy `mcp_<server>_<tool>`).
+-	codemodeRecoveryToolName               = "mcp__caveman-codemode__caveman_retrieve"
+-	claudeWrapCodemodeRecoveryToolName     = "mcp__plugin_caveman-wrap_caveman-codemode__caveman_retrieve"
+-	kiloCodemodeRecoveryToolName           = "caveman-codemode_caveman_retrieve"
+-	companionRecoveryToolName              = "mcp__caveman-tools__caveman_retrieve"
+-	kiloCompanionRecoveryToolName          = "caveman-tools_caveman_retrieve"
+-	hermesNativeRecoveryToolName           = "mcp__caveman_native__caveman_retrieve"
+-	hermesNativeLegacyRecoveryToolName     = "mcp_caveman_native_caveman_retrieve"
+-	hermesCodemodeRecoveryToolName         = "mcp__caveman_codemode__caveman_retrieve"
+-	hermesCodemodeLegacyRecoveryToolName   = "mcp_caveman_codemode_caveman_retrieve"
+-	hermesCompanionRecoveryToolName        = "mcp__caveman_tools__caveman_retrieve"
+-	hermesCompanionLegacyRecoveryToolName  = "mcp_caveman_tools_caveman_retrieve"
+-	hermesLegacyRecoveryToolName           = "mcp_caveman_caveman_retrieve"
++	codemodeRecoveryToolName              = "mcp__caveman-codemode__caveman_retrieve"
++	claudeWrapCodemodeRecoveryToolName    = "mcp__plugin_caveman-wrap_caveman-codemode__caveman_retrieve"
++	kiloCodemodeRecoveryToolName          = "caveman-codemode_caveman_retrieve"
++	companionRecoveryToolName             = "mcp__caveman-tools__caveman_retrieve"
++	kiloCompanionRecoveryToolName         = "caveman-tools_caveman_retrieve"
++	hermesNativeRecoveryToolName          = "mcp__caveman_native__caveman_retrieve"
++	hermesNativeLegacyRecoveryToolName    = "mcp_caveman_native_caveman_retrieve"
++	hermesCodemodeRecoveryToolName        = "mcp__caveman_codemode__caveman_retrieve"
++	hermesCodemodeLegacyRecoveryToolName  = "mcp_caveman_codemode_caveman_retrieve"
++	hermesCompanionRecoveryToolName       = "mcp__caveman_tools__caveman_retrieve"
++	hermesCompanionLegacyRecoveryToolName = "mcp_caveman_tools_caveman_retrieve"
++	hermesLegacyRecoveryToolName          = "mcp_caveman_caveman_retrieve"
+ )
+ 
+ // IsRecoveryToolName reports whether a tool call is a caveman recovery call.
+@@ -1153,6 +1156,7 @@
+ // the Gemini terminal checks read, and the type values they switch on.
+ var usageLineKeys = []string{
+ 	`"usage`, `"message`, `"response"`, `"error`, `"stop_reason`,
++	`"response.completed"`, `"response.done"`, `"response.failed"`, `"response.incomplete"`,
+ 	`"service_tier`, `"serviceTier`, `"trafficType`, `"traffic_type`, `"inference_geo`,
+ 	`"web_search_requests`, `"search_queries`, `"grounding_queries`,
+ 	`"promptFeedback`, `"finishReason`,
+@@ -1279,6 +1283,26 @@
+ // provider-neutral totals documented on UsageObservation before it is merged.
+ func mergeUsage(provider string, obj map[string]any, usage *UsageObservation) {
+ 	usage.ProviderError = usage.ProviderError || ProviderErrorReported(obj)
++	if provider == "openai" {
++		typ, _ := obj["type"].(string)
++		status, _ := obj["status"].(string)
++		object, _ := obj["object"].(string)
++		if response, ok := obj["response"].(map[string]any); ok {
++			status, _ = response["status"].(string)
++		}
++		switch typ {
++		case "response.completed":
++			usage.ResponsesCompleted = status == "" || status == "completed"
++		case "response.done":
++			usage.ResponsesCompleted = status == "completed"
++		case "response.failed", "response.incomplete", "error":
++			usage.ResponsesCompleted = false
++		case "":
++			if object == "response" {
++				usage.ResponsesCompleted = status == "completed"
++			}
++		}
++	}
+ 	mergePricingQualifiers(obj, usage)
+ 	mergeProviderOutcomeQualifiers(provider, obj, usage)
+ 	if resp, ok := obj["response"].(map[string]any); ok {
 diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/cached_prefix.go
 --- a/proxy/providers/openai/cached_prefix.go
 +++ b/proxy/providers/openai/cached_prefix.go
@@ -2083,7 +2272,7 @@ diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/ca
  //
  // Non-prefix inference controls (`reasoning`, `reasoning_effort`,
  // `max_output_tokens`, `max_tokens`, `max_completion_tokens`, `prompt_cache_key`,
-@@ -28,10 +29,53 @@
+@@ -28,27 +29,78 @@
  // Matches the gateway's `sharedComponents(adapter) == 2` invariant for
  // `CachedPrefixInspector`.
  func CachedPrefixComponents(body []byte) (components [][]byte, cached int, ok bool) {
@@ -2103,6 +2292,7 @@ diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/ca
 +// CachedPrefix views a standalone request without copying its history.
 +type CachedPrefix struct {
 +	body, system, tools []byte
++	systemName          string
 +	items               []jsonsplice.Span
 +}
 +
@@ -2111,7 +2301,7 @@ diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/ca
 +func (p CachedPrefix) component(i int) (string, []byte) {
 +	switch i {
 +	case 0:
-+		return "system-v2", p.system
++		return p.systemName, p.system
 +	case 1:
 +		return "tools", p.tools
 +	default:
@@ -2132,14 +2322,23 @@ diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/ca
 +// InspectCachedPrefix returns a view for callers that only need component hashes.
 +func InspectCachedPrefix(body []byte) (CachedPrefix, bool) {
 +	root, ok := jsonsplice.Root(body)
-+	if !ok || responsesUseServerContext(body, jsonSpan{start: root.Start, end: root.End}) {
++	if !ok {
 +		return CachedPrefix{}, false
 +	}
  	var items []jsonsplice.Span
  	foundList := false
++	systemName := "system" // retain pre-upgrade Chat Completions keys
  	for _, field := range []string{"input", "messages"} {
-@@ -41,14 +85,14 @@
+ 		list, found := jsonsplice.Field(body, root, field)
+ 		if !found || list.Start >= list.End || body[list.Start] != '[' {
+ 			continue
  		}
++		if field == "input" {
++			if responsesUseServerContext(body, jsonSpan{start: root.Start, end: root.End}) {
++				return CachedPrefix{}, false
++			}
++			systemName = "system-v2"
++		}
  		elems, valid := jsonsplice.Elements(body, list)
  		if !valid {
 -			return nil, 0, false
@@ -2155,27 +2354,30 @@ diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/ca
  	}
  
  	var sysBuf []byte
-@@ -80,13 +124,14 @@
+@@ -80,13 +132,16 @@
  		toolsVal = extraToolsBuf
  	}
  
 -	components = make([][]byte, 0, len(items))
 -	components = append(components, framePrefixComponent("system", sysBuf))
 -	components = append(components, framePrefixComponent("tools", toolsVal))
-+	// Reject opaque history before any caller uses it as prefix evidence.
- 	for _, item := range items[firstConv:] {
+-	for _, item := range items[firstConv:] {
 -		components = append(components, framePrefixComponent("item", body[item.Start:item.End]))
-+		typ, _ := jsonsplice.StringField(body, item, "type")
-+		if isResponsesItemReference(body, jsonSpan{start: item.Start, end: item.End}, typ) {
-+			return CachedPrefix{}, false
++	// Reject opaque history before any caller uses it as prefix evidence.
++	if systemName == "system-v2" {
++		for _, item := range items[firstConv:] {
++			typ, _ := jsonsplice.StringField(body, item, "type")
++			if isResponsesItemReference(body, jsonSpan{start: item.Start, end: item.End}, typ) {
++				return CachedPrefix{}, false
++			}
 +		}
  	}
 -	return components, len(components), true
-+	return CachedPrefix{body: body, system: sysBuf, tools: toolsVal, items: items[firstConv:]}, true
++	return CachedPrefix{body: body, system: sysBuf, tools: toolsVal, systemName: systemName, items: items[firstConv:]}, true
  }
  
  func isAdditionalToolsItem(body []byte, span jsonsplice.Span) bool {
-@@ -125,8 +170,12 @@
+@@ -125,8 +180,12 @@
  }
  
  func framePrefixComponent(name string, value []byte) []byte {

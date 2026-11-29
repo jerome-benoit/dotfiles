@@ -304,6 +304,10 @@ validate_workflows() {
     || fail "Caveman proxy checkout must not persist credentials"
   [ "$(yq -r '.jobs.caveman-proxy-arm64.steps[] | select(.uses | test("^nixbuild/nix-quick-install-action@")) | .with.github_access_token' "$check")" = "" ] \
     || fail "Caveman proxy Nix installer must not persist the GitHub token"
+  [ "$(yq -r '.jobs.caveman-proxy-arm64 | (has("if") or has("continue-on-error"))' "$check")" = false ] \
+    || fail "Caveman proxy job must not be conditional or allow failure"
+  [ "$(yq -r '[.jobs.caveman-proxy-arm64.steps[] | select(has("if") or has("continue-on-error"))] | length' "$check")" -eq 0 ] \
+    || fail "Caveman proxy steps must not be conditional or allow failure"
   [ "$(yq -r '.jobs.caveman-proxy-arm64.steps[] | select(has("run")) | .run' "$check")" = 'nix build --no-link .#packages.aarch64-linux.caveman.runtime.proxy' ] \
     || fail "Caveman proxy check must build the ARM64 proxy"
 }
