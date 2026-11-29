@@ -8,6 +8,7 @@
     },
     "vendorHash": "sha256-Jyx3bqWyK1Vthzfb5/rvenknlurQry4henFZHqjkGks="
   },
+  "proxyVendorHash": "sha256-nalzs/k9zJM6pRoZdk99Z2VG8pfhuS5z4wxoWa3PuTQ=",
   "runtime": {
     "version": "5.0.0",
     "urlTemplate": "https://github.com/JuliusBrussee/caveman/releases/download/bin-v{version}/{name}_{platform}",
@@ -16,7 +17,6 @@
         "caveman-browse": "sha256-4RFd2VC7ne7wFfl1D1fQ1AsgD1+nIljohykBk8kAwvo=",
         "caveman-engine": "sha256-j3NUbXmA8Q9y85+TaRxaDC2qMGp8uTVBp4j8XtpURAk=",
         "caveman-mcp": "sha256-NOJSBnirpTvjXw07f1pTwMKUi8y/jFjPe7Ocwiwwn4g=",
-        "caveman-proxy": "sha256-cavwoR4q3JZgS4WFGNYuks4yNbd2nhHH6T+ULkuzuU0=",
         "caveman-shrink": "sha256-/+vDtuQKIzq36ho290Q5Nlf7EndaoEVByQvLoVWHaeI=",
         "cavemem": "sha256-8nefg/YKWqM0870prEIJ0z8oe6ShGClABt6Znmrmd2U="
       },
@@ -24,7 +24,6 @@
         "caveman-browse": "sha256-dLt6+p5Wt7QEXGh8J1sShbt+Qsv9V5fmMwNk/IhT7xU=",
         "caveman-engine": "sha256-+ZThICT4PIvhZGdI+PXlRes4xxDDt7KC9rybx4fA+Us=",
         "caveman-mcp": "sha256-Dp4NB8DIduH1E33xsk4H3ILo2sBvh8bUWU1pJ94LYxQ=",
-        "caveman-proxy": "sha256-hd+NLHECZnUjNnHRU6fPbqCOGqe8NllmT51XAgOcdz8=",
         "caveman-shrink": "sha256-j/+uDHWAbCO0IB5KiVnRS2Smp79P6cKBemS1UPsG9Xk=",
         "cavemem": "sha256-4MbHXnGMQG/y/gubW8NUQNnvJR41HlCmyYOdSghTEv0="
       },
@@ -32,7 +31,6 @@
         "caveman-browse": "sha256-s1G81tzF+Fdf2Ho0Io4HmMti60l25xrpcNDxJIgafzk=",
         "caveman-engine": "sha256-rMqnxz/CC6Zq9ANVJkUqFCyK8jT7bs8REJATALMbOLs=",
         "caveman-mcp": "sha256-35XJhvNVrScOaXVKpvqMfr52PB0lbH85AITsv/raxGA=",
-        "caveman-proxy": "sha256-nwgEGtqGQLqLr6zJu780fAV4nc5LNz5KKWGPg2ddeOY=",
         "caveman-shrink": "sha256-LmDCV8LzyIdGe7QsMVK+OLltcd9l8Pd+bvi2z0o5OA0=",
         "cavemem": "sha256-XviE7oh7pPIg1SEay1m++LBq3gwXIXSKzDSN6NtElT4="
       }

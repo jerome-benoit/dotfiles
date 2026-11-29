@@ -24,7 +24,7 @@ let
     pname = "caveman-proxy";
     version = pins.runtimeVersion;
     inherit src;
-    vendorHash = "sha256-nalzs/k9zJM6pRoZdk99Z2VG8pfhuS5z4wxoWa3PuTQ=";
+    vendorHash = pins.proxyVendorHash;
     patches = [ ../../../../patches/caveman-proxy-websocket.patch ];
     subPackages = [ "proxy/cmd/caveman-proxy" ];
     env.CGO_ENABLED = "1";
@@ -168,7 +168,7 @@ stdenvNoCC.mkDerivation {
   passthru = { inherit browserExecutable proxy; };
 
   meta = {
-    description = "Pinned Caveman companion binaries and source-built Blocks with native runtime dependencies";
+    description = "Pinned Caveman companion binaries with source-built Proxy and Blocks";
     homepage = "https://github.com/JuliusBrussee/caveman";
     license = with lib.licenses; [
       asl20

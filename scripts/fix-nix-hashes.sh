@@ -69,8 +69,9 @@ validate_pin_files() {
 
   jq -e --arg hash "$HASH_PATTERN" '
     type == "object"
-    and (keys == ["blocks", "licenses", "pnpmDepsHash", "runtime"])
+    and (keys == ["blocks", "licenses", "pnpmDepsHash", "proxyVendorHash", "runtime"])
     and (.pnpmDepsHash | test($hash))
+    and (.proxyVendorHash | test($hash))
     and (.blocks | keys == ["src", "vendorHash", "version"])
     and (.blocks.version | type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$"))
     and (.blocks.src | keys == ["hash", "urlTemplate"])
@@ -82,8 +83,7 @@ validate_pin_files() {
     and (.runtime.urlTemplate == "https://github.com/JuliusBrussee/caveman/releases/download/bin-v{version}/{name}_{platform}")
     and (.runtime.hashes | keys == ["darwin_arm64", "linux_amd64", "linux_arm64"])
     and ([.runtime.hashes[] | keys == [
-      "caveman-browse", "caveman-engine", "caveman-mcp",
-      "caveman-proxy", "caveman-shrink", "cavemem"
+      "caveman-browse", "caveman-engine", "caveman-mcp", "caveman-shrink", "cavemem"
     ]] | all)
     and ([.runtime.hashes[][] | test($hash)] | all)
     and (.licenses | keys == ["hashes", "urlTemplate"])
@@ -147,8 +147,9 @@ validate_effective_contract() {
     and $input.original == {type: "github", owner: "JuliusBrussee", repo: "caveman", ref: "main"}
     and .caveman.src == {rev: $input.locked.rev, narHash: $input.locked.narHash}
     and .caveman.pnpmDepsHash == $pin[0].pnpmDepsHash
+    and .caveman.proxyVendorHash == $pin[0].proxyVendorHash
     and .caveman.runtimeVersion == $pin[0].runtime.version
-    and (.caveman | keys == ["blocks", "licenses", "pnpmDepsHash", "runtime", "runtimeVersion", "src"])
+    and (.caveman | keys == ["blocks", "licenses", "pnpmDepsHash", "proxyVendorHash", "runtime", "runtimeVersion", "src"])
     and (.caveman.licenses | keys) == ($pin[0].licenses.hashes | keys)
     and (.caveman.runtime | keys) == ($pin[0].runtime.hashes | keys)
   ' "$effective" >/dev/null || fail "Caveman effective values differ from its pin or locked input"
@@ -408,6 +409,8 @@ update_caveman() {
   ')
   hash=$(caveman_pnpm_hash "$root")
   set_json "$pin" --arg hash "$hash" '.pnpmDepsHash = $hash'
+  hash=$(caveman_proxy_vendor_hash "$root")
+  set_json "$pin" --arg hash "$hash" '.proxyVendorHash = $hash'
   version=$(jq -Rser '
     capture("^bin-v(?<version>[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?)\\n?$").version
   ' "$source/packages/cli/BINARY_RELEASE") || fail "invalid upstream binary release"
@@ -467,6 +470,37 @@ caveman_pnpm_hash() {
     cat "$log" >&2
     rm -f "$log"
     fail "cannot determine Caveman pnpm hash"
+  fi
+  rm -f "$log"
+  printf '%s\n' "$hash"
+}
+
+caveman_proxy_vendor_hash() {
+  local root=$1 log hash
+  log=$(mktemp)
+  if NIX_HASH_FIX_ROOT="$root" \
+    nix build --impure --no-link --expr '
+      let
+        flake = builtins.getFlake ("git+file://" + builtins.getEnv "NIX_HASH_FIX_ROOT");
+        system = builtins.currentSystem;
+        proxy = flake.packages.${system}.caveman.runtime.proxy;
+      in (proxy.overrideAttrs {
+        name = "caveman-proxy-vendor";
+        vendorHash = flake.inputs.nixpkgs.lib.fakeHash;
+      }).goModules
+    ' > /dev/null 2> "$log"; then
+    rm -f "$log"
+    fail "Caveman proxy vendor fake-hash probe unexpectedly succeeded"
+  fi
+  if ! hash=$(jq -Rser '
+    . as $log
+    | [match("hash mismatch in fixed-output derivation \u0027[^\u0027\\n]*/[^/\u0027\\n]+-caveman-proxy-vendor-go-modules\\.drv\u0027:\\s+specified:\\s+sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\\s+got:\\s+(sha256-[A-Za-z0-9+/]{43}=)"; "g") | .captures[0].string]
+    | if length == 1 and ([$log | scan("got:\\s+sha256-[A-Za-z0-9+/=]+") ] | length) == 1
+      then .[0] else error("not a unique Caveman proxy Go module fixed-output mismatch") end
+  ' "$log"); then
+    cat "$log" >&2
+    rm -f "$log"
+    fail "cannot determine Caveman proxy vendor hash"
   fi
   rm -f "$log"
   printf '%s\n' "$hash"

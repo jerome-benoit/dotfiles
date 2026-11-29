@@ -31,7 +31,7 @@ assert
   primeAgentData.rlmExtraPackages == lib.sort builtins.lessThan primeAgentData.rlmExtraPackages;
 {
   caveman = {
-    inherit (cavemanData) pnpmDepsHash;
+    inherit (cavemanData) pnpmDepsHash proxyVendorHash;
     runtimeVersion = cavemanData.runtime.version;
     blocks = {
       inherit (cavemanData.blocks) version vendorHash;

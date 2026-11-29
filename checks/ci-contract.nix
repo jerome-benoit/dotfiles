@@ -175,6 +175,8 @@ let
         runtime
         licenses
         ;
+      proxyVendorHash =
+        self.packages.${pkgs.stdenv.hostPlatform.system}.caveman.runtime.proxy.goModules.outputHash;
       src = {
         inherit (cavemanSource) rev narHash;
       };
@@ -332,6 +334,17 @@ let
         printf "error: hash mismatch in fixed-output derivation '/nix/store/00000000000000000000000000000000-%s.drv':\n" "$name" >&2
         printf '         specified: sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n' >&2
         printf '            got:    sha256-NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN=\n' >&2
+        exit 1
+      fi
+      if [ "$NIX_HASH_FIX_ROOT" = "$MOCK_FLAKE_ROOT" ] \
+        && [[ "$5" == *".caveman.runtime.proxy"* ]]; then
+        name=caveman-proxy-vendor-go-modules
+        if [ -n "''${MOCK_PROXY_VENDOR_WRONG_MISMATCH:-}" ]; then
+          name=unrelated-go-modules
+        fi
+        printf "error: hash mismatch in fixed-output derivation '/nix/store/00000000000000000000000000000000-%s.drv':\n" "$name" >&2
+        printf '         specified: sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n' >&2
+        printf '            got:    sha256-VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV=\n' >&2
         exit 1
       fi
       if [ -n "''${NIX_HASH_FIX_BLOCKS_URL:-}" ]; then
@@ -712,7 +725,7 @@ pkgs.runCommandLocal "check-ci-contract"
     cmp "$TMPDIR/pending-flake.lock" flake.lock
     assert_tracked_clean
     assert_remote_unchanged "$remoteBefore"
-    for failure in MOCK_CAVEMAN_SOURCE_MISSING MOCK_BLOCKS_SOURCE_MISSING MOCK_BLOCKS_VENDOR_WRONG_MISMATCH MOCK_PNPM_VENDOR_WRONG_MISMATCH; do
+    for failure in MOCK_CAVEMAN_SOURCE_MISSING MOCK_BLOCKS_SOURCE_MISSING MOCK_BLOCKS_VENDOR_WRONG_MISMATCH MOCK_PNPM_VENDOR_WRONG_MISMATCH MOCK_PROXY_VENDOR_WRONG_MISMATCH; do
       if env "$failure=1" bash ${self}/scripts/fix-nix-hashes.sh update "$cavemanBase" \
         > "$TMPDIR/blocks-error.log" 2>&1; then
         echo "update accepted invalid locked source or vendor evidence" >&2
@@ -723,6 +736,7 @@ pkgs.runCommandLocal "check-ci-contract"
         MOCK_BLOCKS_SOURCE_MISSING) expected="missing Blocks source" ;;
         MOCK_BLOCKS_VENDOR_WRONG_MISMATCH) expected="cannot determine Blocks vendor hash" ;;
         MOCK_PNPM_VENDOR_WRONG_MISMATCH) expected="cannot determine Caveman pnpm hash" ;;
+        MOCK_PROXY_VENDOR_WRONG_MISMATCH) expected="cannot determine Caveman proxy vendor hash" ;;
       esac
       grep -Fq "$expected" "$TMPDIR/blocks-error.log"
       test "$(git rev-parse HEAD)" = "$before"
@@ -741,9 +755,10 @@ pkgs.runCommandLocal "check-ci-contract"
     cmp "$TMPDIR/updated-prime.json" "$primePin"
     jq -e --argjson runtime ${lib.escapeShellArg (builtins.toJSON updateTestCavemanRuntime)} \
       --argjson licenses ${lib.escapeShellArg (builtins.toJSON updateTestCavemanLicenses)} '
-      keys == ["blocks", "licenses", "pnpmDepsHash", "runtime"]
+      keys == ["blocks", "licenses", "pnpmDepsHash", "proxyVendorHash", "runtime"]
       and .runtime.version == "9.9.9"
       and .pnpmDepsHash == "sha256-NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN="
+      and .proxyVendorHash == "sha256-VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV="
       and .blocks.version == "9.8.7"
       and .blocks.src.hash == "sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
       and .blocks.vendorHash == "sha256-GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG="
