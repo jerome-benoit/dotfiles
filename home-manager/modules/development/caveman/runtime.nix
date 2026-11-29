@@ -42,6 +42,8 @@ let
       (
         checkFlags=(-count=1 -run '^(TestWebSocketResponsesFrameCompressionAndPassthrough|TestResponsesWebSocket.*|TestChatGPTResponsesWebSocketRelayAndOriginGuard)$')
         buildGoDir test ./proxy/internal/gateway
+        checkFlags=(-count=1 -run '^TestPrefixReplacementContendedPersistence$')
+        buildGoDir test ./proxy/internal/store
       )
     '';
     ldflags = [

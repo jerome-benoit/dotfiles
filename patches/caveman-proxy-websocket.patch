@@ -2,7 +2,7 @@
 # prerequisites: none
 # intent: honor WebSocket recovery and cache policies, track accepted lineages, and preserve oversized frame boundaries.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622
-# removal: remove when the pinned proxy enforces the same recovery and cache rules over WebSocket and preserves oversized frame boundaries.
+# removal: remove when the pinned proxy preserves frame boundaries, enforces recovery and cache safety, and bounds the drain of lineage writes.
 diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gateway/websocket_transform.go
 --- a/proxy/internal/gateway/websocket_transform.go
 +++ b/proxy/internal/gateway/websocket_transform.go
@@ -53,7 +53,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  ) io.ReadWriteCloser {
  	maxBytes := env.Int("CAVE_MAX_REQUEST_BYTES", 33554432)
  	if maxBytes <= 0 {
-@@ -52,19 +60,41 @@ func newWSClientFrameRewriter(
+@@ -52,19 +60,47 @@ func newWSClientFrameRewriter(
  	return &wsClientFrameRewriter{
  		ReadWriteCloser: inner,
  		srv:             srv,
@@ -72,6 +72,9 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 +	if n > 0 && w.srv != nil && w.srv.prefixCache != nil && !w.lineage.stopped.Load() {
 +		w.lineage.observe(w.srv, p[:n])
 +	}
++	if err != nil || w.lineage.stopped.Load() {
++		w.lineage.frame, w.lineage.message = nil, nil
++	}
 +	return n, err
 +}
 +
@@ -81,6 +84,9 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  	}
  	w.mu.Lock()
  	defer w.mu.Unlock()
++	if w.lineage.stopped.Load() {
++		w.fragment = nil
++	}
 +	written := len(p)
 +	if w.passthrough > 0 {
 +		n := min(w.passthrough, int64(len(p)))
@@ -96,7 +102,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  
  	w.buf = append(w.buf, p...)
  	for len(w.buf) >= 2 {
-@@ -72,28 +102,47 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
+@@ -72,28 +108,47 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
  		if needMore {
  			break
  		}
@@ -156,7 +162,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  			}
  		}
  		if len(outFrame) == 0 {
-@@ -109,20 +158,53 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
+@@ -109,20 +164,53 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
  		}
  		w.buf = w.buf[:remaining]
  	}
@@ -216,12 +222,11 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  	}
  	model, _ := jsonsplice.StringField(payload, root, "model")
  	meta := providers.RequestMetadata{
-@@ -130,24 +212,40 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -130,24 +218,28 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  		Endpoint: w.endpoint,
  		Model:    model,
  	}
-+	complete := wsHasFullInput(payload, root)
-+	if complete && w.srv.rawPinned(wsOpenAIAdapter, meta, payload) {
++	if w.srv.rawPinned(wsOpenAIAdapter, meta, payload) {
 +		return nil, wsPendingCreate{}
 +	}
 +	allowNew := w.srv.cacheEpochAllows(w.request, wsOpenAIAdapter, meta, payload, w.sessionID)
@@ -237,7 +242,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 +		return nil, wsPendingCreate{}
 +	}
 +	var pending wsPendingCreate
-+	if complete && w.tracksLineage() {
++	if w.tracksLineage() {
 +		client, cached, ok := cachedPrefix(wsOpenAIAdapter, meta, payload)
 +		if ok && cached > sharedComponents(wsOpenAIAdapter) {
 +			wire, _, valid := cachedPrefix(wsOpenAIAdapter, meta, transform.Body)
@@ -249,17 +254,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 -	comp := w.srv.rewriteRequest(wsOpenAIAdapter, transform.Body, meta, &transform, "ws-responses", nil, true, w.sessionID)
 -	if comp != nil && len(transform.Body) > 0 && !bytes.Equal(transform.Body, payload) {
 -		changed = true
-+	return transform.Body, pending
-+}
-+
-+// A parent or server-side conversation prepends input not present on the wire.
-+// Such a suffix is not evidence about any standalone prompt.
-+func wsHasFullInput(body []byte, root jsonsplice.Span) bool {
-+	for _, field := range [...]string{"previous_response_id", "conversation"} {
-+		if span, ok := jsonsplice.Field(body, root, field); ok && !bytes.Equal(body[span.Start:span.End], []byte("null")) {
-+			return false
-+		}
- 	}
+-	}
 -	if !changed || len(transform.Body) == 0 || !json.Valid(transform.Body) {
 -		return nil, false
 -	}
@@ -267,14 +262,18 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 -		return nil, false
 -	}
 -	return transform.Body, true
-+	return true
++	return transform.Body, pending
  }
  
  func parseWSFrameHeader(buf []byte) (frameLen int64, headerLen int, fin bool, rsv byte, opcode byte, masked bool, maskKey [4]byte, payloadLen int64, needMore bool) {
 diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal/gateway/websocket_transform_test.go
 --- a/proxy/internal/gateway/websocket_transform_test.go
 +++ b/proxy/internal/gateway/websocket_transform_test.go
-@@ -5,21 +5,42 @@ import (
+@@ -2,24 +2,44 @@ package gateway
+ 
+ import (
+ 	"bytes"
++	"context"
  	"encoding/json"
  	"fmt"
  	"io"
@@ -305,21 +304,19 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  
 +type blockedWSLineageCache struct {
 +	PrefixCache
-+	started, release chan struct{}
++	started chan struct{}
 +}
 +
-+func (c blockedWSLineageCache) RememberReplacement(scope string, original, replacement []byte, handle string) ([]byte, error) {
-+	if scope == lineageScope {
-+		close(c.started)
-+		<-c.release
-+	}
-+	return c.PrefixCache.RememberReplacement(scope, original, replacement, handle)
++func (c blockedWSLineageCache) PersistReplacement(ctx context.Context, _ string, _, _ []byte, _ string) error {
++	close(c.started)
++	<-ctx.Done()
++	return ctx.Err()
 +}
 +
  func decodeMaskedWSTextFrame(t *testing.T, raw []byte) string {
  	t.Helper()
  	frameLen, headerLen, fin, rsv, opcode, masked, maskKey, payloadLen, needMore := parseWSFrameHeader(raw)
-@@ -45,8 +66,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -45,8 +65,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	defer store.Close()
  
  	srv := New(Config{
@@ -331,7 +328,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	})
  
  	var logLines strings.Builder
-@@ -72,7 +94,8 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -72,7 +93,8 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	frame := encodeMaskedWSTextFrame(rawPayload)
  
  	sink := &memReadWriteCloser{}
@@ -341,7 +338,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +119,313 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -96,10 +118,371 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -355,6 +352,59 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +		}
 +		if got := decodeMaskedWSTextFrame(t, sink.written.Bytes()); got != gotText {
 +			t.Fatal("epoch veto changed an existing replacement")
++		}
++	})
++
++	t.Run("continuation preserves tool output with no visible call", func(t *testing.T) {
++		payload, err := json.Marshal(map[string]any{
++			"type": "response.create", "model": reqObj["model"], "previous_response_id": "parent",
++			"input": []any{
++				map[string]any{"type": "function_call", "name": "bash", "call_id": "ordinary", "arguments": "{}"},
++				map[string]any{"type": "function_call_output", "call_id": "hidden", "output": logLines.String()},
++				map[string]any{"type": "function_call_output", "call_id": "ordinary", "output": strings.ReplaceAll(logLines.String(), "worker", "scheduler")},
++			},
++		})
++		if err != nil {
++			t.Fatal(err)
++		}
++		sink := &memReadWriteCloser{}
++		rw := newWSClientFrameRewriter(sink, srv, request, "", false, nil)
++		if _, err := rw.Write(encodeMaskedWSTextFrame(payload)); err != nil {
++			t.Fatal(err)
++		}
++		got := decodeMaskedWSTextFrame(t, sink.written.Bytes())
++		if !strings.Contains(got, `"output":`+strconv.Quote(logLines.String())) || !strings.Contains(got, "<<ccr:") {
++			t.Fatal("hidden result must stay byte-identical while the ordinary result compresses")
++		}
++	})
++
++	t.Run("HTTP continuation cannot supersede a standalone raw pin", func(t *testing.T) {
++		proxy := New(Config{
++			Compressor:  &dedupTestCompressor{eng: engine.New(store, nil), store: store},
++			PrefixCache: newMemPrefixCache(), RecoveryViaMCP: true,
++		})
++		defer proxy.Close()
++		meta := providers.RequestMetadata{Provider: "openai", Endpoint: "/responses", Model: "gpt-5.4"}
++		short, err := json.Marshal(map[string]any{
++			"model": reqObj["model"], "tools": reqObj["tools"], "input": reqObj["input"].([]any)[:1],
++		})
++		if err != nil {
++			t.Fatal(err)
++		}
++		proxy.pinRaw(wsOpenAIAdapter, meta, short, []byte(gotText))
++		for _, context := range []string{`"previous_response_id":"parent"`, `"conversation":"conv"`, `"prompt":{"id":"pmpt"}`} {
++			prefix := "{" + context + ","
++			client := []byte(prefix + string(rawPayload[1:]))
++			sent := []byte(prefix + gotText[1:])
++			proxy.observeCachedPrefix(wsOpenAIAdapter, meta, client, sent, acceptance{})
++			sink := &memReadWriteCloser{}
++			rw := newWSClientFrameRewriter(sink, proxy, request, "", true, nil)
++			if _, err := rw.Write(frame); err != nil {
++				t.Fatal(err)
++			}
++			if !bytes.Equal(sink.written.Bytes(), frame) {
++				t.Fatalf("standalone raw pin was overridden by %s", context)
++			}
 +		}
 +	})
 +
@@ -488,13 +538,12 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +	})
 +
 +	t.Run("terminal delivery does not wait for durable lineage", func(t *testing.T) {
-+		cache := blockedWSLineageCache{newMemPrefixCache(), make(chan struct{}), make(chan struct{})}
++		cache := blockedWSLineageCache{newMemPrefixCache(), make(chan struct{})}
 +		proxy := New(Config{
 +			Compressor:  &dedupTestCompressor{eng: engine.New(store, nil), store: store},
 +			PrefixCache: cache, RecoveryViaMCP: true,
 +		})
 +		defer proxy.Close()
-+		defer close(cache.release)
 +		sink := &memReadWriteCloser{}
 +		rw := newWSClientFrameRewriter(sink, proxy, request, "", true, nil)
 +		if _, err := rw.Write(frame); err != nil {
@@ -524,6 +573,12 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +			}
 +		case <-deadline:
 +			t.Fatal("terminal waited for durable lineage")
++		}
++		// Leave the write blocked. Close must cancel it and must not start the
++		// next queued write (the fake would close started a second time).
++		proxy.recordWSLineage([32]byte{1})
++		if err := proxy.Close(); err != nil {
++			t.Fatal(err)
 +		}
 +	})
 +
@@ -656,7 +711,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +436,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -110,7 +493,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
@@ -777,13 +832,15 @@ diff --git a/proxy/internal/gateway/websocket_lineage.go b/proxy/internal/gatewa
 new file mode 100644
 --- /dev/null
 +++ b/proxy/internal/gateway/websocket_lineage.go
-@@ -0,0 +1,274 @@
+@@ -0,0 +1,302 @@
 +package gateway
 +
 +import (
 +	"bytes"
++	"context"
 +	"sync"
 +	"sync/atomic"
++	"time"
 +
 +	"github.com/JuliusBrussee/caveman/proxy/providers/jsonsplice"
 +)
@@ -946,7 +1003,14 @@ new file mode 100644
 +	}
 +}
 +
-+const wsLineageQueueSize = 64
++const (
++	wsLineageQueueSize = 64
++	wsLineageDrainTime = time.Second
++)
++
++type wsLineageStore interface {
++	PersistReplacement(ctx context.Context, scope string, original, replacement []byte, handle string) error
++}
 +
 +// Keep durable writes off the upgraded connection's read path. A saturated
 +// queue retains the in-memory proof, just as an unavailable store does.
@@ -954,11 +1018,16 @@ new file mode 100644
 +	mu     sync.Mutex
 +	queue  chan [32]byte
 +	done   chan struct{}
++	cancel context.CancelFunc
 +	closed bool
 +}
 +
 +func (s *Server) recordWSLineage(digest [32]byte) {
 +	if !s.lineages.put(digest, lineageReplaced) {
++		return
++	}
++	store, ok := s.prefixCache.(wsLineageStore)
++	if !ok {
 +		return
 +	}
 +	w := &s.wsLineageWrites
@@ -970,11 +1039,16 @@ new file mode 100644
 +	if w.queue == nil {
 +		queue := make(chan [32]byte, wsLineageQueueSize)
 +		done := make(chan struct{})
++		ctx, cancel := context.WithCancel(context.Background())
++		w.cancel = cancel
 +		w.queue, w.done = queue, done
 +		go func() {
 +			defer close(done)
 +			for digest := range queue {
-+				s.persistLineage(digest, lineageReplaced)
++				if ctx.Err() != nil {
++					return
++				}
++				_ = store.PersistReplacement(ctx, lineageScope, digest[:], []byte{lineageReplaced}, lineageHandle)
 +			}
 +		}()
 +	}
@@ -992,9 +1066,18 @@ new file mode 100644
 +			close(w.queue)
 +		}
 +	}
-+	done := w.done
++	done, cancel := w.done, w.cancel
 +	w.mu.Unlock()
-+	if done != nil {
++	if done == nil {
++		return
++	}
++	timer := time.NewTimer(wsLineageDrainTime)
++	defer timer.Stop()
++	select {
++	case <-done:
++		cancel()
++	case <-timer.C:
++		cancel()
 +		<-done
 +	}
 +}
@@ -1085,3 +1168,333 @@ diff --git a/proxy/internal/gateway/recorder.go b/proxy/internal/gateway/recorde
  	if s.warmer != nil {
  		s.warmer.close() // first: a warm in flight still records a row
  	}
+diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/cached_prefix.go
+--- a/proxy/providers/openai/cached_prefix.go
++++ b/proxy/providers/openai/cached_prefix.go
+@@ -16,7 +16,7 @@ import (
+ //     `system`/`developer` conversation items (Chat Completions or Responses).
+ //  1. tools: the raw `tools` JSON array (so prefixMonitor head-drift analysis
+ //     can inspect the tool-name multiset directly).
+-//  2..N. each remaining conversation item in `input[]` or `messages[]`.
++//     2..N. each remaining conversation item in `input[]` or `messages[]`.
+ //
+ // Non-prefix inference controls (`reasoning`, `reasoning_effort`,
+ // `max_output_tokens`, `max_tokens`, `max_completion_tokens`, `prompt_cache_key`,
+@@ -29,7 +29,7 @@ import (
+ // `CachedPrefixInspector`.
+ func CachedPrefixComponents(body []byte) (components [][]byte, cached int, ok bool) {
+ 	root, ok := jsonsplice.Root(body)
+-	if !ok {
++	if !ok || responsesUseServerContext(body, jsonSpan{start: root.Start, end: root.End}) {
+ 		return nil, 0, false
+ 	}
+ 	var items []jsonsplice.Span
+@@ -84,6 +84,9 @@ func CachedPrefixComponents(body []byte) (components [][]byte, cached int, ok bo
+ 	components = append(components, framePrefixComponent("system", sysBuf))
+ 	components = append(components, framePrefixComponent("tools", toolsVal))
+ 	for _, item := range items[firstConv:] {
++		if typ, _ := jsonsplice.StringField(body, item, "type"); typ == "item_reference" {
++			return nil, 0, false // the item's bytes are known only to the provider
++		}
+ 		components = append(components, framePrefixComponent("item", body[item.Start:item.End]))
+ 	}
+ 	return components, len(components), true
+diff --git a/proxy/providers/openai/content_compress.go b/proxy/providers/openai/content_compress.go
+--- a/proxy/providers/openai/content_compress.go
++++ b/proxy/providers/openai/content_compress.go
+@@ -183,6 +183,17 @@ func chatZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate, bool
+ 	return out, true
+ }
+ 
++// Responses can resolve prompt text, tools and history on the provider.
++// Explicit null references do not add hidden context.
++func responsesUseServerContext(body []byte, root jsonSpan) bool {
++	for _, field := range [...]string{"previous_response_id", "conversation", "prompt"} {
++		if span, ok := findObjectField(body, root, field); ok && !bytes.Equal(body[span.start:span.end], []byte("null")) {
++			return true
++		}
++	}
++	return false
++}
++
+ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate, bool) {
+ 	input, ok := findObjectField(body, root, "input")
+ 	if !ok {
+@@ -202,7 +213,8 @@ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate,
+ 		return nil, false
+ 	}
+ 	latestUser, latestTool := -1, -1
+-	recovered := make(map[string]bool)
++	hidden := responsesUseServerContext(body, root)
++	calls := make(map[string]bool) // present: known call; true: recovery call
+ 	isToolOutput := make([]bool, len(items))
+ 	for i, item := range items {
+ 		if item.start >= item.end || body[item.start] != '{' {
+@@ -216,11 +228,11 @@ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate,
+ 			isToolOutput[i] = true
+ 		case typ == "function_call" || typ == "custom_tool_call":
+ 			name, _ := objectStringField(body, item, "name")
+-			if providers.IsRecoveryToolName(name) {
+-				if id, ok := objectStringField(body, item, "call_id"); ok && id != "" {
+-					recovered[id] = true
+-				}
++			if id, ok := objectStringField(body, item, "call_id"); ok && id != "" && name != "" {
++				calls[id] = calls[id] || providers.IsRecoveryToolName(name)
+ 			}
++		case typ == "item_reference":
++			hidden = true
+ 		case role == "user":
+ 			latestUser = i
+ 		}
+@@ -248,9 +260,11 @@ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate,
+ 		var candidates []spliceCandidate
+ 		switch {
+ 		case typ == "function_call_output" || typ == "custom_tool_call_output":
+-			// Recovered bytes are never a compression candidate — see
+-			// providers.IsRecoveryToolName.
+-			if id, ok := objectStringField(body, item, "call_id"); ok && recovered[id] {
++			// With hidden context, an unknown call may have fetched recovered
++			// bytes. Never replace these, including by replaying a frozen splice.
++			id, _ := objectStringField(body, item, "call_id")
++			recovery, known := calls[id]
++			if recovery || (hidden && !known) {
+ 				continue
+ 			}
+ 			output, found := findObjectField(body, item, "output")
+diff --git a/proxy/internal/store/prefix_cache.go b/proxy/internal/store/prefix_cache.go
+--- a/proxy/internal/store/prefix_cache.go
++++ b/proxy/internal/store/prefix_cache.go
+@@ -1,6 +1,7 @@
+ package store
+ 
+ import (
++	"context"
+ 	"crypto/sha256"
+ 	"database/sql"
+ 	"encoding/hex"
+@@ -69,22 +70,10 @@ func (s *Store) LookupReplacement(scope string, original []byte) ([]byte, string
+ // gateway.RawDecisionHandle records that the block went out raw; nil comes back
+ // whenever raw is the authoritative decision.
+ func (s *Store) RememberReplacement(scope string, original, replacement []byte, handle string) ([]byte, error) {
+-	raw := handle == gateway.RawDecisionHandle && len(replacement) == 0
+-	if scope == "" || len(original) == 0 || (len(replacement) == 0 && !raw) || handle == "" {
+-		return nil, errors.New("prefix replacement: incomplete entry")
+-	}
+-	if raw {
+-		replacement = []byte{} // the column is NOT NULL
+-	}
+-	key := prefixCacheKey(scope, original)
+-	now := prefixCacheNow()
+-	if _, err := s.db.Exec(
+-		`INSERT INTO prefix_replacements (original_sha256, handle, replacement, created_at, last_used_at)
+-		 VALUES (?,?,?,?,?)
+-		 ON CONFLICT(original_sha256) DO UPDATE SET last_used_at=excluded.last_used_at`,
+-		key, handle, replacement, now, now,
+-	); err != nil {
+-		return nil, fmt.Errorf("prefix replacement put: %w", err)
++	ctx := context.Background()
++	key, err := writeReplacement(ctx, s.db, scope, original, replacement, handle)
++	if err != nil {
++		return nil, err
+ 	}
+ 	stored, _, _, ok := s.readReplacement(key)
+ 	if !ok {
+@@ -94,6 +83,41 @@ func (s *Store) RememberReplacement(scope string, original, replacement []byte,
+ 	return stored, nil
+ }
+ 
++// PersistReplacement records a decision without reading back the winner.
++// The WebSocket lineage worker already published the proof in memory.
++func (s *Store) PersistReplacement(ctx context.Context, scope string, original, replacement []byte, handle string) error {
++	db := s.lineageDB
++	if db == nil {
++		db = s.db // an in-memory store cannot open an independent connection pool
++	}
++	if _, err := writeReplacement(ctx, db, scope, original, replacement, handle); err != nil {
++		return err
++	}
++	s.evictPrefixReplacementsContext(ctx, db)
++	return nil
++}
++
++func writeReplacement(ctx context.Context, db *sql.DB, scope string, original, replacement []byte, handle string) (string, error) {
++	raw := handle == gateway.RawDecisionHandle && len(replacement) == 0
++	if scope == "" || len(original) == 0 || (len(replacement) == 0 && !raw) || handle == "" {
++		return "", errors.New("prefix replacement: incomplete entry")
++	}
++	if raw {
++		replacement = []byte{} // the column is NOT NULL
++	}
++	key := prefixCacheKey(scope, original)
++	now := prefixCacheNow()
++	if _, err := db.ExecContext(ctx,
++		`INSERT INTO prefix_replacements (original_sha256, handle, replacement, created_at, last_used_at)
++		 VALUES (?,?,?,?,?)
++		 ON CONFLICT(original_sha256) DO UPDATE SET last_used_at=excluded.last_used_at`,
++		key, handle, replacement, now, now,
++	); err != nil {
++		return "", fmt.Errorf("prefix replacement put: %w", err)
++	}
++	return key, nil
++}
++
+ func (s *Store) readReplacement(key string) (replacement []byte, handle, lastUsed string, ok bool) {
+ 	row := s.db.QueryRow(`SELECT handle, replacement, last_used_at FROM prefix_replacements WHERE original_sha256 = ?`, key)
+ 	switch err := row.Scan(&handle, &replacement, &lastUsed); {
+@@ -131,6 +155,13 @@ const prefixCacheEvictEvery = 256
+ // never propagated: an oversized cache is a disk-space problem, not a
+ // correctness one.
+ func (s *Store) evictPrefixReplacements() {
++	s.evictPrefixReplacementsContext(context.Background(), s.db)
++}
++
++func (s *Store) evictPrefixReplacementsContext(ctx context.Context, db *sql.DB) {
++	if ctx.Err() != nil {
++		return
++	}
+ 	if (s.prefixWrites.Add(1)-1)%prefixCacheEvictEvery != 0 {
+ 		return
+ 	}
+@@ -139,7 +170,7 @@ func (s *Store) evictPrefixReplacements() {
+ 	// the raw prefix the provider cached. They are rare (one per accepted raw
+ 	// retry), so they do not count against the cap either.
+ 	cutoff := time.Now().UTC().Add(-prefixCacheRetention).Format(storeTSLayout)
+-	if _, err := s.db.Exec(
++	if _, err := db.ExecContext(ctx,
+ 		`DELETE FROM prefix_replacements WHERE original_sha256 IN (
+ 		   SELECT original_sha256 FROM prefix_replacements WHERE handle <> ?1 AND last_used_at < ?3
+ 		   ORDER BY last_used_at ASC, original_sha256 ASC
+@@ -148,7 +179,7 @@ func (s *Store) evictPrefixReplacements() {
+ 	); err != nil && s.logger != nil {
+ 		s.logger.Warn("prefix replacement eviction failed", "error", err)
+ 	}
+-	if _, err := s.db.Exec(
++	if _, err := db.ExecContext(ctx,
+ 		`DELETE FROM prefix_replacements WHERE original_sha256 IN (
+ 		   SELECT original_sha256 FROM prefix_replacements WHERE handle = ?1 AND last_used_at < ?3
+ 		   ORDER BY last_used_at ASC, original_sha256 ASC
+diff --git a/proxy/internal/store/prefix_cache_test.go b/proxy/internal/store/prefix_cache_test.go
+--- a/proxy/internal/store/prefix_cache_test.go
++++ b/proxy/internal/store/prefix_cache_test.go
+@@ -2,6 +2,7 @@ package store
+ 
+ import (
+ 	"bytes"
++	"context"
+ 	"fmt"
+ 	"path/filepath"
+ 	"strings"
+@@ -12,6 +13,43 @@ import (
+ 	"github.com/JuliusBrussee/caveman/proxy/internal/gateway"
+ )
+ 
++func TestPrefixReplacementContendedPersistence(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "caveman.db")
++	writer, err := Open(path, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer writer.Close()
++	locker, err := Open(path, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer locker.Close()
++	if _, err := locker.db.Exec("BEGIN IMMEDIATE"); err != nil {
++		t.Fatal(err)
++	}
++	original := []byte("original")
++	start := time.Now()
++	if err := writer.PersistReplacement(t.Context(), "lineage", original, []byte{1}, "lineage"); err == nil {
++		t.Fatal("persist unexpectedly succeeded under an independent write lock")
++	}
++	if elapsed := time.Since(start); elapsed > 2*time.Second {
++		t.Fatalf("best-effort proof waited %v for the SQLite writer", elapsed)
++	}
++	if _, err := locker.db.Exec("ROLLBACK"); err != nil {
++		t.Fatal(err)
++	}
++	if _, _, ok := writer.LookupReplacement("lineage", original); ok {
++		t.Fatal("canceled proof was persisted")
++	}
++	if err := writer.PersistReplacement(context.Background(), "lineage", original, []byte{1}, "lineage"); err != nil {
++		t.Fatal(err)
++	}
++	if got, _, ok := writer.LookupReplacement("lineage", original); !ok || !bytes.Equal(got, []byte{1}) {
++		t.Fatalf("uncontended proof unavailable: %v, %v", got, ok)
++	}
++}
++
+ // TestPrefixReplacementRoundTripAndDurability pins the property the whole cross-turn
+ // cache-prefix fix rests on: the same original always resolves to the same stored
+ // replacement bytes, in this process and in the next one.
+diff --git a/proxy/internal/store/store.go b/proxy/internal/store/store.go
+--- a/proxy/internal/store/store.go
++++ b/proxy/internal/store/store.go
+@@ -9,6 +9,7 @@ import (
+ 	"context"
+ 	"database/sql"
+ 	"database/sql/driver"
++	"errors"
+ 	"fmt"
+ 	"log/slog"
+ 	"math"
+@@ -34,6 +35,7 @@ const storeTSLayout = "2006-01-02 15:04:05.000"
+ // Store is a SQLite-backed TelemetrySink.
+ type Store struct {
+ 	db               *sql.DB
++	lineageDB        *sql.DB // best-effort writes must not inherit the foreground busy timeout
+ 	logger           *slog.Logger
+ 	persistent       bool
+ 	middlewareWriter chan struct{}
+@@ -385,10 +387,14 @@ func sqliteDSN(path string) string {
+ 	if path == ":memory:" {
+ 		return "file::memory:?" + pragmas
+ 	}
++	return sqliteFileURI(path) + "?" + pragmas
++}
++
++func sqliteFileURI(path string) string {
+ 	// A file: URI so a path containing '?' or '#' cannot be truncated into a
+ 	// different database file by the driver's DSN split.
+ 	u := url.URL{Scheme: "file", OmitHost: true, Path: path}
+-	return u.String() + "?" + pragmas
++	return u.String()
+ }
+ 
+ // Open opens (creating if needed) the SQLite database at path and migrates the
+@@ -420,14 +426,31 @@ func Open(path string, logger *slog.Logger) (*Store, error) {
+ 			return nil, fmt.Errorf("migrate sqlite %q: %w", path, err)
+ 		}
+ 	}
+-	return &Store{db: db, logger: logger, persistent: path != ":memory:", middlewareWriter: make(chan struct{}, 1)}, nil
++	s := &Store{db: db, logger: logger, persistent: path != ":memory:", middlewareWriter: make(chan struct{}, 1)}
++	if s.persistent {
++		// WAL mode is already set on the file. Use a separate, lazy connection so
++		// a locked write does not consume the runtime's shutdown budget.
++		lineageDB, err := sql.Open("sqlite", sqliteFileURI(path)+"?_pragma=busy_timeout(250)")
++		if err != nil {
++			_ = db.Close()
++			return nil, fmt.Errorf("open lineage writer for %q: %w", path, err)
++		}
++		lineageDB.SetMaxOpenConns(1)
++		s.lineageDB = lineageDB
++	}
++	return s, nil
+ }
+ 
+ // Persistent reports whether this store retains middleware choices on restart.
+ func (s *Store) Persistent() bool { return s != nil && s.persistent }
+ 
+-// Close closes the underlying database.
+-func (s *Store) Close() error { return s.db.Close() }
++// Close closes the underlying database connections.
++func (s *Store) Close() error {
++	if s.lineageDB != nil {
++		return errors.Join(s.lineageDB.Close(), s.db.Close())
++	}
++	return s.db.Close()
++}
+ 
+ // Record persists one request row. It is best-effort: a write failure is logged
+ // but never propagated, because telemetry must never break the operator's

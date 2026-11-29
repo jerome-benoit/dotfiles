@@ -114,3 +114,16 @@ jobs:
 
       - name: Run flake checks
         run: nix flake check --show-trace
+
+  caveman-proxy-arm64:
+    name: Caveman Proxy (aarch64-linux)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
+        with:
+          github_access_token: ""
+      - run: nix build --no-link .#packages.aarch64-linux.caveman.runtime.proxy
