@@ -1,12 +1,699 @@
 # base: JuliusBrussee/caveman 4df9715b97f1e7bfb2d5ca8a25a3a4526a8f977e
 # prerequisites: none
-# intent: honor WebSocket recovery and cache policies, track accepted lineages, and preserve oversized frame boundaries.
+# intent: honor WebSocket recovery and cache policies and preserve oversized frame boundaries.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622
-# removal: remove when the pinned proxy preserves frame boundaries, enforces recovery and cache safety, and bounds the drain of lineage writes.
+# removal: remove when the pinned proxy preserves frame boundaries and scopes recovery and cache decisions to the upstream request.
+diff --git a/proxy/internal/gateway/cache_prefix_invariant_test.go b/proxy/internal/gateway/cache_prefix_invariant_test.go
+--- a/proxy/internal/gateway/cache_prefix_invariant_test.go
++++ b/proxy/internal/gateway/cache_prefix_invariant_test.go
+@@ -961,7 +961,7 @@
+ 	if cause := h.sink.last(t).CacheBustCause; cause == bustCauseStreamSwitch {
+ 		t.Fatalf("a compressed stream was recorded as %q", cause)
+ 	}
+-	if h.srv.heldRawByStream(h.srv.adapters[0], providers.RequestMetadata{Provider: "anthropic", Model: c.model, Stream: true}, withMCP()) {
++	if h.srv.heldRawByStream(h.srv.adapters[0], providers.RequestMetadata{Provider: "anthropic", Model: c.model, Stream: true}, cacheRoute{}, withMCP()) {
+ 		t.Fatal("a compressed stream recorded a stream-raw lineage")
+ 	}
+ 	c.toolResult(filler("turn two"))
+diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.go
+--- a/proxy/internal/gateway/chatgpt.go
++++ b/proxy/internal/gateway/chatgpt.go
+@@ -116,8 +116,6 @@
+ 		httpx.Error(w, r, http.StatusBadRequest, "cave_request_read_failed", "Request body could not be read completely.")
+ 		return
+ 	}
+-	lockedRoutes, compiledPlanAllowed := compiledPlanRoutes(r.Header)
+-
+ 	suffix := strings.TrimPrefix(r.URL.Path, "/chatgpt")
+ 	if suffix == "" {
+ 		suffix = "/"
+@@ -131,6 +129,8 @@
+ 		s.chatGPTWebSocket(w, r, upstreamURL, requestID, rc)
+ 		return
+ 	}
++	lockedRoutes, compiledPlanAllowed := compiledPlanRoutes(r.Header)
++
+ 	if r.Method == http.MethodGet && suffix == "/models" && s.autoOffered() {
+ 		s.chatGPTAutoModels(w, r, upstreamURL)
+ 		return
+@@ -164,6 +164,8 @@
+ 	var comp *compressionOutcome
+ 	var meta providers.RequestMetadata
+ 	adapter := openai.New(s.chatGPTUpstream)
++	var route cacheRoute
++	var forwardHeaders http.Header
+ 	// The recovery proof is checked after the read: a manually started proxy has
+ 	// no CAVEMAN_RECOVERY stamp, and the request's own Caveman MCP retrieve tool
+ 	// (top-level tools or Codex's input[] additional_tools) then proves it, the
+@@ -185,6 +187,8 @@
+ 	var requestEncoding chatGPTRequestEncoding
+ 	var cgRun *routeRun
+ 	if compressCandidate {
++		forwardHeaders = chatGPTRequestHeaders(r.Header)
++		route = newCacheRoute(upstreamURL, forwardHeaders)
+ 		maxBytes := env.Int("CAVE_MAX_REQUEST_BYTES", 33554432)
+ 		captured, readErr := io.ReadAll(io.LimitReader(r.Body, int64(maxBytes)+1))
+ 		if readErr == nil && len(captured) <= maxBytes {
+@@ -223,7 +227,7 @@
+ 				skipReason = "recovery_unproven"
+ 			case inspectErr != nil:
+ 				skipReason = "inspect_failed"
+-			case s.rawPinned(adapter, meta, logicalBody):
++			case s.rawPinned(adapter, meta, route, logicalBody):
+ 				// As in proxy.go: a conversation pinned raw goes out as sent.
+ 				skipReason = "raw_pinned"
+ 			default:
+@@ -303,7 +307,10 @@
+ 	}
+ 	// Preserve OAuth/account/application headers, but never forward proxy-private
+ 	// metadata or hop-by-hop fields to the subscription backend.
+-	upReq.Header = chatGPTRequestHeaders(r.Header)
++	if forwardHeaders == nil {
++		forwardHeaders = chatGPTRequestHeaders(r.Header)
++	}
++	upReq.Header = forwardHeaders
+ 	if comp != nil {
+ 		upReq.Header.Del("Content-Length")
+ 	}
+@@ -398,7 +405,7 @@
+ 			return
+ 		}
+ 		if retryResp.StatusCode >= 200 && retryResp.StatusCode < 300 {
+-			s.pinRaw(adapter, meta, logicalBody, logicalSent)
++			s.pinRaw(adapter, meta, route, logicalBody, logicalSent)
+ 		}
+ 		rawRetried = true
+ 		logicalSent = logicalBody
+@@ -486,7 +493,7 @@
+ 	// body this route read whole and decoded can be compared.
+ 	cacheBustCause := ""
+ 	if logicalBody != nil && resp.StatusCode < 400 {
+-		cacheBustCause = s.observeCachedPrefix(adapter, meta, logicalBody, logicalSent, buildAcceptance(
++		cacheBustCause = s.observeCachedPrefix(adapter, meta, route, logicalBody, logicalSent, buildAcceptance(
+ 			rawRetried, false, false, comp, sentSeq, evidence.SessionID, requestID,
+ 		))
+ 	}
+diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/chatgpt_auto.go
+--- a/proxy/internal/gateway/chatgpt_auto.go
++++ b/proxy/internal/gateway/chatgpt_auto.go
+@@ -207,9 +207,11 @@
+ 	transform := providers.TransformResult{Body: asked, OptimizerIDs: []string{}}
+ 	var comp *compressionOutcome
+ 	lockedRoutes, planAllowed := compiledPlanRoutes(r.Header)
++	header := chatGPTRequestHeaders(r.Header)
++	cacheTarget := newCacheRoute(upstreamURL, header)
+ 	eligible := turn && rc.RuntimeMode == "compress" && s.compressor != nil && s.liveZoneCompressionAllowed(adapter, nil) && planAllowed && inspectErr == nil
+ 	// As in chatgpt.go: a conversation pinned raw goes out as sent.
+-	if eligible && !s.rawPinned(adapter, meta, asked) && s.cacheEpochAllows(r, adapter, meta, asked, evidence.SessionID) {
++	if eligible && !s.rawPinned(adapter, meta, cacheTarget, asked) && s.cacheEpochAllows(r, adapter, meta, asked, evidence.SessionID) {
+ 		comp = s.compressRequest(adapter, asked, meta, &transform, requestID, lockedRoutes)
+ 	}
+ 	sent, model := transform.Body, fallback
+@@ -231,7 +233,6 @@
+ 		}
+ 		sent = s.applyEffort(run, "openai", "/v1/responses", model, sent, route)
+ 	}
+-	header := chatGPTRequestHeaders(r.Header)
+ 	for _, name := range []string{"Content-Length", "Content-Encoding", "accept-encoding"} {
+ 		header.Del(name) // the body goes decoded; the answer comes back identity for its model rewrite
+ 	}
+@@ -288,6 +289,7 @@
+ 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+ 		_ = resp.Body.Close()
+ 		answered := route
++		sameModel := model == fallback
+ 		modelOnly := model != fallback && answered.Outcome == "routed" && onlyModelChanged(sent, asked, model)
+ 		route = RouteAnswer{Outcome: "degraded", Reason: "replay_failed", DecisionID: route.DecisionID}
+ 		sent, model, comp = asked, fallback, nil
+@@ -297,8 +299,8 @@
+ 		}
+ 		resp, err = send(asked)
+ 		served := err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300
+-		if served {
+-			s.pinRaw(adapter, meta, asked, compressed)
++		if served && sameModel {
++			s.pinRaw(adapter, meta, cacheTarget, asked, compressed)
+ 		}
+ 		switch {
+ 		case served && modelOnly:
+diff --git a/proxy/internal/gateway/chatgpt_test.go b/proxy/internal/gateway/chatgpt_test.go
+--- a/proxy/internal/gateway/chatgpt_test.go
++++ b/proxy/internal/gateway/chatgpt_test.go
+@@ -1525,15 +1525,46 @@
+ 	first, second, third := strings.Repeat("codex first output ", 40), strings.Repeat("codex second output ", 40), strings.Repeat("codex third output ", 40)
+ 	rt := &captureTransport{statuses: []int{http.StatusOK, http.StatusBadRequest, http.StatusOK, http.StatusOK}}
+ 	srv := chatGPTCompressServer(rt)
+-	serveChatGPT(srv, chatGPTTurn(first))
+-	serveChatGPT(srv, chatGPTTurn(first, second))
+-	serveChatGPT(srv, chatGPTTurn(first, second, third))
++	serveChatGPT(srv, chatGPTTurn(first), "ChatGPT-Account-Id", "account-a")
++	serveChatGPT(srv, chatGPTTurn(first, second), "ChatGPT-Account-Id", "account-a")
++	long := chatGPTTurn(first, second, third)
++	serveChatGPT(srv, long, "ChatGPT-Account-Id", "account-a")
++	serveChatGPT(srv, long, "ChatGPT-Account-Id", "account-b")
++	otherModel := strings.Replace(long, `"model":"gpt-5.5"`, `"model":"gpt-5.4"`, 1)
++	serveChatGPT(srv, otherModel, "ChatGPT-Account-Id", "account-a")
+ 
+-	if len(rt.bodies) != 4 || !bytes.Equal(rt.bodies[2], []byte(chatGPTTurn(first, second))) {
+-		t.Fatalf("test setup: want a rejected transformed turn 2 and its accepted raw retry, got %d calls", len(rt.bodies))
++	if len(rt.bodies) != 6 || !bytes.Equal(rt.bodies[2], []byte(chatGPTTurn(first, second))) {
++		t.Fatalf("test setup: want 6 attempts including the accepted raw retry, got %d", len(rt.bodies))
+ 	}
+-	if !bytes.Equal(rt.bodies[3], []byte(chatGPTTurn(first, second, third))) {
+-		t.Fatalf("the turn after an accepted raw retry must go out raw:\n%s", rt.bodies[3])
++	if !bytes.Equal(rt.bodies[3], []byte(long)) {
++		t.Fatal("the turn after an accepted raw retry must go out raw")
++	}
++	if bytes.Equal(rt.bodies[4], []byte(long)) || bytes.Equal(rt.bodies[5], []byte(otherModel)) {
++		t.Fatal("a raw pin must not suppress compression for another account or model")
++	}
++}
++
++func TestChatGPTContinuationRawRetryPinsOnlyExactRequest(t *testing.T) {
++	rt := &captureTransport{statuses: []int{http.StatusBadRequest, http.StatusOK, http.StatusOK, http.StatusOK}}
++	srv := chatGPTCompressServer(rt)
++	defer srv.Close()
++	turn := chatGPTTurn(strings.Repeat("codex output in the current turn ", 40))
++	makeBody := func(parent string) string { return `{"previous_response_id":"` + parent + `",` + turn[1:] }
++	first, next := makeBody("resp_first"), makeBody("resp_other")
++	for _, request := range []struct{ body, account, auth string }{
++		{first, "account-a", "Bearer token-a"}, {first, "account-a", "Bearer token-a"},
++		{next, "account-a", "Bearer token-a"}, {first, "account-b", "Bearer token-a"},
++		{first, "account-a", "Bearer token-b"},
++	} {
++		if rec := serveChatGPT(srv, request.body, "ChatGPT-Account-Id", request.account, "Authorization", request.auth); rec.Code != http.StatusOK {
++			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
++		}
++	}
++	if len(rt.bodies) != 6 || bytes.Equal(rt.bodies[0], []byte(first)) ||
++		!bytes.Equal(rt.bodies[1], []byte(first)) || !bytes.Equal(rt.bodies[2], []byte(first)) ||
++		bytes.Equal(rt.bodies[3], []byte(next)) || bytes.Equal(rt.bodies[4], []byte(first)) ||
++		bytes.Equal(rt.bodies[5], []byte(first)) {
++		t.Fatalf("only the exact request on the same account and credential should replay raw; got %d calls", len(rt.bodies))
+ 	}
+ }
+ 
+diff --git a/proxy/internal/gateway/prefix_monitor.go b/proxy/internal/gateway/prefix_monitor.go
+--- a/proxy/internal/gateway/prefix_monitor.go
++++ b/proxy/internal/gateway/prefix_monitor.go
+@@ -254,7 +254,10 @@
+ // cached prefix went out replaced (raw_pin.go), then runs the tripwire, logs
+ // what it found and returns the cause. A provider caches per model, so the
+ // model is part of the tripwire's key.
+-func (s *Server) observeCachedPrefix(adapter providers.Adapter, meta providers.RequestMetadata, body, accepted []byte, a acceptance) string {
++func (s *Server) observeCachedPrefix(adapter providers.Adapter, meta providers.RequestMetadata, route cacheRoute, body, accepted []byte, a acceptance) string {
++	if route == (cacheRoute{}) && providerUsesResponsesTools(meta.Provider, meta.Endpoint) {
++		return ""
++	}
+ 	sessionID, requestID := a.session, a.requestID
+ 	sent := bytes.Equal(accepted, body)
+ 	if sent && sessionID == "" && !a.streamRaw {
+@@ -265,13 +268,16 @@
+ 		return ""
+ 	}
+ 	key := sessionID + "\x00" + meta.Model
++	if route != (cacheRoute{}) {
++		key += "\x00" + string(route[:])
++	}
+ 	o := observation{client: client, forwarded: client, cached: cached, sent: a.sent, accepted: s.prefixSeq.Add(1)}
+ 	switch {
+ 	case a.rawRetry:
+ 		o.rebase = bustCauseRawRetry
+ 	case a.streamRaw:
+ 		o.rebase = bustCauseStreamSwitch
+-		s.recordLineage(adapter, client, cached, lineageStreamRaw)
++		s.recordLineage(adapter, meta.Model, route, client, cached, lineageStreamRaw)
+ 	case a.epochCompacted:
+ 		o.rebase = bustCauseEpochCompact
+ 	}
+@@ -281,18 +287,18 @@
+ 	forwardedCached := cached
+ 	if sent {
+ 		// Only a request that went out as sent can be one held to a raw pin.
+-		o.pinned = s.rawPinCoverage(adapter, newPrefixDigests(client))
++		o.pinned = s.rawPinCoverage(adapter, newPrefixDigests(client, route, meta.Model))
+ 	} else if o.forwarded, forwardedCached, ok = cachedPrefix(adapter, meta, accepted); !ok || len(o.forwarded) != len(client) {
+ 		return ""
+ 	} else if !componentsEqual(o.forwarded[:cached], client[:cached]) {
+ 		// Did it follow a replaced lineage past a raw anchor it repeats? Asked
+ 		// before this request records its own lineage.
+ 		if raw := s.prefixMonitor.longestRawAnchor(key, client); raw > 0 && s.prefixCache != nil {
+-			if n, form := s.longestLineage(newPrefixDigests(client), raw); form == lineageReplaced {
++			if n, form := s.longestLineage(newPrefixDigests(client, route, meta.Model), raw); form == lineageReplaced {
+ 				o.followed = n
+ 			}
+ 		}
+-		s.recordLineage(adapter, client, cached, lineageReplaced)
++		s.recordLineage(adapter, meta.Model, route, client, cached, lineageReplaced)
+ 	}
+ 	if sessionID == "" {
+ 		return ""
+diff --git a/proxy/internal/gateway/prefix_monitor_test.go b/proxy/internal/gateway/prefix_monitor_test.go
+--- a/proxy/internal/gateway/prefix_monitor_test.go
++++ b/proxy/internal/gateway/prefix_monitor_test.go
+@@ -460,7 +460,7 @@
+ 	body := []byte(`{"model":"claude-fable-5","system":"S","messages":[{"role":"user","content":[{"type":"text","text":"a long log","cache_control":{"type":"ephemeral"}}]}]}`)
+ 	accepted := []byte(`{"model":"claude-fable-5","system":"S","messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}]}`)
+ 
+-	cause := srv.observeCachedPrefix(adapter, meta, body, accepted, acceptance{sent: srv.prefixSeq.Add(1), session: "sess-marker", requestID: "req-marker"})
++	cause := srv.observeCachedPrefix(adapter, meta, cacheRoute{}, body, accepted, acceptance{sent: srv.prefixSeq.Add(1), session: "sess-marker", requestID: "req-marker"})
+ 	if cause != bustCauseCaveman {
+ 		t.Fatalf("a dropped breakpoint must count as caveman's bust, got %q", cause)
+ 	}
+diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
+--- a/proxy/internal/gateway/proxy.go
++++ b/proxy/internal/gateway/proxy.go
+@@ -12,6 +12,7 @@
+ 	"io"
+ 	"net"
+ 	"net/http"
++	"net/url"
+ 	"runtime/debug"
+ 	"slices"
+ 	"strconv"
+@@ -25,6 +26,7 @@
+ 	"github.com/JuliusBrussee/caveman/proxy/providers/anthropic"
+ 	"github.com/JuliusBrussee/caveman/proxy/providers/bedrock"
+ 	"github.com/JuliusBrussee/caveman/proxy/providers/gemini"
++	"github.com/JuliusBrussee/caveman/proxy/providers/openai"
+ 	"github.com/JuliusBrussee/caveman/proxy/providers/openaicompat"
+ 	"github.com/JuliusBrussee/caveman/shared/platform/cacheguard"
+ 	"github.com/JuliusBrussee/caveman/shared/platform/catalog"
+@@ -279,6 +281,22 @@
+ 		httpx.Error(w, r, http.StatusBadRequest, "cave_auto_unavailable", "Auto runs only on Claude and OpenAI models through Caveman, and this request goes to another provider (Bedrock, Vertex or a custom endpoint): pick another model with /model.")
+ 		return
+ 	}
++	var upstreamURL *url.URL
++	var upstreamHeaders http.Header
++	var cacheTarget cacheRoute
++	if providerUsesResponsesTools(meta.Provider, meta.Endpoint) {
++		upstreamURL, err = adapter.ResolveUpstreamURL(r.Context(), r, providers.RouteContext{})
++		if err == nil {
++			// These adapters map the wire credential without signing the body.
++			upstreamHeaders, err = adapter.SanitizeAndMapHeaders(r.Context(), r, credential, upstreamURL)
++			if err != nil {
++				providerHeaderError(w, r, err)
++				return
++			}
++			s.applyUpstreamAuthFallback(adapter.Name(), credential, upstreamHeaders)
++			cacheTarget = newCacheRoute(upstreamURL.String(), upstreamHeaders)
++		}
++	}
+ 
+ 	// Cache warming (cache_warm.go): a real request stops its stream's warming
+ 	// before anything is sent. Only an
+@@ -453,6 +471,9 @@
+ 			// MCP recovery still compresses both create and continue via markers.
+ 			anthropicThread, _ := anthropicThreadType(body)
+ 			serverRetrieve := authMode == AuthModePAYG && !s.recoveryViaMCP && !hasRetrieveTool(body) && serverRetrieveSupported(meta.Provider, meta.Endpoint) && !(meta.Provider == "anthropic" && anthropicThread)
++			if serverRetrieve && providerUsesResponsesTools(meta.Provider, meta.Endpoint) && openai.ResponsesHasServerContext(body) {
++				serverRetrieve = false // replaying provider-managed input can duplicate conversation items
++			}
+ 			if serverRetrieve {
+ 				if _, canRetrieve := s.compressor.(Retriever); !canRetrieve {
+ 					serverRetrieve = false
+@@ -463,7 +484,7 @@
+ 			// raw, and a conversation is held to the form its longest lineage was
+ 			// cached in (raw_pin.go): once a turn of it streamed, it stays raw. A
+ 			// stream after compressed turns is the one bust this path cannot avoid.
+-			serverRetrieveAllowed := serverRetrieve && !meta.Stream && !s.heldRawByStream(adapter, meta, body)
++			serverRetrieveAllowed := serverRetrieve && !meta.Stream && !s.heldRawByStream(adapter, meta, cacheTarget, body)
+ 			// Marker-only compression needs a recovery path the caller can actually reach.
+ 			// PAYG keeps its pre-existing MCP-recovery rule; subscription and OAuth go
+ 			// exclusively through the live-zone predicate above (which itself requires MCP
+@@ -477,7 +498,7 @@
+ 			// A stream carrying the caveman MCP tool compresses on the marker path,
+ 			// so it did not go out raw for being a stream.
+ 			streamRaw = serverRetrieve && meta.Stream && s.prefixCache != nil && !markerOnlyAllowed
+-			if (markerOnlyAllowed || serverRetrieveAllowed) && s.rawPinned(adapter, meta, body) {
++			if (markerOnlyAllowed || serverRetrieveAllowed) && s.rawPinned(adapter, meta, cacheTarget, body) {
+ 				// The provider accepted this conversation only raw once (see
+ 				// raw_pin.go): what it cached is the original bytes, so everything
+ 				// that extends it goes out exactly as the client sent it.
+@@ -510,7 +531,7 @@
+ 			}
+ 			// A conversation that was raw-pinned must go out raw — never run tool
+ 			// catalog rewrites, native transforms, or breakpoint plans over it.
+-			if s.rawPinned(adapter, meta, body) {
++			if s.rawPinned(adapter, meta, cacheTarget, body) {
+ 				break
+ 			}
+ 			// Opt-in deterministic tool-catalog sorting prevents MCP reconnect
+@@ -588,7 +609,7 @@
+ 		if authMode == AuthModeSubscription {
+ 			break
+ 		}
+-		if s.rawPinned(adapter, meta, body) {
++		if s.rawPinned(adapter, meta, cacheTarget, body) {
+ 			break // the provider cached this conversation as text (raw_pin.go)
+ 		}
+ 		comp = s.pixelRequest(body, meta, &transform, requestID)
+@@ -718,7 +739,7 @@
+ 	} else if run != nil {
+ 		transform.Body = nativeHistory(meta.Provider, meta.Endpoint, transform.Body)
+ 		if !countTokens && rc.Optimizers[providers.TurnEffortOptimizerID] &&
+-			effectiveRuntimeMode == "compress" && len(lockedRoutes) == 0 && !s.rawPinned(adapter, meta, body) {
++			effectiveRuntimeMode == "compress" && len(lockedRoutes) == 0 && !s.rawPinned(adapter, meta, cacheTarget, body) {
+ 			run.localTurnEffort = true
+ 			run.key = localTurnEffortSessionKey(run, adapter, meta, transform.Body)
+ 			answer, active := planLocalTurnEffort(meta.Provider, meta.Endpoint, meta.Model, transform.Body)
+@@ -757,7 +778,9 @@
+ 	cacheBustCause := ""
+ 	rawRetried := false
+ 
+-	upstreamURL, err := adapter.ResolveUpstreamURL(r.Context(), r, providers.RouteContext{})
++	if upstreamURL == nil {
++		upstreamURL, err = adapter.ResolveUpstreamURL(r.Context(), r, providers.RouteContext{})
++	}
+ 	if err != nil {
+ 		if errors.Is(err, providers.ErrGoogleRequestCredentials) {
+ 			httpx.Error(w, r, http.StatusBadRequest, "cave_provider_credentials_conflict", providers.ErrGoogleRequestCredentials.Error())
+@@ -770,16 +793,18 @@
+ 	if !statsPricingOriginKnown(meta.Provider, upstreamURL) {
+ 		evidence.statsPricingUnsupportedReason = "custom_provider_origin"
+ 	}
+-	authContext := providers.WithRequestPayloadSHA256(r.Context(), transformedHash)
+-	upstreamHeaders, err := adapter.SanitizeAndMapHeaders(authContext, r, credential, upstreamURL)
+-	if err != nil {
+-		providerHeaderError(w, r, err)
+-		return
++	if upstreamHeaders == nil {
++		authContext := providers.WithRequestPayloadSHA256(r.Context(), transformedHash)
++		upstreamHeaders, err = adapter.SanitizeAndMapHeaders(authContext, r, credential, upstreamURL)
++		if err != nil {
++			providerHeaderError(w, r, err)
++			return
++		}
++		s.applyUpstreamAuthFallback(adapter.Name(), credential, upstreamHeaders)
+ 	}
+ 	if authMode != AuthModePAYG && r.UserAgent() != "" {
+ 		upstreamHeaders.Set("user-agent", r.UserAgent())
+ 	}
+-	s.applyUpstreamAuthFallback(adapter.Name(), credential, upstreamHeaders)
+ 	switch {
+ 	case meta.Model != agentModel:
+ 		// An identity answer, so the agent's copy can name the model it asked for.
+@@ -971,8 +996,17 @@
+ 			return
+ 		}
+ 		retryServed := retryResp.StatusCode >= 200 && retryResp.StatusCode < 300
+-		if retryServed {
+-			s.pinRaw(adapter, meta, body, transform.Body)
++		if cacheTarget == (cacheRoute{}) {
++			if retryServed {
++				s.pinRaw(adapter, meta, cacheTarget, body, transform.Body)
++			}
++		} else {
++			retryTarget := newCacheRoute(upstreamURL.String(), retryHeaders)
++			// A retry on a different model or account does not isolate the transform.
++			if retryServed && meta.Model == modelRequested && retryTarget == cacheTarget {
++				s.pinRaw(adapter, meta, retryTarget, body, transform.Body)
++			}
++			cacheTarget = retryTarget
+ 		}
+ 		// Only a served retry is evidence: when the refused bytes differed from
+ 		// the original in the model alone, the provider refused that model
+@@ -1034,11 +1068,12 @@
+ 	// of transforms is skipped: its raw bytes are the caller's choice, not ours.
+ 	// Splitting two large bodies is not free, so it runs alongside the response
+ 	// stream; estimateWG is joined before every record() that reads the cause.
+-	if resp.StatusCode < 400 && effectiveRuntimeMode == rc.RuntimeMode {
++	if resp.StatusCode < 400 && effectiveRuntimeMode == rc.RuntimeMode &&
++		(cacheTarget == (cacheRoute{}) || meta.Model == modelRequested) {
+ 		estimateWG.Add(1)
+ 		go func(meta providers.RequestMetadata, accepted []byte, rawRetried bool, comp *compressionOutcome, sessionID string) {
+ 			defer estimateWG.Done()
+-			cacheBustCause = s.observeCachedPrefix(adapter, meta, body, accepted, buildAcceptance(
++			cacheBustCause = s.observeCachedPrefix(adapter, meta, cacheTarget, body, accepted, buildAcceptance(
+ 				rawRetried, streamRaw, stripFrozen, comp, sentSeq, sessionID, requestID,
+ 			))
+ 		}(meta, transform.Body, rawRetried, comp, evidence.SessionID)
+diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.go
+--- a/proxy/internal/gateway/raw_pin.go
++++ b/proxy/internal/gateway/raw_pin.go
+@@ -5,6 +5,7 @@
+ 	"crypto/sha256"
+ 	"encoding/binary"
+ 	"hash"
++	"net/http"
+ 	"slices"
+ 	"sync"
+ 
+@@ -34,7 +35,8 @@
+ // memory (a failing store cannot unpin a conversation this process pinned).
+ // The store never evicts pin rows (RawPinHandle).
+ const (
+-	rawPinScope = "rawpin"
++	rawPinScope     = "rawpin"
++	rawRequestScope = "raw-request-v2"
+ 	// rawPinSlots bounds the pins kept per conversation identity.
+ 	rawPinSlots = 64
+ 	// rawPinIdentities bounds the in-memory copy; the store keeps the rest.
+@@ -51,6 +53,42 @@
+ 	lineageMemory = 65536
+ )
+ 
++// cacheRoute scopes Responses decisions to the configured upstream URL and
++// the identity selected by its wire headers. Persist only derived digests.
++type cacheRoute [sha256.Size]byte
++
++func newCacheRoute(upstream string, header http.Header) (route cacheRoute) {
++	h := sha256.New()
++	writeCacheKeyPart(h, "responses-cache-route-v1")
++	writeCacheKeyPart(h, upstream)
++	for _, name := range [...]string{"Authorization", "Api-Key", "X-Api-Key", "OpenAI-Organization", "OpenAI-Project", "ChatGPT-Account-Id"} {
++		values := header.Values(name)
++		var count [8]byte
++		binary.BigEndian.PutUint64(count[:], uint64(len(values)))
++		_, _ = h.Write(count[:])
++		for _, value := range values {
++			writeCacheKeyPart(h, value)
++		}
++	}
++	h.Sum(route[:0])
++	return route
++}
++
++func writeCacheKeyPart(h hash.Hash, value string) {
++	var n [8]byte
++	binary.BigEndian.PutUint64(n[:], uint64(len(value)))
++	_, _ = h.Write(n[:])
++	_, _ = h.Write([]byte(value))
++}
++
++func (route cacheRoute) exactRequestKey(body []byte) (key [sha256.Size]byte) {
++	h := sha256.New()
++	_, _ = h.Write(route[:])
++	_, _ = h.Write(body)
++	h.Sum(key[:0])
++	return key
++}
++
+ // RawPinHandle marks a PrefixCache row holding a raw pin. The store keeps these
+ // out of its LRU eviction: losing one re-substitutes over the raw prefix the
+ // provider cached.
+@@ -146,19 +184,29 @@
+ // after rejecting transformed. It pins only a conversation's own bytes, and
+ // only when the two differ inside what body caches; otherwise the next turn's
+ // substitutions already extend it.
+-func (s *Server) pinRaw(adapter providers.Adapter, meta providers.RequestMetadata, body, transformed []byte) {
+-	if s.prefixCache == nil {
++func (s *Server) pinRaw(adapter providers.Adapter, meta providers.RequestMetadata, route cacheRoute, body, transformed []byte) {
++	if s.prefixCache == nil || route == (cacheRoute{}) && providerUsesResponsesTools(meta.Provider, meta.Endpoint) {
+ 		return // nothing was ever substituted, so raw already extends raw
+ 	}
+ 	components, cached, ok := cachedPrefix(adapter, meta, body)
++	if !ok {
++		// The provider accepted this exact request, not a standalone prefix.
++		if route != (cacheRoute{}) && !bytes.Equal(body, transformed) {
++			key := route.exactRequestKey(body)
++			if _, err := s.prefixCache.RememberReplacement(rawRequestScope, key[:], nil, RawDecisionHandle); err != nil {
++				s.unpersistedRaw.add(rawRequestScope, key[:])
++			}
++		}
++		return
++	}
+ 	shared := sharedComponents(adapter)
+-	if !ok || cached <= shared {
++	if cached <= shared {
+ 		return
+ 	}
+ 	if sent, _, ok := cachedPrefix(adapter, meta, transformed); ok && len(sent) >= cached && digestComponents(sent[:cached]) == digestComponents(components[:cached]) {
+ 		return
+ 	}
+-	prefix := newPrefixDigests(components)
++	prefix := newPrefixDigests(components, route, meta.Model)
+ 	identity := prefix.at(shared + 1)
+ 	pin := rawPin{n: uint32(cached), digest: prefix.at(cached)}
+ 	s.pinsFor(identity) // merge with the stored pins before adding this one
+@@ -174,15 +222,20 @@
+ 
+ // rawPinned reports whether body must go out raw: it extends a raw pin and no
+ // longer prefix of it went out replaced (the longest lineage wins).
+-func (s *Server) rawPinned(adapter providers.Adapter, meta providers.RequestMetadata, body []byte) bool {
+-	if s.prefixCache == nil {
++func (s *Server) rawPinned(adapter providers.Adapter, meta providers.RequestMetadata, route cacheRoute, body []byte) bool {
++	if s.prefixCache == nil || route == (cacheRoute{}) && providerUsesResponsesTools(meta.Provider, meta.Endpoint) {
+ 		return false
+ 	}
+ 	components, _, ok := cachedPrefix(adapter, meta, body)
+ 	if !ok {
+-		return false
++		if route == (cacheRoute{}) {
++			return false
++		}
++		key := route.exactRequestKey(body)
++		_, handle, hit := s.prefixCache.LookupReplacement(rawRequestScope, key[:])
++		return hit && handle == RawDecisionHandle || s.unpersistedRaw.has(rawRequestScope, key[:])
+ 	}
+-	prefix := newPrefixDigests(components)
++	prefix := newPrefixDigests(components, route, meta.Model)
+ 	pinned := s.rawPinCoverage(adapter, prefix)
+ 	if pinned == 0 {
+ 		return false
+@@ -194,15 +247,15 @@
+ // heldRawByStream reports whether the longest lineage body extends was cached
+ // raw by a PAYG stream, so the server-side retrieve path must not start
+ // compressing it.
+-func (s *Server) heldRawByStream(adapter providers.Adapter, meta providers.RequestMetadata, body []byte) bool {
+-	if s.prefixCache == nil {
++func (s *Server) heldRawByStream(adapter providers.Adapter, meta providers.RequestMetadata, route cacheRoute, body []byte) bool {
++	if s.prefixCache == nil || route == (cacheRoute{}) && providerUsesResponsesTools(meta.Provider, meta.Endpoint) {
+ 		return false
+ 	}
+ 	components, _, ok := cachedPrefix(adapter, meta, body)
+ 	if !ok {
+ 		return false
+ 	}
+-	_, form := s.longestLineage(newPrefixDigests(components), sharedComponents(adapter))
++	_, form := s.longestLineage(newPrefixDigests(components, route, meta.Model), sharedComponents(adapter))
+ 	return form == lineageStreamRaw
+ }
+ 
+@@ -269,11 +322,16 @@
+ 
+ // recordLineage records that an accepted request cached its prefix
+ // [:cached] (client components) in form. The first record of a prefix wins.
+-func (s *Server) recordLineage(adapter providers.Adapter, client [][]byte, cached int, form byte) {
++func (s *Server) recordLineage(adapter providers.Adapter, model string, route cacheRoute, client [][]byte, cached int, form byte) {
+ 	if s.prefixCache == nil || cached <= sharedComponents(adapter) {
+ 		return
+ 	}
+-	digest := digestComponents(client[:cached])
++	h := route.prefixHash(model)
++	for _, c := range client[:cached] {
++		_, _ = h.Write(c)
++	}
++	var digest [sha256.Size]byte
++	h.Sum(digest[:0])
+ 	if s.lineages.put(digest, form) {
+ 		_, _ = s.prefixCache.RememberReplacement(lineageScope, digest[:], []byte{form}, lineageHandle)
+ 	}
+@@ -372,8 +430,18 @@
+ 	sums       [][32]byte
+ }
+ 
+-func newPrefixDigests(components [][]byte) *prefixDigests {
+-	return &prefixDigests{components: components, h: sha256.New()}
++func (route cacheRoute) prefixHash(model string) hash.Hash {
++	h := sha256.New()
++	if route != (cacheRoute{}) {
++		writeCacheKeyPart(h, "responses-cache-prefix-v1")
++		_, _ = h.Write(route[:])
++		writeCacheKeyPart(h, model)
++	}
++	return h
++}
++
++func newPrefixDigests(components [][]byte, route cacheRoute, model string) *prefixDigests {
++	return &prefixDigests{components: components, h: route.prefixHash(model)}
+ }
+ 
+ func (d *prefixDigests) at(n int) [32]byte {
+diff --git a/proxy/internal/gateway/server.go b/proxy/internal/gateway/server.go
+--- a/proxy/internal/gateway/server.go
++++ b/proxy/internal/gateway/server.go
+@@ -578,7 +578,7 @@
+ 	EpochCompact string
+ 	// EpochClock overrides time.Now for epoch TTL checks (tests only).
+ 	EpochClock func() time.Time
+-	HTTPClient     *http.Client
++	HTTPClient *http.Client
+ 	// SessionMarkerKey validates local native-hook correlation markers. Valid
+ 	// markers are stripped before provider inspection and forwarding.
+ 	SessionMarkerKey []byte
+diff --git a/proxy/internal/gateway/websocket_route.go b/proxy/internal/gateway/websocket_route.go
+--- a/proxy/internal/gateway/websocket_route.go
++++ b/proxy/internal/gateway/websocket_route.go
+@@ -42,8 +42,8 @@
+ 	return ok
+ }
+ 
+-// responsesWebSocket forwards the handshake and then opaque bytes in both
+-// directions. It never parses, captures, transforms, retries, or meters frames.
++// responsesWebSocket forwards the handshake and relays frames, rewriting
++// eligible client requests only when the caller's compression policy allows it.
+ // ReverseProxy uses the configured transport directly: SSRF dial guards, outbound
+ // proxies, TLS roots, and handshake bounds remain in force; redirects are not
+ // followed. Its upgrade copier propagates cancellation and either peer's close.
+@@ -70,13 +70,14 @@
+ 		return
+ 	}
+ 	credential := s.creds.Resolve(adapter.Name(), r)
++	authMode := ClassifyResolvedAuthMode(r.Header, credential)
+ 	headers, err := adapter.SanitizeAndMapHeaders(ctx, r, credential, upstream)
+ 	if err != nil {
+ 		providerHeaderError(w, r, err)
+ 		return
+ 	}
+ 	s.applyUpstreamAuthFallback(adapter.Name(), credential, headers)
+-	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc)
++	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc, authMode)
+ }
+ 
+ // chatGPTWebSocket relays Codex's ChatGPT-subscription /chatgpt/responses
+@@ -105,7 +106,7 @@
+ 		return
+ 	}
+ 	headers := chatGPTRequestHeaders(r.Header)
+-	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc)
++	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc, AuthModeSubscription)
+ }
+ 
+ func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
+@@ -127,7 +128,14 @@
+ 	return true
+ }
+ 
+-func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx context.Context, upstream *url.URL, headers http.Header, requestID string, rc RequestContext) {
++func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx context.Context, upstream *url.URL, headers http.Header, requestID string, rc RequestContext, authMode AuthMode) {
++	subscriptionPolicy := authMode == AuthModeSubscription || authMode == AuthModeOAuth
++	rewriteFrames := s.compressor != nil && rc.RuntimeMode == "compress" &&
++		(!subscriptionPolicy || s.liveZoneConfigured(wsOpenAIAdapter))
++	var lockedRoutes []compiledRoute
++	if rewriteFrames {
++		lockedRoutes, rewriteFrames = compiledPlanRoutes(r.Header)
++	}
+ 	for _, name := range []string{"Content-Type", "Content-Length", "Content-Encoding", "Accept-Encoding"} {
+ 		headers.Del(name)
+ 	}
+@@ -175,10 +183,10 @@
+ 				}
+ 				// Intercept uncompressed RFC 6455 client response.create frames for
+ 				// OpenAI/Codex Responses WebSocket routes when compression is active.
+-				if s.compressor != nil && rc.RuntimeMode == "compress" && !wsResponseHasDeflate(resp.Header.Get("Sec-WebSocket-Extensions")) {
++				if rewriteFrames && !wsResponseHasDeflate(resp.Header.Get("Sec-WebSocket-Extensions")) {
+ 					canonical := rc.Optimizers[providers.CanonicalToolOrderOptimizerID]
+ 					sessionID := boundedEvidenceToken(r.Header.Get("x-cave-session"), 256)
+-					duplex = newWSClientFrameRewriter(duplex, s, r.URL.Path, sessionID, canonical)
++					duplex = newWSClientFrameRewriter(duplex, s, r, newCacheRoute(upstream.String(), headers), sessionID, canonical, lockedRoutes)
+ 				}
+ 				resp.Body = websocketDuplexBody{duplex}
+ 			}
 diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gateway/websocket_transform.go
 --- a/proxy/internal/gateway/websocket_transform.go
 +++ b/proxy/internal/gateway/websocket_transform.go
-@@ -5,7 +5,9 @@ import (
+@@ -5,7 +5,9 @@
  	"crypto/rand"
  	"encoding/binary"
  	"encoding/json"
@@ -16,7 +703,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  	"strings"
  	"sync"
  
-@@ -28,22 +30,28 @@ var wsOpenAIAdapter = openai.Adapter{}
+@@ -28,22 +30,29 @@
  // non-shrinking frame is forwarded verbatim byte-for-byte (fail-closed).
  type wsClientFrameRewriter struct {
  	io.ReadWriteCloser
@@ -25,21 +712,22 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 -	sessionID  string
 -	canonical  bool
 -	maxPayload int
+-
+-	mu  sync.Mutex
+-	buf []byte
 +	srv          *Server
 +	request      *http.Request
 +	endpoint     string
++	cacheRoute   cacheRoute
 +	sessionID    string
 +	canonical    bool
 +	lockedRoutes []compiledRoute
 +	maxPayload   int
- 
--	mu  sync.Mutex
--	buf []byte
++
 +	mu          sync.Mutex
 +	buf         []byte
-+	passthrough int64  // remaining payload bytes of an oversized frame
-+	fragment    []byte // unmasked copy of a fragmented client text message, for correlation only
-+	lineage     wsLineageObserver
++	passthrough int64 // remaining payload bytes of an oversized frame
++	fragmented  bool
  }
  
  func newWSClientFrameRewriter(
@@ -47,47 +735,31 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  	srv *Server,
 -	endpoint string,
 +	request *http.Request,
++	route cacheRoute,
  	sessionID string,
  	canonical bool,
 +	lockedRoutes []compiledRoute,
  ) io.ReadWriteCloser {
  	maxBytes := env.Int("CAVE_MAX_REQUEST_BYTES", 33554432)
  	if maxBytes <= 0 {
-@@ -52,19 +60,48 @@ func newWSClientFrameRewriter(
+@@ -52,9 +61,12 @@
  	return &wsClientFrameRewriter{
  		ReadWriteCloser: inner,
  		srv:             srv,
 -		endpoint:        endpoint,
 +		request:         request,
 +		endpoint:        strings.TrimPrefix(request.URL.Path, "/chatgpt"),
++		cacheRoute:      route,
  		sessionID:       sessionID,
  		canonical:       canonical,
 +		lockedRoutes:    lockedRoutes,
  		maxPayload:      maxBytes,
-+		lineage:         wsLineageObserver{publicResponses: request.URL.Path == "/v1/responses" || request.URL.Path == "/openai/v1/responses"},
  	}
  }
- 
-+func (w *wsClientFrameRewriter) Read(p []byte) (int, error) {
-+	n, err := w.ReadWriteCloser.Read(p)
-+	if n > 0 && w.srv != nil && w.srv.prefixCache != nil && !w.lineage.stopped.Load() {
-+		w.lineage.observe(w.srv, p[:n])
-+	}
-+	if err != nil || w.lineage.stopped.Load() {
-+		w.lineage.frame, w.lineage.message = nil, nil
-+	}
-+	return n, err
-+}
-+
- func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
- 	if len(p) == 0 {
- 		return 0, nil
+@@ -65,6 +77,18 @@
  	}
  	w.mu.Lock()
  	defer w.mu.Unlock()
-+	if w.lineage.stopped.Load() {
-+		w.fragment = nil
-+	}
 +	written := len(p)
 +	if w.passthrough > 0 {
 +		n := min(w.passthrough, int64(len(p)))
@@ -103,7 +775,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  
  	w.buf = append(w.buf, p...)
  	for len(w.buf) >= 2 {
-@@ -72,28 +109,47 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
+@@ -72,30 +96,29 @@
  		if needMore {
  			break
  		}
@@ -114,8 +786,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 -			// Oversized frame: flush buffered bytes straight through without parsing.
 -			if err := writeAll(w.ReadWriteCloser, w.buf); err != nil {
 -				w.buf = w.buf[:0]
-+			w.lineage.stop()
-+			w.fragment = nil
++			w.trackFragments(opcode, fin)
 +			n := min(payloadLen, int64(len(w.buf)-headerLen))
 +			end := headerLen + int(n)
 +			if err := writeAll(w.ReadWriteCloser, w.buf[:end]); err != nil {
@@ -137,61 +808,52 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 -			copy(payload, rawFrame[headerLen:frameLen])
 -			for i := range payload {
 -				payload[i] ^= maskKey[i&3]
-+		if opcode < 8 {
-+			switch {
-+			case rsv != 0 || !masked:
-+				w.lineage.stop()
-+			case opcode == 1 && w.fragment == nil && fin:
-+				outFrame = w.handleCreate(appendUnmasked(nil, rawFrame[headerLen:], maskKey), true)
-+			case opcode == 1 && w.fragment == nil:
-+				if w.tracksLineage() {
-+					w.fragment = appendUnmasked([]byte{}, rawFrame[headerLen:], maskKey)
-+				}
-+			case opcode == 0 && w.fragment != nil && int64(len(w.fragment))+payloadLen <= int64(w.maxPayload):
-+				w.fragment = appendUnmasked(w.fragment, rawFrame[headerLen:], maskKey)
-+				if fin {
-+					w.handleCreate(w.fragment, false)
-+					w.fragment = nil
-+				}
-+			default:
-+				w.lineage.stop()
- 			}
+-			}
 -			if transformed, changed := w.transformCreatePayload(payload); changed {
 -				outFrame = encodeMaskedWSTextFrame(transformed)
-+			if w.lineage.stopped.Load() {
-+				w.fragment = nil
- 			}
+-			}
++		if opcode == 1 && fin && !w.fragmented && rsv == 0 && masked {
++			outFrame = w.handleCreate(appendUnmasked(nil, rawFrame[headerLen:], maskKey))
  		}
++		w.trackFragments(opcode, fin)
  		if len(outFrame) == 0 {
-@@ -109,20 +165,53 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
+ 			outFrame = rawFrame
+ 		}
+@@ -109,20 +132,48 @@
  		}
  		w.buf = w.buf[:remaining]
  	}
 -	return len(p), nil
 +	return written, nil
- }
- 
--func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte, bool) {
--	if w.srv == nil || w.srv.compressor == nil {
--		return nil, false
++}
++
 +func appendUnmasked(dst, payload []byte, mask [4]byte) []byte {
 +	n := len(dst)
 +	dst = append(dst, payload...)
 +	for i := range payload {
 +		dst[n+i] ^= mask[i&3]
- 	}
++	}
 +	return dst
+ }
+ 
+-func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte, bool) {
+-	if w.srv == nil || w.srv.compressor == nil {
+-		return nil, false
++func (w *wsClientFrameRewriter) trackFragments(opcode byte, fin bool) {
++	switch opcode {
++	case 1, 2:
++		w.fragmented = w.fragmented || !fin
++	case 0:
++		if fin {
++			w.fragmented = false
++		}
+ 	}
 +}
 +
-+func (w *wsClientFrameRewriter) tracksLineage() bool {
-+	return w.srv != nil && w.srv.prefixCache != nil && !w.lineage.stopped.Load()
-+}
-+
-+func (w *wsClientFrameRewriter) handleCreate(payload []byte, rewrite bool) []byte {
++func (w *wsClientFrameRewriter) handleCreate(payload []byte) []byte {
  	root, ok := jsonsplice.Root(payload)
  	if !ok {
 -		return nil, false
-+		w.lineage.stop()
 +		return nil
  	}
  	typ, ok := jsonsplice.StringField(payload, root, "type")
@@ -199,82 +861,58 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 -		return nil, false
 +		return nil
 +	}
-+	var transformed []byte
-+	var pending wsPendingCreate
-+	if rewrite {
-+		transformed, pending = w.transformCreatePayload(payload, root)
-+	}
-+	if w.tracksLineage() {
-+		// Queue before writing: the reader can see the reply before Write returns.
-+		w.lineage.sent(payload, root, pending)
-+	}
++	transformed := w.transformCreatePayload(payload, root)
 +	if transformed == nil {
 +		return nil
 +	}
 +	return encodeMaskedWSTextFrame(transformed)
 +}
 +
-+func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte, root jsonsplice.Span) ([]byte, wsPendingCreate) {
-+	if w.srv == nil || w.srv.compressor == nil {
-+		return nil, wsPendingCreate{}
-+	}
-+	if !w.srv.mcpRecoveryAvailable(payload) {
-+		return nil, wsPendingCreate{}
++func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte, root jsonsplice.Span) []byte {
++	if w.srv == nil || w.srv.compressor == nil || !w.srv.mcpRecoveryAvailable(payload) {
++		return nil
  	}
  	model, _ := jsonsplice.StringField(payload, root, "model")
  	meta := providers.RequestMetadata{
-@@ -130,24 +219,28 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -130,24 +181,18 @@
  		Endpoint: w.endpoint,
  		Model:    model,
  	}
-+	if w.srv.rawPinned(wsOpenAIAdapter, meta, payload) {
-+		return nil, wsPendingCreate{}
-+	}
-+	allowNew := w.srv.cacheEpochAllows(w.request, wsOpenAIAdapter, meta, payload, w.sessionID)
- 	transform := providers.TransformResult{Body: payload}
+-	transform := providers.TransformResult{Body: payload}
 -	changed := false
 -	if w.canonical {
 -		if applyZoneHeadCanonicalTools(&transform, meta, true, nil) {
 -			changed = true
-+	comp := w.srv.rewriteRequest(wsOpenAIAdapter, payload, meta, &transform, "ws-responses", w.lockedRoutes, allowNew, w.sessionID)
-+	canonical := applyZoneHeadCanonicalTools(&transform, meta, w.canonical, w.lockedRoutes)
-+	changed := canonical || comp != nil
-+	if !changed || len(transform.Body) == 0 || !json.Valid(transform.Body) || bytes.Equal(transform.Body, payload) {
-+		return nil, wsPendingCreate{}
-+	}
-+	var pending wsPendingCreate
-+	if w.tracksLineage() {
-+		client, cached, ok := cachedPrefix(wsOpenAIAdapter, meta, payload)
-+		if ok && cached > sharedComponents(wsOpenAIAdapter) {
-+			wire, _, valid := cachedPrefix(wsOpenAIAdapter, meta, transform.Body)
-+			if valid && len(wire) == len(client) && !componentsEqual(wire[:cached], client[:cached]) {
-+				pending = wsPendingCreate{digest: digestComponents(client[:cached]), replaced: true}
-+			}
- 		}
- 	}
+-		}
+-	}
 -	comp := w.srv.rewriteRequest(wsOpenAIAdapter, transform.Body, meta, &transform, "ws-responses", nil, true, w.sessionID)
 -	if comp != nil && len(transform.Body) > 0 && !bytes.Equal(transform.Body, payload) {
 -		changed = true
 -	}
 -	if !changed || len(transform.Body) == 0 || !json.Valid(transform.Body) {
 -		return nil, false
--	}
++	if w.srv.rawPinned(wsOpenAIAdapter, meta, w.cacheRoute, payload) {
++		return nil
+ 	}
 -	if bytes.Equal(transform.Body, payload) {
 -		return nil, false
--	}
++	allowNew := w.srv.cacheEpochAllows(w.request, wsOpenAIAdapter, meta, payload, w.sessionID)
++	transform := providers.TransformResult{Body: payload}
++	comp := w.srv.rewriteRequest(wsOpenAIAdapter, payload, meta, &transform, "ws-responses", w.lockedRoutes, allowNew, w.sessionID)
++	canonical := applyZoneHeadCanonicalTools(&transform, meta, w.canonical, w.lockedRoutes)
++	changed := canonical || comp != nil
++	if !changed || len(transform.Body) == 0 || !json.Valid(transform.Body) || bytes.Equal(transform.Body, payload) {
++		return nil
+ 	}
 -	return transform.Body, true
-+	return transform.Body, pending
++	return transform.Body
  }
  
  func parseWSFrameHeader(buf []byte) (frameLen int64, headerLen int, fin bool, rsv byte, opcode byte, masked bool, maskKey [4]byte, payloadLen int64, needMore bool) {
 diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal/gateway/websocket_transform_test.go
 --- a/proxy/internal/gateway/websocket_transform_test.go
 +++ b/proxy/internal/gateway/websocket_transform_test.go
-@@ -2,24 +2,73 @@ package gateway
- 
- import (
- 	"bytes"
-+	"context"
+@@ -5,18 +5,54 @@
  	"encoding/json"
  	"fmt"
  	"io"
@@ -283,7 +921,6 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +	"strconv"
  	"strings"
  	"testing"
-+	"time"
  
  	"github.com/JuliusBrussee/caveman/engine"
  	"github.com/JuliusBrussee/caveman/engine/ccr"
@@ -292,8 +929,6 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +	"github.com/gobwas/ws"
  )
  
--type memReadWriteCloser struct {
--	written bytes.Buffer
 +func TestResponsesServerContextSkipsInternalRetrieve(t *testing.T) {
 +	rt := &captureTransport{}
 +	srv := New(Config{
@@ -321,33 +956,20 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +		!bytes.Contains(rt.bodies[1], []byte("caveman_retrieve")) {
 +		t.Fatal("request with hidden context must pass intact; autonomous text must still support internal retrieval")
 +	}
++}
++
+ type memReadWriteCloser struct {
+-	written bytes.Buffer
++	incoming bytes.Buffer
++	written  bytes.Buffer
  }
  
 -func (m *memReadWriteCloser) Read(p []byte) (int, error)  { return 0, io.EOF }
-+type memReadWriteCloser struct {
-+	incoming bytes.Buffer
-+	written  bytes.Buffer
-+}
-+
 +func (m *memReadWriteCloser) Read(p []byte) (int, error)  { return m.incoming.Read(p) }
  func (m *memReadWriteCloser) Write(p []byte) (int, error) { return m.written.Write(p) }
  func (m *memReadWriteCloser) Close() error                { return nil }
  
-+type blockedWSLineageCache struct {
-+	PrefixCache
-+	started chan struct{}
-+}
-+
-+func (c blockedWSLineageCache) PersistReplacement(ctx context.Context, _ string, _, _ []byte, _ string) error {
-+	close(c.started)
-+	<-ctx.Done()
-+	return ctx.Err()
-+}
-+
- func decodeMaskedWSTextFrame(t *testing.T, raw []byte) string {
- 	t.Helper()
- 	frameLen, headerLen, fin, rsv, opcode, masked, maskKey, payloadLen, needMore := parseWSFrameHeader(raw)
-@@ -45,8 +94,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -45,8 +81,9 @@
  	defer store.Close()
  
  	srv := New(Config{
@@ -359,17 +981,18 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	})
  
  	var logLines strings.Builder
-@@ -72,7 +122,8 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -72,7 +109,9 @@
  	frame := encodeMaskedWSTextFrame(rawPayload)
  
  	sink := &memReadWriteCloser{}
 -	rw := newWSClientFrameRewriter(sink, srv, "/v1/responses", "ws-sess-1", true)
 +	request := websocketRequest(t, "/v1/responses")
-+	rw := newWSClientFrameRewriter(sink, srv, request, "ws-sess-1", true, nil)
++	route := newCacheRoute("https://api.openai.com/v1/responses", nil)
++	rw := newWSClientFrameRewriter(sink, srv, request, route, "ws-sess-1", true, nil)
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +147,409 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -96,10 +135,275 @@
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -377,7 +1000,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +		req := websocketRequest(t, "/v1/responses")
 +		req.Header.Set("x-cave-cache-epoch", "missing-digest")
 +		sink := &memReadWriteCloser{}
-+		rw := newWSClientFrameRewriter(sink, srv, req, "ws-sess-1", true, nil)
++		rw := newWSClientFrameRewriter(sink, srv, req, route, "ws-sess-1", true, nil)
 +		if _, err := rw.Write(frame); err != nil {
 +			t.Fatal(err)
 +		}
@@ -390,7 +1013,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +		for _, ref := range []string{`{"id":"item_1","type":"item_reference"}`, `{"id":"item_1"}`, `{"id":"item_1","type":null}`} {
 +			body := `{"type":"response.create","input":[` + ref + `,{"type":"function_call_output","call_id":"hidden","output":` + strconv.Quote(logLines.String()) + `}]}`
 +			sink := &memReadWriteCloser{}
-+			rw := newWSClientFrameRewriter(sink, srv, request, "", false, nil)
++			rw := newWSClientFrameRewriter(sink, srv, request, route, "", false, nil)
 +			frame := encodeMaskedWSTextFrame([]byte(body))
 +			if _, err := rw.Write(frame); err != nil {
 +				t.Fatal(err)
@@ -414,7 +1037,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +			t.Fatal(err)
 +		}
 +		sink := &memReadWriteCloser{}
-+		rw := newWSClientFrameRewriter(sink, srv, request, "", false, nil)
++		rw := newWSClientFrameRewriter(sink, srv, request, route, "", false, nil)
 +		if _, err := rw.Write(encodeMaskedWSTextFrame(payload)); err != nil {
 +			t.Fatal(err)
 +		}
@@ -437,14 +1060,14 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +		if err != nil {
 +			t.Fatal(err)
 +		}
-+		proxy.pinRaw(wsOpenAIAdapter, meta, short, []byte(gotText))
++		proxy.pinRaw(wsOpenAIAdapter, meta, route, short, []byte(gotText))
 +		for _, context := range []string{`"previous_response_id":"parent"`, `"conversation":"conv"`, `"prompt":{"id":"pmpt"}`} {
 +			prefix := "{" + context + ","
 +			client := []byte(prefix + string(rawPayload[1:]))
 +			sent := []byte(prefix + gotText[1:])
-+			proxy.observeCachedPrefix(wsOpenAIAdapter, meta, client, sent, acceptance{})
++			proxy.observeCachedPrefix(wsOpenAIAdapter, meta, route, client, sent, acceptance{})
 +			sink := &memReadWriteCloser{}
-+			rw := newWSClientFrameRewriter(sink, proxy, request, "", true, nil)
++			rw := newWSClientFrameRewriter(sink, proxy, request, route, "", true, nil)
 +			if _, err := rw.Write(frame); err != nil {
 +				t.Fatal(err)
 +			}
@@ -454,200 +1077,66 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +		}
 +	})
 +
-+	t.Run("accepted WebSocket lineage outranks a shorter HTTP raw pin", func(t *testing.T) {
-+		meta := providers.RequestMetadata{Provider: "openai", Endpoint: "/responses", Model: "gpt-5.4"}
++	t.Run("fragmented request passes intact before the next rewrite", func(t *testing.T) {
++		var fragments bytes.Buffer
++		payload := bytes.Clone(rawPayload)
++		for _, fragment := range []ws.Frame{
++			ws.NewFrame(ws.OpText, false, payload[:16]),
++			ws.NewFrame(ws.OpPing, true, nil),
++			ws.NewFrame(ws.OpContinuation, true, payload[16:]),
++		} {
++			if err := ws.WriteFrame(&fragments, ws.MaskFrame(fragment)); err != nil {
++				t.Fatal(err)
++			}
++		}
++		sink := &memReadWriteCloser{}
++		rw := newWSClientFrameRewriter(sink, srv, request, route, "", true, nil)
++		if _, err := rw.Write(fragments.Bytes()); err != nil || !bytes.Equal(sink.written.Bytes(), fragments.Bytes()) {
++			t.Fatalf("fragmented request altered; write err = %v", err)
++		}
++		sink.written.Reset()
++		if _, err := rw.Write(frame); err != nil {
++			t.Fatal(err)
++		}
++		if got := decodeMaskedWSTextFrame(t, sink.written.Bytes()); !strings.Contains(got, "<<ccr:") {
++			t.Fatal("the next standalone request did not resume compression")
++		}
++	})
++
++	t.Run("WebSocket completion does not override a raw pin", func(t *testing.T) {
++		proxy := New(Config{
++			Compressor:  &dedupTestCompressor{eng: engine.New(store, nil), store: store},
++			PrefixCache: newMemPrefixCache(), RecoveryViaMCP: true,
++		})
++		defer proxy.Close()
++		sink := &memReadWriteCloser{}
++		rw := newWSClientFrameRewriter(sink, proxy, request, route, "", true, nil)
++		if _, err := rw.Write(frame); err != nil {
++			t.Fatal(err)
++		}
++		if bytes.Equal(sink.written.Bytes(), frame) {
++			t.Fatal("test setup: initial request was not rewritten")
++		}
++		for _, typ := range []string{"response.created", "response.completed"} {
++			if err := ws.WriteFrame(&sink.incoming, ws.NewTextFrame([]byte(`{"type":"`+typ+`","response":{"id":"one"}}`))); err != nil {
++				t.Fatal(err)
++			}
++		}
++		want := bytes.Clone(sink.incoming.Bytes())
++		if got, err := io.ReadAll(rw); err != nil || !bytes.Equal(got, want) {
++			t.Fatalf("relayed completion = %q, err = %v", got, err)
++		}
 +		short, err := json.Marshal(map[string]any{
 +			"model": reqObj["model"], "tools": reqObj["tools"], "input": reqObj["input"].([]any)[:1],
 +		})
 +		if err != nil {
 +			t.Fatal(err)
 +		}
-+		for _, tc := range []struct {
-+			name, event, other               string
-+			wantRaw, incremental, fragmented bool
-+		}{
-+			{name: "completed", event: "response.completed"},
-+			{name: "failed", event: "response.failed", wantRaw: true},
-+			{name: "incremental", event: "response.completed", incremental: true, wantRaw: true},
-+			{name: "named error after fragmentation", event: "response.completed", other: "error", fragmented: true},
-+			{name: "steering successor", event: "response.completed", other: "response.steer.accepted"},
-+			{name: "implicit error preserves named stream", event: "response.completed", other: "implicit error"},
-+			{name: "ambiguous error stops tracking", event: "response.completed", other: "ambiguous error", wantRaw: true},
-+		} {
-+			t.Run(tc.name, func(t *testing.T) {
-+				proxy := New(Config{
-+					Compressor:  &dedupTestCompressor{eng: engine.New(store, nil), store: store},
-+					PrefixCache: newMemPrefixCache(), RecoveryViaMCP: true,
-+				})
-+				defer proxy.Close()
-+				sink := &memReadWriteCloser{}
-+				named := tc.other == "implicit error" || tc.other == "ambiguous error"
-+				mainFrame := frame
-+				if named {
-+					mainFrame = encodeMaskedWSTextFrame(append([]byte(`{"stream_id":"named",`), rawPayload[1:]...))
-+				}
-+				rw := newWSClientFrameRewriter(sink, proxy, request, "", true, nil)
-+				send := func(frame []byte) {
-+					t.Helper()
-+					if _, err := rw.Write(frame); err != nil {
-+						t.Fatal(err)
-+					}
-+				}
-+				reply := func(frames ...ws.Frame) {
-+					t.Helper()
-+					for _, frame := range frames {
-+						if err := ws.WriteFrame(&sink.incoming, frame); err != nil {
-+							t.Fatal(err)
-+						}
-+					}
-+					want := bytes.Clone(sink.incoming.Bytes())
-+					var wire bytes.Buffer
-+					for sink.incoming.Len() != 0 {
-+						var buf [7]byte
-+						n, err := rw.Read(buf[:])
-+						if err != nil {
-+							t.Fatal(err)
-+						}
-+						wire.Write(buf[:n])
-+					}
-+					if !bytes.Equal(wire.Bytes(), want) {
-+						t.Fatal("reply bytes changed")
-+					}
-+				}
-+				event := func(typ, id string) ws.Frame {
-+					return ws.NewTextFrame([]byte(`{"type":"` + typ + `","response":{"id":"` + id + `"}}`))
-+				}
-+				if tc.fragmented {
-+					body := []byte(`{"type":"response.create","input":"untouched"}`)
-+					var wire bytes.Buffer
-+					for _, fragment := range []ws.Frame{
-+						ws.NewFrame(ws.OpText, false, body[:16]),
-+						ws.NewFrame(ws.OpPing, true, nil),
-+						ws.NewFrame(ws.OpContinuation, true, body[16:]),
-+					} {
-+						if err := ws.WriteFrame(&wire, ws.MaskFrame(fragment)); err != nil {
-+							t.Fatal(err)
-+						}
-+					}
-+					send(wire.Bytes())
-+					if !bytes.Equal(sink.written.Bytes(), wire.Bytes()) {
-+						t.Fatal("fragmented request bytes changed")
-+					}
-+					sink.written.Reset()
-+				}
-+				if tc.incremental {
-+					send(encodeMaskedWSTextFrame(append([]byte(`{"previous_response_id":"parent",`), rawPayload[1:]...)))
-+				} else {
-+					send(mainFrame)
-+				}
-+				first := decodeMaskedWSTextFrame(t, sink.written.Bytes())
-+				if !strings.Contains(first, "<<ccr:") {
-+					t.Fatal("initial turn was not compressed")
-+				}
-+				if named {
-+					send(encodeMaskedWSTextFrame([]byte(`{"type":"response.create","previous_response_id":"missing","input":"untouched"}`)))
-+				} else {
-+					send(encodeMaskedWSTextFrame([]byte(`{"type":"response.create","stream_id":"other","input":"untouched"}`)))
-+				}
-+				proxy.pinRaw(wsOpenAIAdapter, meta, short, []byte(first))
-+				if tc.fragmented {
-+					reply(event("response.created", "raw"), event("response.completed", "raw"))
-+				}
-+				if !named {
-+					reply(ws.NewTextFrame([]byte(`{"type":"response.created","stream_id":"other","response":{"id":"other"}}`)))
-+				}
-+				switch tc.other {
-+				case "error":
-+					reply(ws.NewTextFrame([]byte(`{"type":"error","stream_id":"other","error":{"code":"previous_response_not_found"}}`)))
-+				case "implicit error":
-+					reply(ws.NewTextFrame([]byte(`{"type":"error","error":{"code":"previous_response_not_found","param":"previous_response_id"}}`)))
-+				case "ambiguous error":
-+					reply(ws.NewTextFrame([]byte(`{"type":"error","error":{"code":"websocket_connection_limit_reached"}}`)))
-+				case "response.steer.accepted":
-+					for _, message := range []string{
-+						`{"type":"response.steer.accepted","stream_id":"other","steer":{"previous_response_id":"other"}}`,
-+						`{"type":"response.completed","stream_id":"other","response":{"id":"other"}}`,
-+						`{"type":"response.created","stream_id":"other","response":{"id":"successor"}}`,
-+						`{"type":"response.completed","stream_id":"other","response":{"id":"successor"}}`,
-+					} {
-+						reply(ws.NewTextFrame([]byte(message)))
-+					}
-+				default:
-+					reply(ws.NewTextFrame([]byte(`{"type":"response.completed","stream_id":"other","response":{"id":"other"}}`)))
-+				}
-+				sink.written.Reset()
-+				send(mainFrame)
-+				if !bytes.Equal(sink.written.Bytes(), mainFrame) {
-+					t.Fatal("another lane's completion wrongly authorized this lineage")
-+				}
-+				var terminal []byte
-+				if named {
-+					reply(ws.NewTextFrame([]byte(`{"type":"response.created","stream_id":"named","response":{"id":"main"}}`)))
-+					terminal = []byte(`{"type":"` + tc.event + `","stream_id":"named","response":{"id":"main"}}`)
-+				} else {
-+					reply(event("response.created", "main"))
-+					terminal = []byte(`{"type":"` + tc.event + `","response":{"id":"main"}}`)
-+				}
-+				reply(
-+					ws.NewFrame(ws.OpText, false, terminal[:10]),
-+					ws.NewFrame(ws.OpPing, true, nil),
-+					ws.NewFrame(ws.OpContinuation, true, terminal[10:]),
-+				)
-+				sink.written.Reset()
-+				send(mainFrame)
-+				if tc.wantRaw {
-+					if !bytes.Equal(sink.written.Bytes(), mainFrame) {
-+						t.Fatal("an unproven standalone lineage must not override the raw pin")
-+					}
-+				} else if got := decodeMaskedWSTextFrame(t, sink.written.Bytes()); got != first {
-+					t.Fatal("the accepted WebSocket lineage was not replayed byte-identically")
-+				}
-+			})
-+		}
-+	})
-+
-+	t.Run("terminal delivery does not wait for durable lineage", func(t *testing.T) {
-+		cache := blockedWSLineageCache{newMemPrefixCache(), make(chan struct{})}
-+		proxy := New(Config{
-+			Compressor:  &dedupTestCompressor{eng: engine.New(store, nil), store: store},
-+			PrefixCache: cache, RecoveryViaMCP: true,
-+		})
-+		defer proxy.Close()
-+		sink := &memReadWriteCloser{}
-+		rw := newWSClientFrameRewriter(sink, proxy, request, "", true, nil)
-+		if _, err := rw.Write(frame); err != nil {
-+			t.Fatal(err)
-+		}
-+		for _, typ := range []string{"response.created", "response.completed"} {
-+			if err := ws.WriteFrame(&sink.incoming, ws.NewTextFrame([]byte(`{"type":"`+typ+`","response":{"id":"main"}}`))); err != nil {
-+				t.Fatal(err)
-+			}
-+		}
-+		want := bytes.Clone(sink.incoming.Bytes())
-+		result := make(chan []byte, 1)
-+		go func() {
-+			got, _ := io.ReadAll(rw)
-+			result <- got
-+		}()
-+		deadline := time.After(2 * time.Second)
-+		select {
-+		case <-cache.started:
-+		case <-deadline:
-+			t.Fatal("durable lineage write did not start")
-+		}
-+		select {
-+		case got := <-result:
-+			if !bytes.Equal(got, want) {
-+				t.Fatal("terminal bytes changed")
-+			}
-+		case <-deadline:
-+			t.Fatal("terminal waited for durable lineage")
-+		}
-+		// Leave the write blocked. Close must cancel it and must not start the
-+		// next queued write (the fake would close started a second time).
-+		proxy.recordWSLineage([32]byte{1})
-+		if err := proxy.Close(); err != nil {
-+			t.Fatal(err)
++		meta := providers.RequestMetadata{Provider: "openai", Endpoint: "/v1/responses", Model: "gpt-5.4"}
++		proxy.pinRaw(wsOpenAIAdapter, meta, route, short, []byte(gotText))
++		sink.written.Reset()
++		if _, err := rw.Write(frame); err != nil || !bytes.Equal(sink.written.Bytes(), frame) {
++			t.Fatalf("completion lifted the shorter raw pin; write err = %v", err)
 +		}
 +	})
 +
@@ -665,8 +1154,8 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +			req.Header.Set("x-cave-transforms", "caveman.pass-through.v1")
 +		}
 +		pinRaw := func(proxy *Server, _ *http.Request) {
-+			meta := providers.RequestMetadata{Provider: "openai", Endpoint: "/responses"}
-+			proxy.pinRaw(wsOpenAIAdapter, meta, rawPayload, []byte(gotText))
++			meta := providers.RequestMetadata{Provider: "openai", Endpoint: "/responses", Model: "gpt-5.4"}
++			proxy.pinRaw(wsOpenAIAdapter, meta, newCacheRoute(upstream.URL+"/responses", nil), rawPayload, []byte(gotText))
 +		}
 +		conflictingEpoch := func(proxy *Server, req *http.Request) {
 +			req.Header.Set("x-cave-cache-epoch", "http-epoch")
@@ -776,524 +1265,85 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	smallFrame := maskedWebSocketFrame(1, `{"type":"response.create","input":"unchanged"}`)
  	smallSink := &memReadWriteCloser{}
 -	smallRW := newWSClientFrameRewriter(smallSink, srv, "/v1/responses", "ws-sess-2", false)
-+	smallRW := newWSClientFrameRewriter(smallSink, srv, request, "ws-sess-2", false, nil)
++	smallRW := newWSClientFrameRewriter(smallSink, srv, request, route, "ws-sess-2", false, nil)
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +560,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -110,7 +414,7 @@
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
 -	pingRW := newWSClientFrameRewriter(pingSink, srv, "/v1/responses", "ws-sess-3", false)
-+	pingRW := newWSClientFrameRewriter(pingSink, srv, request, "ws-sess-3", false, nil)
++	pingRW := newWSClientFrameRewriter(pingSink, srv, request, route, "ws-sess-3", false, nil)
  	if _, err := pingRW.Write(pingFrame); err != nil {
  		t.Fatalf("write ping: %v", err)
  	}
-diff --git a/proxy/internal/gateway/websocket_route.go b/proxy/internal/gateway/websocket_route.go
---- a/proxy/internal/gateway/websocket_route.go
-+++ b/proxy/internal/gateway/websocket_route.go
-@@ -42,8 +42,8 @@ func hasUpgradeToken(headers http.Header) bool {
- 	return ok
- }
+diff --git a/proxy/internal/store/prefix_cache_test.go b/proxy/internal/store/prefix_cache_test.go
+--- a/proxy/internal/store/prefix_cache_test.go
++++ b/proxy/internal/store/prefix_cache_test.go
+@@ -2,6 +2,7 @@
  
--// responsesWebSocket forwards the handshake and then opaque bytes in both
--// directions. It never parses, captures, transforms, retries, or meters frames.
-+// responsesWebSocket forwards the handshake and relays frames, rewriting
-+// eligible client requests only when the caller's compression policy allows it.
- // ReverseProxy uses the configured transport directly: SSRF dial guards, outbound
- // proxies, TLS roots, and handshake bounds remain in force; redirects are not
- // followed. Its upgrade copier propagates cancellation and either peer's close.
-@@ -70,13 +70,14 @@ func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adap
- 		return
- 	}
- 	credential := s.creds.Resolve(adapter.Name(), r)
-+	authMode := ClassifyResolvedAuthMode(r.Header, credential)
- 	headers, err := adapter.SanitizeAndMapHeaders(ctx, r, credential, upstream)
- 	if err != nil {
- 		providerHeaderError(w, r, err)
- 		return
- 	}
- 	s.applyUpstreamAuthFallback(adapter.Name(), credential, headers)
--	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc)
-+	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc, authMode)
- }
+ import (
+ 	"bytes"
++	"crypto/sha256"
+ 	"fmt"
+ 	"path/filepath"
+ 	"strings"
+@@ -10,8 +11,50 @@
+ 	"time"
  
- // chatGPTWebSocket relays Codex's ChatGPT-subscription /chatgpt/responses
-@@ -105,7 +106,7 @@ func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstre
- 		return
- 	}
- 	headers := chatGPTRequestHeaders(r.Header)
--	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc)
-+	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc, AuthModeSubscription)
- }
+ 	"github.com/JuliusBrussee/caveman/proxy/internal/gateway"
++	"github.com/JuliusBrussee/caveman/proxy/providers/openai"
+ )
  
- func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
-@@ -127,7 +128,14 @@ func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
- 	return true
- }
- 
--func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx context.Context, upstream *url.URL, headers http.Header, requestID string, rc RequestContext) {
-+func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx context.Context, upstream *url.URL, headers http.Header, requestID string, rc RequestContext, authMode AuthMode) {
-+	subscriptionPolicy := authMode == AuthModeSubscription || authMode == AuthModeOAuth
-+	rewriteFrames := s.compressor != nil && rc.RuntimeMode == "compress" &&
-+		(!subscriptionPolicy || s.liveZoneConfigured(wsOpenAIAdapter))
-+	var lockedRoutes []compiledRoute
-+	if rewriteFrames {
-+		lockedRoutes, rewriteFrames = compiledPlanRoutes(r.Header)
++func TestPrefixReplacementIgnoresLegacyOpenAIProofs(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "caveman.db")
++	body := []byte(`{"input":[{"role":"user","content":"standalone"}]}`)
++	current, _, ok := openai.CachedPrefixComponents(body)
++	if !ok || len(current) != 3 {
++		t.Fatal("standalone body must yield a complete prefix")
 +	}
- 	for _, name := range []string{"Content-Type", "Content-Length", "Content-Encoding", "Accept-Encoding"} {
- 		headers.Del(name)
- 	}
-@@ -175,10 +183,10 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
- 				}
- 				// Intercept uncompressed RFC 6455 client response.create frames for
- 				// OpenAI/Codex Responses WebSocket routes when compression is active.
--				if s.compressor != nil && rc.RuntimeMode == "compress" && !wsResponseHasDeflate(resp.Header.Get("Sec-WebSocket-Extensions")) {
-+				if rewriteFrames && !wsResponseHasDeflate(resp.Header.Get("Sec-WebSocket-Extensions")) {
- 					canonical := rc.Optimizers[providers.CanonicalToolOrderOptimizerID]
- 					sessionID := boundedEvidenceToken(r.Header.Get("x-cave-session"), 256)
--					duplex = newWSClientFrameRewriter(duplex, s, r.URL.Path, sessionID, canonical)
-+					duplex = newWSClientFrameRewriter(duplex, s, r, sessionID, canonical, lockedRoutes)
- 				}
- 				resp.Body = websocketDuplexBody{duplex}
- 			}
-diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.go
---- a/proxy/internal/gateway/chatgpt.go
-+++ b/proxy/internal/gateway/chatgpt.go
-@@ -116,8 +116,6 @@ func (s *Server) chatgpt(w http.ResponseWriter, r *http.Request) {
- 		httpx.Error(w, r, http.StatusBadRequest, "cave_request_read_failed", "Request body could not be read completely.")
- 		return
- 	}
--	lockedRoutes, compiledPlanAllowed := compiledPlanRoutes(r.Header)
--
- 	suffix := strings.TrimPrefix(r.URL.Path, "/chatgpt")
- 	if suffix == "" {
- 		suffix = "/"
-@@ -131,6 +129,8 @@ func (s *Server) chatgpt(w http.ResponseWriter, r *http.Request) {
- 		s.chatGPTWebSocket(w, r, upstreamURL, requestID, rc)
- 		return
- 	}
-+	lockedRoutes, compiledPlanAllowed := compiledPlanRoutes(r.Header)
-+
- 	if r.Method == http.MethodGet && suffix == "/models" && s.autoOffered() {
- 		s.chatGPTAutoModels(w, r, upstreamURL)
- 		return
-diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.go
---- a/proxy/internal/gateway/raw_pin.go
-+++ b/proxy/internal/gateway/raw_pin.go
-@@ -34,7 +34,8 @@ import (
- // memory (a failing store cannot unpin a conversation this process pinned).
- // The store never evicts pin rows (RawPinHandle).
- const (
--	rawPinScope = "rawpin"
-+	rawPinScope     = "rawpin"
-+	rawRequestScope = "raw-request"
- 	// rawPinSlots bounds the pins kept per conversation identity.
- 	rawPinSlots = 64
- 	// rawPinIdentities bounds the in-memory copy; the store keeps the rest.
-@@ -151,8 +152,19 @@ func (s *Server) pinRaw(adapter providers.Adapter, meta providers.RequestMetadat
- 		return // nothing was ever substituted, so raw already extends raw
- 	}
- 	components, cached, ok := cachedPrefix(adapter, meta, body)
-+	if !ok {
-+		// The provider accepted this exact request, not a standalone prefix.
-+		if !bytes.Equal(body, transformed) {
-+			scope := rawRequestScope + ":" + meta.Provider + ":" + meta.Endpoint
-+			key := sha256.Sum256(body)
-+			if _, err := s.prefixCache.RememberReplacement(scope, key[:], nil, RawDecisionHandle); err != nil {
-+				s.unpersistedRaw.add(scope, key[:])
-+			}
++	hash := func(system []byte) [32]byte {
++		d := sha256.New()
++		_, _ = d.Write(system)
++		for _, part := range current[1:] {
++			_, _ = d.Write(part)
 +		}
-+		return
++		var key [32]byte
++		d.Sum(key[:0])
++		return key
 +	}
- 	shared := sharedComponents(adapter)
--	if !ok || cached <= shared {
-+	if cached <= shared {
- 		return
- 	}
- 	if sent, _, ok := cachedPrefix(adapter, meta, transformed); ok && len(sent) >= cached && digestComponents(sent[:cached]) == digestComponents(components[:cached]) {
-@@ -180,7 +192,10 @@ func (s *Server) rawPinned(adapter providers.Adapter, meta providers.RequestMeta
- 	}
- 	components, _, ok := cachedPrefix(adapter, meta, body)
- 	if !ok {
--		return false
-+		scope := rawRequestScope + ":" + meta.Provider + ":" + meta.Endpoint
-+		key := sha256.Sum256(body)
-+		_, handle, hit := s.prefixCache.LookupReplacement(scope, key[:])
-+		return hit && handle == RawDecisionHandle || s.unpersistedRaw.has(scope, key[:])
- 	}
- 	prefix := newPrefixDigests(components)
- 	pinned := s.rawPinCoverage(adapter, prefix)
-@@ -275,10 +290,14 @@ func (s *Server) recordLineage(adapter providers.Adapter, client [][]byte, cache
- 	}
- 	digest := digestComponents(client[:cached])
- 	if s.lineages.put(digest, form) {
--		_, _ = s.prefixCache.RememberReplacement(lineageScope, digest[:], []byte{form}, lineageHandle)
-+		s.persistLineage(digest, form)
- 	}
- }
- 
-+func (s *Server) persistLineage(digest [32]byte, form byte) {
-+	_, _ = s.prefixCache.RememberReplacement(lineageScope, digest[:], []byte{form}, lineageHandle)
-+}
-+
- // longestLineage returns the length and form of the longest prefix of the
- // request, longer than above, that an accepted request recorded as a lineage;
- // 0 when there is none.
-diff --git a/proxy/internal/gateway/websocket_lineage.go b/proxy/internal/gateway/websocket_lineage.go
-new file mode 100644
---- /dev/null
-+++ b/proxy/internal/gateway/websocket_lineage.go
-@@ -0,0 +1,312 @@
-+package gateway
-+
-+import (
-+	"bytes"
-+	"context"
-+	"sync"
-+	"sync/atomic"
-+	"time"
-+
-+	"github.com/JuliusBrussee/caveman/proxy/providers/jsonsplice"
-+)
-+
-+const (
-+	wsMaxPendingCreates  = 64
-+	wsMaxResponseMessage = 1 << 20
-+)
-+
-+// Responses events match creates in FIFO order within each stream_id, not
-+// across the connection. Track raw creates as well so an ACK cannot be used
-+// for a different turn. Lose correlation only for the affected lane when the
-+// provider identifies it. Observation never changes the bytes relayed.
-+type wsLineageObserver struct {
-+	publicResponses bool // only the public protocol defines scope for these error codes
-+	stopped         atomic.Bool
-+	mu              sync.Mutex
-+	pending         map[string][]wsPendingCreate
-+	disabled        map[string]struct{}
-+	count           int
-+
-+	// Owned by the upstream reader.
-+	frame   []byte
-+	message []byte
-+}
-+
-+type wsPendingCreate struct {
-+	digest     [32]byte
-+	replaced   bool
-+	responseID string
-+}
-+
-+func (o *wsLineageObserver) stopLocked() {
-+	o.stopped.Store(true)
-+	o.pending = nil
-+	o.disabled = nil
-+	o.count = 0
-+}
-+
-+func (o *wsLineageObserver) stop() {
-+	o.mu.Lock()
-+	defer o.mu.Unlock()
-+	o.stopLocked()
-+}
-+
-+func (o *wsLineageObserver) disableLaneLocked(stream string) {
-+	o.count -= len(o.pending[stream])
-+	delete(o.pending, stream)
-+	if len(o.disabled) == wsMaxPendingCreates {
-+		o.stopLocked()
-+		return
++	// v4 framed the empty system as two big-endian lengths and "system".
++	oldKey := hash([]byte("\x00\x00\x00\x06\x00\x00\x00\x00system"))
++	newKey := hash(current[0])
++	db, err := Open(path, nil)
++	if err != nil {
++		t.Fatal(err)
 +	}
-+	if o.disabled == nil {
-+		o.disabled = make(map[string]struct{})
++	_, writeErr := db.RememberReplacement("lineage", oldKey[:], []byte{'r'}, "lineage")
++	if closeErr := db.Close(); writeErr != nil || closeErr != nil {
++		t.Fatalf("seeding legacy proof: %v (close: %v)", writeErr, closeErr)
 +	}
-+	o.disabled[stream] = struct{}{}
-+}
-+
-+func wsStreamID(body []byte, root jsonsplice.Span) (string, bool) {
-+	if _, present := jsonsplice.Field(body, root, "stream_id"); !present {
-+		return "", true // implicit lane
++	db, err = Open(path, nil)
++	if err != nil {
++		t.Fatal(err)
 +	}
-+	id, ok := jsonsplice.StringField(body, root, "stream_id")
-+	return id, ok && len(id) > 0 && len(id) <= 256
-+}
-+
-+func (o *wsLineageObserver) sent(body []byte, root jsonsplice.Span, pending wsPendingCreate) {
-+	if o.stopped.Load() {
-+		return
++	defer db.Close()
++	if _, _, ok := db.LookupReplacement("lineage", oldKey[:]); !ok {
++		t.Fatal("legacy proof must remain on disk")
 +	}
-+	stream, ok := wsStreamID(body, root)
-+	o.mu.Lock()
-+	defer o.mu.Unlock()
-+	if o.stopped.Load() {
-+		return
-+	}
-+	if !ok || o.count == wsMaxPendingCreates {
-+		o.stopLocked()
-+		return
-+	}
-+	if _, disabled := o.disabled[stream]; disabled {
-+		return
-+	}
-+	if o.pending == nil {
-+		o.pending = make(map[string][]wsPendingCreate)
-+	}
-+	o.pending[stream] = append(o.pending[stream], pending)
-+	o.count++
-+}
-+
-+func wsImplicitLaneError(body []byte, root jsonsplice.Span) bool {
-+	err, ok := jsonsplice.Field(body, root, "error")
-+	if !ok {
-+		return false
-+	}
-+	code, _ := jsonsplice.StringField(body, err, "code")
-+	return code == "previous_response_not_found"
-+}
-+
-+func (o *wsLineageObserver) event(s *Server, body []byte) {
-+	root, ok := jsonsplice.Root(body)
-+	if !ok {
-+		o.stop()
-+		return
-+	}
-+	typ, _ := jsonsplice.StringField(body, root, "type")
-+	switch typ {
-+	case "response.created", "response.completed", "response.failed", "response.incomplete",
-+		"response.steer.accepted", "error", "response.done":
-+		// These events affect the lane's ordering or identify its active response.
-+	default:
-+		return
-+	}
-+	stream, ok := wsStreamID(body, root)
-+	o.mu.Lock()
-+	if o.stopped.Load() {
-+		o.mu.Unlock()
-+		return
-+	}
-+	if !ok || (typ == "error" && stream == "" && !(o.publicResponses && wsImplicitLaneError(body, root))) {
-+		o.stopLocked() // connection-scoped or ambiguous error
-+		o.mu.Unlock()
-+		return
-+	}
-+	if _, disabled := o.disabled[stream]; disabled {
-+		o.mu.Unlock()
-+		return
-+	}
-+	if typ == "response.steer.accepted" || typ == "error" || typ == "response.done" {
-+		// A request-scoped error need not reject the head of the queue. Accepted
-+		// steering can create a successor without any client create.
-+		o.disableLaneLocked(stream)
-+		o.mu.Unlock()
-+		return
-+	}
-+	var id string
-+	if span, ok := jsonsplice.Field(body, root, "response"); ok {
-+		id, _ = jsonsplice.StringField(body, span, "id")
-+	}
-+	queue := o.pending[stream]
-+	if len(queue) == 0 || id == "" || len(id) > 256 {
-+		o.disableLaneLocked(stream)
-+		o.mu.Unlock()
-+		return
-+	}
-+	if typ == "response.created" {
-+		if queue[0].responseID != "" {
-+			o.disableLaneLocked(stream)
-+		} else {
-+			queue[0].responseID = id
-+		}
-+		o.mu.Unlock()
-+		return
-+	}
-+	turn := queue[0]
-+	if turn.responseID != id {
-+		o.disableLaneLocked(stream)
-+		o.mu.Unlock()
-+		return
-+	}
-+	if len(queue) == 1 {
-+		delete(o.pending, stream)
-+	} else {
-+		o.pending[stream] = queue[1:]
-+	}
-+	o.count--
-+	o.mu.Unlock()
-+	if typ == "response.completed" && turn.replaced {
-+		s.recordWSLineage(turn.digest)
++	if _, _, ok := db.LookupReplacement("lineage", newKey[:]); ok {
++		t.Fatal("standalone prefix must not match the legacy proof")
 +	}
 +}
 +
-+const (
-+	wsLineageQueueSize = 64
-+	wsLineageDrainTime = time.Second
-+)
-+
-+type wsLineageStore interface {
-+	PersistReplacement(ctx context.Context, scope string, original, replacement []byte, handle string) error
-+}
-+
-+// Keep durable writes off the upgraded connection's read path. A saturated
-+// queue retains the in-memory proof, just as an unavailable store does.
-+type wsLineageWrites struct {
-+	mu     sync.Mutex
-+	queue  chan [32]byte
-+	done   chan struct{}
-+	cancel context.CancelFunc
-+	closed bool
-+}
-+
-+func (s *Server) recordWSLineage(digest [32]byte) {
-+	if !s.lineages.put(digest, lineageReplaced) {
-+		return
-+	}
-+	store, ok := s.prefixCache.(wsLineageStore)
-+	if !ok {
-+		return
-+	}
-+	w := &s.wsLineageWrites
-+	w.mu.Lock()
-+	defer w.mu.Unlock()
-+	if w.closed {
-+		return
-+	}
-+	if w.queue == nil {
-+		queue := make(chan [32]byte, wsLineageQueueSize)
-+		done := make(chan struct{})
-+		ctx, cancel := context.WithCancel(context.Background())
-+		w.cancel = cancel
-+		w.queue, w.done = queue, done
-+		go func() {
-+			defer close(done)
-+			for digest := range queue {
-+				if ctx.Err() != nil {
-+					return
-+				}
-+				_ = store.PersistReplacement(ctx, lineageScope, digest[:], []byte{lineageReplaced}, lineageHandle)
-+			}
-+		}()
-+	}
-+	select {
-+	case w.queue <- digest:
-+	default:
-+	}
-+}
-+
-+func (w *wsLineageWrites) close() {
-+	w.mu.Lock()
-+	if !w.closed {
-+		w.closed = true
-+		if w.queue != nil {
-+			close(w.queue)
-+		}
-+	}
-+	done, cancel := w.done, w.cancel
-+	w.mu.Unlock()
-+	if done == nil {
-+		return
-+	}
-+	timer := time.NewTimer(wsLineageDrainTime)
-+	defer timer.Stop()
-+	select {
-+	case <-done:
-+		cancel()
-+	case <-timer.C:
-+		cancel()
-+		<-done
-+	}
-+}
-+
-+// observe parses a copy only when a frame or message spans reads or frames.
-+// The caller returns the upstream read unchanged, even on an opaque message.
-+func (o *wsLineageObserver) observe(s *Server, p []byte) {
-+	owned := len(o.frame) != 0
-+	if owned {
-+		p = append(o.frame, p...)
-+		o.frame = nil
-+	}
-+	for len(p) > 0 && !o.stopped.Load() {
-+		length, header, fin, rsv, op, masked, _, size, more := parseWSFrameHeader(p)
-+		if !more && (size < 0 || size > wsMaxResponseMessage || rsv != 0 || masked) {
-+			o.stop()
-+			break
-+		}
-+		if more || length > int64(len(p)) {
-+			o.frame = p
-+			if !owned {
-+				o.frame = bytes.Clone(p)
-+			}
-+			return
-+		}
-+		payload := p[header:length]
-+		p = p[length:]
-+		switch op {
-+		case 1: // text
-+			if o.message != nil {
-+				o.stop()
-+				break
-+			}
-+			if fin {
-+				o.event(s, payload)
-+			} else {
-+				o.message = append([]byte{}, payload...)
-+			}
-+		case 0: // continuation
-+			if o.message == nil || len(o.message)+len(payload) > wsMaxResponseMessage {
-+				o.stop()
-+				break
-+			}
-+			o.message = append(o.message, payload...)
-+			if fin {
-+				o.event(s, o.message)
-+				o.message = nil
-+			}
-+		case 8, 9, 10: // close, ping, pong
-+		default:
-+			o.stop()
-+		}
-+	}
-+	if o.stopped.Load() {
-+		o.message = nil
-+	}
-+}
-diff --git a/proxy/internal/gateway/server.go b/proxy/internal/gateway/server.go
---- a/proxy/internal/gateway/server.go
-+++ b/proxy/internal/gateway/server.go
-@@ -458,7 +458,8 @@ type Server struct {
- 	// recorder finishes rows off the request path (Config.AsyncRecord).
- 	recorder *recorder
- 	// websockets owns upgraded streams, which http.Server.Shutdown cannot drain.
--	websockets websocketSessions
-+	websockets      websocketSessions
-+	wsLineageWrites wsLineageWrites
- 	// fanout staggers sibling children on one new prefix (route_cache.go).
- 	fanout fanout
- 	// warmer keeps Anthropic prompt-cache entries warm while a session pauses
-@@ -578,7 +579,7 @@ type Config struct {
- 	EpochCompact string
- 	// EpochClock overrides time.Now for epoch TTL checks (tests only).
- 	EpochClock func() time.Time
--	HTTPClient     *http.Client
-+	HTTPClient *http.Client
- 	// SessionMarkerKey validates local native-hook correlation markers. Valid
- 	// markers are stripped before provider inspection and forwarding.
- 	SessionMarkerKey []byte
-diff --git a/proxy/internal/gateway/recorder.go b/proxy/internal/gateway/recorder.go
---- a/proxy/internal/gateway/recorder.go
-+++ b/proxy/internal/gateway/recorder.go
-@@ -200,6 +200,7 @@ func (s *Server) Flush() {
- // sink closes; a request still running after Close finishes its row inline.
- func (s *Server) Close() error {
- 	s.websockets.close()
-+	s.wsLineageWrites.close()
- 	if s.warmer != nil {
- 		s.warmer.close() // first: a warm in flight still records a row
- 	}
+ // TestPrefixReplacementRoundTripAndDurability pins the property the whole cross-turn
+ // cache-prefix fix rests on: the same original always resolves to the same stored
+ // replacement bytes, in this process and in the next one.
 diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/cached_prefix.go
 --- a/proxy/providers/openai/cached_prefix.go
 +++ b/proxy/providers/openai/cached_prefix.go
-@@ -16,7 +16,7 @@ import (
+@@ -16,7 +16,7 @@
  //     `system`/`developer` conversation items (Chat Completions or Responses).
  //  1. tools: the raw `tools` JSON array (so prefixMonitor head-drift analysis
  //     can inspect the tool-name multiset directly).
@@ -1302,7 +1352,7 @@ diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/ca
  //
  // Non-prefix inference controls (`reasoning`, `reasoning_effort`,
  // `max_output_tokens`, `max_tokens`, `max_completion_tokens`, `prompt_cache_key`,
-@@ -29,7 +29,7 @@ import (
+@@ -29,7 +29,7 @@
  // `CachedPrefixInspector`.
  func CachedPrefixComponents(body []byte) (components [][]byte, cached int, ok bool) {
  	root, ok := jsonsplice.Root(body)
@@ -1311,7 +1361,7 @@ diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/ca
  		return nil, 0, false
  	}
  	var items []jsonsplice.Span
-@@ -81,9 +81,15 @@ func CachedPrefixComponents(body []byte) (components [][]byte, cached int, ok bo
+@@ -81,9 +81,15 @@
  	}
  
  	components = make([][]byte, 0, len(items))
@@ -1331,7 +1381,7 @@ diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/ca
 diff --git a/proxy/providers/openai/content_compress.go b/proxy/providers/openai/content_compress.go
 --- a/proxy/providers/openai/content_compress.go
 +++ b/proxy/providers/openai/content_compress.go
-@@ -183,6 +183,57 @@ func chatZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate, bool
+@@ -183,6 +183,57 @@
  	return out, true
  }
  
@@ -1389,7 +1439,7 @@ diff --git a/proxy/providers/openai/content_compress.go b/proxy/providers/openai
  func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate, bool) {
  	input, ok := findObjectField(body, root, "input")
  	if !ok {
-@@ -202,7 +253,8 @@ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate,
+@@ -202,7 +253,8 @@
  		return nil, false
  	}
  	latestUser, latestTool := -1, -1
@@ -1399,7 +1449,7 @@ diff --git a/proxy/providers/openai/content_compress.go b/proxy/providers/openai
  	isToolOutput := make([]bool, len(items))
  	for i, item := range items {
  		if item.start >= item.end || body[item.start] != '{' {
-@@ -216,11 +268,11 @@ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate,
+@@ -216,11 +268,11 @@
  			isToolOutput[i] = true
  		case typ == "function_call" || typ == "custom_tool_call":
  			name, _ := objectStringField(body, item, "name")
@@ -1415,7 +1465,7 @@ diff --git a/proxy/providers/openai/content_compress.go b/proxy/providers/openai
  		case role == "user":
  			latestUser = i
  		}
-@@ -248,9 +300,11 @@ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate,
+@@ -248,9 +300,11 @@
  		var candidates []spliceCandidate
  		switch {
  		case typ == "function_call_output" || typ == "custom_tool_call_output":
@@ -1430,342 +1480,10 @@ diff --git a/proxy/providers/openai/content_compress.go b/proxy/providers/openai
  				continue
  			}
  			output, found := findObjectField(body, item, "output")
-diff --git a/proxy/internal/store/prefix_cache.go b/proxy/internal/store/prefix_cache.go
---- a/proxy/internal/store/prefix_cache.go
-+++ b/proxy/internal/store/prefix_cache.go
-@@ -1,6 +1,7 @@
- package store
- 
- import (
-+	"context"
- 	"crypto/sha256"
- 	"database/sql"
- 	"encoding/hex"
-@@ -69,22 +70,10 @@ func (s *Store) LookupReplacement(scope string, original []byte) ([]byte, string
- // gateway.RawDecisionHandle records that the block went out raw; nil comes back
- // whenever raw is the authoritative decision.
- func (s *Store) RememberReplacement(scope string, original, replacement []byte, handle string) ([]byte, error) {
--	raw := handle == gateway.RawDecisionHandle && len(replacement) == 0
--	if scope == "" || len(original) == 0 || (len(replacement) == 0 && !raw) || handle == "" {
--		return nil, errors.New("prefix replacement: incomplete entry")
--	}
--	if raw {
--		replacement = []byte{} // the column is NOT NULL
--	}
--	key := prefixCacheKey(scope, original)
--	now := prefixCacheNow()
--	if _, err := s.db.Exec(
--		`INSERT INTO prefix_replacements (original_sha256, handle, replacement, created_at, last_used_at)
--		 VALUES (?,?,?,?,?)
--		 ON CONFLICT(original_sha256) DO UPDATE SET last_used_at=excluded.last_used_at`,
--		key, handle, replacement, now, now,
--	); err != nil {
--		return nil, fmt.Errorf("prefix replacement put: %w", err)
-+	ctx := context.Background()
-+	key, err := writeReplacement(ctx, s.db, scope, original, replacement, handle)
-+	if err != nil {
-+		return nil, err
- 	}
- 	stored, _, _, ok := s.readReplacement(key)
- 	if !ok {
-@@ -94,6 +83,41 @@ func (s *Store) RememberReplacement(scope string, original, replacement []byte,
- 	return stored, nil
- }
- 
-+// PersistReplacement records a decision without reading back the winner.
-+// The WebSocket lineage worker already published the proof in memory.
-+func (s *Store) PersistReplacement(ctx context.Context, scope string, original, replacement []byte, handle string) error {
-+	db := s.lineageDB
-+	if db == nil {
-+		db = s.db // an in-memory store cannot open an independent connection pool
-+	}
-+	if _, err := writeReplacement(ctx, db, scope, original, replacement, handle); err != nil {
-+		return err
-+	}
-+	s.evictPrefixReplacementsContext(ctx, db)
-+	return nil
-+}
-+
-+func writeReplacement(ctx context.Context, db *sql.DB, scope string, original, replacement []byte, handle string) (string, error) {
-+	raw := handle == gateway.RawDecisionHandle && len(replacement) == 0
-+	if scope == "" || len(original) == 0 || (len(replacement) == 0 && !raw) || handle == "" {
-+		return "", errors.New("prefix replacement: incomplete entry")
-+	}
-+	if raw {
-+		replacement = []byte{} // the column is NOT NULL
-+	}
-+	key := prefixCacheKey(scope, original)
-+	now := prefixCacheNow()
-+	if _, err := db.ExecContext(ctx,
-+		`INSERT INTO prefix_replacements (original_sha256, handle, replacement, created_at, last_used_at)
-+		 VALUES (?,?,?,?,?)
-+		 ON CONFLICT(original_sha256) DO UPDATE SET last_used_at=excluded.last_used_at`,
-+		key, handle, replacement, now, now,
-+	); err != nil {
-+		return "", fmt.Errorf("prefix replacement put: %w", err)
-+	}
-+	return key, nil
-+}
-+
- func (s *Store) readReplacement(key string) (replacement []byte, handle, lastUsed string, ok bool) {
- 	row := s.db.QueryRow(`SELECT handle, replacement, last_used_at FROM prefix_replacements WHERE original_sha256 = ?`, key)
- 	switch err := row.Scan(&handle, &replacement, &lastUsed); {
-@@ -131,6 +155,13 @@ const prefixCacheEvictEvery = 256
- // never propagated: an oversized cache is a disk-space problem, not a
- // correctness one.
- func (s *Store) evictPrefixReplacements() {
-+	s.evictPrefixReplacementsContext(context.Background(), s.db)
-+}
-+
-+func (s *Store) evictPrefixReplacementsContext(ctx context.Context, db *sql.DB) {
-+	if ctx.Err() != nil {
-+		return
-+	}
- 	if (s.prefixWrites.Add(1)-1)%prefixCacheEvictEvery != 0 {
- 		return
- 	}
-@@ -139,7 +170,7 @@ func (s *Store) evictPrefixReplacements() {
- 	// the raw prefix the provider cached. They are rare (one per accepted raw
- 	// retry), so they do not count against the cap either.
- 	cutoff := time.Now().UTC().Add(-prefixCacheRetention).Format(storeTSLayout)
--	if _, err := s.db.Exec(
-+	if _, err := db.ExecContext(ctx,
- 		`DELETE FROM prefix_replacements WHERE original_sha256 IN (
- 		   SELECT original_sha256 FROM prefix_replacements WHERE handle <> ?1 AND last_used_at < ?3
- 		   ORDER BY last_used_at ASC, original_sha256 ASC
-@@ -148,7 +179,7 @@ func (s *Store) evictPrefixReplacements() {
- 	); err != nil && s.logger != nil {
- 		s.logger.Warn("prefix replacement eviction failed", "error", err)
- 	}
--	if _, err := s.db.Exec(
-+	if _, err := db.ExecContext(ctx,
- 		`DELETE FROM prefix_replacements WHERE original_sha256 IN (
- 		   SELECT original_sha256 FROM prefix_replacements WHERE handle = ?1 AND last_used_at < ?3
- 		   ORDER BY last_used_at ASC, original_sha256 ASC
-diff --git a/proxy/internal/store/prefix_cache_test.go b/proxy/internal/store/prefix_cache_test.go
---- a/proxy/internal/store/prefix_cache_test.go
-+++ b/proxy/internal/store/prefix_cache_test.go
-@@ -2,6 +2,8 @@ package store
- 
- import (
- 	"bytes"
-+	"context"
-+	"crypto/sha256"
- 	"fmt"
- 	"path/filepath"
- 	"strings"
-@@ -10,8 +12,87 @@ import (
- 	"time"
- 
- 	"github.com/JuliusBrussee/caveman/proxy/internal/gateway"
-+	"github.com/JuliusBrussee/caveman/proxy/providers/openai"
- )
- 
-+func TestPrefixReplacementIgnoresLegacyOpenAIProofs(t *testing.T) {
-+	path := filepath.Join(t.TempDir(), "caveman.db")
-+	body := []byte(`{"input":[{"role":"user","content":"standalone"}]}`)
-+	current, _, ok := openai.CachedPrefixComponents(body)
-+	if !ok || len(current) != 3 {
-+		t.Fatal("standalone body must yield a complete prefix")
-+	}
-+	hash := func(system []byte) [32]byte {
-+		d := sha256.New()
-+		_, _ = d.Write(system)
-+		for _, part := range current[1:] {
-+			_, _ = d.Write(part)
-+		}
-+		var key [32]byte
-+		d.Sum(key[:0])
-+		return key
-+	}
-+	// v4 framed the empty system as two big-endian lengths and "system".
-+	oldKey := hash([]byte("\x00\x00\x00\x06\x00\x00\x00\x00system"))
-+	newKey := hash(current[0])
-+	db, err := Open(path, nil)
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	_, writeErr := db.RememberReplacement("lineage", oldKey[:], []byte{'r'}, "lineage")
-+	if closeErr := db.Close(); writeErr != nil || closeErr != nil {
-+		t.Fatalf("seeding legacy proof: %v (close: %v)", writeErr, closeErr)
-+	}
-+	db, err = Open(path, nil)
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	defer db.Close()
-+	if _, _, ok := db.LookupReplacement("lineage", oldKey[:]); !ok {
-+		t.Fatal("legacy proof must remain on disk")
-+	}
-+	if _, _, ok := db.LookupReplacement("lineage", newKey[:]); ok {
-+		t.Fatal("standalone prefix must not match the legacy proof")
-+	}
-+}
-+
-+func TestPrefixReplacementContendedPersistence(t *testing.T) {
-+	path := filepath.Join(t.TempDir(), "caveman.db")
-+	writer, err := Open(path, nil)
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	defer writer.Close()
-+	locker, err := Open(path, nil)
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	defer locker.Close()
-+	if _, err := locker.db.Exec("BEGIN IMMEDIATE"); err != nil {
-+		t.Fatal(err)
-+	}
-+	original := []byte("original")
-+	start := time.Now()
-+	if err := writer.PersistReplacement(t.Context(), "lineage", original, []byte{1}, "lineage"); err == nil {
-+		t.Fatal("persist unexpectedly succeeded under an independent write lock")
-+	}
-+	if elapsed := time.Since(start); elapsed > 2*time.Second {
-+		t.Fatalf("best-effort proof waited %v for the SQLite writer", elapsed)
-+	}
-+	if _, err := locker.db.Exec("ROLLBACK"); err != nil {
-+		t.Fatal(err)
-+	}
-+	if _, _, ok := writer.LookupReplacement("lineage", original); ok {
-+		t.Fatal("contended proof was persisted")
-+	}
-+	if err := writer.PersistReplacement(context.Background(), "lineage", original, []byte{1}, "lineage"); err != nil {
-+		t.Fatal(err)
-+	}
-+	if got, _, ok := writer.LookupReplacement("lineage", original); !ok || !bytes.Equal(got, []byte{1}) {
-+		t.Fatalf("uncontended proof unavailable: %v, %v", got, ok)
-+	}
-+}
-+
- // TestPrefixReplacementRoundTripAndDurability pins the property the whole cross-turn
- // cache-prefix fix rests on: the same original always resolves to the same stored
- // replacement bytes, in this process and in the next one.
-diff --git a/proxy/internal/store/store.go b/proxy/internal/store/store.go
---- a/proxy/internal/store/store.go
-+++ b/proxy/internal/store/store.go
-@@ -9,6 +9,7 @@ import (
- 	"context"
- 	"database/sql"
- 	"database/sql/driver"
-+	"errors"
- 	"fmt"
- 	"log/slog"
- 	"math"
-@@ -34,6 +35,7 @@ const storeTSLayout = "2006-01-02 15:04:05.000"
- // Store is a SQLite-backed TelemetrySink.
- type Store struct {
- 	db               *sql.DB
-+	lineageDB        *sql.DB // best-effort writes must not inherit the foreground busy timeout
- 	logger           *slog.Logger
- 	persistent       bool
- 	middlewareWriter chan struct{}
-@@ -385,10 +387,14 @@ func sqliteDSN(path string) string {
- 	if path == ":memory:" {
- 		return "file::memory:?" + pragmas
- 	}
-+	return sqliteFileURI(path) + "?" + pragmas
-+}
-+
-+func sqliteFileURI(path string) string {
- 	// A file: URI so a path containing '?' or '#' cannot be truncated into a
- 	// different database file by the driver's DSN split.
- 	u := url.URL{Scheme: "file", OmitHost: true, Path: path}
--	return u.String() + "?" + pragmas
-+	return u.String()
- }
- 
- // Open opens (creating if needed) the SQLite database at path and migrates the
-@@ -420,14 +426,31 @@ func Open(path string, logger *slog.Logger) (*Store, error) {
- 			return nil, fmt.Errorf("migrate sqlite %q: %w", path, err)
- 		}
- 	}
--	return &Store{db: db, logger: logger, persistent: path != ":memory:", middlewareWriter: make(chan struct{}, 1)}, nil
-+	s := &Store{db: db, logger: logger, persistent: path != ":memory:", middlewareWriter: make(chan struct{}, 1)}
-+	if s.persistent {
-+		// WAL mode is already set on the file. Use a separate, lazy connection so
-+		// a locked write does not consume the runtime's shutdown budget.
-+		lineageDB, err := sql.Open("sqlite", sqliteFileURI(path)+"?_pragma=busy_timeout(250)")
-+		if err != nil {
-+			_ = db.Close()
-+			return nil, fmt.Errorf("open lineage writer for %q: %w", path, err)
-+		}
-+		lineageDB.SetMaxOpenConns(1)
-+		s.lineageDB = lineageDB
-+	}
-+	return s, nil
- }
- 
- // Persistent reports whether this store retains middleware choices on restart.
- func (s *Store) Persistent() bool { return s != nil && s.persistent }
- 
--// Close closes the underlying database.
--func (s *Store) Close() error { return s.db.Close() }
-+// Close closes the underlying database connections.
-+func (s *Store) Close() error {
-+	if s.lineageDB != nil {
-+		return errors.Join(s.lineageDB.Close(), s.db.Close())
-+	}
-+	return s.db.Close()
-+}
- 
- // Record persists one request row. It is best-effort: a write failure is logged
- // but never propagated, because telemetry must never break the operator's
-diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
---- a/proxy/internal/gateway/proxy.go
-+++ b/proxy/internal/gateway/proxy.go
-@@ -25,6 +25,7 @@ import (
- 	"github.com/JuliusBrussee/caveman/proxy/providers/anthropic"
- 	"github.com/JuliusBrussee/caveman/proxy/providers/bedrock"
- 	"github.com/JuliusBrussee/caveman/proxy/providers/gemini"
-+	"github.com/JuliusBrussee/caveman/proxy/providers/openai"
- 	"github.com/JuliusBrussee/caveman/proxy/providers/openaicompat"
- 	"github.com/JuliusBrussee/caveman/shared/platform/cacheguard"
- 	"github.com/JuliusBrussee/caveman/shared/platform/catalog"
-@@ -453,6 +454,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
- 			// MCP recovery still compresses both create and continue via markers.
- 			anthropicThread, _ := anthropicThreadType(body)
- 			serverRetrieve := authMode == AuthModePAYG && !s.recoveryViaMCP && !hasRetrieveTool(body) && serverRetrieveSupported(meta.Provider, meta.Endpoint) && !(meta.Provider == "anthropic" && anthropicThread)
-+			if serverRetrieve && providerUsesResponsesTools(meta.Provider, meta.Endpoint) && openai.ResponsesHasServerContext(body) {
-+				serverRetrieve = false // replaying provider-managed input can duplicate conversation items
-+			}
- 			if serverRetrieve {
- 				if _, canRetrieve := s.compressor.(Retriever); !canRetrieve {
- 					serverRetrieve = false
-diff --git a/proxy/internal/gateway/chatgpt_test.go b/proxy/internal/gateway/chatgpt_test.go
---- a/proxy/internal/gateway/chatgpt_test.go
-+++ b/proxy/internal/gateway/chatgpt_test.go
-@@ -1537,6 +1537,25 @@ func TestChatGPTAcceptedRawRetryPinsTheConversation(t *testing.T) {
- 	}
- }
- 
-+func TestChatGPTContinuationRawRetryPinsOnlyExactRequest(t *testing.T) {
-+	rt := &captureTransport{statuses: []int{http.StatusBadRequest, http.StatusOK, http.StatusOK, http.StatusOK}}
-+	srv := chatGPTCompressServer(rt)
-+	defer srv.Close()
-+	turn := chatGPTTurn(strings.Repeat("codex output in the current turn ", 40))
-+	makeBody := func(parent string) string { return `{"previous_response_id":"` + parent + `",` + turn[1:] }
-+	first, next := makeBody("resp_first"), makeBody("resp_other")
-+	for _, body := range []string{first, first, next} {
-+		if rec := serveChatGPT(srv, body); rec.Code != http.StatusOK {
-+			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
-+		}
-+	}
-+	if len(rt.bodies) != 4 || bytes.Equal(rt.bodies[0], []byte(first)) ||
-+		!bytes.Equal(rt.bodies[1], []byte(first)) || !bytes.Equal(rt.bodies[2], []byte(first)) ||
-+		bytes.Equal(rt.bodies[3], []byte(next)) {
-+		t.Fatalf("want transform, raw retry, raw replay and transform with a different parent; got %d calls", len(rt.bodies))
-+	}
-+}
-+
- // TestChatGPTEpochVetoKeepsSubstitutions: a declared epoch that drifted may
- // veto new compression only; the replacement an earlier turn was cached with
- // is still re-sent.
 diff --git a/proxy/providers/openai/turn_effort_test.go b/proxy/providers/openai/turn_effort_test.go
 --- a/proxy/providers/openai/turn_effort_test.go
 +++ b/proxy/providers/openai/turn_effort_test.go
-@@ -95,6 +95,18 @@ func TestCachedPrefixComponentsIgnoresReasoningEnvelopeAndTracksPrompt(t *testin
+@@ -95,6 +95,18 @@
  	}
  }
  
