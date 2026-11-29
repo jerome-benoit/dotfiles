@@ -28,6 +28,19 @@ let
     patches = [ ../../../../patches/caveman-proxy-websocket.patch ];
     subPackages = [ "proxy/cmd/caveman-proxy" ];
     env.CGO_ENABLED = "1";
+    # Match the upstream Linux resolver choices without disabling tree-sitter.
+    tags = lib.optionals stdenvNoCC.hostPlatform.isLinux [
+      "netgo"
+      "osusergo"
+    ];
+    __darwinAllowLocalNetworking = true;
+    nativeCheckInputs = lib.optionals stdenvNoCC.hostPlatform.isDarwin [ pkgs.darwin.ps ];
+    postCheck = ''
+      (
+        checkFlags=(-count=1 -run '^TestWebSocketResponsesFrameCompressionAndPassthrough$')
+        buildGoDir test ./proxy/internal/gateway
+      )
+    '';
     ldflags = [
       "-s"
       "-w"
