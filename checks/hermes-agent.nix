@@ -243,7 +243,7 @@ pkgs.runCommand "check-hermes-agent"
   ''
     ${configuration.config.services.hermes-agent.package.hermesVenv}/bin/python -I -B \
       ${./hermes-provider.py} ${plugin}
-    # Run selected upstream regressions, one fresh installed process per file.
+    # Run selected upstream regressions, one fresh installed process per selector.
     # Copy tests alone: upstream child probes add their test root to PYTHONPATH.
     python3 - ${configuration.config.services.hermes-agent.package.hermesVenv}/bin/python \
       ${runtimeTestPython}/${runtimeTestPython.sitePackages} ${inputs.hermes-agent}/tests <<'PY'
