@@ -204,16 +204,17 @@ whole index if nonempty. It does not push.
 
 There is no standalone, non-committing updater command. For local recalculation,
 use the committed candidate lock in a clean temporary clone. Replay the
-`caveman_pnpm_hash` and `blocks_vendor_hash` Nix commands from
-`scripts/fix-nix-hashes.sh` with that clone and its locked Nixpkgs. Accept only
+`caveman_pnpm_hash`, `caveman_proxy_vendor_hash` and `blocks_vendor_hash` Nix
+commands from `scripts/fix-nix-hashes.sh` with that clone and its locked Nixpkgs. Accept only
 the expected fixed-output mismatch. Read `packages/cli/BINARY_RELEASE` and
 `BLOCKS_RELEASE` from the evaluated `inputs.caveman.outPath`. Render the pinned
 URL templates for the declared platforms and names. Use
 `nix store prefetch-file --json` for each runtime asset and license, and add
 `--unpack` for the Blocks source archive. Use that unpacked hash for the Blocks
-vendor probe. Review and transfer only the intended JSON changes. All six
-companions and license notices follow the binary release; Blocks has its own
-source and vendor hash. Do not infer these versions from the CLI's `package.json`.
+vendor probe. Review and transfer only the intended JSON changes. Five native
+companions and license notices follow the binary release. The proxy builds
+from the locked Caveman source, and Blocks has its own source and vendor hash.
+Do not infer these versions from the CLI's `package.json`.
 
 Keep the CLI's `supersede-stdin` capability check: older Cavemem binaries store
 the literal flag as replacement text. Check real stdin replacement, history and

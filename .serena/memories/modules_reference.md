@@ -284,7 +284,8 @@ OpenCode AI assistant:
 
 ### caveman.nix
 
-- All six native companions, including Cavemem, use the `BINARY_RELEASE` asset pins. Blocks retains its separate source and vendor hash.
+- Five native companions, including Cavemem, use the `BINARY_RELEASE` asset pins. The proxy builds from the locked Caveman source with a pinned Go vendor hash. Blocks retains its separate source and vendor hash.
+- Responses pins and replacements are scoped to the forwarded credentials. OAuth bearer rotation invalidates those cache decisions even if the account stays the same; the proxy does not merge entries using a caller-supplied account header.
 - CLI compilation is separate from installer, companion and profile registration assembly. Artifact/hash or profile changes retain the compiled CLI at unchanged release versions.
 - Blocks assembles its wrapper separately from Go compilation. Git and Python remain native check inputs, so their updates can still invalidate the native build.
 - The CLI preserves Cavemem's `supersede-stdin` capability guard. Runtime checks verify byte-exact replacement above the argv limit, history preservation and refusal above 256 KiB without changing current memory.
