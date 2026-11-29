@@ -1,20 +1,22 @@
 # base: JuliusBrussee/caveman 4df9715b97f1e7bfb2d5ca8a25a3a4526a8f977e
 # prerequisites: none
-# intent: honor WebSocket transform policies and preserve frame boundaries after oversized passthrough.
+# intent: honor WebSocket recovery and cache policies and preserve oversized frame boundaries.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622
-# removal: remove when the pinned proxy honors explicit passthrough and OAuth/subscription recovery gates and preserves oversized frame boundaries.
+# removal: remove when the pinned proxy honors transform opt-outs, recovery and cache gates, and preserves oversized frame boundaries.
 diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gateway/websocket_transform.go
 --- a/proxy/internal/gateway/websocket_transform.go
 +++ b/proxy/internal/gateway/websocket_transform.go
-@@ -5,6 +5,7 @@
+@@ -5,7 +5,9 @@
  	"crypto/rand"
  	"encoding/binary"
  	"encoding/json"
 +	"errors"
  	"io"
++	"net/http"
  	"strings"
  	"sync"
-@@ -28,14 +29,17 @@
+ 
+@@ -28,22 +30,26 @@
  // non-shrinking frame is forwarded verbatim byte-for-byte (fail-closed).
  type wsClientFrameRewriter struct {
  	io.ReadWriteCloser
@@ -26,13 +28,13 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 -
 -	mu  sync.Mutex
 -	buf []byte
-+	srv                *Server
-+	endpoint           string
-+	sessionID          string
-+	canonical          bool
-+	requireMCPRecovery bool
-+	lockedRoutes       []compiledRoute
-+	maxPayload         int
++	srv          *Server
++	request      *http.Request
++	endpoint     string
++	sessionID    string
++	canonical    bool
++	lockedRoutes []compiledRoute
++	maxPayload   int
 +
 +	mu          sync.Mutex
 +	buf         []byte
@@ -40,35 +42,29 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  }
  
  func newWSClientFrameRewriter(
-@@ -44,18 +48,22 @@
- 	endpoint string,
+ 	inner io.ReadWriteCloser,
+ 	srv *Server,
+-	endpoint string,
++	request *http.Request,
  	sessionID string,
  	canonical bool,
-+	requireMCPRecovery bool,
 +	lockedRoutes []compiledRoute,
  ) io.ReadWriteCloser {
  	maxBytes := env.Int("CAVE_MAX_REQUEST_BYTES", 33554432)
  	if maxBytes <= 0 {
- 		maxBytes = 16 << 20
- 	}
+@@ -52,9 +58,11 @@
  	return &wsClientFrameRewriter{
--		ReadWriteCloser: inner,
--		srv:             srv,
+ 		ReadWriteCloser: inner,
+ 		srv:             srv,
 -		endpoint:        endpoint,
--		sessionID:       sessionID,
--		canonical:       canonical,
--		maxPayload:      maxBytes,
-+		ReadWriteCloser:    inner,
-+		srv:                srv,
-+		endpoint:           endpoint,
-+		sessionID:          sessionID,
-+		canonical:          canonical,
-+		requireMCPRecovery: requireMCPRecovery,
-+		lockedRoutes:       lockedRoutes,
-+		maxPayload:         maxBytes,
++		request:         request,
++		endpoint:        strings.TrimPrefix(request.URL.Path, "/chatgpt"),
+ 		sessionID:       sessionID,
+ 		canonical:       canonical,
++		lockedRoutes:    lockedRoutes,
+ 		maxPayload:      maxBytes,
  	}
  }
- 
 @@ -65,6 +73,18 @@
  	}
  	w.mu.Lock()
@@ -121,39 +117,50 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  }
  
  func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte, bool) {
-@@ -124,6 +148,9 @@
+@@ -124,23 +148,23 @@
  	if !ok || typ != "response.create" {
  		return nil, false
  	}
-+	if w.requireMCPRecovery && !w.srv.mcpRecoveryAvailable(payload) {
++	if !w.srv.mcpRecoveryAvailable(payload) {
 +		return nil, false
 +	}
  	model, _ := jsonsplice.StringField(payload, root, "model")
  	meta := providers.RequestMetadata{
  		Provider: "openai",
-@@ -133,11 +160,11 @@
- 	transform := providers.TransformResult{Body: payload}
- 	changed := false
- 	if w.canonical {
--		if applyZoneHeadCanonicalTools(&transform, meta, true, nil) {
-+		if applyZoneHeadCanonicalTools(&transform, meta, true, w.lockedRoutes) {
- 			changed = true
- 		}
+ 		Endpoint: w.endpoint,
+ 		Model:    model,
  	}
+-	transform := providers.TransformResult{Body: payload}
+-	changed := false
+-	if w.canonical {
+-		if applyZoneHeadCanonicalTools(&transform, meta, true, nil) {
+-			changed = true
+-		}
+-	}
 -	comp := w.srv.rewriteRequest(wsOpenAIAdapter, transform.Body, meta, &transform, "ws-responses", nil, true, w.sessionID)
-+	comp := w.srv.rewriteRequest(wsOpenAIAdapter, transform.Body, meta, &transform, "ws-responses", w.lockedRoutes, true, w.sessionID)
- 	if comp != nil && len(transform.Body) > 0 && !bytes.Equal(transform.Body, payload) {
- 		changed = true
+-	if comp != nil && len(transform.Body) > 0 && !bytes.Equal(transform.Body, payload) {
+-		changed = true
++	if w.srv.rawPinned(wsOpenAIAdapter, meta, payload) {
++		return nil, false
+ 	}
++	allowNew := w.srv.cacheEpochAllows(w.request, wsOpenAIAdapter, meta, payload, w.sessionID)
++	transform := providers.TransformResult{Body: payload}
++	comp := w.srv.rewriteRequest(wsOpenAIAdapter, payload, meta, &transform, "ws-responses", w.lockedRoutes, allowNew, w.sessionID)
++	canonical := applyZoneHeadCanonicalTools(&transform, meta, w.canonical, w.lockedRoutes)
++	changed := canonical || comp != nil
+ 	if !changed || len(transform.Body) == 0 || !json.Valid(transform.Body) {
+ 		return nil, false
  	}
 diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal/gateway/websocket_transform_test.go
 --- a/proxy/internal/gateway/websocket_transform_test.go
 +++ b/proxy/internal/gateway/websocket_transform_test.go
-@@ -5,11 +5,16 @@
+@@ -5,11 +5,17 @@
  	"encoding/json"
  	"fmt"
  	"io"
 +	"net/http"
 +	"net/http/httptest"
++	"strconv"
  	"strings"
  	"testing"
  
@@ -165,19 +172,45 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  )
  
  type memReadWriteCloser struct {
-@@ -72,7 +77,7 @@
+@@ -45,8 +51,9 @@
+ 	defer store.Close()
+ 
+ 	srv := New(Config{
+-		Compressor:  &dedupTestCompressor{eng: engine.New(store, nil), store: store},
+-		PrefixCache: newMemPrefixCache(),
++		Compressor:     &dedupTestCompressor{eng: engine.New(store, nil), store: store},
++		PrefixCache:    newMemPrefixCache(),
++		RecoveryViaMCP: true,
+ 	})
+ 
+ 	var logLines strings.Builder
+@@ -72,7 +79,8 @@
  	frame := encodeMaskedWSTextFrame(rawPayload)
  
  	sink := &memReadWriteCloser{}
 -	rw := newWSClientFrameRewriter(sink, srv, "/v1/responses", "ws-sess-1", true)
-+	rw := newWSClientFrameRewriter(sink, srv, "/v1/responses", "ws-sess-1", true, false, nil)
++	request := websocketRequest(t, "/v1/responses")
++	rw := newWSClientFrameRewriter(sink, srv, request, "ws-sess-1", true, nil)
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +101,96 @@
+@@ -96,10 +104,144 @@
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
++	t.Run("epoch veto replays an existing replacement", func(t *testing.T) {
++		req := websocketRequest(t, "/v1/responses")
++		req.Header.Set("x-cave-cache-epoch", "missing-digest")
++		sink := &memReadWriteCloser{}
++		rw := newWSClientFrameRewriter(sink, srv, req, "ws-sess-1", true, nil)
++		if _, err := rw.Write(frame); err != nil {
++			t.Fatal(err)
++		}
++		if got := decodeMaskedWSTextFrame(t, sink.written.Bytes()); got != gotText {
++			t.Fatal("epoch veto changed an existing replacement")
++		}
++	})
++
 +	t.Run("relay policy", func(t *testing.T) {
 +		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 +			conn, rw := upgradeWebSocket(t, w, r)
@@ -188,19 +221,45 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +		}))
 +		defer upstream.Close()
 +
++		optOut := func(_ *Server, req *http.Request) {
++			req.Header.Set("x-cave-transforms", "caveman.pass-through.v1")
++		}
++		pinRaw := func(proxy *Server, _ *http.Request) {
++			meta := providers.RequestMetadata{Provider: "openai", Endpoint: "/responses"}
++			proxy.pinRaw(wsOpenAIAdapter, meta, rawPayload, []byte(gotText))
++		}
++		conflictingEpoch := func(proxy *Server, req *http.Request) {
++			req.Header.Set("x-cave-cache-epoch", "http-epoch")
++			req.Header.Set("x-cave-cache-prefix-sha256", strings.Repeat("a", 64))
++			meta := providers.RequestMetadata{Provider: "openai", Endpoint: "/responses"}
++			if !proxy.cacheEpochAllows(req, wsOpenAIAdapter, meta, nil, "") {
++				t.Fatal("could not seed the HTTP cache epoch")
++			}
++			req.Header.Set("x-cave-cache-prefix-sha256", strings.Repeat("b", 64))
++		}
++		const (
++			raw = iota
++			compressed
++			canonicalOnly
++		)
 +		for _, tc := range []struct {
-+			name, path, key, policy           string
-+			recovery, optOut, wantCompression bool
++			name, path, key, policy string
++			recovery                bool
++			prepare                 func(*Server, *http.Request)
++			want                    int
 +		}{
-+			{"subscription disabled", "/chatgpt/responses", "", "off", true, false, false},
-+			{"subscription without recovery", "/chatgpt/responses", "", "", false, false, false},
-+			{"subscription eligible", "/chatgpt/responses", "", "", true, false, true},
-+			{"OAuth disabled", "/v1/responses", "resolved.oauth.token", "off", true, false, false},
-+			{"OAuth without recovery", "/openai/v1/responses", "resolved.oauth.token", "", false, false, false},
-+			{"OAuth eligible", "/openai/v1/responses", "resolved.oauth.token", "", true, false, true},
-+			{"PAYG unaffected by subscription policy", "/v1/responses", "sk-byok", "off", false, false, true},
-+			{"PAYG opt-out", "/v1/responses", "sk-byok", "", true, true, false},
-+			{"subscription opt-out", "/chatgpt/responses", "", "", true, true, false},
++			{"subscription disabled", "/chatgpt/responses", "", "off", true, nil, raw},
++			{"subscription without recovery", "/chatgpt/responses", "", "", false, nil, raw},
++			{"subscription eligible", "/chatgpt/responses", "", "", true, nil, compressed},
++			{"OAuth disabled", "/v1/responses", "resolved.oauth.token", "off", true, nil, raw},
++			{"OAuth without recovery", "/openai/v1/responses", "resolved.oauth.token", "", false, nil, raw},
++			{"OAuth eligible", "/openai/v1/responses", "resolved.oauth.token", "", true, nil, compressed},
++			{"PAYG without recovery", "/v1/responses", "sk-byok", "", false, nil, raw},
++			{"PAYG unaffected by subscription policy", "/v1/responses", "sk-byok", "off", true, nil, compressed},
++			{"PAYG opt-out", "/v1/responses", "sk-byok", "", true, optOut, raw},
++			{"subscription opt-out", "/chatgpt/responses", "", "", true, optOut, raw},
++			{"HTTP raw pin", "/chatgpt/responses", "", "", true, pinRaw, raw},
++			{"conflicting HTTP epoch", "/chatgpt/responses", "", "", true, conflictingEpoch, canonicalOnly},
 +		} {
 +			t.Run(tc.name, func(t *testing.T) {
 +				proxy := New(Config{
@@ -217,8 +276,8 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +				frontend := httptest.NewServer(proxy.Handler())
 +				defer frontend.Close()
 +				req := websocketRequest(t, frontend.URL+tc.path)
-+				if tc.optOut {
-+					req.Header.Set("x-cave-transforms", "caveman.pass-through.v1")
++				if tc.prepare != nil {
++					tc.prepare(proxy, req)
 +				}
 +				conn, reader, resp := dialWebSocket(t, req)
 +				defer conn.Close()
@@ -232,12 +291,21 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +				if _, err := ws.ReadFrame(io.TeeReader(reader, &wire)); err != nil {
 +					t.Fatal(err)
 +				}
-+				if tc.wantCompression {
++				switch tc.want {
++				case compressed:
 +					if !strings.Contains(decodeMaskedWSTextFrame(t, wire.Bytes()), "<<ccr:") {
 +						t.Fatal("eligible frame did not carry a CCR recovery handle")
 +					}
-+				} else if !bytes.Equal(wire.Bytes(), frame) {
-+					t.Fatal("ineligible frame was modified")
++				case raw:
++					if !bytes.Equal(wire.Bytes(), frame) {
++						t.Fatal("ineligible frame was modified")
++					}
++				case canonicalOnly:
++					got := decodeMaskedWSTextFrame(t, wire.Bytes())
++					a, z := strings.Index(got, `"a_tool"`), strings.Index(got, `"z_tool"`)
++					if !strings.Contains(got, `"output":`+strconv.Quote(logLines.String())) || a < 0 || z < a {
++						t.Fatal("epoch veto must keep the new result raw and still canonicalize tools")
++					}
 +				}
 +			})
 +		}
@@ -247,7 +315,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +		large := encodeMaskedWSTextFrame(bytes.Repeat([]byte("x"), len(rawPayload)+1))
 +		sink := &memReadWriteCloser{}
 +		rw := &wsClientFrameRewriter{
-+			ReadWriteCloser: sink, srv: srv, endpoint: "/v1/responses",
++			ReadWriteCloser: sink, srv: srv, request: request, endpoint: "/v1/responses",
 +			sessionID: "after-large", maxPayload: len(rawPayload),
 +		}
 +		cut := len(large) / 2
@@ -268,16 +336,16 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	smallFrame := maskedWebSocketFrame(1, `{"type":"response.create","input":"unchanged"}`)
  	smallSink := &memReadWriteCloser{}
 -	smallRW := newWSClientFrameRewriter(smallSink, srv, "/v1/responses", "ws-sess-2", false)
-+	smallRW := newWSClientFrameRewriter(smallSink, srv, "/v1/responses", "ws-sess-2", false, false, nil)
++	smallRW := newWSClientFrameRewriter(smallSink, srv, request, "ws-sess-2", false, nil)
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +201,7 @@
+@@ -110,7 +252,7 @@
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
 -	pingRW := newWSClientFrameRewriter(pingSink, srv, "/v1/responses", "ws-sess-3", false)
-+	pingRW := newWSClientFrameRewriter(pingSink, srv, "/v1/responses", "ws-sess-3", false, false, nil)
++	pingRW := newWSClientFrameRewriter(pingSink, srv, request, "ws-sess-3", false, nil)
  	if _, err := pingRW.Write(pingFrame); err != nil {
  		t.Fatalf("write ping: %v", err)
  	}
@@ -326,9 +394,9 @@ diff --git a/proxy/internal/gateway/websocket_route.go b/proxy/internal/gateway/
  
 -func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx context.Context, upstream *url.URL, headers http.Header, requestID string, rc RequestContext) {
 +func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx context.Context, upstream *url.URL, headers http.Header, requestID string, rc RequestContext, authMode AuthMode) {
-+	requireMCPRecovery := authMode == AuthModeSubscription || authMode == AuthModeOAuth
++	subscriptionPolicy := authMode == AuthModeSubscription || authMode == AuthModeOAuth
 +	rewriteFrames := s.compressor != nil && rc.RuntimeMode == "compress" &&
-+		(!requireMCPRecovery || s.liveZoneConfigured(wsOpenAIAdapter))
++		(!subscriptionPolicy || s.liveZoneConfigured(wsOpenAIAdapter))
 +	var lockedRoutes []compiledRoute
 +	if rewriteFrames {
 +		lockedRoutes, rewriteFrames = compiledPlanRoutes(r.Header)
@@ -345,7 +413,7 @@ diff --git a/proxy/internal/gateway/websocket_route.go b/proxy/internal/gateway/
  					canonical := rc.Optimizers[providers.CanonicalToolOrderOptimizerID]
  					sessionID := boundedEvidenceToken(r.Header.Get("x-cave-session"), 256)
 -					duplex = newWSClientFrameRewriter(duplex, s, r.URL.Path, sessionID, canonical)
-+					duplex = newWSClientFrameRewriter(duplex, s, r.URL.Path, sessionID, canonical, requireMCPRecovery, lockedRoutes)
++					duplex = newWSClientFrameRewriter(duplex, s, r, sessionID, canonical, lockedRoutes)
  				}
  				resp.Body = websocketDuplexBody{duplex}
  			}
