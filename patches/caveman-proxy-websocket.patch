@@ -96,36 +96,89 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
 diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/chatgpt_auto.go
 --- a/proxy/internal/gateway/chatgpt_auto.go
 +++ b/proxy/internal/gateway/chatgpt_auto.go
-@@ -207,9 +207,11 @@
- 	transform := providers.TransformResult{Body: asked, OptimizerIDs: []string{}}
- 	var comp *compressionOutcome
- 	lockedRoutes, planAllowed := compiledPlanRoutes(r.Header)
-+	header := chatGPTRequestHeaders(r.Header)
-+	cacheTarget := newCacheRoute(upstreamURL, header)
- 	eligible := turn && rc.RuntimeMode == "compress" && s.compressor != nil && s.liveZoneCompressionAllowed(adapter, nil) && planAllowed && inspectErr == nil
- 	// As in chatgpt.go: a conversation pinned raw goes out as sent.
+@@ -183,7 +183,7 @@
+ 	inspectHeader.Set("x-cave-route-path", "/responses")
+ 	meta, inspectErr := adapter.InspectRequest(r.Context(), bytes.NewReader(asked), inspectHeader)
+ 	meta.Endpoint, meta.SessionID = "/responses", evidence.SessionID
+-	// The ask starts first, so its round trip overlaps compression.
++	// Resolve the model before looking up its compression decisions.
+ 	var run *routeRun
+ 	var await func() RouteAnswer
+ 	var last *RouteLast
+@@ -203,35 +203,38 @@
+ 			ContextTokens: int(float64(len(asked)) * s.routes.tokensPerByte(run.key, run.parent)),
+ 		})
+ 	}
+-	// The same live-zone compression the route gives any other request.
+-	transform := providers.TransformResult{Body: asked, OptimizerIDs: []string{}}
+-	var comp *compressionOutcome
+-	lockedRoutes, planAllowed := compiledPlanRoutes(r.Header)
+-	eligible := turn && rc.RuntimeMode == "compress" && s.compressor != nil && s.liveZoneCompressionAllowed(adapter, nil) && planAllowed && inspectErr == nil
+-	// As in chatgpt.go: a conversation pinned raw goes out as sent.
 -	if eligible && !s.rawPinned(adapter, meta, asked) && s.cacheEpochAllows(r, adapter, meta, asked, evidence.SessionID) {
-+	if eligible && !s.rawPinned(adapter, meta, cacheTarget, asked) && s.cacheEpochAllows(r, adapter, meta, asked, evidence.SessionID) {
- 		comp = s.compressRequest(adapter, asked, meta, &transform, requestID, lockedRoutes)
- 	}
- 	sent, model := transform.Body, fallback
-@@ -231,7 +233,6 @@
+-		comp = s.compressRequest(adapter, asked, meta, &transform, requestID, lockedRoutes)
+-	}
+-	sent, model := transform.Body, fallback
+-	compressed := sent // what compression made of asked, for the raw pin
+-	held := false      // the request runs the session's held model (heldModel)
++	base, model := asked, fallback
++	held := false
+ 	if await != nil {
+-		// AutoOpenAIModels only, never a pool entry: anything else runs
+-		// gpt-6.1-sol at that answer's effort.
+-		route = autoOpenAIAnswer(await(), "/v1/responses", fallback, sent, true)
+-		if model := heldModel(route, "openai", last); model != "" && !run.auxiliary {
+-			// Cloud failed: the session's cache is on this model. A side
+-			// request has a prefix of its own.
+-			route.Model, held = model, true
++		// Subscription Auto stays on this login and never uses a pool.
++		route = autoOpenAIAnswer(await(), "/v1/responses", fallback, asked, true)
++		if previous := heldModel(route, "openai", last); previous != "" && !run.auxiliary {
++			route.Model, held = previous, true
  		}
- 		sent = s.applyEffort(run, "openai", "/v1/responses", model, sent, route)
+ 		if route.Model != "" && route.Model != fallback {
+-			if moved, ok := setModel(sent, route.Model); ok {
+-				sent, model = moved, route.Model
++			if moved, ok := setModel(asked, route.Model); ok {
++				base, model = moved, route.Model
+ 			}
+ 		}
+-		sent = s.applyEffort(run, "openai", "/v1/responses", model, sent, route)
  	}
--	header := chatGPTRequestHeaders(r.Header)
++	meta.Model = model
++	transform := providers.TransformResult{Body: base, OptimizerIDs: []string{}}
++	var comp *compressionOutcome
++	lockedRoutes, planAllowed := compiledPlanRoutes(r.Header)
+ 	header := chatGPTRequestHeaders(r.Header)
++	cacheTarget := newCacheRoute(upstreamURL, header)
++	eligible := turn && rc.RuntimeMode == "compress" && s.compressor != nil && s.liveZoneCompressionAllowed(adapter, nil) && planAllowed && inspectErr == nil
++	sentSeq := s.prefixSeq.Add(1)
++	pinned := eligible && s.rawPinned(adapter, meta, cacheTarget, base)
++	if eligible && !pinned && s.cacheEpochAllows(r, adapter, meta, base, evidence.SessionID) {
++		comp = s.compressRequest(adapter, base, meta, &transform, requestID, lockedRoutes)
++	}
++	sent := transform.Body
++	compressed := sent
++	if await != nil && !pinned {
++		sent = s.applyEffort(run, "openai", "/v1/responses", model, sent, route)
++	}
++	rawRetried := false
  	for _, name := range []string{"Content-Length", "Content-Encoding", "accept-encoding"} {
  		header.Del(name) // the body goes decoded; the answer comes back identity for its model rewrite
  	}
-@@ -288,6 +289,7 @@
+@@ -288,8 +291,11 @@
  		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
  		_ = resp.Body.Close()
  		answered := route
 +		sameModel := model == fallback
  		modelOnly := model != fallback && answered.Outcome == "routed" && onlyModelChanged(sent, asked, model)
  		route = RouteAnswer{Outcome: "degraded", Reason: "replay_failed", DecisionID: route.DecisionID}
++		rawRetried = true
++		base, meta.Model = asked, fallback
  		sent, model, comp = asked, fallback, nil
-@@ -297,8 +299,8 @@
+ 		transform.OptimizerIDs = []string{}
+ 		if run != nil {
+@@ -297,8 +303,8 @@
  		}
  		resp, err = send(asked)
  		served := err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300
@@ -136,10 +189,30 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
  		}
  		switch {
  		case served && modelOnly:
+@@ -310,12 +316,18 @@
+ 			answered.reject(served && modelOnly)
+ 		}
+ 	}
++	cacheBustCause := ""
++	if eligible && err == nil && resp.StatusCode < 400 {
++		cacheBustCause = s.observeCachedPrefix(adapter, meta, cacheTarget, base, sent, buildAcceptance(
++			rawRetried, false, false, comp, sentSeq, evidence.SessionID, requestID,
++		))
++	}
+ 	reqCapture := &cappedBuffer{limit: chatGPTCaptureLimit}
+ 	_, _ = reqCapture.Write(sent)
+ 	rawHash := sha256.Sum256(body)
+ 	sentHash := sha256.Sum256(sent)
+ 	record := func(status int, errCode string, respCapture *cappedBuffer, respBytes int64, stream bool) {
+-		s.recordChatGPT(rc, r, requestID, traceID, suffix, start, status, errCode, reqCapture, rawHash[:], sentHash[:], true, respCapture, respBytes, stream, transform.OptimizerIDs, comp, eligible, sent, "",
++		s.recordChatGPT(rc, r, requestID, traceID, suffix, start, status, errCode, reqCapture, rawHash[:], sentHash[:], true, respCapture, respBytes, stream, transform.OptimizerIDs, comp, eligible, sent, cacheBustCause,
+ 			&chatGPTRoute{from: AutoModel, answer: route, model: model}, evidence)
+ 	}
+ 	if err != nil {
 diff --git a/proxy/internal/gateway/chatgpt_test.go b/proxy/internal/gateway/chatgpt_test.go
 --- a/proxy/internal/gateway/chatgpt_test.go
 +++ b/proxy/internal/gateway/chatgpt_test.go
-@@ -1525,15 +1525,46 @@
+@@ -1525,18 +1525,49 @@
  	first, second, third := strings.Repeat("codex first output ", 40), strings.Repeat("codex second output ", 40), strings.Repeat("codex third output ", 40)
  	rt := &captureTransport{statuses: []int{http.StatusOK, http.StatusBadRequest, http.StatusOK, http.StatusOK}}
  	srv := chatGPTCompressServer(rt)
@@ -163,12 +236,12 @@ diff --git a/proxy/internal/gateway/chatgpt_test.go b/proxy/internal/gateway/cha
 -		t.Fatalf("the turn after an accepted raw retry must go out raw:\n%s", rt.bodies[3])
 +	if !bytes.Equal(rt.bodies[3], []byte(long)) {
 +		t.Fatal("the turn after an accepted raw retry must go out raw")
-+	}
+ 	}
 +	if bytes.Equal(rt.bodies[4], []byte(long)) || bytes.Equal(rt.bodies[5], []byte(otherModel)) {
 +		t.Fatal("a raw pin must not suppress compression for another account or model")
 +	}
-+}
-+
+ }
+ 
 +func TestChatGPTContinuationRawRetryPinsOnlyExactRequest(t *testing.T) {
 +	rt := &captureTransport{statuses: []int{http.StatusBadRequest, http.StatusOK, http.StatusOK, http.StatusOK}}
 +	srv := chatGPTCompressServer(rt)
@@ -190,9 +263,12 @@ diff --git a/proxy/internal/gateway/chatgpt_test.go b/proxy/internal/gateway/cha
 +		bytes.Equal(rt.bodies[3], []byte(next)) || bytes.Equal(rt.bodies[4], []byte(first)) ||
 +		bytes.Equal(rt.bodies[5], []byte(first)) {
 +		t.Fatalf("only the exact request on the same account and credential should replay raw; got %d calls", len(rt.bodies))
- 	}
- }
- 
++	}
++}
++
+ // TestChatGPTEpochVetoKeepsSubstitutions: a declared epoch that drifted may
+ // veto new compression only; the replacement an earlier turn was cached with
+ // is still re-sent.
 diff --git a/proxy/internal/gateway/prefix_monitor.go b/proxy/internal/gateway/prefix_monitor.go
 --- a/proxy/internal/gateway/prefix_monitor.go
 +++ b/proxy/internal/gateway/prefix_monitor.go
@@ -296,59 +372,538 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
 +				return
 +			}
 +			s.applyUpstreamAuthFallback(adapter.Name(), credential, upstreamHeaders)
-+			cacheTarget = newCacheRoute(upstreamURL.String(), upstreamHeaders)
++			cacheTarget = newCacheRoute(upstreamURL.String(), upstreamHeaders, openaicompat.ForwardHeaderNames(adapter)...)
 +		}
 +	}
  
  	// Cache warming (cache_warm.go): a real request stops its stream's warming
  	// before anything is sent. Only an
-@@ -453,6 +471,9 @@
- 			// MCP recovery still compresses both create and continue via markers.
- 			anthropicThread, _ := anthropicThreadType(body)
- 			serverRetrieve := authMode == AuthModePAYG && !s.recoveryViaMCP && !hasRetrieveTool(body) && serverRetrieveSupported(meta.Provider, meta.Endpoint) && !(meta.Provider == "anthropic" && anthropicThread)
-+			if serverRetrieve && providerUsesResponsesTools(meta.Provider, meta.Endpoint) && openai.ResponsesHasServerContext(body) {
-+				serverRetrieve = false // replaying provider-managed input can duplicate conversation items
+@@ -304,7 +322,7 @@
+ 	// request — the operator's traffic must never break because an optimizer hint
+ 	// could not be applied. compress mode (S4) is the one path that intentionally
+ 	// reshapes model-visible bytes; it is opt-in, recoverable via CCR, and disclosed.
+-	transform := providers.TransformResult{Body: body, OptimizerIDs: []string{}}
++	var transform providers.TransformResult
+ 	var comp *compressionOutcome
+ 	var lockedRoutes []compiledRoute
+ 	// toolSchemaHandle is the CCR handle of the original tool catalog, set only
+@@ -408,144 +426,221 @@
+ 	// its forwarding was decided: one still in flight then (a fork's raw retry,
+ 	// say) may not have been cached, or pinned, yet.
+ 	sentSeq := s.prefixSeq.Add(1)
+-	switch effectiveRuntimeMode {
+-	case "record":
+-		// always a pure pass-through. When observe-estimate is on, measure — on
+-		// COPIES, storing nothing — how many tokens compression WOULD have removed.
+-		// The forwarded body stays byte-identical; any estimate error is swallowed.
+-		//
+-		// Run the estimate CONCURRENTLY with the upstream round-trip so its
+-		// tokenizer+Simulate cost never lands on time-to-first-byte. This is race-free:
+-		// the goroutine only READS body (segments are copied before the engine touches
+-		// them) — the same body the upstream reader consumes read-only — and meta is
+-		// snapshotted by value here, before the main path reassigns it via
+-		// ApplyResolvedPricingRoute below. `estimate` is written by exactly one
+-		// goroutine and read only after estimateWG.Wait() (which establishes the
+-		// happens-before), so every record() consumer sees a fully-computed value.
+-		if s.observeEstimate {
+-			estimateWG.Add(1)
+-			go func(m providers.RequestMetadata) {
+-				defer estimateWG.Done()
+-				estimate = s.estimateRequest(adapter, body, m)
+-			}(meta)
++	cacheBody, cacheMeta, transformTarget := body, meta, cacheTarget
++	var responsesRoute *RouteAnswer
++	if awaitRoute != nil && cacheTarget != (cacheRoute{}) {
++		answer := autoOpenAIAnswer(awaitRoute(), meta.Endpoint, modelRequested, body, false)
++		if model := heldModel(answer, meta.Provider, last); model != "" && !run.auxiliary {
++			answer.Model, held = model, true
+ 		}
+-	case "compress":
+-		var compiledPlanAllowed bool
+-		lockedRoutes, compiledPlanAllowed = compiledPlanRoutes(r.Header)
+-		if !compiledPlanAllowed {
+-			break
++		responsesRoute = &answer
++		if answer.Target != nil {
++			transformTarget = cacheRoute{} // direct upstream pins do not apply to a pool
++		} else if answer.Model != "" && answer.Model != modelRequested {
++			if moved, ok := setModel(body, answer.Model); ok {
++				cacheBody, cacheMeta.Model = moved, answer.Model
 +			}
- 			if serverRetrieve {
- 				if _, canRetrieve := s.compressor.(Retriever); !canRetrieve {
- 					serverRetrieve = false
-@@ -463,7 +484,7 @@
- 			// raw, and a conversation is held to the form its longest lineage was
- 			// cached in (raw_pin.go): once a turn of it streamed, it stays raw. A
- 			// stream after compressed turns is the one bust this path cannot avoid.
--			serverRetrieveAllowed := serverRetrieve && !meta.Stream && !s.heldRawByStream(adapter, meta, body)
-+			serverRetrieveAllowed := serverRetrieve && !meta.Stream && !s.heldRawByStream(adapter, meta, cacheTarget, body)
- 			// Marker-only compression needs a recovery path the caller can actually reach.
- 			// PAYG keeps its pre-existing MCP-recovery rule; subscription and OAuth go
- 			// exclusively through the live-zone predicate above (which itself requires MCP
-@@ -477,7 +498,7 @@
- 			// A stream carrying the caveman MCP tool compresses on the marker path,
- 			// so it did not go out raw for being a stream.
- 			streamRaw = serverRetrieve && meta.Stream && s.prefixCache != nil && !markerOnlyAllowed
--			if (markerOnlyAllowed || serverRetrieveAllowed) && s.rawPinned(adapter, meta, body) {
-+			if (markerOnlyAllowed || serverRetrieveAllowed) && s.rawPinned(adapter, meta, cacheTarget, body) {
- 				// The provider accepted this conversation only raw once (see
- 				// raw_pin.go): what it cached is the original bytes, so everything
- 				// that extends it goes out exactly as the client sent it.
-@@ -510,7 +531,7 @@
+ 		}
+-		// Subscription-classified traffic falls back to S0 passthrough whenever the
+-		// live-zone conditions do not hold (operator off-switch, no schema-aware
+-		// prefix stabilizer, no MCP recovery, no durable prefix cache) — the path
+-		// prior Claude Code sessions proved safe after byte-modified requests drew
+-		// opaque 429s. When they DO hold it takes the very same live-zone path PAYG
+-		// traffic uses — marker-only, cache-floor aware — and its row is recorded
+-		// tokens-only, never in dollars.
+-		if subscriptionPassthrough {
+-			break
++	}
++	var pinnedResponses bool
++	prepare := func(body []byte, meta providers.RequestMetadata, target cacheRoute) {
++		transform = providers.TransformResult{Body: body, OptimizerIDs: []string{}}
++		comp, lockedRoutes, toolSchemaHandle = nil, nil, ""
++		stripFrozen, streamRaw, breakpointPlanned, retrieveInjected, compressionEligible = false, false, false, false, false
++		pinnedResponses = target != (cacheRoute{}) && effectiveRuntimeMode != "record" && s.rawPinned(adapter, meta, target, body)
++		if pinnedResponses {
++			return
+ 		}
+-		allowNativeTransforms := true
+-		if s.compressor != nil {
+-			// Anthropic message-threads omits tools on thread:continue (so injecting
+-			// caveman_retrieve fails with 400) and binds server state per reply on
+-			// thread:create (so server-side retrieve turns break client continuation).
+-			// MCP recovery still compresses both create and continue via markers.
+-			anthropicThread, _ := anthropicThreadType(body)
+-			serverRetrieve := authMode == AuthModePAYG && !s.recoveryViaMCP && !hasRetrieveTool(body) && serverRetrieveSupported(meta.Provider, meta.Endpoint) && !(meta.Provider == "anthropic" && anthropicThread)
+-			if serverRetrieve {
+-				if _, canRetrieve := s.compressor.(Retriever); !canRetrieve {
+-					serverRetrieve = false
+-				}
++		switch effectiveRuntimeMode {
++		case "record":
++			// always a pure pass-through. When observe-estimate is on, measure — on
++			// COPIES, storing nothing — how many tokens compression WOULD have removed.
++			// The forwarded body stays byte-identical; any estimate error is swallowed.
++			//
++			// Run the estimate CONCURRENTLY with the upstream round-trip so its
++			// tokenizer+Simulate cost never lands on time-to-first-byte. This is race-free:
++			// the goroutine only READS body (segments are copied before the engine touches
++			// them) — the same body the upstream reader consumes read-only — and meta is
++			// snapshotted by value here, before the main path reassigns it via
++			// ApplyResolvedPricingRoute below. `estimate` is written by exactly one
++			// goroutine and read only after estimateWG.Wait() (which establishes the
++			// happens-before), so every record() consumer sees a fully-computed value.
++			if s.observeEstimate {
++				estimateWG.Add(1)
++				go func(m providers.RequestMetadata) {
++					defer estimateWG.Done()
++					estimate = s.estimateRequest(adapter, body, m)
++				}(meta)
  			}
- 			// A conversation that was raw-pinned must go out raw — never run tool
- 			// catalog rewrites, native transforms, or breakpoint plans over it.
--			if s.rawPinned(adapter, meta, body) {
-+			if s.rawPinned(adapter, meta, cacheTarget, body) {
+-			// The server-side retrieve tool rides only a non-streaming request, and the
+-			// tools component heads the cached prefix. A stream on this path goes out
+-			// raw, and a conversation is held to the form its longest lineage was
+-			// cached in (raw_pin.go): once a turn of it streamed, it stays raw. A
+-			// stream after compressed turns is the one bust this path cannot avoid.
+-			serverRetrieveAllowed := serverRetrieve && !meta.Stream && !s.heldRawByStream(adapter, meta, body)
+-			// Marker-only compression needs a recovery path the caller can actually reach.
+-			// PAYG keeps its pre-existing MCP-recovery rule; subscription and OAuth go
+-			// exclusively through the live-zone predicate above (which itself requires MCP
+-			// recovery), so neither can ever compress with no way back to the elided bytes.
+-			markerOnlyAllowed := (s.mcpRecoveryAvailable(body) && authMode != AuthModeOAuth && authMode != AuthModeSubscription) || nonPAYGLiveZone
+-			// Plain streaming requests with MCP disabled (and any request where
+-			// neither MCP recovery nor server-side retrieve is permitted) stay
+-			// byte-identical pass-through — never inject prompt_cache_key or
+-			// cache breakpoints onto them.
+-			allowNativeTransforms = markerOnlyAllowed || serverRetrieveAllowed
+-			// A stream carrying the caveman MCP tool compresses on the marker path,
+-			// so it did not go out raw for being a stream.
+-			streamRaw = serverRetrieve && meta.Stream && s.prefixCache != nil && !markerOnlyAllowed
+-			if (markerOnlyAllowed || serverRetrieveAllowed) && s.rawPinned(adapter, meta, body) {
+-				// The provider accepted this conversation only raw once (see
+-				// raw_pin.go): what it cached is the original bytes, so everything
+-				// that extends it goes out exactly as the client sent it.
++		case "compress":
++			var compiledPlanAllowed bool
++			lockedRoutes, compiledPlanAllowed = compiledPlanRoutes(r.Header)
++			if !compiledPlanAllowed {
  				break
  			}
- 			// Opt-in deterministic tool-catalog sorting prevents MCP reconnect
-@@ -588,7 +609,7 @@
- 		if authMode == AuthModeSubscription {
- 			break
+-			if markerOnlyAllowed || serverRetrieveAllowed {
+-				// Substitution is never gated: a block the provider cached in replaced
+-				// form is re-sent replaced whatever this request's epoch says, because
+-				// forwarding the original there busts the prefix at that block. A
+-				// declared framework epoch may veto only NEW compression. An allowed
+-				// request is a compression candidate whether or not anything shrinks —
+-				// the eligibility denominator counts candidates, not wins.
+-				allowNew := s.cacheEpochAllows(r, adapter, meta, body, evidence.SessionID)
+-				compressionEligible = allowNew
+-				comp = s.rewriteRequest(adapter, body, meta, &transform, requestID, lockedRoutes, allowNew, evidence.SessionID)
++			// Subscription-classified traffic falls back to S0 passthrough whenever the
++			// live-zone conditions do not hold (operator off-switch, no schema-aware
++			// prefix stabilizer, no MCP recovery, no durable prefix cache) — the path
++			// prior Claude Code sessions proved safe after byte-modified requests drew
++			// opaque 429s. When they DO hold it takes the very same live-zone path PAYG
++			// traffic uses — marker-only, cache-floor aware — and its row is recorded
++			// tokens-only, never in dollars.
++			if subscriptionPassthrough {
++				break
+ 			}
+-			if serverRetrieveAllowed {
+-				if injected, ok := injectRetrieveTool(meta.Provider, meta.Endpoint, transform.Body); ok {
+-					transform.Body = injected
+-					retrieveInjected = true
+-					if comp != nil {
+-						comp.bookSavings = true
++			allowNativeTransforms := true
++			if s.compressor != nil {
++				// Anthropic message-threads omits tools on thread:continue (so injecting
++				// caveman_retrieve fails with 400) and binds server state per reply on
++				// thread:create (so server-side retrieve turns break client continuation).
++				// MCP recovery still compresses both create and continue via markers.
++				anthropicThread, _ := anthropicThreadType(body)
++				serverRetrieve := authMode == AuthModePAYG && !s.recoveryViaMCP && !hasRetrieveTool(body) && serverRetrieveSupported(meta.Provider, meta.Endpoint) && !(meta.Provider == "anthropic" && anthropicThread)
++				if serverRetrieve && providerUsesResponsesTools(meta.Provider, meta.Endpoint) && openai.ResponsesHasServerContext(body) {
++					serverRetrieve = false // replaying provider-managed input can duplicate conversation items
++				}
++				if serverRetrieve {
++					if _, canRetrieve := s.compressor.(Retriever); !canRetrieve {
++						serverRetrieve = false
+ 					}
+-				} else {
+-					if comp != nil {
+-						comp = nil
+-						transform = providers.TransformResult{Body: body, OptimizerIDs: []string{}}
++				}
++				// The server-side retrieve tool rides only a non-streaming request, and the
++				// tools component heads the cached prefix. A stream on this path goes out
++				// raw, and a conversation is held to the form its longest lineage was
++				// cached in (raw_pin.go): once a turn of it streamed, it stays raw. A
++				// stream after compressed turns is the one bust this path cannot avoid.
++				serverRetrieveAllowed := serverRetrieve && !meta.Stream && !s.heldRawByStream(adapter, meta, target, body)
++				// Marker-only compression needs a recovery path the caller can actually reach.
++				// PAYG keeps its pre-existing MCP-recovery rule; subscription and OAuth go
++				// exclusively through the live-zone predicate above (which itself requires MCP
++				// recovery), so neither can ever compress with no way back to the elided bytes.
++				markerOnlyAllowed := (s.mcpRecoveryAvailable(body) && authMode != AuthModeOAuth && authMode != AuthModeSubscription) || nonPAYGLiveZone
++				// Plain streaming requests with MCP disabled (and any request where
++				// neither MCP recovery nor server-side retrieve is permitted) stay
++				// byte-identical pass-through — never inject prompt_cache_key or
++				// cache breakpoints onto them.
++				allowNativeTransforms = markerOnlyAllowed || serverRetrieveAllowed
++				// A stream carrying the caveman MCP tool compresses on the marker path,
++				// so it did not go out raw for being a stream.
++				streamRaw = serverRetrieve && meta.Stream && s.prefixCache != nil && !markerOnlyAllowed
++				if target == (cacheRoute{}) && (markerOnlyAllowed || serverRetrieveAllowed) && s.rawPinned(adapter, meta, target, body) {
++					// The provider accepted this conversation only raw once (see
++					// raw_pin.go): what it cached is the original bytes, so everything
++					// that extends it goes out exactly as the client sent it.
++					break
++				}
++				if markerOnlyAllowed || serverRetrieveAllowed {
++					// Substitution is never gated: a block the provider cached in replaced
++					// form is re-sent replaced whatever this request's epoch says, because
++					// forwarding the original there busts the prefix at that block. A
++					// declared framework epoch may veto only NEW compression. An allowed
++					// request is a compression candidate whether or not anything shrinks —
++					// the eligibility denominator counts candidates, not wins.
++					allowNew := s.cacheEpochAllows(r, adapter, meta, body, evidence.SessionID)
++					compressionEligible = allowNew
++					comp = s.rewriteRequest(adapter, body, meta, &transform, requestID, lockedRoutes, allowNew, evidence.SessionID)
++				}
++				if serverRetrieveAllowed {
++					if injected, ok := injectRetrieveTool(meta.Provider, meta.Endpoint, transform.Body); ok {
++						transform.Body = injected
++						retrieveInjected = true
++						if comp != nil {
++							comp.bookSavings = true
++						}
++					} else {
++						if comp != nil {
++							comp = nil
++							transform = providers.TransformResult{Body: body, OptimizerIDs: []string{}}
++						}
+ 					}
+ 				}
++				// A conversation that was raw-pinned must go out raw — never run tool
++				// catalog rewrites, native transforms, or breakpoint plans over it.
++				if target == (cacheRoute{}) && s.rawPinned(adapter, meta, target, body) {
++					break
++				}
++				// Opt-in deterministic tool-catalog sorting prevents MCP reconnect
++				// order shuffles from busting byte 1 of the cached prefix. Runs before
++				// tool-schema strip/shrink so both paths share one canonical catalog.
++				if allowNativeTransforms {
++					applyZoneHeadCanonicalTools(&transform, meta, rc.Optimizers[providers.CanonicalToolOrderOptimizerID], lockedRoutes)
++				}
++				// The tool-schema annotation strip is its own path, not a rewritable block:
++				// the tool catalog is frozen prefix that extractRewritable deliberately
++				// never yields, and compressRequest's `!block.live` guard must keep
++				// protecting that prefix from the general rewrite loop. See
++				// stripToolSchema for the determinism invariant that makes a frozen-prefix
++				// rewrite admissible here. It runs last so its byte offsets are computed on
++				// the bytes actually going upstream, and it is skipped under a compiled
++				// Cave Build, whose transform set is locked to what evals approved. No
++				// epoch gate: a pure function of the catalog must not flip per request.
++				if len(lockedRoutes) == 0 && s.toolSchemaStripApplies(adapter, body) {
++					if !s.ledger.LeverAllowed(evidence.SessionID, leverToolSchemaStrip) {
++						stripFrozen = true // the harm tripwire's deliberate rollover (see stripToolSchema)
++					} else if stripped, handle, ok := s.stripToolSchema(transform.Body, meta, requestID); ok {
++						transform.Body = stripped
++						transform.OptimizerIDs = append(transform.OptimizerIDs, s.toolSchemaOptimizerID())
++						toolSchemaHandle = handle
++					}
++				}
+ 			}
+-			// A conversation that was raw-pinned must go out raw — never run tool
+-			// catalog rewrites, native transforms, or breakpoint plans over it.
+-			if s.rawPinned(adapter, meta, body) {
++			// Compose provider-native cache metadata optimizers and the cache-breakpoint
++			// planner after content compression so unmanaged PAYG callers (Anthropic,
++			// Bedrock, Vertex Claude, OpenAI, Azure, OpenAI-compatible) get BOTH input
++			// compression AND prompt-cache breakpoints/routing keys without breaking
++			// prefix stability or compiled Cave Builds.
++			if allowNativeTransforms && len(lockedRoutes) == 0 {
++				if authMode != AuthModeSubscription {
++					t, terr := adapter.ApplyProviderNativeTransforms(r.Context(), bytes.NewReader(transform.Body), meta, providers.TransformPolicy{
++						RuntimeMode: rc.RuntimeMode,
++						AuthMode:    string(authMode),
++						Optimizers:  rc.Optimizers,
++						EvalGates:   rc.EvalGates,
++					})
++					if terr != nil {
++						if s.logger != nil {
++							s.logger.Warn("transform failed; forwarding compressed bytes without provider-native metadata", "error", redact.Error(terr), "request_id", requestID)
++						}
++					} else if len(t.OptimizerIDs) > 0 {
++						transform.Body = t.Body
++						transform.OptimizerIDs = append(transform.OptimizerIDs, t.OptimizerIDs...)
++					}
++				}
++				if s.breakpointPlanAllowed(evidence.SessionID) {
++					if planned, ok := s.planBreakpoints(adapter, transform.Body, meta, authMode == AuthModePAYG); ok {
++						transform.Body = planned
++						transform.OptimizerIDs = append(transform.OptimizerIDs, breakpointPlanOptimizerID)
++						breakpointPlanned = true
++					}
++				}
++				if meta.Provider == "anthropic" && authMode == AuthModePAYG && rc.Optimizers[anthropic.SplitCacheTTLOptimizerID] {
++					if splitBody, ok := anthropic.ApplySplitStatic1hTTL(transform.Body); ok {
++						transform.Body = splitBody
++						transform.OptimizerIDs = append(transform.OptimizerIDs, anthropic.SplitCacheTTLOptimizerID)
++					}
++				}
++				if (meta.Provider == "gemini" || meta.Provider == "vertex") &&
++					(rc.Optimizers[gemini.TurnThinkingOptimizerID] || rc.Optimizers[providers.TurnEffortOptimizerID]) {
++					if stepped, ok := gemini.ApplyTurnThinkingLevel(transform.Body, meta.Model, meta.Endpoint); ok {
++						transform.Body = stepped
++						transform.OptimizerIDs = append(transform.OptimizerIDs, gemini.TurnThinkingOptimizerID)
++					}
++				}
++			}
++		case "pixel":
++			if s.compressor == nil {
+ 				break
+ 			}
+-			// Opt-in deterministic tool-catalog sorting prevents MCP reconnect
+-			// order shuffles from busting byte 1 of the cached prefix. Runs before
+-			// tool-schema strip/shrink so both paths share one canonical catalog.
+-			if allowNativeTransforms {
+-				applyZoneHeadCanonicalTools(&transform, meta, rc.Optimizers[providers.CanonicalToolOrderOptimizerID], lockedRoutes)
++			if authMode == AuthModeSubscription {
++				break
+ 			}
+-			// The tool-schema annotation strip is its own path, not a rewritable block:
+-			// the tool catalog is frozen prefix that extractRewritable deliberately
+-			// never yields, and compressRequest's `!block.live` guard must keep
+-			// protecting that prefix from the general rewrite loop. See
+-			// stripToolSchema for the determinism invariant that makes a frozen-prefix
+-			// rewrite admissible here. It runs last so its byte offsets are computed on
+-			// the bytes actually going upstream, and it is skipped under a compiled
+-			// Cave Build, whose transform set is locked to what evals approved. No
+-			// epoch gate: a pure function of the catalog must not flip per request.
+-			if len(lockedRoutes) == 0 && s.toolSchemaStripApplies(adapter, body) {
+-				if !s.ledger.LeverAllowed(evidence.SessionID, leverToolSchemaStrip) {
+-					stripFrozen = true // the harm tripwire's deliberate rollover (see stripToolSchema)
+-				} else if stripped, handle, ok := s.stripToolSchema(transform.Body, meta, requestID); ok {
+-					transform.Body = stripped
+-					transform.OptimizerIDs = append(transform.OptimizerIDs, s.toolSchemaOptimizerID())
+-					toolSchemaHandle = handle
+-				}
++			if target == (cacheRoute{}) && s.rawPinned(adapter, meta, target, body) {
++				break // the provider cached this conversation as text (raw_pin.go)
+ 			}
+-		}
+-		// Compose provider-native cache metadata optimizers and the cache-breakpoint
+-		// planner after content compression so unmanaged PAYG callers (Anthropic,
+-		// Bedrock, Vertex Claude, OpenAI, Azure, OpenAI-compatible) get BOTH input
+-		// compression AND prompt-cache breakpoints/routing keys without breaking
+-		// prefix stability or compiled Cave Builds.
+-		if allowNativeTransforms && len(lockedRoutes) == 0 {
++			comp = s.pixelRequest(body, meta, &transform, requestID)
++		default:
+ 			if authMode != AuthModeSubscription {
+-				t, terr := adapter.ApplyProviderNativeTransforms(r.Context(), bytes.NewReader(transform.Body), meta, providers.TransformPolicy{
++				t, terr := adapter.ApplyProviderNativeTransforms(r.Context(), bytes.NewReader(body), meta, providers.TransformPolicy{
+ 					RuntimeMode: rc.RuntimeMode,
+ 					AuthMode:    string(authMode),
+ 					Optimizers:  rc.Optimizers,
+@@ -553,13 +648,21 @@
+ 				})
+ 				if terr != nil {
+ 					if s.logger != nil {
+-						s.logger.Warn("transform failed; forwarding compressed bytes without provider-native metadata", "error", redact.Error(terr), "request_id", requestID)
++						s.logger.Warn("transform failed; forwarding original bytes unchanged", "error", redact.Error(terr), "request_id", requestID)
+ 					}
+-				} else if len(t.OptimizerIDs) > 0 {
+-					transform.Body = t.Body
+-					transform.OptimizerIDs = append(transform.OptimizerIDs, t.OptimizerIDs...)
++				} else {
++					transform = t
+ 				}
+ 			}
++			// The cache-breakpoint planner runs on the bytes actually going upstream, so
++			// its placement is computed after any provider-native transform above.
++			//
++			// Unlike that transform it is NOT skipped for subscription traffic, because it
++			// adds provider metadata rather than model-visible bytes. Both of its live
++			// arms are payg-gated today, so subscription traffic gets nothing from it; the
++			// reach is kept for the reworked lookback guard, whose entire purpose is
++			// harnesses that already place cache_control. record mode never reaches this
++			// branch at all, so a pass-through request is untouched by construction.
+ 			if s.breakpointPlanAllowed(evidence.SessionID) {
+ 				if planned, ok := s.planBreakpoints(adapter, transform.Body, meta, authMode == AuthModePAYG); ok {
+ 					transform.Body = planned
+@@ -567,77 +670,29 @@
+ 					breakpointPlanned = true
+ 				}
+ 			}
+-			if meta.Provider == "anthropic" && authMode == AuthModePAYG && rc.Optimizers[anthropic.SplitCacheTTLOptimizerID] {
+-				if splitBody, ok := anthropic.ApplySplitStatic1hTTL(transform.Body); ok {
+-					transform.Body = splitBody
+-					transform.OptimizerIDs = append(transform.OptimizerIDs, anthropic.SplitCacheTTLOptimizerID)
+-				}
+-			}
+-			if (meta.Provider == "gemini" || meta.Provider == "vertex") &&
+-				(rc.Optimizers[gemini.TurnThinkingOptimizerID] || rc.Optimizers[providers.TurnEffortOptimizerID]) {
+-				if stepped, ok := gemini.ApplyTurnThinkingLevel(transform.Body, meta.Model, meta.Endpoint); ok {
+-					transform.Body = stepped
+-					transform.OptimizerIDs = append(transform.OptimizerIDs, gemini.TurnThinkingOptimizerID)
+-				}
+-			}
  		}
+-	case "pixel":
+-		if s.compressor == nil {
+-			break
+-		}
+-		if authMode == AuthModeSubscription {
+-			break
+-		}
 -		if s.rawPinned(adapter, meta, body) {
-+		if s.rawPinned(adapter, meta, cacheTarget, body) {
- 			break // the provider cached this conversation as text (raw_pin.go)
+-			break // the provider cached this conversation as text (raw_pin.go)
+-		}
+-		comp = s.pixelRequest(body, meta, &transform, requestID)
+-	default:
+-		if authMode != AuthModeSubscription {
+-			t, terr := adapter.ApplyProviderNativeTransforms(r.Context(), bytes.NewReader(body), meta, providers.TransformPolicy{
+-				RuntimeMode: rc.RuntimeMode,
+-				AuthMode:    string(authMode),
+-				Optimizers:  rc.Optimizers,
+-				EvalGates:   rc.EvalGates,
+-			})
+-			if terr != nil {
+-				if s.logger != nil {
+-					s.logger.Warn("transform failed; forwarding original bytes unchanged", "error", redact.Error(terr), "request_id", requestID)
+-				}
+-			} else {
+-				transform = t
+-			}
+-		}
+-		// The cache-breakpoint planner runs on the bytes actually going upstream, so
+-		// its placement is computed after any provider-native transform above.
+-		//
+-		// Unlike that transform it is NOT skipped for subscription traffic, because it
+-		// adds provider metadata rather than model-visible bytes. Both of its live
+-		// arms are payg-gated today, so subscription traffic gets nothing from it; the
+-		// reach is kept for the reworked lookback guard, whose entire purpose is
+-		// harnesses that already place cache_control. record mode never reaches this
+-		// branch at all, so a pass-through request is untouched by construction.
+-		if s.breakpointPlanAllowed(evidence.SessionID) {
+-			if planned, ok := s.planBreakpoints(adapter, transform.Body, meta, authMode == AuthModePAYG); ok {
+-				transform.Body = planned
+-				transform.OptimizerIDs = append(transform.OptimizerIDs, breakpointPlanOptimizerID)
+-				breakpointPlanned = true
+-			}
+-		}
+ 	}
++	prepare(cacheBody, cacheMeta, transformTarget)
++	if cacheMeta.Model != modelRequested {
++		meta.Model = cacheMeta.Model
++		w.Header().Set("x-caveman-routed-from", agentModel)
++	}
+ 	// Route: the answer moves the compressed request to another model of the
+ 	// same provider and sets its effort, or sends it to a pool entry on another
+ 	// login or the Cloud gateway. Anything else keeps the asked model.
+ 	if awaitRoute != nil {
+-		answer := awaitRoute()
+-		if meta.Provider == "openai" {
+-			answer = autoOpenAIAnswer(answer, meta.Endpoint, modelRequested, transform.Body, false)
++		var answer RouteAnswer
++		if responsesRoute != nil {
++			answer = *responsesRoute
++		} else {
++			answer = awaitRoute()
++			if meta.Provider == "openai" {
++				answer = autoOpenAIAnswer(answer, meta.Endpoint, modelRequested, transform.Body, false)
++			}
++			if model := heldModel(answer, meta.Provider, last); model != "" && !run.auxiliary {
++				answer.Model, held = model, true
++			}
  		}
- 		comp = s.pixelRequest(body, meta, &transform, requestID)
-@@ -718,7 +739,7 @@
+-		if model := heldModel(answer, meta.Provider, last); model != "" && !run.auxiliary {
+-			// Cloud failed: the session's cache is on this model, not the
+-			// fallback. A side request has a prefix of its own.
+-			answer.Model, held = model, true
+-		}
+ 		// An Anthropic message thread binds server-side message IDs to Anthropic's
+ 		// own server (never route thread:create or thread:continue to a pool target)
+ 		// and locks the thread fingerprint to Turn 1's model on continuation.
+@@ -690,35 +745,42 @@
+ 			}
+ 			w.Header().Del("x-caveman-routed-from")
+ 			answer.reject(false) // the rest of this ask stays on the asked model
++			if responsesRoute != nil && effectiveRuntimeMode != "record" {
++				prepare(body, meta, cacheTarget)
++			}
+ 			// The asked model runs at the answered effort, as a non-pool answer
+ 			// would, fitted to that model's levels (the word was chosen for the target).
+ 			answer = RouteAnswer{Outcome: "degraded", Reason: result.errMsg, DecisionID: answer.DecisionID,
+ 				Effort: translate.FitEffort(grammarOf(meta.Endpoint), meta.Model, answer.Effort, transform.Body), EffortMode: answer.EffortMode, DefaultEffort: answer.DefaultEffort}
+ 		}
+-		// The harness's own path: reasoning another host wrote earlier in the
+-		// conversation goes no further than that host; a body without any goes
+-		// byte for byte.
+-		transform.Body = nativeHistory(meta.Provider, meta.Endpoint, transform.Body)
+-		if answer.Model != "" && answer.Model != meta.Model {
+-			if routed, ok := setModel(transform.Body, answer.Model); ok {
+-				transform.Body = routed
+-				meta.Model = answer.Model
+-				w.Header().Set("x-caveman-routed-from", agentModel)
+-			} else {
+-				answer = RouteAnswer{Outcome: "degraded", Reason: "model_field_unreadable"}
++		if !pinnedResponses {
++			// The harness's own path: reasoning another host wrote earlier in the
++			// conversation goes no further than that host; a body without any goes
++			// byte for byte.
++			transform.Body = nativeHistory(meta.Provider, meta.Endpoint, transform.Body)
++			if answer.Model != "" && answer.Model != meta.Model {
++				if routed, ok := setModel(transform.Body, answer.Model); ok {
++					transform.Body = routed
++					meta.Model = answer.Model
++					w.Header().Set("x-caveman-routed-from", agentModel)
++				} else {
++					answer = RouteAnswer{Outcome: "degraded", Reason: "model_field_unreadable"}
++				}
+ 			}
++			// Routing off or signed out stays byte for byte, and so does a session
++			// whose key a provider refused.
++			if (answer.Outcome != "off" || answer.Reason != "") && !s.routes.keyRefused(run.key) {
++				transform.Body = run.withCacheKey(meta.Provider, transform.Body)
++			}
++			transform.Body = s.applyEffort(run, meta.Provider, meta.Endpoint, meta.Model, transform.Body, answer)
+ 		}
+-		// Routing off or signed out stays byte for byte, and so does a session
+-		// whose key a provider refused.
+-		if (answer.Outcome != "off" || answer.Reason != "") && !s.routes.keyRefused(run.key) {
+-			transform.Body = run.withCacheKey(meta.Provider, transform.Body)
+-		}
+-		transform.Body = s.applyEffort(run, meta.Provider, meta.Endpoint, meta.Model, transform.Body, answer)
+ 		evidence.route = answer
++	} else if pinnedResponses {
++		// Leave pinned Responses bytes alone, including provider-native rewrites.
  	} else if run != nil {
  		transform.Body = nativeHistory(meta.Provider, meta.Endpoint, transform.Body)
  		if !countTokens && rc.Optimizers[providers.TurnEffortOptimizerID] &&
@@ -357,7 +912,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  			run.localTurnEffort = true
  			run.key = localTurnEffortSessionKey(run, adapter, meta, transform.Body)
  			answer, active := planLocalTurnEffort(meta.Provider, meta.Endpoint, meta.Model, transform.Body)
-@@ -757,7 +778,9 @@
+@@ -757,7 +819,9 @@
  	cacheBustCause := ""
  	rawRetried := false
  
@@ -368,7 +923,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	if err != nil {
  		if errors.Is(err, providers.ErrGoogleRequestCredentials) {
  			httpx.Error(w, r, http.StatusBadRequest, "cave_provider_credentials_conflict", providers.ErrGoogleRequestCredentials.Error())
-@@ -770,16 +793,18 @@
+@@ -770,16 +834,18 @@
  	if !statsPricingOriginKnown(meta.Provider, upstreamURL) {
  		evidence.statsPricingUnsupportedReason = "custom_provider_origin"
  	}
@@ -393,7 +948,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	switch {
  	case meta.Model != agentModel:
  		// An identity answer, so the agent's copy can name the model it asked for.
-@@ -971,8 +996,17 @@
+@@ -971,8 +1037,17 @@
  			return
  		}
  		retryServed := retryResp.StatusCode >= 200 && retryResp.StatusCode < 300
@@ -404,7 +959,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
 +				s.pinRaw(adapter, meta, cacheTarget, body, transform.Body)
 +			}
 +		} else {
-+			retryTarget := newCacheRoute(upstreamURL.String(), retryHeaders)
++			retryTarget := newCacheRoute(upstreamURL.String(), retryHeaders, openaicompat.ForwardHeaderNames(adapter)...)
 +			// A retry on a different model or account does not isolate the transform.
 +			if retryServed && meta.Model == modelRequested && retryTarget == cacheTarget {
 +				s.pinRaw(adapter, meta, retryTarget, body, transform.Body)
@@ -413,25 +968,27 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		}
  		// Only a served retry is evidence: when the refused bytes differed from
  		// the original in the model alone, the provider refused that model
-@@ -1034,11 +1068,12 @@
- 	// of transforms is skipped: its raw bytes are the caller's choice, not ours.
- 	// Splitting two large bodies is not free, so it runs alongside the response
- 	// stream; estimateWG is joined before every record() that reads the cause.
--	if resp.StatusCode < 400 && effectiveRuntimeMode == rc.RuntimeMode {
-+	if resp.StatusCode < 400 && effectiveRuntimeMode == rc.RuntimeMode &&
-+		(cacheTarget == (cacheRoute{}) || meta.Model == modelRequested) {
+@@ -988,6 +1063,7 @@
+ 			evidence.route.reject(refused) // the rest of this ask stays on the asked model and the request's own effort
+ 		}
+ 		rawRetried = true
++		cacheBody = body
+ 		resp = retryResp
+ 		upstreamHeaders = retryHeaders
+ 		if run != nil {
+@@ -1038,7 +1114,7 @@
  		estimateWG.Add(1)
  		go func(meta providers.RequestMetadata, accepted []byte, rawRetried bool, comp *compressionOutcome, sessionID string) {
  			defer estimateWG.Done()
 -			cacheBustCause = s.observeCachedPrefix(adapter, meta, body, accepted, buildAcceptance(
-+			cacheBustCause = s.observeCachedPrefix(adapter, meta, cacheTarget, body, accepted, buildAcceptance(
++			cacheBustCause = s.observeCachedPrefix(adapter, meta, cacheTarget, cacheBody, accepted, buildAcceptance(
  				rawRetried, streamRaw, stripFrozen, comp, sentSeq, sessionID, requestID,
  			))
  		}(meta, transform.Body, rawRetried, comp, evidence.SessionID)
 diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.go
 --- a/proxy/internal/gateway/raw_pin.go
 +++ b/proxy/internal/gateway/raw_pin.go
-@@ -5,6 +5,7 @@
+@@ -5,10 +5,12 @@
  	"crypto/sha256"
  	"encoding/binary"
  	"hash"
@@ -439,7 +996,12 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
  	"slices"
  	"sync"
  
-@@ -34,7 +35,8 @@
+ 	"github.com/JuliusBrussee/caveman/proxy/providers"
++	"github.com/JuliusBrussee/caveman/proxy/providers/openai"
+ )
+ 
+ // A raw pin records that the provider rejected a request in transformed form
+@@ -34,7 +36,8 @@
  // memory (a failing store cannot unpin a conversation this process pinned).
  // The store never evicts pin rows (RawPinHandle).
  const (
@@ -449,7 +1011,7 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
  	// rawPinSlots bounds the pins kept per conversation identity.
  	rawPinSlots = 64
  	// rawPinIdentities bounds the in-memory copy; the store keeps the rest.
-@@ -51,6 +53,42 @@
+@@ -51,6 +54,52 @@
  	lineageMemory = 65536
  )
  
@@ -457,21 +1019,31 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
 +// the identity selected by its wire headers. Persist only derived digests.
 +type cacheRoute [sha256.Size]byte
 +
-+func newCacheRoute(upstream string, header http.Header) (route cacheRoute) {
++func newCacheRoute(upstream string, header http.Header, forwarded ...string) (route cacheRoute) {
 +	h := sha256.New()
 +	writeCacheKeyPart(h, "responses-cache-route-v1")
 +	writeCacheKeyPart(h, upstream)
 +	for _, name := range [...]string{"Authorization", "Api-Key", "X-Api-Key", "OpenAI-Organization", "OpenAI-Project", "ChatGPT-Account-Id"} {
-+		values := header.Values(name)
-+		var count [8]byte
-+		binary.BigEndian.PutUint64(count[:], uint64(len(values)))
-+		_, _ = h.Write(count[:])
-+		for _, value := range values {
-+			writeCacheKeyPart(h, value)
++		hashCacheHeader(h, header, name)
++	}
++	for _, name := range forwarded {
++		if len(header.Values(name)) != 0 {
++			writeCacheKeyPart(h, name)
++			hashCacheHeader(h, header, name)
 +		}
 +	}
 +	h.Sum(route[:0])
 +	return route
++}
++
++func hashCacheHeader(h hash.Hash, header http.Header, name string) {
++	values := header.Values(name)
++	var count [8]byte
++	binary.BigEndian.PutUint64(count[:], uint64(len(values)))
++	h.Write(count[:])
++	for _, value := range values {
++		writeCacheKeyPart(h, value)
++	}
 +}
 +
 +func writeCacheKeyPart(h hash.Hash, value string) {
@@ -492,7 +1064,16 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
  // RawPinHandle marks a PrefixCache row holding a raw pin. The store keeps these
  // out of its LRU eviction: losing one re-substitutes over the raw prefix the
  // provider cached.
-@@ -146,19 +184,29 @@
+@@ -75,7 +124,7 @@
+ }
+ 
+ func (p rawPin) matches(prefix *prefixDigests) bool {
+-	return int(p.n) <= len(prefix.components) && prefix.at(int(p.n)) == p.digest
++	return int(p.n) <= prefix.count && prefix.at(int(p.n)) == p.digest
+ }
+ 
+ // rawPins holds the pins of each conversation identity this process has seen.
+@@ -146,19 +195,29 @@
  // after rejecting transformed. It pins only a conversation's own bytes, and
  // only when the two differ inside what body caches; otherwise the next turn's
  // substitutions already extend it.
@@ -526,7 +1107,7 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
  	identity := prefix.at(shared + 1)
  	pin := rawPin{n: uint32(cached), digest: prefix.at(cached)}
  	s.pinsFor(identity) // merge with the stored pins before adding this one
-@@ -174,15 +222,20 @@
+@@ -174,15 +233,26 @@
  
  // rawPinned reports whether body must go out raw: it extends a raw pin and no
  // longer prefix of it went out replaced (the longest lineage wins).
@@ -536,22 +1117,30 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
 +	if s.prefixCache == nil || route == (cacheRoute{}) && providerUsesResponsesTools(meta.Provider, meta.Endpoint) {
  		return false
  	}
- 	components, _, ok := cachedPrefix(adapter, meta, body)
- 	if !ok {
+-	components, _, ok := cachedPrefix(adapter, meta, body)
+-	if !ok {
 -		return false
++	var prefix *prefixDigests
++	if _, nativeOpenAI := adapter.(openai.Adapter); nativeOpenAI && providerUsesResponsesTools(meta.Provider, meta.Endpoint) {
++		if view, ok := openai.InspectCachedPrefix(body); ok {
++			prefix = &prefixDigests{view: view, count: view.Len(), h: route.prefixHash(meta.Model)}
++		}
++	} else if components, _, ok := cachedPrefix(adapter, meta, body); ok {
++		prefix = newPrefixDigests(components, route, meta.Model)
+ 	}
+-	prefix := newPrefixDigests(components)
++	if prefix == nil {
 +		if route == (cacheRoute{}) {
 +			return false
 +		}
 +		key := route.exactRequestKey(body)
 +		_, handle, hit := s.prefixCache.LookupReplacement(rawRequestScope, key[:])
 +		return hit && handle == RawDecisionHandle || s.unpersistedRaw.has(rawRequestScope, key[:])
- 	}
--	prefix := newPrefixDigests(components)
-+	prefix := newPrefixDigests(components, route, meta.Model)
++	}
  	pinned := s.rawPinCoverage(adapter, prefix)
  	if pinned == 0 {
  		return false
-@@ -194,15 +247,15 @@
+@@ -194,15 +264,15 @@
  // heldRawByStream reports whether the longest lineage body extends was cached
  // raw by a PAYG stream, so the server-side retrieve path must not start
  // compressing it.
@@ -570,7 +1159,16 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
  	return form == lineageStreamRaw
  }
  
-@@ -269,11 +322,16 @@
+@@ -210,7 +280,7 @@
+ // request extends covers, 0 when it extends none.
+ func (s *Server) rawPinCoverage(adapter providers.Adapter, prefix *prefixDigests) int {
+ 	shared := sharedComponents(adapter)
+-	if s.prefixCache == nil || len(prefix.components) <= shared {
++	if s.prefixCache == nil || prefix.count <= shared {
+ 		return 0
+ 	}
+ 	n := 0
+@@ -269,11 +339,16 @@
  
  // recordLineage records that an accepted request cached its prefix
  // [:cached] (client components) in form. The first record of a prefix wins.
@@ -589,7 +1187,22 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
  	if s.lineages.put(digest, form) {
  		_, _ = s.prefixCache.RememberReplacement(lineageScope, digest[:], []byte{form}, lineageHandle)
  	}
-@@ -372,8 +430,18 @@
+@@ -283,7 +358,7 @@
+ // request, longer than above, that an accepted request recorded as a lineage;
+ // 0 when there is none.
+ func (s *Server) longestLineage(prefix *prefixDigests, above int) (int, byte) {
+-	for n := len(prefix.components); n > above; n-- {
++	for n := prefix.count; n > above; n-- {
+ 		digest := prefix.at(n)
+ 		form, ok := s.lineages.form(digest)
+ 		if !ok {
+@@ -368,17 +443,34 @@
+ // digestComponents(components[:n]), and each component is hashed once.
+ type prefixDigests struct {
+ 	components [][]byte
++	view       openai.CachedPrefix
++	count      int
+ 	h          hash.Hash
  	sums       [][32]byte
  }
  
@@ -603,13 +1216,24 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
 +		writeCacheKeyPart(h, model)
 +	}
 +	return h
-+}
-+
-+func newPrefixDigests(components [][]byte, route cacheRoute, model string) *prefixDigests {
-+	return &prefixDigests{components: components, h: route.prefixHash(model)}
  }
  
++func newPrefixDigests(components [][]byte, route cacheRoute, model string) *prefixDigests {
++	return &prefixDigests{components: components, count: len(components), h: route.prefixHash(model)}
++}
++
  func (d *prefixDigests) at(n int) [32]byte {
+ 	for len(d.sums) < n {
+-		_, _ = d.h.Write(d.components[len(d.sums)])
++		i := len(d.sums)
++		if d.components == nil {
++			d.view.HashComponent(d.h, i)
++		} else {
++			d.h.Write(d.components[i])
++		}
+ 		var sum [32]byte
+ 		d.h.Sum(sum[:0])
+ 		d.sums = append(d.sums, sum)
 diff --git a/proxy/internal/gateway/server.go b/proxy/internal/gateway/server.go
 --- a/proxy/internal/gateway/server.go
 +++ b/proxy/internal/gateway/server.go
@@ -712,9 +1336,6 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 -	sessionID  string
 -	canonical  bool
 -	maxPayload int
--
--	mu  sync.Mutex
--	buf []byte
 +	srv          *Server
 +	request      *http.Request
 +	endpoint     string
@@ -723,7 +1344,9 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 +	canonical    bool
 +	lockedRoutes []compiledRoute
 +	maxPayload   int
-+
+ 
+-	mu  sync.Mutex
+-	buf []byte
 +	mu          sync.Mutex
 +	buf         []byte
 +	passthrough int64 // remaining payload bytes of an oversized frame
@@ -819,26 +1442,26 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  		if len(outFrame) == 0 {
  			outFrame = rawFrame
  		}
-@@ -109,20 +132,48 @@
+@@ -109,45 +132,67 @@
  		}
  		w.buf = w.buf[:remaining]
  	}
 -	return len(p), nil
 +	return written, nil
-+}
-+
-+func appendUnmasked(dst, payload []byte, mask [4]byte) []byte {
-+	n := len(dst)
-+	dst = append(dst, payload...)
-+	for i := range payload {
-+		dst[n+i] ^= mask[i&3]
-+	}
-+	return dst
  }
  
 -func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte, bool) {
 -	if w.srv == nil || w.srv.compressor == nil {
 -		return nil, false
++func appendUnmasked(dst, payload []byte, mask [4]byte) []byte {
++	n := len(dst)
++	dst = append(dst, payload...)
++	for i := range payload {
++		dst[n+i] ^= mask[i&3]
+ 	}
++	return dst
++}
++
 +func (w *wsClientFrameRewriter) trackFragments(opcode byte, fin bool) {
 +	switch opcode {
 +	case 1, 2:
@@ -847,7 +1470,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 +		if fin {
 +			w.fragmented = false
 +		}
- 	}
++	}
 +}
 +
 +func (w *wsClientFrameRewriter) handleCreate(payload []byte) []byte {
@@ -860,7 +1483,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  	if !ok || typ != "response.create" {
 -		return nil, false
 +		return nil
-+	}
+ 	}
 +	transformed := w.transformCreatePayload(payload, root)
 +	if transformed == nil {
 +		return nil
@@ -871,39 +1494,39 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 +func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte, root jsonsplice.Span) []byte {
 +	if w.srv == nil || w.srv.compressor == nil || !w.srv.mcpRecoveryAvailable(payload) {
 +		return nil
- 	}
++	}
  	model, _ := jsonsplice.StringField(payload, root, "model")
  	meta := providers.RequestMetadata{
-@@ -130,24 +181,18 @@
+ 		Provider: "openai",
  		Endpoint: w.endpoint,
  		Model:    model,
  	}
--	transform := providers.TransformResult{Body: payload}
++	if w.srv.rawPinned(wsOpenAIAdapter, meta, w.cacheRoute, payload) {
++		return nil
++	}
++	allowNew := w.srv.cacheEpochAllows(w.request, wsOpenAIAdapter, meta, payload, w.sessionID)
+ 	transform := providers.TransformResult{Body: payload}
 -	changed := false
 -	if w.canonical {
 -		if applyZoneHeadCanonicalTools(&transform, meta, true, nil) {
 -			changed = true
 -		}
--	}
--	comp := w.srv.rewriteRequest(wsOpenAIAdapter, transform.Body, meta, &transform, "ws-responses", nil, true, w.sessionID)
--	if comp != nil && len(transform.Body) > 0 && !bytes.Equal(transform.Body, payload) {
--		changed = true
--	}
--	if !changed || len(transform.Body) == 0 || !json.Valid(transform.Body) {
--		return nil, false
-+	if w.srv.rawPinned(wsOpenAIAdapter, meta, w.cacheRoute, payload) {
-+		return nil
- 	}
--	if bytes.Equal(transform.Body, payload) {
--		return nil, false
-+	allowNew := w.srv.cacheEpochAllows(w.request, wsOpenAIAdapter, meta, payload, w.sessionID)
-+	transform := providers.TransformResult{Body: payload}
 +	comp := w.srv.rewriteRequest(wsOpenAIAdapter, payload, meta, &transform, "ws-responses", w.lockedRoutes, allowNew, w.sessionID)
 +	canonical := applyZoneHeadCanonicalTools(&transform, meta, w.canonical, w.lockedRoutes)
 +	changed := canonical || comp != nil
 +	if !changed || len(transform.Body) == 0 || !json.Valid(transform.Body) || bytes.Equal(transform.Body, payload) {
 +		return nil
  	}
+-	comp := w.srv.rewriteRequest(wsOpenAIAdapter, transform.Body, meta, &transform, "ws-responses", nil, true, w.sessionID)
+-	if comp != nil && len(transform.Body) > 0 && !bytes.Equal(transform.Body, payload) {
+-		changed = true
+-	}
+-	if !changed || len(transform.Body) == 0 || !json.Valid(transform.Body) {
+-		return nil, false
+-	}
+-	if bytes.Equal(transform.Body, payload) {
+-		return nil, false
+-	}
 -	return transform.Body, true
 +	return transform.Body
  }
@@ -912,7 +1535,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal/gateway/websocket_transform_test.go
 --- a/proxy/internal/gateway/websocket_transform_test.go
 +++ b/proxy/internal/gateway/websocket_transform_test.go
-@@ -5,18 +5,54 @@
+@@ -5,18 +5,154 @@
  	"encoding/json"
  	"fmt"
  	"io"
@@ -926,6 +1549,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	"github.com/JuliusBrussee/caveman/engine/ccr"
 +	"github.com/JuliusBrussee/caveman/proxy/providers"
 +	"github.com/JuliusBrussee/caveman/proxy/providers/openai"
++	"github.com/JuliusBrussee/caveman/proxy/providers/openaicompat"
 +	"github.com/gobwas/ws"
  )
  
@@ -958,6 +1582,105 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +	}
 +}
 +
++func TestResponsesAutoUsesSelectedCacheModel(t *testing.T) {
++	for _, path := range []string{"/v1/responses", "/chatgpt/responses"} {
++		for _, pinned := range []string{"gpt-6.1-sol", "gpt-6-astra"} {
++			t.Run(path+"/"+pinned, func(t *testing.T) {
++				rt := &captureTransport{statuses: []int{400, 200, 200}}
++				srv := New(Config{
++					Adapters: []providers.Adapter{openai.New("https://api.openai.com")},
++					Auth:     stubAuth{rc: RequestContext{RuntimeMode: "compress"}}, Creds: stubCreds{key: "sk-payg"},
++					ChatGPTUpstream: "https://chatgpt.test/backend-api/codex",
++					HTTPClient:      &http.Client{Transport: rt}, PrefixCache: newTestPrefixCache(),
++					Compressor: &liveZoneCompressor{}, RecoveryViaMCP: true,
++					Cloud: &fakeCloud{answer: RouteAnswer{Model: "gpt-6-astra", Outcome: "routed"}},
++				})
++				defer srv.Close()
++				body := `{"previous_response_id":"resp_parent",` + chatGPTTurn(strings.Repeat("long context ", 100))[1:]
++				for _, model := range []string{pinned, AutoModel} {
++					req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(strings.Replace(body, "gpt-5.5", model, 1)))
++					req.Header.Set("Authorization", "Bearer sk-payg")
++					rec := httptest.NewRecorder()
++					srv.Handler().ServeHTTP(rec, req)
++					if rec.Code != 200 {
++						t.Fatalf("status %d: %s", rec.Code, rec.Body)
++					}
++				}
++				if len(rt.bodies) != 3 || !bytes.Contains(rt.bodies[0], []byte("<<ccr:")) {
++					t.Fatalf("expected a transformed named attempt, raw retry and Auto attempt, got %d", len(rt.bodies))
++				}
++				raw := strings.Replace(body, "gpt-5.5", "gpt-6-astra", 1)
++				if pinned == "gpt-6-astra" {
++					if string(rt.bodies[2]) != raw {
++						t.Fatal("pin for the selected model did not keep Auto raw")
++					}
++				} else if !bytes.Contains(rt.bodies[2], []byte("<<ccr:")) || !bytes.Contains(rt.bodies[2], []byte(`"model":"gpt-6-astra"`)) {
++					t.Fatal("pin for the fallback model blocked compression on the selected model")
++				}
++			})
++		}
++		t.Run(path+"/accepted-lineage", func(t *testing.T) {
++			rt := &captureTransport{statuses: []int{200, 200, 400, 200, 200}}
++			srv := New(Config{
++				Adapters: []providers.Adapter{openai.New("https://api.openai.com")},
++				Auth:     stubAuth{rc: RequestContext{RuntimeMode: "compress"}}, Creds: stubCreds{key: "sk-payg"},
++				ChatGPTUpstream: "https://chatgpt.test/backend-api/codex",
++				HTTPClient:      &http.Client{Transport: rt}, PrefixCache: newTestPrefixCache(),
++				Compressor: &liveZoneCompressor{}, RecoveryViaMCP: true,
++				Cloud: &fakeCloud{answer: RouteAnswer{Model: "gpt-6-astra", Outcome: "routed"}},
++			})
++			defer srv.Close()
++			first, second := strings.Repeat("long first item ", 100), strings.Repeat("long second item ", 100)
++			named := func(body string) string { return strings.Replace(body, "gpt-5.5", "gpt-6-astra", 1) }
++			long, short := chatGPTTurn(first, second), named(chatGPTTurn(first))
++			for _, body := range []string{short, strings.Replace(long, "gpt-5.5", AutoModel, 1), short, named(long)} {
++				req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
++				req.Header.Set("Authorization", "Bearer sk-payg")
++				rec := httptest.NewRecorder()
++				srv.Handler().ServeHTTP(rec, req)
++				if rec.Code != 200 {
++					t.Fatalf("status %d: %s", rec.Code, rec.Body)
++				}
++			}
++			if len(rt.bodies) != 5 || string(rt.bodies[3]) != short || !bytes.Contains(rt.bodies[2], []byte("<<ccr:")) {
++				t.Fatalf("test requires a rejected transformed short turn and an accepted raw retry; got %d calls", len(rt.bodies))
++			}
++			if !bytes.Contains(rt.bodies[4], []byte("<<ccr:")) {
++				t.Fatal("the shorter raw pin overrode the selected model's longer accepted Auto lineage")
++			}
++		})
++	}
++}
++
++func TestResponsesCompatPinsOnlyTheForwardedTenant(t *testing.T) {
++	adapter, err := openaicompat.NewNamed("tenant", "https://relay.test", "x-api-tenant")
++	if err != nil {
++		t.Fatal(err)
++	}
++	rt := &captureTransport{statuses: []int{400, 200, 200, 200}}
++	srv := New(Config{
++		Adapters: []providers.Adapter{adapter}, Auth: stubAuth{rc: RequestContext{RuntimeMode: "compress"}},
++		Creds: stubCreds{key: "sk-payg"}, HTTPClient: &http.Client{Transport: rt},
++		PrefixCache: newTestPrefixCache(), Compressor: &liveZoneCompressor{}, RecoveryViaMCP: true,
++	})
++	defer srv.Close()
++	body := `{"previous_response_id":"resp_parent",` + chatGPTTurn(strings.Repeat("long context ", 100))[1:]
++	for _, tenant := range []string{"tenant-a", "tenant-a", "tenant-b"} {
++		req := httptest.NewRequest(http.MethodPost, "/compat/tenant/v1/responses", strings.NewReader(body))
++		req.Header.Set("X-Api-Tenant", tenant)
++		rec := httptest.NewRecorder()
++		srv.Handler().ServeHTTP(rec, req)
++		if rec.Code != 200 {
++			t.Fatalf("status %d: %s", rec.Code, rec.Body)
++		}
++	}
++	if len(rt.bodies) != 4 || !bytes.Contains(rt.bodies[0], []byte("<<ccr:")) ||
++		string(rt.bodies[1]) != body || string(rt.bodies[2]) != body ||
++		rt.headers[3].Get("X-Api-Tenant") != "tenant-b" || !bytes.Contains(rt.bodies[3], []byte("<<ccr:")) {
++		t.Fatalf("expected compression, raw retry, raw replay for A and compression for B; got %d calls", len(rt.bodies))
++	}
++}
++
  type memReadWriteCloser struct {
 -	written bytes.Buffer
 +	incoming bytes.Buffer
@@ -969,7 +1692,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  func (m *memReadWriteCloser) Write(p []byte) (int, error) { return m.written.Write(p) }
  func (m *memReadWriteCloser) Close() error                { return nil }
  
-@@ -45,8 +81,9 @@
+@@ -45,8 +181,9 @@
  	defer store.Close()
  
  	srv := New(Config{
@@ -981,7 +1704,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	})
  
  	var logLines strings.Builder
-@@ -72,7 +109,9 @@
+@@ -72,7 +209,9 @@
  	frame := encodeMaskedWSTextFrame(rawPayload)
  
  	sink := &memReadWriteCloser{}
@@ -992,7 +1715,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +135,275 @@
+@@ -96,10 +235,275 @@
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -1269,7 +1992,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +414,7 @@
+@@ -110,7 +514,7 @@
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
@@ -1343,7 +2066,15 @@ diff --git a/proxy/internal/store/prefix_cache_test.go b/proxy/internal/store/pr
 diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/cached_prefix.go
 --- a/proxy/providers/openai/cached_prefix.go
 +++ b/proxy/providers/openai/cached_prefix.go
-@@ -16,7 +16,7 @@
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"encoding/binary"
++	"hash"
+ 	"slices"
+ 	"strings"
+ 
+@@ -16,7 +17,7 @@
  //     `system`/`developer` conversation items (Chat Completions or Responses).
  //  1. tools: the raw `tools` JSON array (so prefixMonitor head-drift analysis
  //     can inspect the tool-name multiset directly).
@@ -1352,32 +2083,113 @@ diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/ca
  //
  // Non-prefix inference controls (`reasoning`, `reasoning_effort`,
  // `max_output_tokens`, `max_tokens`, `max_completion_tokens`, `prompt_cache_key`,
-@@ -29,7 +29,7 @@
+@@ -28,10 +29,53 @@
+ // Matches the gateway's `sharedComponents(adapter) == 2` invariant for
  // `CachedPrefixInspector`.
  func CachedPrefixComponents(body []byte) (components [][]byte, cached int, ok bool) {
- 	root, ok := jsonsplice.Root(body)
--	if !ok {
-+	if !ok || responsesUseServerContext(body, jsonSpan{start: root.Start, end: root.End}) {
+-	root, ok := jsonsplice.Root(body)
++	prefix, ok := InspectCachedPrefix(body)
+ 	if !ok {
  		return nil, 0, false
  	}
++	components = make([][]byte, prefix.Len())
++	for i := range components {
++		name, value := prefix.component(i)
++		components[i] = framePrefixComponent(name, value)
++	}
++	return components, len(components), true
++}
++
++// CachedPrefix views a standalone request without copying its history.
++type CachedPrefix struct {
++	body, system, tools []byte
++	items               []jsonsplice.Span
++}
++
++func (p CachedPrefix) Len() int { return 2 + len(p.items) }
++
++func (p CachedPrefix) component(i int) (string, []byte) {
++	switch i {
++	case 0:
++		return "system-v2", p.system
++	case 1:
++		return "tools", p.tools
++	default:
++		item := p.items[i-2]
++		return "item", p.body[item.Start:item.End]
++	}
++}
++
++// HashComponent writes the same length-framed bytes as CachedPrefixComponents.
++func (p CachedPrefix) HashComponent(h hash.Hash, i int) {
++	name, value := p.component(i)
++	hdr := prefixComponentHeader(name, value)
++	h.Write(hdr[:])
++	h.Write([]byte(name))
++	h.Write(value)
++}
++
++// InspectCachedPrefix returns a view for callers that only need component hashes.
++func InspectCachedPrefix(body []byte) (CachedPrefix, bool) {
++	root, ok := jsonsplice.Root(body)
++	if !ok || responsesUseServerContext(body, jsonSpan{start: root.Start, end: root.End}) {
++		return CachedPrefix{}, false
++	}
  	var items []jsonsplice.Span
-@@ -81,9 +81,15 @@
+ 	foundList := false
+ 	for _, field := range []string{"input", "messages"} {
+@@ -41,14 +85,14 @@
+ 		}
+ 		elems, valid := jsonsplice.Elements(body, list)
+ 		if !valid {
+-			return nil, 0, false
++			return CachedPrefix{}, false
+ 		}
+ 		items = elems
+ 		foundList = true
+ 		break
+ 	}
+ 	if !foundList {
+-		return nil, 0, false
++		return CachedPrefix{}, false
  	}
  
- 	components = make([][]byte, 0, len(items))
+ 	var sysBuf []byte
+@@ -80,13 +124,14 @@
+ 		toolsVal = extraToolsBuf
+ 	}
+ 
+-	components = make([][]byte, 0, len(items))
 -	components = append(components, framePrefixComponent("system", sysBuf))
-+	// Version all OpenAI-dialect prefix proofs. Older rows may have been
-+	// derived from unresolved inputs; keep them on disk but never reuse them.
-+	components = append(components, framePrefixComponent("system-v2", sysBuf))
- 	components = append(components, framePrefixComponent("tools", toolsVal))
+-	components = append(components, framePrefixComponent("tools", toolsVal))
++	// Reject opaque history before any caller uses it as prefix evidence.
  	for _, item := range items[firstConv:] {
+-		components = append(components, framePrefixComponent("item", body[item.Start:item.End]))
 +		typ, _ := jsonsplice.StringField(body, item, "type")
 +		if isResponsesItemReference(body, jsonSpan{start: item.Start, end: item.End}, typ) {
-+			return nil, 0, false // the item's bytes are known only to the provider
++			return CachedPrefix{}, false
 +		}
- 		components = append(components, framePrefixComponent("item", body[item.Start:item.End]))
  	}
- 	return components, len(components), true
+-	return components, len(components), true
++	return CachedPrefix{body: body, system: sysBuf, tools: toolsVal, items: items[firstConv:]}, true
+ }
+ 
+ func isAdditionalToolsItem(body []byte, span jsonsplice.Span) bool {
+@@ -125,8 +170,12 @@
+ }
+ 
+ func framePrefixComponent(name string, value []byte) []byte {
+-	var hdr [8]byte
++	hdr := prefixComponentHeader(name, value)
++	return slices.Concat(hdr[:], []byte(name), value)
++}
++
++func prefixComponentHeader(name string, value []byte) (hdr [8]byte) {
+ 	binary.BigEndian.PutUint32(hdr[:4], uint32(len(name)))
+ 	binary.BigEndian.PutUint32(hdr[4:], uint32(len(value)))
+-	return slices.Concat(hdr[:], []byte(name), value)
++	return hdr
+ }
 diff --git a/proxy/providers/openai/content_compress.go b/proxy/providers/openai/content_compress.go
 --- a/proxy/providers/openai/content_compress.go
 +++ b/proxy/providers/openai/content_compress.go
@@ -1483,7 +2295,42 @@ diff --git a/proxy/providers/openai/content_compress.go b/proxy/providers/openai
 diff --git a/proxy/providers/openai/turn_effort_test.go b/proxy/providers/openai/turn_effort_test.go
 --- a/proxy/providers/openai/turn_effort_test.go
 +++ b/proxy/providers/openai/turn_effort_test.go
-@@ -95,6 +95,18 @@
+@@ -3,12 +3,34 @@
+ import (
+ 	"bytes"
+ 	"context"
++	"crypto/sha256"
+ 	"encoding/json"
+ 	"testing"
+ 
+ 	"github.com/JuliusBrussee/caveman/proxy/providers"
+ )
+ 
++func TestCachedPrefixViewMatchesDurableDigests(t *testing.T) {
++	for _, body := range []string{
++		`{"instructions":"sys","tools":[{"name":"x"}],"input":[{"role":"developer","content":"d"},{"role":"user","content":"u"},{"type":"function_call","call_id":"c","name":"x"}]}`,
++		`{"input":[{"type":"additional_tools","tools":[{"name":"x"}]},{"role":"user","content":"u"},{"role":"assistant","content":"a"}]}`,
++	} {
++		view, ok := InspectCachedPrefix([]byte(body))
++		components, count, materialized := CachedPrefixComponents([]byte(body))
++		if !ok || !materialized || view.Len() != count {
++			t.Fatal("standalone prefix did not split")
++		}
++		a, b := sha256.New(), sha256.New()
++		for i, component := range components {
++			view.HashComponent(a, i)
++			b.Write(component)
++			if !bytes.Equal(a.Sum(nil), b.Sum(nil)) {
++				t.Fatalf("durable digest differs at prefix length %d", i+1)
++			}
++		}
++	}
++}
++
+ // TestStatelessAdapterNeverMutatesTopLevelTurnEffort verifies the cache-safety
+ // invariant: the stateless OpenAI adapter MUST NOT mutate top-level
+ // `reasoning.effort` / `reasoning_effort` for `turn-effort-step` (which busts
+@@ -95,6 +117,18 @@
  	}
  }
  
@@ -1502,3 +2349,52 @@ diff --git a/proxy/providers/openai/turn_effort_test.go b/proxy/providers/openai
  func TestTurnEffortSignalsHermesErrorsMechanicalUserAndRecoveryNames(t *testing.T) {
  	// 1. Hermes JSON tool error shapes (`"returncode": 1` and `"error": "..."`) suppress step-down.
  	for _, hermesErr := range []string{
+diff --git a/proxy/providers/openaicompat/openaicompat.go b/proxy/providers/openaicompat/openaicompat.go
+--- a/proxy/providers/openaicompat/openaicompat.go
++++ b/proxy/providers/openaicompat/openaicompat.go
+@@ -6,6 +6,7 @@
+ 	"net/http"
+ 	"net/url"
+ 	"regexp"
++	"slices"
+ 	"strings"
+ 
+ 	"github.com/JuliusBrussee/caveman/proxy/providers"
+@@ -239,6 +240,15 @@
+ 	wireDialect string
+ }
+ 
++// ForwardHeaderNames returns the configured provider headers, in canonical
++// order. Callers must not modify the returned slice.
++func ForwardHeaderNames(adapter providers.Adapter) []string {
++	if a, ok := adapter.(namedAdapter); ok {
++		return a.forwardHeaders
++	}
++	return nil
++}
++
+ // anthropicWireZones reports whether this request's compression zones follow
+ // the Anthropic Messages grammar: the mount must declare the anthropic wire
+ // dialect, and the request must be a Messages-path request (an empty endpoint
+@@ -452,6 +462,12 @@
+ 	if err := ValidateForwardHeaders(forwardHeaders); err != nil {
+ 		return nil, fmt.Errorf("compat upstream %q forward_headers: %w", name, err)
+ 	}
++	forwardHeaders = slices.Clone(forwardHeaders)
++	for i, name := range forwardHeaders {
++		forwardHeaders[i] = http.CanonicalHeaderKey(name)
++	}
++	slices.Sort(forwardHeaders)
++	forwardHeaders = slices.Compact(forwardHeaders)
+ 	prefix := "/compat/" + name
+ 	return namedAdapter{
+ 		Base: providers.Base{
+@@ -462,7 +478,7 @@
+ 			UsageProvider:  wireDialectUsageProvider[wireDialect],
+ 		},
+ 		prefix:         prefix,
+-		forwardHeaders: append([]string(nil), forwardHeaders...),
++		forwardHeaders: forwardHeaders,
+ 		wireDialect:    wireDialect,
+ 	}, nil
+ }
