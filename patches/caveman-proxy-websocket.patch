@@ -53,7 +53,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  ) io.ReadWriteCloser {
  	maxBytes := env.Int("CAVE_MAX_REQUEST_BYTES", 33554432)
  	if maxBytes <= 0 {
-@@ -52,19 +60,47 @@ func newWSClientFrameRewriter(
+@@ -52,19 +60,48 @@ func newWSClientFrameRewriter(
  	return &wsClientFrameRewriter{
  		ReadWriteCloser: inner,
  		srv:             srv,
@@ -64,6 +64,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  		canonical:       canonical,
 +		lockedRoutes:    lockedRoutes,
  		maxPayload:      maxBytes,
++		lineage:         wsLineageObserver{publicResponses: request.URL.Path == "/v1/responses" || request.URL.Path == "/openai/v1/responses"},
  	}
  }
  
@@ -102,7 +103,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  
  	w.buf = append(w.buf, p...)
  	for len(w.buf) >= 2 {
-@@ -72,28 +108,47 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
+@@ -72,28 +109,47 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
  		if needMore {
  			break
  		}
@@ -162,7 +163,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  			}
  		}
  		if len(outFrame) == 0 {
-@@ -109,20 +164,53 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
+@@ -109,20 +165,53 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
  		}
  		w.buf = w.buf[:remaining]
  	}
@@ -222,7 +223,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
  	}
  	model, _ := jsonsplice.StringField(payload, root, "model")
  	meta := providers.RequestMetadata{
-@@ -130,24 +218,28 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -130,24 +219,28 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  		Endpoint: w.endpoint,
  		Model:    model,
  	}
@@ -269,7 +270,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal/gateway/websocket_transform_test.go
 --- a/proxy/internal/gateway/websocket_transform_test.go
 +++ b/proxy/internal/gateway/websocket_transform_test.go
-@@ -2,24 +2,44 @@ package gateway
+@@ -2,24 +2,73 @@ package gateway
  
  import (
  	"bytes"
@@ -291,13 +292,43 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +	"github.com/gobwas/ws"
  )
  
- type memReadWriteCloser struct {
+-type memReadWriteCloser struct {
 -	written bytes.Buffer
-+	incoming bytes.Buffer
-+	written  bytes.Buffer
++func TestResponsesServerContextSkipsInternalRetrieve(t *testing.T) {
++	rt := &captureTransport{}
++	srv := New(Config{
++		Adapters: []providers.Adapter{openai.New("https://api.openai.com")},
++		Auth:     stubAuth{rc: RequestContext{RuntimeMode: "compress"}},
++		Creds:    stubCreds{key: "sk-payg"}, HTTPClient: &http.Client{Transport: rt},
++		Compressor: &stubCompressor{out: []byte("COMPRESSED_BLOCK"), before: 400, after: 12},
++	})
++	defer srv.Close()
++	quoted := strconv.Quote(strings.Repeat("large repeatable provider input ", 40))
++	for _, body := range []string{
++		`{"model":"gpt-5.4","conversation":"conv_1","input":` + quoted + `}`,
++		`{"model":"gpt-5.4","input":` + quoted + `}`,
++	} {
++		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
++		req.Header.Set("Authorization", "Bearer sk-payg")
++		req.Header.Set("Content-Type", "application/json")
++		rec := httptest.NewRecorder()
++		srv.Handler().ServeHTTP(rec, req)
++		if rec.Code != http.StatusOK {
++			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
++		}
++	}
++	if len(rt.bodies) != 2 || !bytes.Equal(rt.bodies[0], []byte(`{"model":"gpt-5.4","conversation":"conv_1","input":`+quoted+`}`)) ||
++		!bytes.Contains(rt.bodies[1], []byte("caveman_retrieve")) {
++		t.Fatal("request with hidden context must pass intact; autonomous text must still support internal retrieval")
++	}
  }
  
 -func (m *memReadWriteCloser) Read(p []byte) (int, error)  { return 0, io.EOF }
++type memReadWriteCloser struct {
++	incoming bytes.Buffer
++	written  bytes.Buffer
++}
++
 +func (m *memReadWriteCloser) Read(p []byte) (int, error)  { return m.incoming.Read(p) }
  func (m *memReadWriteCloser) Write(p []byte) (int, error) { return m.written.Write(p) }
  func (m *memReadWriteCloser) Close() error                { return nil }
@@ -316,7 +347,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  func decodeMaskedWSTextFrame(t *testing.T, raw []byte) string {
  	t.Helper()
  	frameLen, headerLen, fin, rsv, opcode, masked, maskKey, payloadLen, needMore := parseWSFrameHeader(raw)
-@@ -45,8 +65,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -45,8 +94,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	defer store.Close()
  
  	srv := New(Config{
@@ -328,7 +359,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	})
  
  	var logLines strings.Builder
-@@ -72,7 +93,8 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -72,7 +122,8 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	frame := encodeMaskedWSTextFrame(rawPayload)
  
  	sink := &memReadWriteCloser{}
@@ -338,7 +369,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +118,371 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -96,10 +147,409 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -352,6 +383,21 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +		}
 +		if got := decodeMaskedWSTextFrame(t, sink.written.Bytes()); got != gotText {
 +			t.Fatal("epoch veto changed an existing replacement")
++		}
++	})
++
++	t.Run("item references preserve unknown tool results", func(t *testing.T) {
++		for _, ref := range []string{`{"id":"item_1","type":"item_reference"}`, `{"id":"item_1"}`, `{"id":"item_1","type":null}`} {
++			body := `{"type":"response.create","input":[` + ref + `,{"type":"function_call_output","call_id":"hidden","output":` + strconv.Quote(logLines.String()) + `}]}`
++			sink := &memReadWriteCloser{}
++			rw := newWSClientFrameRewriter(sink, srv, request, "", false, nil)
++			frame := encodeMaskedWSTextFrame([]byte(body))
++			if _, err := rw.Write(frame); err != nil {
++				t.Fatal(err)
++			}
++			if !bytes.Equal(sink.written.Bytes(), frame) {
++				t.Fatalf("result from an opaque call was rewritten for %s", ref)
++			}
 +		}
 +	})
 +
@@ -425,6 +471,8 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +			{name: "incremental", event: "response.completed", incremental: true, wantRaw: true},
 +			{name: "named error after fragmentation", event: "response.completed", other: "error", fragmented: true},
 +			{name: "steering successor", event: "response.completed", other: "response.steer.accepted"},
++			{name: "implicit error preserves named stream", event: "response.completed", other: "implicit error"},
++			{name: "ambiguous error stops tracking", event: "response.completed", other: "ambiguous error", wantRaw: true},
 +		} {
 +			t.Run(tc.name, func(t *testing.T) {
 +				proxy := New(Config{
@@ -433,6 +481,11 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +				})
 +				defer proxy.Close()
 +				sink := &memReadWriteCloser{}
++				named := tc.other == "implicit error" || tc.other == "ambiguous error"
++				mainFrame := frame
++				if named {
++					mainFrame = encodeMaskedWSTextFrame(append([]byte(`{"stream_id":"named",`), rawPayload[1:]...))
++				}
 +				rw := newWSClientFrameRewriter(sink, proxy, request, "", true, nil)
 +				send := func(frame []byte) {
 +					t.Helper()
@@ -485,21 +538,31 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +				if tc.incremental {
 +					send(encodeMaskedWSTextFrame(append([]byte(`{"previous_response_id":"parent",`), rawPayload[1:]...)))
 +				} else {
-+					send(frame)
++					send(mainFrame)
 +				}
 +				first := decodeMaskedWSTextFrame(t, sink.written.Bytes())
 +				if !strings.Contains(first, "<<ccr:") {
 +					t.Fatal("initial turn was not compressed")
 +				}
-+				send(encodeMaskedWSTextFrame([]byte(`{"type":"response.create","stream_id":"other","input":"untouched"}`)))
++				if named {
++					send(encodeMaskedWSTextFrame([]byte(`{"type":"response.create","previous_response_id":"missing","input":"untouched"}`)))
++				} else {
++					send(encodeMaskedWSTextFrame([]byte(`{"type":"response.create","stream_id":"other","input":"untouched"}`)))
++				}
 +				proxy.pinRaw(wsOpenAIAdapter, meta, short, []byte(first))
 +				if tc.fragmented {
 +					reply(event("response.created", "raw"), event("response.completed", "raw"))
 +				}
-+				reply(ws.NewTextFrame([]byte(`{"type":"response.created","stream_id":"other","response":{"id":"other"}}`)))
++				if !named {
++					reply(ws.NewTextFrame([]byte(`{"type":"response.created","stream_id":"other","response":{"id":"other"}}`)))
++				}
 +				switch tc.other {
 +				case "error":
 +					reply(ws.NewTextFrame([]byte(`{"type":"error","stream_id":"other","error":{"code":"previous_response_not_found"}}`)))
++				case "implicit error":
++					reply(ws.NewTextFrame([]byte(`{"type":"error","error":{"code":"previous_response_not_found","param":"previous_response_id"}}`)))
++				case "ambiguous error":
++					reply(ws.NewTextFrame([]byte(`{"type":"error","error":{"code":"websocket_connection_limit_reached"}}`)))
 +				case "response.steer.accepted":
 +					for _, message := range []string{
 +						`{"type":"response.steer.accepted","stream_id":"other","steer":{"previous_response_id":"other"}}`,
@@ -513,21 +576,27 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +					reply(ws.NewTextFrame([]byte(`{"type":"response.completed","stream_id":"other","response":{"id":"other"}}`)))
 +				}
 +				sink.written.Reset()
-+				send(frame)
-+				if !bytes.Equal(sink.written.Bytes(), frame) {
++				send(mainFrame)
++				if !bytes.Equal(sink.written.Bytes(), mainFrame) {
 +					t.Fatal("another lane's completion wrongly authorized this lineage")
 +				}
-+				reply(event("response.created", "main"))
-+				terminal := []byte(`{"type":"` + tc.event + `","response":{"id":"main"}}`)
++				var terminal []byte
++				if named {
++					reply(ws.NewTextFrame([]byte(`{"type":"response.created","stream_id":"named","response":{"id":"main"}}`)))
++					terminal = []byte(`{"type":"` + tc.event + `","stream_id":"named","response":{"id":"main"}}`)
++				} else {
++					reply(event("response.created", "main"))
++					terminal = []byte(`{"type":"` + tc.event + `","response":{"id":"main"}}`)
++				}
 +				reply(
 +					ws.NewFrame(ws.OpText, false, terminal[:10]),
 +					ws.NewFrame(ws.OpPing, true, nil),
 +					ws.NewFrame(ws.OpContinuation, true, terminal[10:]),
 +				)
 +				sink.written.Reset()
-+				send(frame)
++				send(mainFrame)
 +				if tc.wantRaw {
-+					if !bytes.Equal(sink.written.Bytes(), frame) {
++					if !bytes.Equal(sink.written.Bytes(), mainFrame) {
 +						t.Fatal("an unproven standalone lineage must not override the raw pin")
 +					}
 +				} else if got := decodeMaskedWSTextFrame(t, sink.written.Bytes()); got != first {
@@ -711,7 +780,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +493,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -110,7 +560,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
@@ -812,7 +881,50 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
 diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.go
 --- a/proxy/internal/gateway/raw_pin.go
 +++ b/proxy/internal/gateway/raw_pin.go
-@@ -275,10 +275,14 @@ func (s *Server) recordLineage(adapter providers.Adapter, client [][]byte, cache
+@@ -34,7 +34,8 @@ import (
+ // memory (a failing store cannot unpin a conversation this process pinned).
+ // The store never evicts pin rows (RawPinHandle).
+ const (
+-	rawPinScope = "rawpin"
++	rawPinScope     = "rawpin"
++	rawRequestScope = "raw-request"
+ 	// rawPinSlots bounds the pins kept per conversation identity.
+ 	rawPinSlots = 64
+ 	// rawPinIdentities bounds the in-memory copy; the store keeps the rest.
+@@ -151,8 +152,19 @@ func (s *Server) pinRaw(adapter providers.Adapter, meta providers.RequestMetadat
+ 		return // nothing was ever substituted, so raw already extends raw
+ 	}
+ 	components, cached, ok := cachedPrefix(adapter, meta, body)
++	if !ok {
++		// The provider accepted this exact request, not a standalone prefix.
++		if !bytes.Equal(body, transformed) {
++			scope := rawRequestScope + ":" + meta.Provider + ":" + meta.Endpoint
++			key := sha256.Sum256(body)
++			if _, err := s.prefixCache.RememberReplacement(scope, key[:], nil, RawDecisionHandle); err != nil {
++				s.unpersistedRaw.add(scope, key[:])
++			}
++		}
++		return
++	}
+ 	shared := sharedComponents(adapter)
+-	if !ok || cached <= shared {
++	if cached <= shared {
+ 		return
+ 	}
+ 	if sent, _, ok := cachedPrefix(adapter, meta, transformed); ok && len(sent) >= cached && digestComponents(sent[:cached]) == digestComponents(components[:cached]) {
+@@ -180,7 +192,10 @@ func (s *Server) rawPinned(adapter providers.Adapter, meta providers.RequestMeta
+ 	}
+ 	components, _, ok := cachedPrefix(adapter, meta, body)
+ 	if !ok {
+-		return false
++		scope := rawRequestScope + ":" + meta.Provider + ":" + meta.Endpoint
++		key := sha256.Sum256(body)
++		_, handle, hit := s.prefixCache.LookupReplacement(scope, key[:])
++		return hit && handle == RawDecisionHandle || s.unpersistedRaw.has(scope, key[:])
+ 	}
+ 	prefix := newPrefixDigests(components)
+ 	pinned := s.rawPinCoverage(adapter, prefix)
+@@ -275,10 +290,14 @@ func (s *Server) recordLineage(adapter providers.Adapter, client [][]byte, cache
  	}
  	digest := digestComponents(client[:cached])
  	if s.lineages.put(digest, form) {
@@ -832,7 +944,7 @@ diff --git a/proxy/internal/gateway/websocket_lineage.go b/proxy/internal/gatewa
 new file mode 100644
 --- /dev/null
 +++ b/proxy/internal/gateway/websocket_lineage.go
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,312 @@
 +package gateway
 +
 +import (
@@ -855,11 +967,12 @@ new file mode 100644
 +// for a different turn. Lose correlation only for the affected lane when the
 +// provider identifies it. Observation never changes the bytes relayed.
 +type wsLineageObserver struct {
-+	stopped  atomic.Bool
-+	mu       sync.Mutex
-+	pending  map[string][]wsPendingCreate
-+	disabled map[string]struct{}
-+	count    int
++	publicResponses bool // only the public protocol defines scope for these error codes
++	stopped         atomic.Bool
++	mu              sync.Mutex
++	pending         map[string][]wsPendingCreate
++	disabled        map[string]struct{}
++	count           int
 +
 +	// Owned by the upstream reader.
 +	frame   []byte
@@ -930,6 +1043,15 @@ new file mode 100644
 +	o.count++
 +}
 +
++func wsImplicitLaneError(body []byte, root jsonsplice.Span) bool {
++	err, ok := jsonsplice.Field(body, root, "error")
++	if !ok {
++		return false
++	}
++	code, _ := jsonsplice.StringField(body, err, "code")
++	return code == "previous_response_not_found"
++}
++
 +func (o *wsLineageObserver) event(s *Server, body []byte) {
 +	root, ok := jsonsplice.Root(body)
 +	if !ok {
@@ -950,7 +1072,7 @@ new file mode 100644
 +		o.mu.Unlock()
 +		return
 +	}
-+	if !ok || (typ == "error" && stream == "") {
++	if !ok || (typ == "error" && stream == "" && !(o.publicResponses && wsImplicitLaneError(body, root))) {
 +		o.stopLocked() // connection-scoped or ambiguous error
 +		o.mu.Unlock()
 +		return
@@ -960,7 +1082,7 @@ new file mode 100644
 +		return
 +	}
 +	if typ == "response.steer.accepted" || typ == "error" || typ == "response.done" {
-+		// A named error need not reject the head of the queue. Accepted
++		// A request-scoped error need not reject the head of the queue. Accepted
 +		// steering can create a successor without any client create.
 +		o.disableLaneLocked(stream)
 +		o.mu.Unlock()
@@ -1189,11 +1311,18 @@ diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/ca
  		return nil, 0, false
  	}
  	var items []jsonsplice.Span
-@@ -84,6 +84,9 @@ func CachedPrefixComponents(body []byte) (components [][]byte, cached int, ok bo
- 	components = append(components, framePrefixComponent("system", sysBuf))
+@@ -81,9 +81,15 @@ func CachedPrefixComponents(body []byte) (components [][]byte, cached int, ok bo
+ 	}
+ 
+ 	components = make([][]byte, 0, len(items))
+-	components = append(components, framePrefixComponent("system", sysBuf))
++	// Version all OpenAI-dialect prefix proofs. Older rows may have been
++	// derived from unresolved inputs; keep them on disk but never reuse them.
++	components = append(components, framePrefixComponent("system-v2", sysBuf))
  	components = append(components, framePrefixComponent("tools", toolsVal))
  	for _, item := range items[firstConv:] {
-+		if typ, _ := jsonsplice.StringField(body, item, "type"); typ == "item_reference" {
++		typ, _ := jsonsplice.StringField(body, item, "type")
++		if isResponsesItemReference(body, jsonSpan{start: item.Start, end: item.End}, typ) {
 +			return nil, 0, false // the item's bytes are known only to the provider
 +		}
  		components = append(components, framePrefixComponent("item", body[item.Start:item.End]))
@@ -1202,7 +1331,7 @@ diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/ca
 diff --git a/proxy/providers/openai/content_compress.go b/proxy/providers/openai/content_compress.go
 --- a/proxy/providers/openai/content_compress.go
 +++ b/proxy/providers/openai/content_compress.go
-@@ -183,6 +183,17 @@ func chatZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate, bool
+@@ -183,6 +183,57 @@ func chatZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate, bool
  	return out, true
  }
  
@@ -1217,10 +1346,50 @@ diff --git a/proxy/providers/openai/content_compress.go b/proxy/providers/openai
 +	return false
 +}
 +
++func isResponsesItemReference(body []byte, item jsonSpan, typ string) bool {
++	if typ != "" {
++		return typ == "item_reference"
++	}
++	if field, ok := findObjectField(body, item, "type"); ok && !bytes.Equal(body[field.start:field.end], []byte("null")) {
++		return false
++	}
++	id, _ := objectStringField(body, item, "id")
++	if id == "" {
++		return false
++	}
++	_, role := findObjectField(body, item, "role")
++	_, content := findObjectField(body, item, "content")
++	return !role && !content
++}
++
++// ResponsesHasServerContext reports whether replaying the request would reuse
++// provider-managed input or conversation state outside this body.
++func ResponsesHasServerContext(body []byte) bool {
++	root, ok := rootObjectSpan(body)
++	if !ok || responsesUseServerContext(body, root) {
++		return true
++	}
++	input, ok := findObjectField(body, root, "input")
++	if !ok || body[input.start] != '[' {
++		return false
++	}
++	items, ok := arrayElements(body, input)
++	if !ok {
++		return true
++	}
++	for _, item := range items {
++		typ, _ := objectStringField(body, item, "type")
++		if isResponsesItemReference(body, item, typ) {
++			return true
++		}
++	}
++	return false
++}
++
  func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate, bool) {
  	input, ok := findObjectField(body, root, "input")
  	if !ok {
-@@ -202,7 +213,8 @@ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate,
+@@ -202,7 +253,8 @@ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate,
  		return nil, false
  	}
  	latestUser, latestTool := -1, -1
@@ -1230,7 +1399,7 @@ diff --git a/proxy/providers/openai/content_compress.go b/proxy/providers/openai
  	isToolOutput := make([]bool, len(items))
  	for i, item := range items {
  		if item.start >= item.end || body[item.start] != '{' {
-@@ -216,11 +228,11 @@ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate,
+@@ -216,11 +268,11 @@ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate,
  			isToolOutput[i] = true
  		case typ == "function_call" || typ == "custom_tool_call":
  			name, _ := objectStringField(body, item, "name")
@@ -1241,12 +1410,12 @@ diff --git a/proxy/providers/openai/content_compress.go b/proxy/providers/openai
 +			if id, ok := objectStringField(body, item, "call_id"); ok && id != "" && name != "" {
 +				calls[id] = calls[id] || providers.IsRecoveryToolName(name)
  			}
-+		case typ == "item_reference":
++		case !hidden && isResponsesItemReference(body, item, typ):
 +			hidden = true
  		case role == "user":
  			latestUser = i
  		}
-@@ -248,9 +260,11 @@ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate,
+@@ -248,9 +300,11 @@ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate,
  		var candidates []spliceCandidate
  		switch {
  		case typ == "function_call_output" || typ == "custom_tool_call_output":
@@ -1376,18 +1545,63 @@ diff --git a/proxy/internal/store/prefix_cache.go b/proxy/internal/store/prefix_
 diff --git a/proxy/internal/store/prefix_cache_test.go b/proxy/internal/store/prefix_cache_test.go
 --- a/proxy/internal/store/prefix_cache_test.go
 +++ b/proxy/internal/store/prefix_cache_test.go
-@@ -2,6 +2,7 @@ package store
+@@ -2,6 +2,8 @@ package store
  
  import (
  	"bytes"
 +	"context"
++	"crypto/sha256"
  	"fmt"
  	"path/filepath"
  	"strings"
-@@ -12,6 +13,43 @@ import (
+@@ -10,8 +12,87 @@ import (
+ 	"time"
+ 
  	"github.com/JuliusBrussee/caveman/proxy/internal/gateway"
++	"github.com/JuliusBrussee/caveman/proxy/providers/openai"
  )
  
++func TestPrefixReplacementIgnoresLegacyOpenAIProofs(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "caveman.db")
++	body := []byte(`{"input":[{"role":"user","content":"standalone"}]}`)
++	current, _, ok := openai.CachedPrefixComponents(body)
++	if !ok || len(current) != 3 {
++		t.Fatal("standalone body must yield a complete prefix")
++	}
++	hash := func(system []byte) [32]byte {
++		d := sha256.New()
++		_, _ = d.Write(system)
++		for _, part := range current[1:] {
++			_, _ = d.Write(part)
++		}
++		var key [32]byte
++		d.Sum(key[:0])
++		return key
++	}
++	// v4 framed the empty system as two big-endian lengths and "system".
++	oldKey := hash([]byte("\x00\x00\x00\x06\x00\x00\x00\x00system"))
++	newKey := hash(current[0])
++	db, err := Open(path, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	_, writeErr := db.RememberReplacement("lineage", oldKey[:], []byte{'r'}, "lineage")
++	if closeErr := db.Close(); writeErr != nil || closeErr != nil {
++		t.Fatalf("seeding legacy proof: %v (close: %v)", writeErr, closeErr)
++	}
++	db, err = Open(path, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer db.Close()
++	if _, _, ok := db.LookupReplacement("lineage", oldKey[:]); !ok {
++		t.Fatal("legacy proof must remain on disk")
++	}
++	if _, _, ok := db.LookupReplacement("lineage", newKey[:]); ok {
++		t.Fatal("standalone prefix must not match the legacy proof")
++	}
++}
++
 +func TestPrefixReplacementContendedPersistence(t *testing.T) {
 +	path := filepath.Join(t.TempDir(), "caveman.db")
 +	writer, err := Open(path, nil)
@@ -1415,7 +1629,7 @@ diff --git a/proxy/internal/store/prefix_cache_test.go b/proxy/internal/store/pr
 +		t.Fatal(err)
 +	}
 +	if _, _, ok := writer.LookupReplacement("lineage", original); ok {
-+		t.Fatal("canceled proof was persisted")
++		t.Fatal("contended proof was persisted")
 +	}
 +	if err := writer.PersistReplacement(context.Background(), "lineage", original, []byte{1}, "lineage"); err != nil {
 +		t.Fatal(err)
@@ -1498,3 +1712,75 @@ diff --git a/proxy/internal/store/store.go b/proxy/internal/store/store.go
  
  // Record persists one request row. It is best-effort: a write failure is logged
  // but never propagated, because telemetry must never break the operator's
+diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
+--- a/proxy/internal/gateway/proxy.go
++++ b/proxy/internal/gateway/proxy.go
+@@ -25,6 +25,7 @@ import (
+ 	"github.com/JuliusBrussee/caveman/proxy/providers/anthropic"
+ 	"github.com/JuliusBrussee/caveman/proxy/providers/bedrock"
+ 	"github.com/JuliusBrussee/caveman/proxy/providers/gemini"
++	"github.com/JuliusBrussee/caveman/proxy/providers/openai"
+ 	"github.com/JuliusBrussee/caveman/proxy/providers/openaicompat"
+ 	"github.com/JuliusBrussee/caveman/shared/platform/cacheguard"
+ 	"github.com/JuliusBrussee/caveman/shared/platform/catalog"
+@@ -453,6 +454,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+ 			// MCP recovery still compresses both create and continue via markers.
+ 			anthropicThread, _ := anthropicThreadType(body)
+ 			serverRetrieve := authMode == AuthModePAYG && !s.recoveryViaMCP && !hasRetrieveTool(body) && serverRetrieveSupported(meta.Provider, meta.Endpoint) && !(meta.Provider == "anthropic" && anthropicThread)
++			if serverRetrieve && providerUsesResponsesTools(meta.Provider, meta.Endpoint) && openai.ResponsesHasServerContext(body) {
++				serverRetrieve = false // replaying provider-managed input can duplicate conversation items
++			}
+ 			if serverRetrieve {
+ 				if _, canRetrieve := s.compressor.(Retriever); !canRetrieve {
+ 					serverRetrieve = false
+diff --git a/proxy/internal/gateway/chatgpt_test.go b/proxy/internal/gateway/chatgpt_test.go
+--- a/proxy/internal/gateway/chatgpt_test.go
++++ b/proxy/internal/gateway/chatgpt_test.go
+@@ -1537,6 +1537,25 @@ func TestChatGPTAcceptedRawRetryPinsTheConversation(t *testing.T) {
+ 	}
+ }
+ 
++func TestChatGPTContinuationRawRetryPinsOnlyExactRequest(t *testing.T) {
++	rt := &captureTransport{statuses: []int{http.StatusBadRequest, http.StatusOK, http.StatusOK, http.StatusOK}}
++	srv := chatGPTCompressServer(rt)
++	defer srv.Close()
++	turn := chatGPTTurn(strings.Repeat("codex output in the current turn ", 40))
++	makeBody := func(parent string) string { return `{"previous_response_id":"` + parent + `",` + turn[1:] }
++	first, next := makeBody("resp_first"), makeBody("resp_other")
++	for _, body := range []string{first, first, next} {
++		if rec := serveChatGPT(srv, body); rec.Code != http.StatusOK {
++			t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
++		}
++	}
++	if len(rt.bodies) != 4 || bytes.Equal(rt.bodies[0], []byte(first)) ||
++		!bytes.Equal(rt.bodies[1], []byte(first)) || !bytes.Equal(rt.bodies[2], []byte(first)) ||
++		bytes.Equal(rt.bodies[3], []byte(next)) {
++		t.Fatalf("want transform, raw retry, raw replay and transform with a different parent; got %d calls", len(rt.bodies))
++	}
++}
++
+ // TestChatGPTEpochVetoKeepsSubstitutions: a declared epoch that drifted may
+ // veto new compression only; the replacement an earlier turn was cached with
+ // is still re-sent.
+diff --git a/proxy/providers/openai/turn_effort_test.go b/proxy/providers/openai/turn_effort_test.go
+--- a/proxy/providers/openai/turn_effort_test.go
++++ b/proxy/providers/openai/turn_effort_test.go
+@@ -95,6 +95,18 @@ func TestCachedPrefixComponentsIgnoresReasoningEnvelopeAndTracksPrompt(t *testin
+ 	}
+ }
+ 
++func TestCachedPrefixComponentsRejectsAllItemReferenceForms(t *testing.T) {
++	for _, item := range []string{`{"id":"item_1","type":"item_reference"}`, `{"id":"item_1"}`, `{"id":"item_1","type":null}`} {
++		body := []byte(`{"input":[` + item + `,{"role":"user","content":"next"}]}`)
++		if _, _, ok := CachedPrefixComponents(body); ok {
++			t.Fatalf("%s was counted as a complete prefix", item)
++		}
++	}
++	if _, _, ok := CachedPrefixComponents([]byte(`{"input":[{"id":"msg_1","role":"user","content":"standalone"}]}`)); !ok {
++		t.Fatal("a complete inline message was mistaken for a reference")
++	}
++}
++
+ func TestTurnEffortSignalsHermesErrorsMechanicalUserAndRecoveryNames(t *testing.T) {
+ 	// 1. Hermes JSON tool error shapes (`"returncode": 1` and `"error": "..."`) suppress step-down.
+ 	for _, hermesErr := range []string{

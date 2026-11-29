@@ -40,10 +40,12 @@ let
     nativeCheckInputs = lib.optionals stdenvNoCC.hostPlatform.isDarwin [ pkgs.darwin.ps ];
     postCheck = ''
       (
-        checkFlags=(-count=1 -run '^(TestWebSocketResponsesFrameCompressionAndPassthrough|TestResponsesWebSocket.*|TestChatGPTResponsesWebSocketRelayAndOriginGuard)$')
+        checkFlags=(-count=1 -run '^(TestWebSocketResponsesFrameCompressionAndPassthrough|TestResponsesWebSocket.*|TestChatGPTResponsesWebSocketRelayAndOriginGuard|TestChatGPTContinuationRawRetryPinsOnlyExactRequest|TestResponsesServerContextSkipsInternalRetrieve)$')
         buildGoDir test ./proxy/internal/gateway
-        checkFlags=(-count=1 -run '^TestPrefixReplacementContendedPersistence$')
+        checkFlags=(-count=1 -run '^TestPrefixReplacement(ContendedPersistence|IgnoresLegacyOpenAIProofs)$')
         buildGoDir test ./proxy/internal/store
+        checkFlags=(-count=1 -run '^TestCachedPrefixComponentsRejectsAllItemReferenceForms$')
+        buildGoDir test ./proxy/providers/openai
       )
     '';
     ldflags = [
