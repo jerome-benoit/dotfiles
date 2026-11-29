@@ -108,7 +108,8 @@ let
       # Remove when both plugin APIs pass the served project directory to Shrink.
       ../../../../patches/caveman-opencode-shrink-workdir.patch
       # Policy: OPENCODE_CONFIG_DIR overrides must be raw absolute paths.
-      # Remove both root patches when the pinned upstream sources enforce this contract.
+      # Workaround: the Kilo CLI ignores overrides made entirely of spaces.
+      # Remove each hunk once the pinned upstream resolver enforces its contract.
       ../../../../patches/caveman-cli-config-root.patch
     ];
 

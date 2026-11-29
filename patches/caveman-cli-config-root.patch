@@ -1,9 +1,9 @@
 # base: JuliusBrussee/caveman 4df9715b97f1e7bfb2d5ca8a25a3a4526a8f977e
 # prerequisites: caveman-opencode-shrink-workdir.patch
-# intent: require raw absolute OpenCode override with existing root precedence.
+# intent: require a raw absolute OpenCode root and preserve literal Kilo config overrides.
 # upstream: https://github.com/JuliusBrussee/caveman/pull/1507; raw trailing spaces already preserved in pin.
 # issues: https://github.com/JuliusBrussee/caveman/issues/1485 historical; absolute-root refusal is local policy.
-# removal: remove both CLI and installer root patches when their pinned upstream sources enforce the raw absolute-root contract.
+# removal: remove each hunk when the pinned CLI enforces the corresponding resolver contract.
 diff --git a/packages/cli/src/harnesses/opencode.ts b/packages/cli/src/harnesses/opencode.ts
 --- a/packages/cli/src/harnesses/opencode.ts
 +++ b/packages/cli/src/harnesses/opencode.ts
@@ -32,3 +32,40 @@ diff --git a/packages/cli/src/harnesses/opencode.ts b/packages/cli/src/harnesses
  }
  
  // OpenCode prefers opencode.jsonc over opencode.json when both exist.
+diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harnesses/additional.ts
+--- a/packages/cli/src/harnesses/additional.ts
++++ b/packages/cli/src/harnesses/additional.ts
+@@ -84,10 +84,7 @@
+ export function kiloConfigDir(env: NodeJS.ProcessEnv = process.env): string {
+   const configuredDirectory = env.KILO_CONFIG_DIR;
+   if (configuredDirectory) {
+-    if (/[\0\r\n]/.test(configuredDirectory)) throw new Error("KILO_CONFIG_DIR contains an invalid path character");
+-    if (configuredDirectory.trim()) {
+-      return kiloPathFromEnv(configuredDirectory, "KILO_CONFIG_DIR");
+-    }
++    return kiloPathFromEnv(configuredDirectory, "KILO_CONFIG_DIR");
+   }
+   const configuredRoot = env.XDG_CONFIG_HOME || join(homedir(), ".config");
+   const cleanedRoot = configuredRoot.replace(/[\r\n]+/g, "");
+@@ -99,18 +96,12 @@
+ export function kiloConfigLocation(env: NodeJS.ProcessEnv = process.env): KiloConfigLocation {
+   const configuredDirectory = env.KILO_CONFIG_DIR;
+   if (configuredDirectory) {
+-    if (/[\0\r\n]/.test(configuredDirectory)) throw new Error("KILO_CONFIG_DIR contains an invalid path character");
+-    if (configuredDirectory.trim()) {
+-      return kiloConfigInDirectory(kiloPathFromEnv(configuredDirectory, "KILO_CONFIG_DIR"), "KILO_CONFIG_DIR");
+-    }
++    return kiloConfigInDirectory(kiloPathFromEnv(configuredDirectory, "KILO_CONFIG_DIR"), "KILO_CONFIG_DIR");
+   }
+   const explicit = env.KILO_CONFIG;
+   if (explicit) {
+-    if (/[\0\r\n]/.test(explicit)) throw new Error("KILO_CONFIG contains an invalid path character");
+-    if (explicit.trim()) {
+-      const path = kiloPathFromEnv(explicit, "KILO_CONFIG");
+-      return { path, jsonc: extname(path).toLowerCase() === ".jsonc", source: "KILO_CONFIG" };
+-    }
++    const path = kiloPathFromEnv(explicit, "KILO_CONFIG");
++    return { path, jsonc: extname(path).toLowerCase() === ".jsonc", source: "KILO_CONFIG" };
+   }
+   return kiloConfigInDirectory(kiloConfigDir(env), "XDG_CONFIG_HOME");
+ }
