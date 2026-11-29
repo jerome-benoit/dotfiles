@@ -40,7 +40,7 @@ let
     nativeCheckInputs = lib.optionals stdenvNoCC.hostPlatform.isDarwin [ pkgs.darwin.ps ];
     postCheck = ''
       (
-        checkFlags=(-count=1 -run '^(TestWebSocketResponsesFrameCompressionAndPassthrough|TestResponsesWebSocket.*|TestChatGPTResponsesWebSocketRelayAndOriginGuard|TestChatGPTAcceptedRawRetryPinsTheConversation|TestChatGPTContinuationRawRetryPinsOnlyExactRequest|TestChatGPTAuto(AcceptedReplayPinsTheConversationRaw|KeepsUsageFromCompleteCapture|DeliveredTerminalPinsCanceledReplay|EpochVetoKeepsMcpSubstitutions)|TestResponses(ServerContextSkipsInternalRetrieve|AutoUsesSelectedCacheModel|CompatPinsOnlyTheForwardedTenant|PinPreservesRoutingProtocol|PoolFallbackKeepsFreshCompression|FailedRetryDoesNotPin))$')
+        checkFlags=(-count=1 -run '^(TestWebSocketResponsesFrameCompressionAndPassthrough|TestResponsesWebSocket.*|TestChatGPTResponsesWebSocketRelayAndOriginGuard|TestChatGPTAcceptedRawRetryPinsTheConversation|TestChatGPTContinuationRawRetryPinsOnlyExactRequest|TestChatGPTAuto(AcceptedReplayPinsTheConversationRaw|KeepsUsageFromCompleteCapture|DeliveredTerminalPinsCanceledReplay|EpochVetoKeepsMcpSubstitutions)|TestResponses(ServerContextSkipsInternalRetrieve|AutoUsesSelectedCacheModel|CompatPinsOnlyTheForwardedTenant|PinPreservesRoutingProtocol|PoolFallbackKeepsFreshCompression|FailedRetryDoesNotPin|RetrieveLineageRequiresResolution))$')
         buildGoDir test ./proxy/internal/gateway
         checkFlags=(-count=1 -run '^TestPrefixReplacementIgnoresLegacyOpenAIProofs$')
         buildGoDir test ./proxy/internal/store
