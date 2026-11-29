@@ -17,7 +17,7 @@ diff --git a/packages/cli/src/harnesses/opencode.ts b/packages/cli/src/harnesses
  
 -// OpenCode reads OPENCODE_CONFIG_DIR when set to a non-whitespace value
 -// (preserving trailing spaces in directory names per #1485), else
-+// OpenCode reads the raw absolute OPENCODE_CONFIG_DIR when nonempty, else
++// Require an absolute OpenCode config root without trimming the override.
  // $XDG_CONFIG_HOME/opencode, else ~/.config/opencode on every platform.
  export function opencodeConfigDir(
    env: NodeJS.ProcessEnv = process.env,

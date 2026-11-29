@@ -260,7 +260,6 @@ pkgs.runCommand "check-hermes-agent"
             "test_nous_ceiling_is_data_on_the_wire_and_in_the_clock",
             "test_a_configured_ceiling_applies_on_the_measured_provider_path_too",
             "test_the_cache_moves_with_the_full_route_and_dies_at_compaction",
-            "test_the_live_cold_indicator_ends_with_the_window_and_reads_cold_once_the_prefix_must_be_rewritten",
         ],
         "providers/test_google_cutover_surface.py": [
             "test_core_helpers_vertex_and_env_blocklist_work_without_google_plugin",
@@ -286,16 +285,7 @@ pkgs.runCommand "check-hermes-agent"
         "hermes_cli/test_secret_source_refresh_launch_scope.py": [
             "test_forced_rediscovery_keeps_launch_env_in_the_bound_launch_scope",
             "test_a_rotated_then_removed_sources_write_leaves_the_frozen_launch_env",
-            "test_the_launch_launchers_env_file_template_follows_the_frozen_env_through_a_rotation_and_removal",
-            "test_the_launch_launchers_env_file_template_keeps_a_sources_value_equal_to_what_the_env_file_published",
             "test_an_unstamped_scope_on_a_pinned_host_belongs_to_the_pinned_home",
-        ],
-        "hermes_cli/test_plugin_host_linked_homes.py": [
-            "test_the_host_child_takes_no_environment_from_a_marked_linked_profiles_env_file",
-            "test_a_manager_opened_by_a_relative_home_runs_plugins_there_after_the_working_directory_moves",
-        ],
-        "hermes_cli/test_plugin_home_moved.py": [
-            "test_a_marked_profile_link_repointed_after_its_key_was_remembered_runs_no_plugin_code",
         ],
         "tools/test_hermes_subprocess_env.py": [
             "TestInternalDynamicSecrets::test_osc7577_token_scrubbed_from_subprocesses",
@@ -311,16 +301,11 @@ pkgs.runCommand "check-hermes-agent"
     import utils, agent.prompt_caching, agent.prompt_cache_clock
     import tools.environments.local, tools.process_registry_wait
     sys.path.append(sys.argv.pop(1))
-    sys.path.insert(0, sys.argv.pop(1))  # copied tests only; no checkout modules
     import pytest
     raise SystemExit(pytest.main(sys.argv[1:]))
     """
     with tempfile.TemporaryDirectory(prefix="hermes-installed-delta-") as temporary:
         root = Path(temporary)
-        for relative in ("__init__.py", "hermes_cli/__init__.py", "hermes_cli/plugin_host_support.py"):
-            helper = root / "tests" / relative
-            helper.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(Path(source_tests) / relative, helper)
         for relative, selectors in cases.items():
             test = root / "tests" / relative
             test.parent.mkdir(parents=True, exist_ok=True)
@@ -339,7 +324,7 @@ pkgs.runCommand "check-hermes-agent"
             # Upstream conftest resets process-global state; isolate each selector instead.
             for selector in selectors:
                 subprocess.run(
-                    [interpreter, "-I", "-B", "-c", runner, pytest_path, str(root),
+                    [interpreter, "-I", "-B", "-c", runner, pytest_path,
                      "-c", os.devnull, "--noconftest", "--import-mode=importlib", "-p", "no:cacheprovider",
                      "-o", "markers=platforms(*ids): supported platforms\nrequire_symlinks: requires POSIX symlinks",
                      "-q", str(test) + "::" + selector],

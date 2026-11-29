@@ -1,0 +1,147 @@
+# base: JuliusBrussee/caveman 4df9715b97f1e7bfb2d5ca8a25a3a4526a8f977e
+# prerequisites: none
+# intent: enforce subscription compression policy and preserve WebSocket frame boundaries after oversized passthrough.
+# upstream: https://github.com/JuliusBrussee/caveman/pull/1616 introduced both paths; no exact upstream bug report or fix found.
+# removal: remove when the pinned proxy enforces subscription recovery policy and resumes framing after oversized passthrough.
+diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gateway/websocket_transform.go
+--- a/proxy/internal/gateway/websocket_transform.go
++++ b/proxy/internal/gateway/websocket_transform.go
+@@ -5,6 +5,7 @@
+ 	"crypto/rand"
+ 	"encoding/binary"
+ 	"encoding/json"
++	"errors"
+ 	"io"
+ 	"strings"
+ 	"sync"
+@@ -34,8 +35,9 @@
+ 	canonical  bool
+ 	maxPayload int
+ 
+-	mu  sync.Mutex
+-	buf []byte
++	mu          sync.Mutex
++	buf         []byte
++	passthrough int64 // remaining payload bytes of an oversized frame
+ }
+ 
+ func newWSClientFrameRewriter(
+@@ -65,6 +67,18 @@
+ 	}
+ 	w.mu.Lock()
+ 	defer w.mu.Unlock()
++	written := len(p)
++	if w.passthrough > 0 {
++		n := min(w.passthrough, int64(len(p)))
++		if err := writeAll(w.ReadWriteCloser, p[:n]); err != nil {
++			return 0, err
++		}
++		w.passthrough -= n
++		p = p[n:]
++		if len(p) == 0 {
++			return written, nil
++		}
++	}
+ 
+ 	w.buf = append(w.buf, p...)
+ 	for len(w.buf) >= 2 {
+@@ -72,14 +86,18 @@
+ 		if needMore {
+ 			break
+ 		}
++		if payloadLen < 0 {
++			return 0, errors.New("invalid WebSocket payload length")
++		}
+ 		if payloadLen > int64(w.maxPayload) {
+-			// Oversized frame: flush buffered bytes straight through without parsing.
+-			if err := writeAll(w.ReadWriteCloser, w.buf); err != nil {
+-				w.buf = w.buf[:0]
++			n := min(payloadLen, int64(len(w.buf)-headerLen))
++			end := headerLen + int(n)
++			if err := writeAll(w.ReadWriteCloser, w.buf[:end]); err != nil {
+ 				return 0, err
+ 			}
+-			w.buf = w.buf[:0]
+-			return len(p), nil
++			w.passthrough = payloadLen - n
++			w.buf = w.buf[end:]
++			continue
+ 		}
+ 		if int64(len(w.buf)) < frameLen {
+ 			break
+@@ -109,7 +127,7 @@
+ 		}
+ 		w.buf = w.buf[:remaining]
+ 	}
+-	return len(p), nil
++	return written, nil
+ }
+ 
+ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte, bool) {
+@@ -124,6 +142,9 @@
+ 	if !ok || typ != "response.create" {
+ 		return nil, false
+ 	}
++	if w.endpoint == "/chatgpt/responses" && !w.srv.liveZoneCompressionAllowed(wsOpenAIAdapter, payload) {
++		return nil, false
++	}
+ 	model, _ := jsonsplice.StringField(payload, root, "model")
+ 	meta := providers.RequestMetadata{
+ 		Provider: "openai",
+diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal/gateway/websocket_transform_test.go
+--- a/proxy/internal/gateway/websocket_transform_test.go
++++ b/proxy/internal/gateway/websocket_transform_test.go
+@@ -96,6 +96,53 @@
+ 		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
+ 	}
+ 
++	for _, tc := range []struct {
++		name, policy          string
++		recovery, wantRewrite bool
++	}{
++		{"disabled", "off", true, false},
++		{"no recovery", "", false, false},
++		{"eligible", "", true, true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			sub := New(Config{
++				Compressor:           &dedupTestCompressor{eng: engine.New(store, nil), store: store},
++				PrefixCache:          newMemPrefixCache(),
++				SubscriptionCompress: tc.policy,
++				RecoveryViaMCP:       tc.recovery,
++			})
++			sink := &memReadWriteCloser{}
++			rw := newWSClientFrameRewriter(sink, sub, "/chatgpt/responses", tc.name, true)
++			if _, err := rw.Write(frame); err != nil {
++				t.Fatal(err)
++			}
++			if rewritten := !bytes.Equal(sink.written.Bytes(), frame); rewritten != tc.wantRewrite {
++				t.Fatalf("rewritten = %v; want %v", rewritten, tc.wantRewrite)
++			}
++		})
++	}
++
++	t.Run("oversized frame followed by a compressible frame", func(t *testing.T) {
++		large := encodeMaskedWSTextFrame(bytes.Repeat([]byte("x"), len(rawPayload)+1))
++		sink := &memReadWriteCloser{}
++		rw := &wsClientFrameRewriter{
++			ReadWriteCloser: sink, srv: srv, endpoint: "/v1/responses",
++			sessionID: "after-large", maxPayload: len(rawPayload),
++		}
++		cut := len(large) / 2
++		for _, chunk := range [][]byte{large[:cut], append(append([]byte(nil), large[cut:]...), frame...)} {
++			if n, err := rw.Write(chunk); n != len(chunk) || err != nil {
++				t.Fatalf("write = (%d, %v); want (%d, nil)", n, err, len(chunk))
++			}
++		}
++		got := sink.written.Bytes()
++		if !bytes.HasPrefix(got, large) {
++			t.Fatal("oversized frame was not forwarded intact")
++		}
++		if !strings.Contains(decodeMaskedWSTextFrame(t, got[len(large):]), "<<ccr:") {
++			t.Fatal("compression did not resume at the next frame")
++		}
++	})
+ 	// Small/non-create frames must pass through byte-for-byte.
+ 	smallFrame := maskedWebSocketFrame(1, `{"type":"response.create","input":"unchanged"}`)
+ 	smallSink := &memReadWriteCloser{}

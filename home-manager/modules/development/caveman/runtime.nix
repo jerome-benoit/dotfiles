@@ -20,7 +20,23 @@ let
   platform =
     platforms.${stdenvNoCC.hostPlatform.system}
       or (throw "Caveman runtime is unsupported on ${stdenvNoCC.hostPlatform.system}");
-  binaries = pins.runtime.${platform};
+  proxy = pkgs.buildGoModule {
+    pname = "caveman-proxy";
+    version = pins.runtimeVersion;
+    inherit src;
+    vendorHash = "sha256-nalzs/k9zJM6pRoZdk99Z2VG8pfhuS5z4wxoWa3PuTQ=";
+    patches = [ ../../../../patches/caveman-proxy-websocket.patch ];
+    subPackages = [ "proxy/cmd/caveman-proxy" ];
+    env.CGO_ENABLED = "1";
+    ldflags = [
+      "-s"
+      "-w"
+      "-X main.version=bin-v${pins.runtimeVersion}"
+    ];
+  };
+  binaries = pins.runtime.${platform} // {
+    caveman-proxy = "${proxy}/bin/caveman-proxy";
+  };
   blocks = callPackage ./blocks.nix { pins = pins.blocks; };
   browserExecutable =
     if stdenvNoCC.hostPlatform.isDarwin then
@@ -136,7 +152,7 @@ stdenvNoCC.mkDerivation {
     runHook postInstall
   '';
 
-  passthru = { inherit browserExecutable; };
+  passthru = { inherit browserExecutable proxy; };
 
   meta = {
     description = "Pinned Caveman companion binaries and source-built Blocks with native runtime dependencies";
