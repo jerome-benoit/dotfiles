@@ -4,6 +4,43 @@
 # upstream: https://github.com/JuliusBrussee/caveman/pull/1507; raw trailing spaces already preserved in pin.
 # issues: https://github.com/JuliusBrussee/caveman/issues/1485 historical; absolute-root refusal is local policy.
 # removal: remove each hunk when the pinned CLI enforces the corresponding resolver contract.
+diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
+--- a/packages/cli/src/codemode.ts
++++ b/packages/cli/src/codemode.ts
+@@ -12,6 +12,7 @@
+   writeFileSync,
+ } from "node:fs";
+ import { basename, join, resolve } from "node:path";
++import { kiloPathFromEnv } from "./harnesses/additional.js";
+ 
+ export type CodemodeServerConfig = {
+   command?: string;
+@@ -1176,13 +1177,19 @@
+   trustWorkspace = false,
+ ): string[] {
+   const paths: string[] = [];
+-  if (homeDir) {
+-    const configDir = expandHomeOverride(env.KILO_CONFIG_DIR, homeDir, env)
+-      ?? join(expandHomeOverride(env.XDG_CONFIG_HOME, homeDir, env) ?? join(homeDir, ".config"), "kilo");
+-    paths.push(join(configDir, "kilo.json"), join(configDir, "kilo.jsonc"));
++  if (env.KILO_CONFIG_DIR || homeDir) {
++    try {
++      const configDir = env.KILO_CONFIG_DIR
++        ? kiloPathFromEnv(env.KILO_CONFIG_DIR, "KILO_CONFIG_DIR")
++        : join(expandHomeOverride(env.XDG_CONFIG_HOME, homeDir, env) ?? join(homeDir, ".config"), "kilo");
++      paths.push(join(configDir, "kilo.json"), join(configDir, "kilo.jsonc"));
++    } catch { /* invalid explicit path: never fall back to the default */ }
+   }
+-  const explicit = expandHomeOverride(env.KILO_CONFIG, homeDir, env);
+-  if (explicit) paths.push(explicit);
++  if (env.KILO_CONFIG) {
++    try {
++      paths.push(kiloPathFromEnv(env.KILO_CONFIG, "KILO_CONFIG"));
++    } catch { /* invalid explicit path */ }
++  }
+   if (trustWorkspace && workspaceDir) {
+     paths.push(join(workspaceDir, "kilo.json"), join(workspaceDir, "kilo.jsonc"));
+   }
 diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harnesses/additional.ts
 --- a/packages/cli/src/harnesses/additional.ts
 +++ b/packages/cli/src/harnesses/additional.ts
@@ -16,6 +53,15 @@ diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harness
  }
  
  function buildDoctor(
+@@ -69,7 +69,7 @@
+   source: "KILO_CONFIG_DIR" | "KILO_CONFIG" | "XDG_CONFIG_HOME";
+ };
+ 
+-function kiloPathFromEnv(value: string, name: string): string {
++export function kiloPathFromEnv(value: string, name: "KILO_CONFIG_DIR" | "KILO_CONFIG"): string {
+   if (/[\0\r\n]/.test(value)) throw new Error(`${name} contains an invalid path character`);
+   return normalize(isAbsolute(value) ? value : resolve(value));
+ }
 @@ -84,10 +84,7 @@
  export function kiloConfigDir(env: NodeJS.ProcessEnv = process.env): string {
    const configuredDirectory = env.KILO_CONFIG_DIR;
@@ -112,6 +158,61 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    const mode = wrapMode(modeGw);
    const staticOverlay = mode === "managed" && inj.config_overlay.managed !== undefined ? inj.config_overlay.managed : inj.config_overlay.local;
    const builder = overlayBuilders[agent.id];
+diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemode.runtime.mjs
+--- a/packages/cli/tests/codemode.runtime.mjs
++++ b/packages/cli/tests/codemode.runtime.mjs
+@@ -242,6 +242,30 @@
+   }
+ });
+ 
++test("Kilo explicit overrides retain literal spaces in both Code Mode discovery APIs", { skip: process.platform === "win32" }, () => {
++  const root = mkdtempSync(join(tmpdir(), "caveman-kilo-literal-"));
++  const home = join(root, "home");
++  const cwd = process.cwd();
++  const writeServer = (file, name) => writeFileSync(file, JSON.stringify({
++    mcp: { [name]: { type: "remote", url: `https://${name}.invalid/mcp` } },
++  }));
++  try {
++    mkdirSync(join(home, ".config", "kilo"), { recursive: true });
++    mkdirSync(join(root, " "));
++    writeServer(join(home, ".config", "kilo", "kilo.json"), "default");
++    writeServer(join(root, " ", "kilo.json"), "directory");
++    writeServer(join(root, "  "), "file");
++    process.chdir(root);
++    for (const [env, expected] of [[{ KILO_CONFIG_DIR: " " }, ["directory"]], [{ KILO_CONFIG: "  " }, ["default", "file"]]]) {
++      assert.deepEqual(discoverKiloOwnServerNames(root, home, env), expected);
++      assert.deepEqual(Object.keys(discoverCodemodeServers(root, home, env)), expected);
++    }
++  } finally {
++    process.chdir(cwd);
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
+ test("OpenCode/Kilo own-server scoping, JSONC parsing, Gemini/Qwen mcp.allowed, and Codex dotted TOML", () => {
+   const root = mkdtempSync(join(tmpdir(), "caveman-multi-cm-"));
+   const home = join(root, "home");
+diff --git a/packages/cli/tests/harness/stub-bin.mjs b/packages/cli/tests/harness/stub-bin.mjs
+--- a/packages/cli/tests/harness/stub-bin.mjs
++++ b/packages/cli/tests/harness/stub-bin.mjs
+@@ -45,7 +45,7 @@
+   writeFileSync(target, `const ARGV = process.argv.slice(2);\n${source}`);
+   if (!isWindows) {
+     const path = join(dir, name);
+-    writeFileSync(path, `#!/bin/sh\nexec "${process.execPath}" "${target}" "$@"\n`, { mode: 0o755 });
++    writeFileSync(path, `#!${process.env.CAVEMAN_TEST_SHELL ?? "/bin/sh"}\nexec "${process.execPath}" "${target}" "$@"\n`, { mode: 0o755 });
+     chmodSync(path, 0o755);
+     return path;
+   }
+@@ -60,7 +60,7 @@
+   mkdirSync(dir, { recursive: true });
+   if (!isWindows) {
+     const path = join(dir, name);
+-    writeFileSync(path, `#!/usr/bin/env node\nconst ARGV = process.argv.slice(2);\n${source}`, { mode: 0o755 });
++    writeFileSync(path, `#!${process.env.CAVEMAN_TEST_NODE ?? "/usr/bin/env node"}\nconst ARGV = process.argv.slice(2);\n${source}`, { mode: 0o755 });
+     chmodSync(path, 0o755);
+     return path;
+   }
 diff --git a/packages/cli/tests/openclaw-config-root.test.ts b/packages/cli/tests/openclaw-config-root.test.ts
 --- /dev/null
 +++ b/packages/cli/tests/openclaw-config-root.test.ts
@@ -138,9 +239,11 @@ diff --git a/packages/cli/tests/openclaw-config-root.test.ts b/packages/cli/test
 diff --git a/packages/cli/tests/openclaw-wrap.runtime.mjs b/packages/cli/tests/openclaw-wrap.runtime.mjs
 --- a/packages/cli/tests/openclaw-wrap.runtime.mjs
 +++ b/packages/cli/tests/openclaw-wrap.runtime.mjs
-@@ -2,10 +2,10 @@
+@@ -1,11 +1,11 @@
+ import { test } from "node:test";
  import assert from "node:assert/strict";
- import { spawn } from "node:child_process";
+-import { spawn } from "node:child_process";
++import { execFileSync, spawn } from "node:child_process";
  import { createHash } from "node:crypto";
 -import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 +import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -151,7 +254,16 @@ diff --git a/packages/cli/tests/openclaw-wrap.runtime.mjs b/packages/cli/tests/o
  import { fileURLToPath } from "node:url";
  import { nativeStub, nodeStub, stubEnv } from "./harness/stub-bin.mjs";
  
-@@ -288,6 +288,48 @@
+@@ -90,7 +90,7 @@
+     delete env[key];
+   }
+   Object.assign(env, extra);
+-  return { env, home, caveHome, binDir };
++  return { env, home, caveHome, binDir, mcpBin };
+ }
+ 
+ async function listeningProxy(t, binDir) {
+@@ -288,6 +288,50 @@
    assert.equal(readFileSync(join(stateDir, "openclaw.json"), "utf8"), apiKeyConfig());
  });
  
@@ -178,7 +290,7 @@ diff --git a/packages/cli/tests/openclaw-wrap.runtime.mjs b/packages/cli/tests/o
 +});
 +
 +test("wrap openclaw expands a literal HOME with replacement metacharacters", async (t) => {
-+  const { env, home } = fixtureEnv(t, undefined, { MYPROV_API_KEY: "sk-test" });
++  const { env, home, mcpBin } = fixtureEnv(t, undefined, { MYPROV_API_KEY: "sk-test" });
 +  const literalHome = join(home, "literal $&");
 +  mkdirSync(literalHome);
 +  writeWrapConfig(literalHome, { proxy: false, browse: false });
@@ -187,6 +299,8 @@ diff --git a/packages/cli/tests/openclaw-wrap.runtime.mjs b/packages/cli/tests/o
 +  const config = join(literalHome, "openclaw.json");
 +  const original = apiKeyConfig().replaceAll("gpt-test", "gpt-literal");
 +  writeFileSync(config, original);
++  const version = JSON.parse(execFileSync(mcpBin, ["version", "--json"], { env, encoding: "utf8" }));
++  assert.deepEqual(version.capabilities, ["mcp_recovery"]);
 +
 +  for (const override of [{ OPENCLAW_CONFIG_PATH: "~/openclaw.json" }, { OPENCLAW_STATE_DIR: "~/" }]) {
 +    const out = await runCli(["wrap", "openclaw"], { ...env, ...override });

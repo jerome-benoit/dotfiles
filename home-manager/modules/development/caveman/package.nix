@@ -128,7 +128,9 @@ let
     checkPhase = ''
       runHook preCheck
       bun test ./packages/cli/tests/openclaw-config-root.test.ts
-      node --test --test-name-pattern='normalized override|honors OPENCLAW_STATE_DIR|expands a literal HOME' ./packages/cli/tests/openclaw-wrap.runtime.mjs
+      CAVEMAN_TEST_SHELL=${lib.getExe bash} CAVEMAN_TEST_NODE=${lib.getExe nodejs_22} \
+        node --test --test-name-pattern='normalized override|honors OPENCLAW_STATE_DIR|expands a literal HOME' ./packages/cli/tests/openclaw-wrap.runtime.mjs
+      node --test --test-name-pattern='Kilo explicit overrides' ./packages/cli/tests/codemode.runtime.mjs
       runHook postCheck
     '';
 
