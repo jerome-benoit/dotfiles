@@ -4,19 +4,26 @@
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622
 # removal: remove each guard or framing fix once the pinned upstream source enforces it.
 diff --git a/proxy/internal/gateway/websocket_route.go b/proxy/internal/gateway/websocket_route.go
-index 5eb64251..ebbd6fad 100644
+index 5eb64251..4177e4b0 100644
 --- a/proxy/internal/gateway/websocket_route.go
 +++ b/proxy/internal/gateway/websocket_route.go
-@@ -76,7 +76,7 @@ func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adap
+@@ -75,8 +75,14 @@ func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adap
+ 		providerHeaderError(w, r, err)
  		return
  	}
++	authHeaders := r.Header
++	authorization := headers.Get("Authorization")
  	s.applyUpstreamAuthFallback(adapter.Name(), credential, headers)
 -	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc)
-+	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc, ClassifyResolvedAuthMode(r.Header, credential))
++	if effective := headers.Get("Authorization"); effective != authorization {
++		authHeaders = authHeaders.Clone()
++		authHeaders.Set("Authorization", effective)
++	}
++	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc, ClassifyResolvedAuthMode(authHeaders, credential))
  }
  
  // chatGPTWebSocket relays Codex's ChatGPT-subscription /chatgpt/responses
-@@ -105,7 +105,7 @@ func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstre
+@@ -105,7 +111,7 @@ func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstre
  		return
  	}
  	headers := chatGPTRequestHeaders(r.Header)
@@ -25,7 +32,7 @@ index 5eb64251..ebbd6fad 100644
  }
  
  func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
-@@ -127,7 +127,7 @@ func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
+@@ -127,7 +133,7 @@ func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
  	return true
  }
  
@@ -34,7 +41,7 @@ index 5eb64251..ebbd6fad 100644
  	for _, name := range []string{"Content-Type", "Content-Length", "Content-Encoding", "Accept-Encoding"} {
  		headers.Del(name)
  	}
-@@ -143,6 +143,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
+@@ -143,6 +149,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
  	if transport == nil {
  		transport = http.DefaultTransport
  	}
@@ -42,7 +49,7 @@ index 5eb64251..ebbd6fad 100644
  	var responseBody io.ReadCloser
  	defer func() {
  		// Also closes a 101 response when hijacking the client fails, before the
-@@ -175,10 +176,10 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
+@@ -175,10 +182,10 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
  				}
  				// Intercept uncompressed RFC 6455 client response.create frames for
  				// OpenAI/Codex Responses WebSocket routes when compression is active.
@@ -56,7 +63,7 @@ index 5eb64251..ebbd6fad 100644
  				resp.Body = websocketDuplexBody{duplex}
  			}
 diff --git a/proxy/internal/gateway/websocket_route_test.go b/proxy/internal/gateway/websocket_route_test.go
-index 675ee188..efdf8f12 100644
+index 675ee188..189d7cc2 100644
 --- a/proxy/internal/gateway/websocket_route_test.go
 +++ b/proxy/internal/gateway/websocket_route_test.go
 @@ -103,7 +103,8 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
@@ -93,24 +100,34 @@ index 675ee188..efdf8f12 100644
  			conn, reader, resp := dialWebSocket(t, req)
  			if resp.StatusCode != 101 || resp.Header.Get("Sec-WebSocket-Accept") != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" || resp.Header.Get("Sec-WebSocket-Protocol") != "responses" || resp.Header.Get("X-Request-Id") != "upstream-ws" || resp.Header.Get("X-Cave-Private") != "" {
  				t.Fatalf("invalid relayed handshake: %d %v", resp.StatusCode, resp.Header)
-@@ -183,6 +188,70 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
+@@ -183,6 +188,84 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
  	}
  }
  
 +func TestResponsesWebSocketDirectAuthPolicy(t *testing.T) {
 +	frame := encodeMaskedWSTextFrame([]byte(`{"type":"response.create","model":"gpt-5.4","input":"unchanged","tools":[{"type":"function","name":"z_tool","parameters":{"type":"object"}},{"type":"function","name":"a_tool","parameters":{"type":"object"}}]}`))
 +	for _, tc := range []struct {
-+		name, path, key, mode string
-+		rewrite               bool
++		name, path, key, mode, fallbackKey string
++		rewrite                            bool
 +	}{
-+		{"payg", "/v1/responses", "sk-byok", "off", true},
-+		{"oauth off", "/v1/responses", "ya29.test", "off", false},
-+		{"subscription off", "/openai/v1/responses", "sess-test", "off", false},
-+		{"subscription live zone", "/openai/v1/responses", "sess-test", "live_zone", true},
++		{"payg", "/v1/responses", "sk-byok", "off", "", true},
++		{"oauth off", "/v1/responses", "ya29.test", "off", "", false},
++		{"subscription off", "/openai/v1/responses", "sess-test", "off", "", false},
++		{"subscription live zone", "/openai/v1/responses", "sess-test", "live_zone", "", true},
++		{"payg fallback", "/v1/responses", placeholderToken, "off", "sk-fallback", true},
++		{"oauth fallback off", "/openai/v1/responses", placeholderToken, "off", "ya29.fallback", false},
 +	} {
 +		t.Run(tc.name, func(t *testing.T) {
++			var creds CredentialResolver = stubCreds{key: tc.key}
++			if tc.fallbackKey != "" {
++				t.Setenv("OPENAI_API_KEY", tc.fallbackKey)
++				creds = passthroughTestCreds{}
++			}
 +			received := make(chan []byte, 1)
 +			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				if tc.fallbackKey != "" && r.Header.Get("Authorization") != "Bearer "+tc.fallbackKey {
++					t.Error("upstream did not receive the fallback credential")
++				}
 +				conn, rw := upgradeWebSocket(t, w, r)
 +				if conn == nil {
 +					return
@@ -128,13 +145,17 @@ index 675ee188..efdf8f12 100644
 +				Adapters: []providers.Adapter{openai.New(upstream.URL)},
 +				Auth: stubAuth{rc: RequestContext{Label: "local", RuntimeMode: "compress",
 +					Optimizers: map[string]bool{providers.CanonicalToolOrderOptimizerID: true}}},
-+				Creds: stubCreds{key: tc.key}, Compressor: &liveZoneCompressor{},
++				Creds: creds, Compressor: &liveZoneCompressor{},
 +				RecoveryViaMCP: true, PrefixCache: newMemPrefixCache(), SubscriptionCompress: tc.mode,
 +			})
 +			defer srv.Close()
 +			frontend := httptest.NewServer(srv.Handler())
 +			defer frontend.Close()
-+			conn, _, resp := dialWebSocket(t, websocketRequest(t, frontend.URL+tc.path))
++			req := websocketRequest(t, frontend.URL+tc.path)
++			if tc.fallbackKey != "" {
++				req.Header.Set("Authorization", "Bearer "+tc.key)
++			}
++			conn, _, resp := dialWebSocket(t, req)
 +			defer conn.Close()
 +			if resp.StatusCode != http.StatusSwitchingProtocols {
 +				t.Fatalf("unexpected upgrade status: %d", resp.StatusCode)
