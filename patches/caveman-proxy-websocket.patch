@@ -226,11 +226,11 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  	w.WriteHeader(resp.StatusCode)
 -	counter, errCode := s.streamResponse(w, r, io.TeeReader(responseBody, respCapture), stream, requestID, completionTracker)
 +	counter, errCode := s.streamResponse(w, r, responseBody, stream, requestID, completionTracker)
-+	if errCode == "" && encodedStream != nil && !encodedStream.canceledTerminal {
++	if errCode == "" && encodedStream != nil && encodedStream.canceledTerminal == sseNoTerminal {
 +		encodedStream.finishEncoded(encodedStream.eof)
 +		switch encodedStream.decodedResult {
 +		case encodedSSETruncated, encodedUnproven:
-+			if !encodedStream.canceledTerminal {
++			if encodedStream.canceledTerminal == sseNoTerminal {
 +				errCode = "cave_upstream_body_read_failed"
 +			}
 +		}
@@ -326,7 +326,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  }
  
  // looksLikeSSE reports whether a response body prefix opens as an SSE stream:
-@@ -745,27 +803,40 @@ func looksLikeSSE(prefix []byte) bool {
+@@ -745,33 +803,48 @@ func looksLikeSSE(prefix []byte) bool {
  	return false
  }
  
@@ -355,12 +355,8 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
 +	fieldKind          byte
 +	dataSeen           bool
 +	bom                uint8
-+	terminal           bool
-+	successful         bool
-+	delivered          bool
-+	deliveredSuccess   bool
-+	applicationFailed  bool
-+	deliveredFailure   bool
++	terminal           sseTerminalOutcome
++	delivered          sseTerminalOutcome
 +	eof                bool
 +	ending             []byte
 +	endingErr          error
@@ -373,29 +369,28 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  
 -func (r *chatGPTSSECompletionReader) markClientWrite() {
 -	if r.terminal {
+-		r.delivered = true
 +func (r *chatGPTSSECompletionReader) markClientWrite([]byte) {
-+	if r.terminal && len(r.ending) == 0 {
-+		r.deliveredSuccess = r.successful
-+		r.deliveredFailure = r.applicationFailed
- 		r.delivered = true
++	if r.terminal != sseNoTerminal && len(r.ending) == 0 {
++		r.delivered = r.terminal
  	}
  }
-@@ -774,6 +845,14 @@ func (r *chatGPTSSECompletionReader) terminalDelivered() bool {
- 	return r.delivered
- }
  
+ func (r *chatGPTSSECompletionReader) terminalDelivered() bool {
+-	return r.delivered
++	return r.delivered != sseNoTerminal
++}
++
 +func (r *chatGPTSSECompletionReader) successfulTerminalDelivered() bool {
-+	return r.deliveredSuccess
++	return r.delivered == sseTerminalSucceeded
 +}
 +
 +func (r *chatGPTSSECompletionReader) applicationFailureDelivered() bool {
-+	return r.deliveredFailure
-+}
-+
++	return r.delivered == sseTerminalFailed
+ }
+ 
  func isChatGPTEventStream(header http.Header) bool {
- 	mediaType, _, err := mime.ParseMediaType(header.Get("Content-Type"))
- 	return err == nil && strings.EqualFold(mediaType, "text/event-stream")
-@@ -809,15 +888,19 @@ func (r *chatGPTSSECompletionReader) Read(p []byte) (int, error) {
+@@ -809,15 +882,19 @@ func (r *chatGPTSSECompletionReader) Read(p []byte) (int, error) {
  	}
  
  	r.eof = true
@@ -406,7 +401,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
 +	if r.lineHasData {
 +		r.endLine()
 +	}
-+	if !r.terminal && !r.observeOnly {
++	if r.terminal == sseNoTerminal && !r.observeOnly {
 +		if r.acceptEvent() {
 +			if r.afterCR {
 +				r.ending = []byte{'\r'}
@@ -420,7 +415,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  			r.endingErr = io.ErrUnexpectedEOF
  		}
  	}
-@@ -831,126 +914,119 @@ func (r *chatGPTSSECompletionReader) Read(p []byte) (int, error) {
+@@ -831,126 +908,121 @@ func (r *chatGPTSSECompletionReader) Read(p []byte) (int, error) {
  }
  
  func (r *chatGPTSSECompletionReader) scan(p []byte) {
@@ -549,7 +544,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
 +func (r *chatGPTSSECompletionReader) endLine() {
 +	switch {
 +	case r.fieldKind == 'e':
-+		r.eventName = strings.TrimSpace(string(r.field[:r.fieldLen]))
++		r.eventName = strings.TrimPrefix(string(r.field[:r.fieldLen]), " ")
 +	case r.fieldKind == 'E' || r.fieldKind == 0 && string(r.field[:r.fieldLen]) == "event":
 +		r.eventName = ""
 +	case r.fieldKind == 0 && string(r.field[:r.fieldLen]) == "data":
@@ -560,26 +555,17 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  
  func (r *chatGPTSSECompletionReader) finishEvent() {
 -	if r.eventTypeHint || (!r.eventOverflow && chatGPTSSEEventIsTerminal(r.event)) {
+-		r.terminal = true
+-	}
+-	r.event = nil
+-	r.eventOverflow = false
+-	r.eventTypeHint = false
 +	r.acceptEvent()
 +	r.proof = responsesJSONProof{spill: r.proof.spill[:0]}
 +	r.dataSeen = false
 +	r.eventName = ""
-+}
-+
-+func (r *chatGPTSSECompletionReader) acceptEvent() bool {
-+	terminal, successful := r.proof.eventOutcome(r.eventName, r.codex)
-+	if terminal {
-+		r.successful = successful && (!r.terminal || r.successful)
- 		r.terminal = true
-+		// Codex rejects this reason, while PAYG treats it as a valid result.
-+		r.applicationFailed = r.applicationFailed || r.codex &&
-+			r.proof.eventType == "response.incomplete" && r.proof.eventOutputLimited
- 	}
--	r.event = nil
--	r.eventOverflow = false
--	r.eventTypeHint = false
--}
--
+ }
+ 
 -func (r *chatGPTSSECompletionReader) finalEventIsTerminal() bool {
 -	return !r.eventOverflow && chatGPTSSEEventIsTerminal(r.event)
 -}
@@ -636,8 +622,18 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
 -		return true
 -	default:
 -		return false
--	}
-+	return terminal
++func (r *chatGPTSSECompletionReader) acceptEvent() bool {
++	outcome := r.proof.eventOutcome(r.eventName, r.codex)
++	// A later event cannot upgrade failed or ambiguous protected evidence.
++	switch {
++	case outcome == sseTerminalFailed:
++		r.terminal = outcome
++	case outcome == sseTerminalUnproven && r.terminal != sseTerminalFailed:
++		r.terminal = outcome
++	case r.terminal == sseNoTerminal:
++		r.terminal = outcome
+ 	}
++	return outcome != sseNoTerminal
  }
  
  func (c *cappedBuffer) Write(p []byte) (int, error) {
@@ -873,11 +869,11 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
 +	}
 +	if run != nil && !run.off && !run.auxiliary && run.key != "" && resp.StatusCode < 300 && errCode == "" &&
 +		!usage.ProviderError && (!respCapture.truncated || usage.Complete()) &&
-+		(!requireCompletion || responsesAccepted(resp.StatusCode, errCode, completionTracker)) {
++		(!requireCompletion || responsesRouted(resp.StatusCode, errCode, completionTracker)) {
  		if run.effort == "" {
  			run.effort = effortInForce("/v1/responses", sent)
  		}
-@@ -397,6 +443,31 @@ func (s *Server) chatGPTAuto(w http.ResponseWriter, r *http.Request, rc RequestC
+@@ -397,6 +443,49 @@ func (s *Server) chatGPTAuto(w http.ResponseWriter, r *http.Request, rc RequestC
  	}
  }
  
@@ -886,30 +882,48 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
 +		completion != nil && completion.successfulTerminalDelivered()
 +}
 +
++// Routing needs a successful application result, not a complete codec trailer.
++// Cache evidence remains stricter than routing evidence.
++func responsesRouted(status int, copyError string, completion streamCompletionTracker) bool {
++	if responsesAccepted(status, copyError, completion) {
++		return true
++	}
++	r, ok := completion.(*responsesJSONReader)
++	return ok && status >= 200 && status < 300 && copyError == "" && r.canceledTerminal == sseTerminalSucceeded
++}
++
 +func chatGPTResponseUsage(headers http.Header, capture *cappedBuffer, scanner *providers.UsageScanner, completion streamCompletionTracker) (usage providers.UsageObservation) {
 +	encoding := headers.Get("Content-Encoding")
 +	if !capture.truncated && (encoding == "" || strings.EqualFold(encoding, "identity")) {
 +		providers.ParseUsageBytes("openai", capture.buf.Bytes(), &usage)
++		usage.ProviderError = usage.ProviderError || responseApplicationFailed(completion)
 +	} else if scanner != nil {
 +		usage = responseScannerUsage(scanner, completion)
-+	}
-+	if proof, ok := completion.(responsesCompletionReader); ok {
-+		usage.ProviderError = usage.ProviderError || proof.applicationFailureDelivered()
 +	}
 +	return usage
 +}
 +
++func responseApplicationFailed(completion streamCompletionTracker) bool {
++	proof, ok := completion.(responsesCompletionReader)
++	return ok && proof.applicationFailureDelivered()
++}
++
 +func responseScannerUsage(scanner *providers.UsageScanner, completion streamCompletionTracker) providers.UsageObservation {
-+	if reader, ok := completion.(*responsesJSONReader); ok && reader.canceledTerminal {
-+		return scanner.UsageAfterTerminal(reader.delivered)
++	failed := responseApplicationFailed(completion)
++	var usage providers.UsageObservation
++	if reader, ok := completion.(*responsesJSONReader); ok && reader.canceledTerminal != sseNoTerminal {
++		usage = scanner.UsageAfterTerminal(reader.delivered)
++	} else {
++		usage = scanner.Usage()
 +	}
-+	return scanner.Usage()
++	usage.ProviderError = usage.ProviderError || failed
++	return usage
 +}
 +
  // autoSniffBytes is how much of a /chatgpt POST is read to tell whether it
  // names Auto; the rest streams as before when it does not.
  const autoSniffBytes = 64 << 10
-@@ -467,17 +538,8 @@ func decodedReader(body io.Reader, encoding string) (io.ReadCloser, bool) {
+@@ -467,17 +556,8 @@ func decodedReader(body io.Reader, encoding string) (io.ReadCloser, bool) {
  		}
  		return reader, true
  	case "deflate":
@@ -929,7 +943,7 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
  	case "zstd":
  		// One goroutine-free decoder: the default starts stream goroutines
  		// that only Close stops.
-@@ -490,6 +552,15 @@ func decodedReader(body io.Reader, encoding string) (io.ReadCloser, bool) {
+@@ -490,6 +570,15 @@ func decodedReader(body io.Reader, encoding string) (io.ReadCloser, bool) {
  	return nil, false
  }
  
@@ -945,7 +959,7 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
  // upstreamBody is a decoded request body handed to the HTTP transport, which
  // may close it from another goroutine while a Read is still in flight; the
  // decoders are not safe for that, so a Close during a Read waits for it.
-@@ -603,7 +674,7 @@ func (s *Server) chatGPTAutoDoor(w http.ResponseWriter, r *http.Request, rc Requ
+@@ -603,7 +692,7 @@ func (s *Server) chatGPTAutoDoor(w http.ResponseWriter, r *http.Request, rc Requ
  	resp, err := s.httpClient.Do(req)
  	if err != nil {
  		httpx.Error(w, r, http.StatusBadGateway, "cave_upstream_unreachable", "ChatGPT upstream is unreachable.")
@@ -954,7 +968,7 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
  		return
  	}
  	defer resp.Body.Close()
-@@ -616,7 +687,7 @@ func (s *Server) chatGPTAutoDoor(w http.ResponseWriter, r *http.Request, rc Requ
+@@ -616,7 +705,7 @@ func (s *Server) chatGPTAutoDoor(w http.ResponseWriter, r *http.Request, rc Requ
  	copySafeResponseHeaders(w.Header(), resp.Header)
  	w.WriteHeader(resp.StatusCode)
  	counter, errCode := s.streamResponse(w, r, src, stream, requestID, nil)
@@ -974,7 +988,16 @@ diff --git a/proxy/internal/gateway/chatgpt_auto_test.go b/proxy/internal/gatewa
  	"encoding/json"
  	"fmt"
  	"io"
-@@ -582,11 +583,16 @@ func TestChatGPTAutoTakesThe1MSuffix(t *testing.T) {
+@@ -17,6 +18,8 @@ import (
+ 	"testing"
+ 	"time"
+ 
++	"github.com/JuliusBrussee/caveman/proxy/providers"
++	"github.com/JuliusBrussee/caveman/proxy/providers/openai"
+ 	"github.com/klauspost/compress/zstd"
+ )
+ 
+@@ -582,11 +585,16 @@ func TestChatGPTAutoTakesThe1MSuffix(t *testing.T) {
  // An accepted replay of the fallback model's own bytes pins the conversation
  // raw, as on a named model: the provider cached those bytes.
  func TestChatGPTAutoAcceptedReplayPinsTheConversationRaw(t *testing.T) {
@@ -992,7 +1015,7 @@ diff --git a/proxy/internal/gateway/chatgpt_auto_test.go b/proxy/internal/gatewa
  	srv := chatGPTCompressServer(rt)
  	serveChatGPT(srv, turn(AutoModel, first))
  	serveChatGPT(srv, turn(AutoModel, first, second))
-@@ -597,6 +603,30 @@ func TestChatGPTAutoAcceptedReplayPinsTheConversationRaw(t *testing.T) {
+@@ -597,6 +605,30 @@ func TestChatGPTAutoAcceptedReplayPinsTheConversationRaw(t *testing.T) {
  	if string(rt.bodies[3]) != turn("gpt-6.1-sol", first, second, third) {
  		t.Fatalf("the turn after an accepted replay must go out as sent:\n%s", rt.bodies[3])
  	}
@@ -1023,7 +1046,7 @@ diff --git a/proxy/internal/gateway/chatgpt_auto_test.go b/proxy/internal/gatewa
  }
  
  // A 429 without Retry-After on the routed model and on the replay: the
-@@ -766,11 +796,72 @@ var responsesStream = map[string]string{
+@@ -766,11 +798,145 @@ var responsesStream = map[string]string{
  	"start":     "event: response.created\ndata: {\"type\":\"response.created\"}\n\n",
  	"delta":     "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n",
  	"big":       "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"" + strings.Repeat("x", chatGPTCaptureLimit) + "\"}\n\n",
@@ -1094,10 +1117,83 @@ diff --git a/proxy/internal/gateway/chatgpt_auto_test.go b/proxy/internal/gatewa
 +	}
 +}
 +
++func TestResponsesCompletionAccountsForCodexTerminalOnBothRoutes(t *testing.T) {
++	for _, path := range []string{"/v1/responses", "/chatgpt/responses"} {
++		for _, tc := range []struct {
++			name, response         string
++			cancel, failed, routed bool
++		}{
++			{"incomplete", `{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_messages"},`, false, true, false},
++			{"incomplete canceled", `{"type":"response.incomplete","response":{`, true, true, false},
++			{"success canceled", `{"type":"response.completed","response":{"id":"resp_1",`, true, false, true},
++			{"unterminated", `{"type":"response.in_progress","response":{`, false, false, false},
++		} {
++			t.Run(path+"/"+tc.name, func(t *testing.T) {
++				var wire bytes.Buffer
++				enc := gzip.NewWriter(&wire)
++				if _, err := io.WriteString(enc, "data: "+tc.response+`"usage":{"input_tokens":90,"output_tokens":10,"total_tokens":100}}}`+"\n\n"); err != nil {
++					t.Fatal(err)
++				}
++				finish := enc.Close
++				if tc.cancel {
++					finish = enc.Flush
++				}
++				if err := finish(); err != nil {
++					t.Fatal(err)
++				}
++				sends := 0
++				rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
++					sends++
++					if sends != 1 {
++						return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(completedResponsesFixture)), Request: r}, nil
++					}
++					var body io.Reader = bytes.NewReader(wire.Bytes())
++					if tc.cancel {
++						body = io.MultiReader(body, strings.NewReader("unflushed"))
++					}
++					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}, "Content-Encoding": {"gzip"}}, Body: io.NopCloser(body), Request: r}, nil
++				})
++				cloud := &fakeCloud{answer: RouteAnswer{Model: "gpt-6-astra", Outcome: "routed"}}
++				sink := &captureSink{}
++				srv := New(Config{
++					Auth: stubAuth{rc: RequestContext{Label: "local", RuntimeMode: "active"}}, Sink: sink,
++					Adapters: []providers.Adapter{openai.New("https://api.openai.com")}, Creds: stubCreds{key: "sk-test-key"},
++					ChatGPTUpstream: DefaultChatGPTUpstream, HTTPClient: &http.Client{Transport: rt}, Cloud: cloud,
++				})
++				defer srv.Close()
++				for turn := range 2 {
++					req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(chatGPTAutoBodyText))
++					req.Header.Set("Authorization", "Bearer sk-test-key")
++					req.Header.Set("x-cave-agent", "codex")
++					req.Header.Set("session_id", "codex-terminal-accounting")
++					req.Header.Set("Accept-Encoding", "gzip")
++					rec := httptest.NewRecorder()
++					if turn == 0 && tc.cancel {
++						ctx, cancel := context.WithCancel(req.Context())
++						defer cancel()
++						srv.Handler().ServeHTTP(&stoppingWriter{header: http.Header{}, limit: wire.Len(), cancel: cancel}, req.WithContext(ctx))
++					} else {
++						srv.Handler().ServeHTTP(rec, req)
++					}
++					if turn == 0 {
++						row := sink.last(t)
++						if (row.ErrorCode != "") != tc.failed || row.InputTokens != 90 || row.OutputTokens != 10 {
++							t.Fatalf("accounting: error=%q, usage=%d/%d", row.ErrorCode, row.InputTokens, row.OutputTokens)
++						}
++					}
++				}
++				if len(cloud.asks) != 2 || (cloud.asks[1].Last != nil) != tc.routed {
++					t.Fatalf("unexpected route history: %+v", cloud.asks)
++				}
++			})
++		}
++	}
++}
++
  func TestChatGPTAutoStreamEndsOnTheRoutedModel(t *testing.T) {
  	for _, tc := range streamEnds {
  		t.Run(tc.name, func(t *testing.T) {
-@@ -786,6 +877,90 @@ func TestChatGPTAutoStreamEndsOnTheRoutedModel(t *testing.T) {
+@@ -786,6 +952,90 @@ func TestChatGPTAutoStreamEndsOnTheRoutedModel(t *testing.T) {
  	}
  }
  
@@ -1959,7 +2055,7 @@ diff --git a/proxy/internal/gateway/pipeline.go b/proxy/internal/gateway/pipelin
 diff --git a/proxy/internal/gateway/prefix_monitor.go b/proxy/internal/gateway/prefix_monitor.go
 --- a/proxy/internal/gateway/prefix_monitor.go
 +++ b/proxy/internal/gateway/prefix_monitor.go
-@@ -68,12 +68,14 @@ type prefixAnchor struct {
+@@ -68,12 +68,15 @@ type prefixAnchor struct {
  }
  
  const (
@@ -1969,18 +2065,19 @@ diff --git a/proxy/internal/gateway/prefix_monitor.go b/proxy/internal/gateway/p
 -	bustCauseLeverFreeze  = "lever_freeze"
 -	bustCauseStreamSwitch = "stream_switch"
 -	bustCauseEpochCompact = "epoch_compact"
-+	bustCauseClient           = "client"
-+	bustCauseCaveman          = "caveman"
-+	bustCauseRawRetry         = "raw_retry"
-+	bustCauseLeverFreeze      = "lever_freeze"
-+	bustCauseStreamSwitch     = "stream_switch"
-+	bustCauseEncodingBypass   = "encoding_bypass"
-+	bustCauseToolChoiceBypass = "tool_choice_bypass"
-+	bustCauseEpochCompact     = "epoch_compact"
++	bustCauseClient            = "client"
++	bustCauseCaveman           = "caveman"
++	bustCauseRawRetry          = "raw_retry"
++	bustCauseLeverFreeze       = "lever_freeze"
++	bustCauseStreamSwitch      = "stream_switch"
++	bustCauseEncodingBypass    = "encoding_bypass"
++	bustCauseToolChoiceBypass  = "tool_choice_bypass"
++	bustCauseNoRetrieveHandles = "no_retrieve_handles"
++	bustCauseEpochCompact      = "epoch_compact"
  )
  
  // defaultPrefixMonitorCap bounds retained sessions. An evicted session's next
-@@ -107,9 +109,8 @@ type observation struct {
+@@ -107,9 +110,8 @@ type observation struct {
  	// them it caches.
  	client, forwarded [][]byte
  	cached            int
@@ -1992,16 +2089,19 @@ diff --git a/proxy/internal/gateway/prefix_monitor.go b/proxy/internal/gateway/p
  	rebase string
  	// pinned is how many leading components a raw pin it extends covers, when
  	// it went out raw. followed is the longest prefix of it that went out
-@@ -146,7 +147,7 @@ func (m *prefixMonitor) observe(session string, o observation) (cause string, in
+@@ -146,8 +148,9 @@ func (m *prefixMonitor) observe(session string, o observation) (cause string, in
  	cur := prefixAnchor{
  		client:    digestEach(client),
  		forwarded: digestEach(forwarded),
 -		raw:       o.rebase == bustCauseRawRetry || o.rebase == bustCauseStreamSwitch || pinned > 0,
-+		raw:       o.rebase == bustCauseRawRetry || o.rebase == bustCauseStreamSwitch || o.rebase == bustCauseEncodingBypass || o.rebase == bustCauseToolChoiceBypass || pinned > 0,
- 		seq:       o.accepted,
+-		seq:       o.accepted,
++		raw: o.rebase == bustCauseRawRetry || o.rebase == bustCauseStreamSwitch || o.rebase == bustCauseEncodingBypass ||
++			o.rebase == bustCauseToolChoiceBypass || o.rebase == bustCauseNoRetrieveHandles || pinned > 0,
++		seq: o.accepted,
  	}
  	if len(client) > 1 {
-@@ -234,9 +235,8 @@ func (m *prefixMonitor) longestRawAnchor(session string, client [][]byte) int {
+ 		if d, ok := toolMultisetDigest(client[1]); ok {
+@@ -234,9 +237,8 @@ func (m *prefixMonitor) longestRawAnchor(session string, client [][]byte) int {
  // acceptance is what the request path knows about an accepted request that
  // the tripwire needs.
  type acceptance struct {
@@ -2013,7 +2113,7 @@ diff --git a/proxy/internal/gateway/prefix_monitor.go b/proxy/internal/gateway/p
  	// stripFrozen: the harm tripwire froze a tool-schema strip that would
  	// otherwise have run on this request.
  	stripFrozen bool
-@@ -254,10 +254,16 @@ type acceptance struct {
+@@ -254,10 +256,16 @@ type acceptance struct {
  // cached prefix went out replaced (raw_pin.go), then runs the tripwire, logs
  // what it found and returns the cause. A provider caches per model, so the
  // model is part of the tripwire's key.
@@ -2032,7 +2132,7 @@ diff --git a/proxy/internal/gateway/prefix_monitor.go b/proxy/internal/gateway/p
  		return "" // raw bytes record no lineage, and the tripwire needs a session
  	}
  	client, cached, ok := cachedPrefix(adapter, meta, body)
-@@ -265,13 +271,13 @@ func (s *Server) observeCachedPrefix(adapter providers.Adapter, meta providers.R
+@@ -265,13 +273,13 @@ func (s *Server) observeCachedPrefix(adapter providers.Adapter, meta providers.R
  		return ""
  	}
  	key := sessionID + "\x00" + meta.Model
@@ -2049,7 +2149,7 @@ diff --git a/proxy/internal/gateway/prefix_monitor.go b/proxy/internal/gateway/p
  	case a.epochCompacted:
  		o.rebase = bustCauseEpochCompact
  	}
-@@ -281,18 +287,25 @@ func (s *Server) observeCachedPrefix(adapter providers.Adapter, meta providers.R
+@@ -281,18 +289,25 @@ func (s *Server) observeCachedPrefix(adapter providers.Adapter, meta providers.R
  	forwardedCached := cached
  	if sent {
  		// Only a request that went out as sent can be one held to a raw pin.
@@ -2079,7 +2179,7 @@ diff --git a/proxy/internal/gateway/prefix_monitor.go b/proxy/internal/gateway/p
  	}
  	if sessionID == "" {
  		return ""
-@@ -323,6 +336,10 @@ func (s *Server) observeCachedPrefix(adapter providers.Adapter, meta providers.R
+@@ -323,6 +338,12 @@ func (s *Server) observeCachedPrefix(adapter providers.Adapter, meta providers.R
  			s.logger.Warn("the harm tripwire froze the tool-schema strip; the cached prefix restarts here", attrs...)
  		case bustCauseStreamSwitch:
  			s.logger.Warn("a compressed PAYG conversation streamed; the server-side retrieve tool cannot ride a stream, so its cached prefix restarts raw here", attrs...)
@@ -2087,10 +2187,12 @@ diff --git a/proxy/internal/gateway/prefix_monitor.go b/proxy/internal/gateway/p
 +			s.logger.Warn("client declined identity encoding; retrieval was bypassed and the cached prefix restarts raw here", attrs...)
 +		case bustCauseToolChoiceBypass:
 +			s.logger.Warn("client restricted tool choice; retrieval was bypassed and the cached prefix restarts raw here", attrs...)
++		case bustCauseNoRetrieveHandles:
++			s.logger.Debug("no compression handles needed retrieval; the cached prefix stays raw", attrs...)
  		case bustCauseEpochCompact:
  			s.logger.Info("aged tool_result epoch compaction started a new frozen cached prefix", attrs...)
  		case bustCauseClient:
-@@ -402,6 +419,16 @@ func (m *prefixMonitor) headDrift(session string, client [][]byte) string {
+@@ -402,6 +423,16 @@ func (m *prefixMonitor) headDrift(session string, client [][]byte) string {
  func toolMultisetDigest(component []byte) ([32]byte, bool) {
  	payload := unwrapFramedComponent(component)
  	names := providers.ToolCatalogNames(payload)
@@ -2107,7 +2209,7 @@ diff --git a/proxy/internal/gateway/prefix_monitor.go b/proxy/internal/gateway/p
  	if len(names) == 0 {
  		return [32]byte{}, false
  	}
-@@ -417,16 +444,24 @@ func toolMultisetDigest(component []byte) ([32]byte, bool) {
+@@ -417,16 +448,24 @@ func toolMultisetDigest(component []byte) ([32]byte, bool) {
  }
  
  func unwrapFramedComponent(component []byte) []byte {
@@ -2282,7 +2384,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	// breakpointPlanned records that the cache-breakpoint planner placed provider
  	// cache metadata on this request. The session ledger needs it to know which
  	// levers were active when it later evaluates the harm tripwire.
-@@ -408,144 +431,267 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -408,235 +431,330 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  	// its forwarding was decided: one still in flight then (a fork's raw retry,
  	// say) may not have been cached, or pinned, yet.
  	sentSeq := s.prefixSeq.Add(1)
@@ -2384,6 +2486,12 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
 +		transformAuthMode := authMode
 +		if pool := responsesPool; pool != nil && target == (cacheRoute{}) {
 +			transformAuthMode = pool.Mode
++			if transformAuthMode == "" {
++				transformAuthMode = AuthModeUnknown
++			}
++			if transformAuthMode == AuthModeUnknown || pool.Via != "local" {
++				return
++			}
 +		}
 +		if pinnedResponses {
 +			return
@@ -2537,6 +2645,12 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
 +					compressionEligible = allowNew
 +					comp = s.rewriteRequest(adapter, body, meta, &transform, requestID, lockedRoutes, allowNew, evidence.SessionID, replacementScope)
 +				}
++				if serverRetrieveAllowed && responsesTools && len(comp.recoveryHandles()) == 0 {
++					// Cached CCR replacements still supply their handles. Without
++					// one, keep the accepted Responses catalog free of local tools.
++					serverRetrieveAllowed = false
++					rawBypass = bustCauseNoRetrieveHandles
++				}
 +				if serverRetrieveAllowed {
 +					if injected, ok := injectRetrieveTool(meta.Provider, meta.Endpoint, transform.Body); ok {
 +						transform.Body = injected
@@ -2658,6 +2772,8 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
 -		// compression AND prompt-cache breakpoints/routing keys without breaking
 -		// prefix stability or compiled Cave Builds.
 -		if allowNativeTransforms && len(lockedRoutes) == 0 {
+-			if authMode != AuthModeSubscription {
+-				t, terr := adapter.ApplyProviderNativeTransforms(r.Context(), bytes.NewReader(transform.Body), meta, providers.TransformPolicy{
 +		case "pixel":
 +			if s.compressor == nil {
 +				break
@@ -2670,13 +2786,13 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
 +			}
 +			comp = s.pixelRequest(body, meta, &transform, requestID)
 +		default:
- 			if authMode != AuthModeSubscription {
--				t, terr := adapter.ApplyProviderNativeTransforms(r.Context(), bytes.NewReader(transform.Body), meta, providers.TransformPolicy{
++			if transformAuthMode != AuthModeSubscription {
 +				t, terr := adapter.ApplyProviderNativeTransforms(r.Context(), bytes.NewReader(body), meta, providers.TransformPolicy{
  					RuntimeMode: rc.RuntimeMode,
- 					AuthMode:    string(authMode),
+-					AuthMode:    string(authMode),
++					AuthMode:    string(transformAuthMode),
  					Optimizers:  rc.Optimizers,
-@@ -553,13 +699,21 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+ 					EvalGates:   rc.EvalGates,
  				})
  				if terr != nil {
  					if s.logger != nil {
@@ -2700,9 +2816,10 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
 +			// harnesses that already place cache_control. record mode never reaches this
 +			// branch at all, so a pass-through request is untouched by construction.
  			if s.breakpointPlanAllowed(evidence.SessionID) {
- 				if planned, ok := s.planBreakpoints(adapter, transform.Body, meta, authMode == AuthModePAYG); ok {
+-				if planned, ok := s.planBreakpoints(adapter, transform.Body, meta, authMode == AuthModePAYG); ok {
++				if planned, ok := s.planBreakpoints(adapter, transform.Body, meta, transformAuthMode == AuthModePAYG); ok {
  					transform.Body = planned
-@@ -567,76 +721,28 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+ 					transform.OptimizerIDs = append(transform.OptimizerIDs, breakpointPlanOptimizerID)
  					breakpointPlanned = true
  				}
  			}
@@ -2795,7 +2912,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		}
  		// An Anthropic message thread binds server-side message IDs to Anthropic's
  		// own server (never route thread:create or thread:continue to a pool target)
-@@ -690,6 +796,11 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -690,6 +808,11 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  			}
  			w.Header().Del("x-caveman-routed-from")
  			answer.reject(false) // the rest of this ask stays on the asked model
@@ -2807,7 +2924,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  			// The asked model runs at the answered effort, as a non-pool answer
  			// would, fitted to that model's levels (the word was chosen for the target).
  			answer = RouteAnswer{Outcome: "degraded", Reason: result.errMsg, DecisionID: answer.DecisionID,
-@@ -713,12 +824,18 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -713,12 +836,18 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  		if (answer.Outcome != "off" || answer.Reason != "") && !s.routes.keyRefused(run.key) {
  			transform.Body = run.withCacheKey(meta.Provider, transform.Body)
  		}
@@ -2829,7 +2946,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  			run.localTurnEffort = true
  			run.key = localTurnEffortSessionKey(run, adapter, meta, transform.Body)
  			answer, active := planLocalTurnEffort(meta.Provider, meta.Endpoint, meta.Model, transform.Body)
-@@ -756,8 +873,11 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -756,8 +885,11 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  	providerCachePrefixSHA256, providerCacheComponentSHA256, cacheBoundaryKnown := providerPrefixEvidence(adapter, transform.Body, meta)
  	cacheBustCause := ""
  	rawRetried := false
@@ -2842,7 +2959,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	if err != nil {
  		if errors.Is(err, providers.ErrGoogleRequestCredentials) {
  			httpx.Error(w, r, http.StatusBadRequest, "cave_provider_credentials_conflict", providers.ErrGoogleRequestCredentials.Error())
-@@ -770,16 +890,18 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -770,16 +902,18 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  	if !statsPricingOriginKnown(meta.Provider, upstreamURL) {
  		evidence.statsPricingUnsupportedReason = "custom_provider_origin"
  	}
@@ -2867,7 +2984,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	switch {
  	case meta.Model != agentModel:
  		// An identity answer, so the agent's copy can name the model it asked for.
-@@ -787,6 +909,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -787,6 +921,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  	case run != nil && (!run.off || run.heal || run.keyed): // a refused key is read from the error too
  		withoutBrotli(upstreamHeaders) // the heal and last read the answer decoded
  	}
@@ -2877,7 +2994,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	if run != nil && run.dropBlocks {
  		upstreamHeaders = withBeta(upstreamHeaders, bindingBeta)
  	}
-@@ -971,8 +1096,18 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -971,8 +1108,18 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  			return
  		}
  		retryServed := retryResp.StatusCode >= 200 && retryResp.StatusCode < 300
@@ -2898,7 +3015,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		}
  		// Only a served retry is evidence: when the refused bytes differed from
  		// the original in the model alone, the provider refused that model
-@@ -988,6 +1123,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -988,6 +1135,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  			evidence.route.reject(refused) // the rest of this ask stays on the asked model and the request's own effort
  		}
  		rawRetried = true
@@ -2906,7 +3023,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		resp = retryResp
  		upstreamHeaders = retryHeaders
  		if run != nil {
-@@ -1034,22 +1170,20 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -1034,22 +1182,20 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  	// of transforms is skipped: its raw bytes are the caller's choice, not ours.
  	// Splitting two large bodies is not free, so it runs alongside the response
  	// stream; estimateWG is joined before every record() that reads the cause.
@@ -2937,7 +3054,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		if run != nil {
  			run.effort = ""
  		}
-@@ -1059,6 +1193,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -1059,6 +1205,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  			evidence.route = RouteAnswer{Outcome: "degraded", Reason: "replayed_original"}
  		}
  		transform = providers.TransformResult{Body: body, OptimizerIDs: []string{}}
@@ -2945,13 +3062,15 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		evidence.acceptedBody = body
  		transformedHash = rawHash
  		providerCachePrefixSHA256, providerCacheComponentSHA256, cacheBoundaryKnown = providerPrefixEvidence(adapter, body, meta)
-@@ -1162,7 +1297,14 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -1162,7 +1309,16 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  	case moved && meta.Stream:
  		src = newShownModel(src, meta.Model, agentModel)
  	}
 -	counter, copyErrCode := s.streamResponse(w, r, src, meta.Stream, requestID, nil)
 +	var completion streamCompletionTracker
-+	if cacheTarget != (cacheRoute{}) {
++	requireResponsesCompletion := providerUsesResponsesTools(meta.Provider, meta.Endpoint) &&
++		(meta.Stream || isChatGPTEventStream(resp.Header))
++	if cacheTarget != (cacheRoute{}) || requireResponsesCompletion {
 +		if reader := observeResponses(src, resp.Header, meta.Stream, rc.AgentSlug == "codex"); reader != nil {
 +			defer reader.close()
 +			completion, src = reader, reader
@@ -2961,7 +3080,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	ttfb := time.Since(start).Milliseconds()
  	if !counter.firstByteAt.IsZero() {
  		ttfb = counter.firstByteAt.Sub(start).Milliseconds()
-@@ -1174,7 +1316,17 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -1174,7 +1330,17 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  	if copyErrCode != "" {
  		errCode = copyErrCode
  	}
@@ -2980,7 +3099,17 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	if errCode == "" && finalUsage.ProviderError {
  		// Provider SDKs raise on these events even though HTTP headers already
  		// committed status 200. Keep the wire intact and record the failed call.
-@@ -1242,7 +1394,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -1216,7 +1382,8 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+ 			mode: effectiveRuntimeMode, label: rc.Label, agent: rc.AgentSlug, session: evidence.SessionID, basis: evidence.SessionCorrelationBasis,
+ 		})
+ 	}
+-	if run != nil && !run.off && !run.auxiliary && run.key != "" && resp.StatusCode < 300 && errCode == "" {
++	if run != nil && !run.off && !run.auxiliary && run.key != "" && resp.StatusCode < 300 && errCode == "" &&
++		(!requireResponsesCompletion || responsesRouted(resp.StatusCode, copyErrCode, completion)) {
+ 		// What this session's next ask reports as its previous request (route-ask-v1
+ 		// last). One the route stage was off for (another model, signed out) or a
+ 		// side request with its own history is not it.
+@@ -1242,7 +1409,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  		combinedUsage.CallObservations = append(append([]providers.UsageObservation{}, retrieveCalls...), finalUsage)
  	}
  	estimateWG.Wait() // join the observe estimate; overlapped the upstream round-trip + response stream
@@ -2989,7 +3118,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	if copyErrCode != "" {
  		// Headers are committed. Abort HTTP framing instead of returning a clean
  		// EOF for an incomplete SSE/gzip body; never replay a partial response.
-@@ -1490,7 +1642,7 @@ func validGatewayDigest(value string) bool {
+@@ -1490,7 +1657,7 @@ func validGatewayDigest(value string) bool {
  // only ever saw client-caused divergence, and its one action — forwarding the
  // original bytes — moved that divergence earlier, to the first block it had
  // compressed (#1105). A partial/invalid framework declaration fails closed.
@@ -2998,7 +3127,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	epoch := strings.TrimSpace(r.Header.Get("x-cave-cache-epoch"))
  	digest := strings.TrimSpace(r.Header.Get("x-cave-cache-prefix-sha256"))
  	if epoch == "" && digest == "" {
-@@ -1499,8 +1651,16 @@ func (s *Server) cacheEpochAllows(r *http.Request, adapter providers.Adapter, me
+@@ -1499,8 +1666,16 @@ func (s *Server) cacheEpochAllows(r *http.Request, adapter providers.Adapter, me
  	if epoch == "" || digest == "" || s.cacheGuard == nil {
  		return false
  	}
@@ -3016,7 +3145,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		PrefixSHA256:  digest,
  		BoundaryKnown: true,
  		AdapterKnown:  s.prefixStabilized(adapter),
-@@ -1748,7 +1908,7 @@ func (s *Server) compressRequest(
+@@ -1748,7 +1923,7 @@ func (s *Server) compressRequest(
  	requestID string,
  	lockedRoutes []compiledRoute,
  ) *compressionOutcome {
@@ -3025,7 +3154,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  }
  
  // rewriteRequest is compressRequest with the new-compression veto exposed:
-@@ -1763,6 +1923,7 @@ func (s *Server) rewriteRequest(
+@@ -1763,6 +1938,7 @@ func (s *Server) rewriteRequest(
  	lockedRoutes []compiledRoute,
  	allowNew bool,
  	sessionID string,
@@ -3033,7 +3162,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  ) *compressionOutcome {
  	if s.compressor == nil {
  		return nil
-@@ -1822,7 +1983,7 @@ func (s *Server) rewriteRequest(
+@@ -1822,7 +1998,7 @@ func (s *Server) rewriteRequest(
  		epochPending     map[[32]byte]compactedEpochEntry
  	)
  	if s.epoch != nil && len(lockedRoutes) == 0 && s.prefixCache != nil {
@@ -3042,7 +3171,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		epochEcon = epochEconomicsFor(meta.Provider, meta.Model, body)
  		epochTTLExpired, epochTurnCount, epochLastCompact, _, epochFrozen = s.epoch.beginTurn(epochConvKey, epochEcon)
  	}
-@@ -1886,6 +2047,7 @@ func (s *Server) rewriteRequest(
+@@ -1886,6 +2062,7 @@ func (s *Server) rewriteRequest(
  			route := lockedRoutes[routeByBlock[i]]
  			cacheScope = "locked:" + route.SegmentKind + ":" + route.SegmentID + ":" + route.TransformID + s.toolSchemaCacheScope()
  		}
@@ -3050,7 +3179,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		// Live-zone duplicate-read collapsing (dedup.go): when a large tool_result
  		// repeats byte-for-byte in the SAME conversation, route its 2nd+ occurrence
  		// through a separate deterministic scope (`|dup`) so:
-@@ -2346,6 +2508,26 @@ func (m *rawMemory) has(scope string, content []byte) bool {
+@@ -2346,6 +2523,26 @@ func (m *rawMemory) has(scope string, content []byte) bool {
  	return ok
  }
  
@@ -3077,7 +3206,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  // ccrHandleOf reads the handle back out of a replacement's trailing marker.
  func ccrHandleOf(replacement []byte) string {
  	rest, ok := bytes.CutSuffix(replacement, []byte(">>"))
-@@ -2779,8 +2961,9 @@ func (c *countingWriter) write(p []byte) (int, error) {
+@@ -2779,8 +2976,9 @@ func (c *countingWriter) write(p []byte) (int, error) {
  // partial body and the caller must panic(http.ErrAbortHandler) AFTER recording
  // the row, so HTTP framing breaks instead of looking like a clean EOF.
  type streamCompletionTracker interface {
@@ -3088,7 +3217,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  }
  
  func (s *Server) streamResponse(w http.ResponseWriter, r *http.Request, src io.Reader, stream bool, requestID string, completion streamCompletionTracker) (*countingWriter, string) {
-@@ -2811,14 +2994,12 @@ func (s *Server) streamResponse(w http.ResponseWriter, r *http.Request, src io.R
+@@ -2811,14 +3009,12 @@ func (s *Server) streamResponse(w http.ResponseWriter, r *http.Request, src io.R
  
  func copyFlush(dst *countingWriter, src io.Reader, completion streamCompletionTracker) (int64, error) {
  	buf := make([]byte, 32*1024)
@@ -3104,7 +3233,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  			written += int64(nw)
  			if ew != nil {
  				return written, ew
-@@ -2826,8 +3007,12 @@ func copyFlush(dst *countingWriter, src io.Reader, completion streamCompletionTr
+@@ -2826,8 +3022,12 @@ func copyFlush(dst *countingWriter, src io.Reader, completion streamCompletionTr
  			if nr != nw {
  				return written, io.ErrShortWrite
  			}
@@ -3497,7 +3626,7 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 new file mode 100644
 --- /dev/null
 +++ b/proxy/internal/gateway/responses_completion.go
-@@ -0,0 +1,817 @@
+@@ -0,0 +1,886 @@
 +package gateway
 +
 +import (
@@ -3534,6 +3663,12 @@ new file mode 100644
 +	proofOutputDetails
 +	proofCached
 +	proofReasoning
++	proofCacheWrite
++	proofEndTurn
++	proofUsageMetadata
++	proofUsageAmount
++	proofMetadataValue
++	proofRolloutBudget
 +)
 +
 +const (
@@ -3546,6 +3681,7 @@ new file mode 100644
 +	proofRootError
 +	proofInputDetailsObject
 +	proofOutputDetailsObject
++	proofUsageMetadataObject
 +)
 +
 +type proofFrame struct {
@@ -3584,6 +3720,7 @@ new file mode 100644
 +	outputLimited, eventOutputLimited           bool
 +	eventInterrupted, codexError, eventHasUsage bool
 +	eventUsageAlias                             bool
++	eventTypedInvalid                           bool
 +	documentIncomplete, eventIncomplete         bool
 +	documentUsage, eventUsage                   responseUsageProof
 +}
@@ -3738,6 +3875,17 @@ new file mode 100644
 +		if c != 'n' && c != '{' {
 +			p.eventUsage.invalid = true
 +		}
++	case proofEndTurn:
++		p.eventTypedInvalid = p.eventTypedInvalid || c != 'n' && c != 't' && c != 'f'
++	case proofUsageMetadata:
++		zone = proofUsageMetadataObject
++		p.eventTypedInvalid = p.eventTypedInvalid || c != 'n' && c != '{'
++	case proofUsageAmount:
++		p.eventTypedInvalid = p.eventTypedInvalid || c != 'n' && c != '"'
++	case proofCacheWrite, proofRolloutBudget:
++		if c != '-' && (c < '0' || c > '9') && (key != proofRolloutBudget || c != 'n') {
++			p.eventTypedInvalid = true
++		}
 +	case proofInput, proofOutput, proofTotal, proofCached, proofReasoning:
 +		if c != '-' && (c < '0' || c > '9') {
 +			p.usage(f.zone).invalid = true
@@ -3761,7 +3909,8 @@ new file mode 100644
 +			p.literal = "alse"
 +		}
 +	default:
-+		p.startToken('n', false, key == proofInput || key == proofOutput || key == proofTotal || key == proofCached || key == proofReasoning)
++		p.startToken('n', false, key == proofInput || key == proofOutput || key == proofTotal ||
++			key == proofCached || key == proofReasoning || key == proofCacheWrite || key == proofRolloutBudget)
 +		p.number = '-'
 +		if c != '-' {
 +			p.numberByte(c)
@@ -3861,7 +4010,16 @@ new file mode 100644
 +	if !p.capture {
 +		return
 +	}
-+	value, err := strconv.ParseInt(string(p.token[:p.size]), 10, strconv.IntSize)
++	if p.frame().key == proofRolloutBudget {
++		_, err := strconv.ParseFloat(string(p.token[:p.size]), 64)
++		p.eventTypedInvalid = p.eventTypedInvalid || err != nil || p.overflow
++		return
++	}
++	value, err := strconv.ParseInt(string(p.token[:p.size]), 10, 64)
++	if p.frame().key == proofCacheWrite {
++		p.eventTypedInvalid = p.eventTypedInvalid || err != nil || p.overflow
++		return
++	}
 +	usage := p.usage(p.frame().zone)
 +	if err != nil || p.overflow || value < 0 {
 +		usage.invalid = true
@@ -3983,6 +4141,10 @@ new file mode 100644
 +			return proofID
 +		case "usage":
 +			return proofUsage
++		case "end_turn":
++			return proofEndTurn
++		case "usage_metadata":
++			return proofUsageMetadata
 +		case "incomplete_details":
 +			return proofIncompleteDetails
 +		}
@@ -3995,12 +4157,22 @@ new file mode 100644
 +			return proofErrorCode
 +		}
 +	case proofInputDetailsObject:
-+		if key == "cached_tokens" {
++		switch key {
++		case "cached_tokens":
 +			return proofCached
++		case "cache_write_tokens":
++			return proofCacheWrite
 +		}
 +	case proofOutputDetailsObject:
 +		if key == "reasoning_tokens" {
 +			return proofReasoning
++		}
++	case proofUsageMetadataObject:
++		switch key {
++		case "amount":
++			return proofUsageAmount
++		case "metadata":
++			return proofMetadataValue
 +		}
 +	case proofUsageObject, proofEventUsageObject:
 +		if zone == proofEventUsageObject {
@@ -4009,6 +4181,8 @@ new file mode 100644
 +				return proofInputDetails
 +			case "output_tokens_details":
 +				return proofOutputDetails
++			case "codex_rollout_budget_units":
++				return proofRolloutBudget
 +			}
 +		}
 +		switch key {
@@ -4031,52 +4205,77 @@ new file mode 100644
 +			p.status == "incomplete" && p.outputLimited)
 +}
 +
-+func (p *responsesJSONProof) eventOutcome(eventName string, codex bool) (terminal, successful bool) {
++type sseTerminalOutcome uint8
++
++const (
++	sseNoTerminal sseTerminalOutcome = iota
++	sseTerminalUnproven
++	sseTerminalSucceeded
++	sseTerminalFailed
++)
++
++func (p *responsesJSONProof) eventOutcome(eventName string, codex bool) sseTerminalOutcome {
 +	if !p.done || p.invalid {
-+		return false, false
++		return sseNoTerminal
 +	}
 +	eventType := p.eventType
 +	// Codex dispatches only the type in data, not the SSE event field.
 +	if codex {
 +		switch eventType {
 +		case "error":
-+			return p.codexError, false
-+		case "response.completed", "response.incomplete", "response.failed":
-+			if eventType == "response.completed" && !p.hasResponse {
-+				return false, false
++			if p.codexError {
++				return sseTerminalFailed
 +			}
++			return sseNoTerminal
++		case "response.completed":
++			if !p.hasResponse {
++				return sseNoTerminal
++			}
++		case "response.incomplete":
++			if !p.eventInterrupted && !p.noProof {
++				return sseTerminalFailed
++			}
++		case "response.failed":
 +		default:
-+			return false, false
++			return sseNoTerminal
 +		}
 +	}
 +	if eventType == "" {
 +		eventType = eventName
 +	}
 +	if !codex && eventName != "" && eventName != "message" && eventName != eventType {
-+		return isTerminalResponseEvent(eventName) || isTerminalResponseEvent(eventType), false
++		if isTerminalResponseEvent(eventName) || isTerminalResponseEvent(eventType) {
++			return sseTerminalUnproven
++		}
++		return sseNoTerminal
 +	}
 +	canProve := !p.noProof && !p.providerError && p.hasResponse
 +	if codex {
-+		canProve = canProve && p.eventID && (!p.eventHasUsage ||
++		canProve = canProve && !p.eventTypedInvalid && p.eventID && (!p.eventHasUsage ||
 +			!p.eventUsageAlias && p.eventUsage.complete() && p.eventUsage.total &&
 +				(!p.eventUsage.needCached || p.eventUsage.cached) &&
 +				(!p.eventUsage.needReasoning || p.eventUsage.reasoning))
 +	}
 +	switch eventType {
 +	case "response.completed", "response.done":
-+		return true, canProve && !p.eventIncomplete && (p.eventStatus == "completed" ||
-+			eventType == "response.completed" && !p.hasEventStatus && (p.eventID || p.eventUsage.complete()))
++		if canProve && !p.eventIncomplete && (p.eventStatus == "completed" ||
++			eventType == "response.completed" && !p.hasEventStatus && (p.eventID || p.eventUsage.complete())) {
++			return sseTerminalSucceeded
++		}
 +	case "response.incomplete":
 +		endOK := p.eventOutputLimited
 +		if codex {
 +			endOK = p.eventInterrupted
 +		}
-+		return true, canProve && endOK && (!p.hasEventStatus || p.eventStatus == "incomplete")
++		if canProve && endOK && (!p.hasEventStatus || p.eventStatus == "incomplete") {
++			return sseTerminalSucceeded
++		}
 +	case "response.failed", "error":
-+		return true, false
++		return sseTerminalFailed
 +	default:
-+		return false, false
++		return sseNoTerminal
 +	}
++	return sseTerminalUnproven
 +}
 +
 +func isTerminalResponseEvent(name string) bool {
@@ -4096,9 +4295,9 @@ new file mode 100644
 +	eof                 bool
 +	encoded             *encodedResponseProof
 +	decodedResult       encodedProofResult
-+	observed, delivered int64 // identity bytes read and successfully flushed
-+	decodedTerminal     bool  // worker-owned, read only after its done channel closes
-+	canceledTerminal    bool
++	observed, delivered int64              // identity bytes read and successfully flushed
++	decodedTerminal     sseTerminalOutcome // worker-owned, read only after its done channel closes
++	canceledTerminal    sseTerminalOutcome
 +}
 +
 +type responsesCompletionReader interface {
@@ -4179,7 +4378,7 @@ new file mode 100644
 +// zstd window. This limit applies to proof, not response capture.
 +const maxResponseProofBytes = 32 << 20
 +
-+func decodeResponsesCompletion(input io.Reader, encoding string, sse, sniff, codex bool, limit int64, terminal *bool) encodedProofResult {
++func decodeResponsesCompletion(input io.Reader, encoding string, sse, sniff, codex bool, limit int64, terminal *sseTerminalOutcome) encodedProofResult {
 +	wireBudget := &io.LimitedReader{R: input, N: limit + 1}
 +	wire := bufio.NewReader(wireBudget)
 +	decoded, ok := decodedResponseReader(wire, encoding)
@@ -4231,16 +4430,16 @@ new file mode 100644
 +		return encodedUnproven
 +	}
 +	if stream != nil {
-+		if !stream.terminal {
++		if stream.terminal == sseNoTerminal {
 +			return encodedSSETruncated
 +		}
 +		if terminal != nil {
-+			*terminal = true
++			*terminal = stream.terminal
 +		}
-+		if stream.applicationFailed {
++		if stream.terminal == sseTerminalFailed {
 +			return encodedSSEApplicationFailed
 +		}
-+		if stream.successful {
++		if stream.terminal == sseTerminalSucceeded {
 +			return encodedSucceeded
 +		}
 +		return encodedSSETerminal
@@ -4297,7 +4496,7 @@ new file mode 100644
 +		}
 +		r.encoded = nil
 +	}
-+	return r.canceledTerminal
++	return r.canceledTerminal != sseNoTerminal
 +}
 +func (r *responsesJSONReader) successfulTerminalDelivered() bool {
 +	if !r.eof {
@@ -4309,17 +4508,16 @@ new file mode 100644
 +}
 +
 +func (r *responsesJSONReader) applicationFailureDelivered() bool {
-+	if !r.eof {
-+		return false
++	if r.eof {
++		r.finishEncoded(true)
 +	}
-+	r.finishEncoded(true)
-+	return r.decodedResult == encodedSSEApplicationFailed
++	return r.decodedResult == encodedSSEApplicationFailed || r.canceledTerminal == sseTerminalFailed
 +}
 diff --git a/proxy/internal/gateway/responses_completion_test.go b/proxy/internal/gateway/responses_completion_test.go
 new file mode 100644
 --- /dev/null
 +++ b/proxy/internal/gateway/responses_completion_test.go
-@@ -0,0 +1,416 @@
+@@ -0,0 +1,421 @@
 +package gateway
 +
 +import (
@@ -4543,6 +4741,11 @@ new file mode 100644
 +		{"", `{"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":1,"output_tokens":2}}}`, true, false},
 +		{"", `{"type":"response.completed","response":{"id":"resp_1","usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}}`, true, false},
 +		{"", `{"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}`, true, true},
++		{"", `{"type":"response.completed","response":{"id":"resp_1","end_turn":"false"}}`, true, false},
++		{"", `{"type":"response.completed","response":{"id":"resp_1","end_turn":false,"usage_metadata":{"amount":"0.5","metadata":[1]}}}`, true, true},
++		{"", `{"type":"response.completed","response":{"id":"resp_1","usage_metadata":{"amount":0.5}}}`, true, false},
++		{"", `{"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"input_tokens_details":{"cached_tokens":1,"cache_write_tokens":null}}}}`, true, false},
++		{"", `{"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"input_tokens_details":{"cached_tokens":1,"cache_write_tokens":4294967296},"codex_rollout_budget_units":0.5}}}`, true, true},
 +		{"", `{"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"input_tokens_details":{}}}}`, true, false},
 +		{"", `{"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"output_tokens_details":{"reasoning_tokens":null}}}}`, true, false},
 +		{"", `{"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"input_tokens_details":{"cached_tokens":1},"output_tokens_details":{"reasoning_tokens":0}}}}`, true, true},
@@ -4636,7 +4839,7 @@ new file mode 100644
 +			t.Fatalf("relaying gzip with trailer=%t: %v", trailer, err)
 +		}
 +		r.finishEncoded(true)
-+		if r.successfulTerminalDelivered() != trailer || r.canceledTerminal == trailer {
++		if r.successfulTerminalDelivered() != trailer || (r.canceledTerminal != sseNoTerminal) == trailer {
 +			t.Fatalf("trailer=%t: codec proof=%v, canceled after terminal=%v", trailer, r.decodedResult, r.canceledTerminal)
 +		}
 +	}
@@ -5605,7 +5808,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal/gateway/websocket_transform_test.go
 --- a/proxy/internal/gateway/websocket_transform_test.go
 +++ b/proxy/internal/gateway/websocket_transform_test.go
-@@ -2,21 +2,693 @@ package gateway
+@@ -2,21 +2,721 @@ package gateway
  
  import (
  	"bytes"
@@ -5715,6 +5918,30 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +		}
 +		if form != want {
 +			t.Fatalf("changed prefix=%v: lineage=%v, want %v", changedPrefix, form, want)
++		}
++	}
++}
++
++func TestResponsesCompletionDoesNotInspectUncompressedReply(t *testing.T) {
++	t.Setenv("CAVE_MAX_RETRIEVE_RESPONSE_BYTES", "64")
++	rt := &captureTransport{responses: []string{completedResponsesFixture, completedResponsesFixture}}
++	engine := &stubCompressor{}
++	srv := New(Config{
++		Adapters: []providers.Adapter{openai.New("https://api.openai.com")},
++		Auth:     stubAuth{rc: RequestContext{RuntimeMode: "compress"}}, Creds: stubCreds{key: "sk-payg"},
++		HTTPClient: &http.Client{Transport: rt}, PrefixCache: newTestPrefixCache(),
++		Compressor: engine,
++	})
++	defer srv.Close()
++	prompt := strings.Repeat("compressible first turn ", 100)
++	for turn, body := range []string{chatGPTTurn(prompt), chatGPTTurn(prompt, prompt)} {
++		if turn > 0 {
++			engine.out, engine.before, engine.after = []byte("compressed"), 400, 12
++		}
++		rec := postResponses(t, srv, body)
++		if rec.Code != 200 || rec.Body.String() != completedResponsesFixture || len(rt.bodies) != turn+1 ||
++			bytes.Contains(rt.bodies[turn], []byte("caveman_retrieve")) {
++			t.Fatalf("turn %d: unexpected local inspection or catalog change; status=%d, sends=%d", turn, rec.Code, len(rt.bodies))
 +		}
 +	}
 +}
@@ -5990,29 +6217,33 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +			}
 +		})
 +	}
-+	t.Run("OAuth pool does not inherit PAYG optimizers", func(t *testing.T) {
-+		target := localTarget("pool.test")
-+		target.Mode, target.Wire = AuthModeOAuth, translate.Responses
-+		rt := &captureTransport{statuses: []int{503, 200}}
-+		srv := New(Config{
-+			Adapters: []providers.Adapter{openai.New("https://api.openai.com")},
-+			Auth:     stubAuth{rc: RequestContext{RuntimeMode: "compress", Optimizers: map[string]bool{openai.DeferMCPToolsOptimizerID: true}}},
-+			Creds:    stubCreds{key: "sk-byok"}, HTTPClient: &http.Client{Transport: rt}, PrefixCache: newTestPrefixCache(),
-+			Compressor: &liveZoneCompressor{}, RecoveryViaMCP: true, SubscriptionCompress: "live_zone",
-+			Cloud: &fakeCloud{answer: RouteAnswer{Outcome: "routed", Target: target}},
-+		})
-+		defer srv.Close()
-+		var tools []string
-+		for i := range 6 {
-+			tools = append(tools, fmt.Sprintf(`{"type":"function","name":"mcp__fixture__tool_%d","parameters":{"type":"object"}}`, i))
++	for _, mode := range []string{"active", "compress"} {
++		for _, poolMode := range []AuthMode{AuthModeOAuth, AuthModeUnknown} {
++			t.Run(mode+"/"+string(poolMode)+" pool does not inherit PAYG optimizers", func(t *testing.T) {
++				target := localTarget("pool.test")
++				target.Mode, target.Wire = poolMode, translate.Responses
++				rt := &captureTransport{statuses: []int{503, 200}}
++				srv := New(Config{
++					Adapters: []providers.Adapter{openai.New("https://api.openai.com")},
++					Auth:     stubAuth{rc: RequestContext{RuntimeMode: mode, Optimizers: map[string]bool{openai.DeferMCPToolsOptimizerID: true}}},
++					Creds:    stubCreds{key: "sk-byok"}, HTTPClient: &http.Client{Transport: rt}, PrefixCache: newTestPrefixCache(),
++					Compressor: &liveZoneCompressor{}, RecoveryViaMCP: true, SubscriptionCompress: "live_zone",
++					Cloud: &fakeCloud{answer: RouteAnswer{Outcome: "routed", Target: target}},
++				})
++				defer srv.Close()
++				var tools []string
++				for i := range 6 {
++					tools = append(tools, fmt.Sprintf(`{"type":"function","name":"mcp__fixture__tool_%d","parameters":{"type":"object"}}`, i))
++				}
++				body := `{"tools":[` + strings.Join(tools, ",") + `],` + chatGPTTurn(strings.Repeat("compressible pool context ", 100))[1:]
++				rec := postResponses(t, srv, body)
++				if rec.Code != 200 || len(rt.bodies) != 2 || bytes.Contains(rt.bodies[0], []byte("defer_loading")) ||
++					!bytes.Contains(rt.bodies[1], []byte("defer_loading")) {
++					t.Fatalf("wrong optimizer policy on pool or direct fallback: status=%d sends=%d", rec.Code, len(rt.bodies))
++				}
++			})
 +		}
-+		body := `{"tools":[` + strings.Join(tools, ",") + `],` + chatGPTTurn(strings.Repeat("compressible pool context ", 100))[1:]
-+		rec := postResponses(t, srv, body)
-+		if rec.Code != 200 || len(rt.bodies) != 2 || bytes.Contains(rt.bodies[0], []byte("defer_loading")) ||
-+			!bytes.Contains(rt.bodies[1], []byte("defer_loading")) {
-+			t.Fatalf("wrong optimizer policy on pool or direct fallback: status=%d sends=%d", rec.Code, len(rt.bodies))
-+		}
-+	})
++	}
 +	for _, wire := range []string{translate.Chat, translate.Messages} {
 +		for _, tc := range []struct {
 +			name, configuration string
@@ -6302,7 +6533,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  func (m *memReadWriteCloser) Write(p []byte) (int, error) { return m.written.Write(p) }
  func (m *memReadWriteCloser) Close() error                { return nil }
  
-@@ -45,8 +717,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -45,8 +745,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	defer store.Close()
  
  	srv := New(Config{
@@ -6314,7 +6545,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	})
  
  	var logLines strings.Builder
-@@ -72,7 +745,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -72,7 +773,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	frame := encodeMaskedWSTextFrame(rawPayload)
  
  	sink := &memReadWriteCloser{}
@@ -6325,7 +6556,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +771,387 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -96,10 +799,387 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -6714,7 +6945,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +1162,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -110,7 +1190,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
@@ -7153,17 +7384,7 @@ diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
  	"fmt"
  	"io"
  	"math"
-@@ -277,6 +279,9 @@ type UsageObservation struct {
- 	// It contains no provider message or caller data. Usage completeness remains
- 	// independent: an unsuccessful call can still carry authoritative billed usage.
- 	ProviderError bool
-+	// ResponsesCompleted proves a complete successful Responses JSON document.
-+	// Stream events and truncated accounting buffers cannot establish it.
-+	ResponsesCompleted bool
- 	// RawUsage is the provider's usage fields exactly as reported, MERGED
- 	// across every usage-bearing chunk seen for a non-streaming body or an SSE
- 	// stream (re-marshaled from the parsed values, so key order/whitespace may
-@@ -449,18 +454,18 @@ const (
+@@ -449,18 +451,18 @@ const (
  	// Code-Mode (`caveman-codemode`) and Companion (`caveman-tools`) MCP server
  	// recovery spellings across Claude Code, Codex, OpenCode, Kilo, Hermes, Gemini, Qwen.
  	// Note: Hermes sanitizes `-` to `_` (`mcp__<server>__<tool>` and legacy `mcp_<server>_<tool>`).
@@ -7194,7 +7415,7 @@ diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
  )
  
  // IsRecoveryToolName reports whether a tool call is a caveman recovery call.
-@@ -838,7 +843,7 @@ func (b Base) ParseUsage(ctx context.Context, responseHeaders http.Header, strea
+@@ -838,7 +840,7 @@ func (b Base) ParseUsage(ctx context.Context, responseHeaders http.Header, strea
  	if err != nil {
  		return usage, bytes.NewReader(data), err
  	}
@@ -7203,7 +7424,7 @@ diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
  	if reason != "" {
  		usage.PricingUnsupportedReason = reason
  		return usage, bytes.NewReader(data), nil
-@@ -870,7 +875,8 @@ type UsageScanner struct {
+@@ -870,7 +872,8 @@ type UsageScanner struct {
  	encoding    string
  	limit       int
  	buf         bytes.Buffer
@@ -7213,7 +7434,7 @@ diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
  	truncated   bool
  	// parse, when set, replaces the built-in provider parser. Adapters whose
  	// response shape is not understood by ParseUsageBytes (e.g. Bedrock camelCase
-@@ -925,29 +931,43 @@ func (s *UsageScanner) Write(p []byte) (int, error) {
+@@ -925,29 +928,43 @@ func (s *UsageScanner) Write(p []byte) (int, error) {
  }
  
  func (s *UsageScanner) appendTail(p []byte) {
@@ -7272,7 +7493,7 @@ diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
  	if s.truncated {
  		// A complete terminal SSE/JSONL usage event is often at the end of a very
  		// large response. Recover it from a bounded tail only for identity encoding
-@@ -956,9 +976,14 @@ func (s *UsageScanner) Usage() UsageObservation {
+@@ -956,9 +973,14 @@ func (s *UsageScanner) Usage() UsageObservation {
  			usage.PricingUnsupportedReason = "response_scan_limit_exceeded"
  			return usage
  		}
@@ -7289,17 +7510,7 @@ diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
  	if reason != "" {
  		usage.PricingUnsupportedReason = reason
  		return usage
-@@ -971,6 +996,9 @@ func (s *UsageScanner) Usage() UsageObservation {
- 		return usage
- 	}
- 	ParseUsageBytes(s.provider, accountingBody, &usage)
-+	if s.truncated {
-+		usage.ResponsesCompleted = false
-+	}
- 	if s.truncated && !usage.Complete() {
- 		return UsageObservation{CacheStatus: "unknown", ProviderRequestID: s.requestID, ServiceTier: s.serviceTier, ObservationCount: 1, PricingUnsupportedReason: "response_scan_limit_exceeded", ProviderError: usage.ProviderError}
- 	}
-@@ -990,7 +1018,7 @@ func normalizedContentEncoding(value string) string {
+@@ -990,7 +1012,7 @@ func normalizedContentEncoding(value string) string {
  // Content-Encoding (identity, gzip, deflate, zstd), both sides capped at
  // limit; ok is false when it cannot. The bytes the client gets are not touched.
  func DecodeBody(raw []byte, contentEncoding string, limit int) ([]byte, bool) {
@@ -7308,7 +7519,7 @@ diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
  	return decoded, reason == ""
  }
  
-@@ -998,7 +1026,7 @@ func DecodeBody(raw []byte, contentEncoding string, limit int) ([]byte, bool) {
+@@ -998,7 +1020,7 @@ func DecodeBody(raw []byte, contentEncoding string, limit int) ([]byte, bool) {
  // provider bytes continue to the client unchanged. Both compressed and decoded
  // representations are capped, preventing response compression from becoming an
  // accounting bypass or a decompression-memory attack.
@@ -7317,7 +7528,7 @@ diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
  	encoding := normalizedContentEncoding(contentEncoding)
  	if encoding == "identity" {
  		if limit <= 0 || len(raw) > limit {
-@@ -1010,6 +1038,7 @@ func decodeAccountingBody(raw []byte, contentEncoding string, limit int) ([]byte
+@@ -1010,6 +1032,7 @@ func decodeAccountingBody(raw []byte, contentEncoding string, limit int) ([]byte
  		return nil, "unsupported_content_encoding/stacked"
  	}
  	var reader io.ReadCloser
@@ -7325,7 +7536,7 @@ diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
  	switch encoding {
  	case "gzip", "x-gzip":
  		decoded, err := gzip.NewReader(bytes.NewReader(raw))
-@@ -1018,21 +1047,28 @@ func decodeAccountingBody(raw []byte, contentEncoding string, limit int) ([]byte
+@@ -1018,21 +1041,28 @@ func decodeAccountingBody(raw []byte, contentEncoding string, limit int) ([]byte
  		}
  		reader = decoded
  	case "deflate":
@@ -7360,7 +7571,7 @@ diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
  	default:
  		return nil, "unsupported_content_encoding/" + encoding
  	}
-@@ -1041,15 +1077,62 @@ func decodeAccountingBody(raw []byte, contentEncoding string, limit int) ([]byte
+@@ -1041,15 +1071,62 @@ func decodeAccountingBody(raw []byte, contentEncoding string, limit int) ([]byte
  		return nil, "response_scan_limit_exceeded"
  	}
  	decoded, err := io.ReadAll(io.LimitReader(reader, int64(limit)+1))
@@ -7424,20 +7635,15 @@ diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
  // ParseUsageBytes extracts token usage from a complete provider response body,
  // whether a single JSON document (non-stream) or an SSE / newline-delimited JSON
  // stream (where usage is emitted across one or more events). Values are merged
-@@ -1063,6 +1146,12 @@ func ParseUsageBytes(provider string, data []byte, usage *UsageObservation) {
+@@ -1061,6 +1138,7 @@ func ParseUsageBytes(provider string, data []byte, usage *UsageObservation) {
+ // parseUsageBytes is ParseUsageBytes deciding per stream line, with decodeLine,
+ // whether the line is worth decoding.
  func parseUsageBytes(provider string, data []byte, usage *UsageObservation, decodeLine func(line, eventType string) bool) {
++	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
  	if root, err := decodeUsageValue(data); err == nil {
  		mergeUsageValue(provider, root, usage)
-+		if provider == "openai" || provider == "azure_openai" || provider == "openai_compatible" {
-+			if obj, ok := root.(map[string]any); ok && obj["object"] == "response" && obj["type"] == nil {
-+				// Older compatible servers omit status, but still report complete usage.
-+				usage.ResponsesCompleted = obj["status"] == "completed" || obj["status"] == nil && usage.Complete()
-+			}
-+		}
  		if _, streamedArray := root.([]any); streamedArray && (provider == "gemini" || provider == "vertex") && !hasGeminiFinishReason(root) && !hasGeminiPromptBlock(root) {
- 			usage.OutputTokens = 0
- 			usage.OutputTokensReported = false
-@@ -1074,6 +1163,7 @@ func parseUsageBytes(provider string, data []byte, usage *UsageObservation, deco
+@@ -1074,6 +1152,7 @@ func parseUsageBytes(provider string, data []byte, usage *UsageObservation, deco
  	var anthropicStream, anthropicFinalUsage bool
  	var geminiStream, geminiTerminal bool
  	scanner := bufio.NewScanner(bytes.NewReader(data))
@@ -7445,7 +7651,7 @@ diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
  	// Size the max token to the (already memory-capped) body so a single large
  	// SSE/JSONL line — e.g. a big tool-arg or inlined-content event carrying the
  	// final usage — is never silently dropped by bufio.ErrTooLong.
-@@ -1083,25 +1173,9 @@ func parseUsageBytes(provider string, data []byte, usage *UsageObservation, deco
+@@ -1083,25 +1162,9 @@ func parseUsageBytes(provider string, data []byte, usage *UsageObservation, deco
  	}
  	scanner.Buffer(make([]byte, 0, 64*1024), maxLine)
  	eventType := ""
@@ -7473,7 +7679,7 @@ diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
  		}
  		var obj map[string]any
  		if decodeUsageObject([]byte(line), &obj) == nil {
-@@ -1129,8 +1203,59 @@ func parseUsageBytes(provider string, data []byte, usage *UsageObservation, deco
+@@ -1129,8 +1192,61 @@ func parseUsageBytes(provider string, data []byte, usage *UsageObservation, deco
  				geminiTerminal = geminiTerminal || hasGeminiFinishReason(obj) || hasGeminiPromptBlock(obj)
  			}
  			mergeUsage(provider, obj, usage)
@@ -7486,6 +7692,7 @@ diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
 +	dataSeen := false
 +	dispatch := func() {
 +		if dataSeen {
++			usage.ProviderError = usage.ProviderError || eventType == "error"
 +			if joined.Len() == 0 {
 +				consume(first, eventType)
 +			} else if payload := joined.String(); !consume(payload, eventType) {
@@ -7499,41 +7706,42 @@ diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
 +		joined.Reset()
 +	}
 +	for scanner.Scan() {
-+		line := strings.TrimSpace(scanner.Text())
-+		switch {
-+		case line == "":
++		line := scanner.Text()
++		if line == "" {
 +			dispatch()
 +			eventType = ""
-+		case strings.HasPrefix(line, "event:"):
-+			if eventType != "" {
-+				dispatch()
++			continue
++		}
++		// JSONL is a separate format, not a way to terminate a pending SSE event.
++		if !dataSeen && eventType == "" {
++			if jsonLine := strings.TrimSpace(line); strings.HasPrefix(jsonLine, "{") {
++				consume(jsonLine, "")
++				continue
 +			}
-+			eventType = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-+			usage.ProviderError = usage.ProviderError || eventType == "error"
-+		case strings.HasPrefix(line, "data:"):
-+			payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
++		}
++		field, value, _ := strings.Cut(line, ":")
++		value = strings.TrimPrefix(value, " ")
++		switch field {
++		case "event":
++			eventType = value
++		case "data":
 +			switch {
 +			case !dataSeen:
-+				first, dataSeen = payload, true
++				first, dataSeen = value, true
 +			case joined.Len() == 0:
 +				joined.WriteString(first)
 +				fallthrough
 +			default:
 +				joined.WriteByte('\n')
-+				joined.WriteString(payload)
++				joined.WriteString(value)
 +			}
-+		case strings.HasPrefix(line, ":"), strings.HasPrefix(line, "id:"), strings.HasPrefix(line, "retry:"):
-+			// SSE metadata, not a data event.
-+		default:
-+			dispatch()
-+			consume(line, eventType)
  		}
  	}
 +	dispatch()
  	if anthropicStream && !anthropicFinalUsage {
  		// message_start carries only a provisional output count. Without the
  		// terminal message_delta usage block (truncation, error, cancelled copy),
-@@ -1153,6 +1278,7 @@ func parseUsageBytes(provider string, data []byte, usage *UsageObservation, deco
+@@ -1153,6 +1269,7 @@ func parseUsageBytes(provider string, data []byte, usage *UsageObservation, deco
  // the Gemini terminal checks read, and the type values they switch on.
  var usageLineKeys = []string{
  	`"usage`, `"message`, `"response"`, `"error`, `"stop_reason`,
@@ -7541,7 +7749,7 @@ diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
  	`"service_tier`, `"serviceTier`, `"trafficType`, `"traffic_type`, `"inference_geo`,
  	`"web_search_requests`, `"search_queries`, `"grounding_queries`,
  	`"promptFeedback`, `"finishReason`,
-@@ -1279,10 +1405,17 @@ func decodeUsageObject(data []byte, dst *map[string]any) error {
+@@ -1279,10 +1396,17 @@ func decodeUsageObject(data []byte, dst *map[string]any) error {
  // provider-neutral totals documented on UsageObservation before it is merged.
  func mergeUsage(provider string, obj map[string]any, usage *UsageObservation) {
  	usage.ProviderError = usage.ProviderError || ProviderErrorReported(obj)
@@ -8041,3 +8249,24 @@ diff --git a/proxy/providers/openaicompat/openaicompat.go b/proxy/providers/open
  		wireDialect:    wireDialect,
  	}, nil
  }
+diff --git a/proxy/providers/stream_error_test.go b/proxy/providers/stream_error_test.go
+--- a/proxy/providers/stream_error_test.go
++++ b/proxy/providers/stream_error_test.go
+@@ -33,6 +33,17 @@ func TestProviderErrorEnvelopeDoesNotInspectModelContent(t *testing.T) {
+ 	}
+ }
+ 
++func TestParseUsageBytesSSEFieldOrder(t *testing.T) {
++	stream := "\xef\xbb\xbfevent: error\r\ndata: {\"type\":\"response.completed\",\r\n" +
++		"id\r\nx-provider-field: ignored\r\nevent: response.completed\r\n" +
++		"data: \"response\":{\"usage\":{\"input_tokens\":50,\"output_tokens\":7}}}\r\n\r\n"
++	var got UsageObservation
++	ParseUsageBytes("openai", []byte(stream), &got)
++	if got.ProviderError || got.InputTokens != 50 || got.OutputTokens != 7 {
++		t.Fatalf("valid SSE frame lost usage or reported a superseded error: %+v", got)
++	}
++}
++
+ func TestUsageScannerRetainsObservedErrorFromBoundedTail(t *testing.T) {
+ 	scanner := (Base{Provider: "openai"}).NewUsageScanner(http.Header{})
+ 	scanner.SetLimit(256)

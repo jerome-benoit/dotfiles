@@ -72,7 +72,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
    return paths;
  }
  
-@@ -1213,6 +1233,77 @@ export function discoverOpenCodeOwnServerNames(
+@@ -1213,6 +1233,81 @@ export function discoverOpenCodeOwnServerNames(
    return [...names];
  }
  
@@ -92,8 +92,12 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
 +  return [command[0].trim(), ...command.slice(1).filter((arg): arg is string => typeof arg === "string")];
 +}
 +
-+function mergeKiloServerConfig(prior: unknown, incoming: unknown): unknown {
-+  if (!isPlainRecord(prior) || !isPlainRecord(incoming)) return incoming;
++function mergeKiloServerConfig(prior: unknown, layer: unknown): unknown {
++  if (!isPlainRecord(layer)) return layer;
++  // Match Kilo's per-layer alias normalization before merging environment keys.
++  const { env, ...incoming } = layer;
++  if (incoming.environment == null && env !== undefined) incoming.environment = env;
++  if (!isPlainRecord(prior)) return incoming;
 +  const previousCommand = kiloLocalCommand(prior.command, prior.args);
 +  const incomingCommand = kiloLocalCommand(incoming.command, incoming.args);
 +  const kind = prior.type ?? (typeof prior.url === "string" ? "remote" : previousCommand ? "local" : undefined);
@@ -116,7 +120,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
 +  if (kind === "local" && previousCommand &&
 +    (!nextCommand || nextCommand.length !== previousCommand.length ||
 +      nextCommand.some((arg, index) => arg !== previousCommand[index]))) {
-+    const { environment: _environment, env: _env, args: _args, ...retained } = prior;
++    const { environment: _environment, args: _args, ...retained } = prior;
 +    return mergeKiloConfig(retained, incoming);
 +  }
 +  return mergeKiloConfig(prior, incoming);
@@ -150,7 +154,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
  /**
   * Returns only the external MCP server names configured in Kilo's own config
   * files so `applyKiloCodemodeOverlay` disables only Kilo-owned servers.
-@@ -1223,16 +1314,7 @@ export function discoverKiloOwnServerNames(
+@@ -1223,16 +1318,7 @@ export function discoverKiloOwnServerNames(
    env: NodeJS.ProcessEnv = process.env,
    trustWorkspace = false,
  ): string[] {
@@ -168,7 +172,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
  }
  
  /**
-@@ -1271,8 +1353,7 @@ export function discoverCodemodeServers(
+@@ -1271,8 +1357,7 @@ export function discoverCodemodeServers(
        merge(parseJsonServers(cursorDoc?.mcpServers));
      } catch { /* absent */ }
  
@@ -178,7 +182,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
      try {
        const openclawDoc = parseJsonRelaxed(readFileSync(openclawPath, "utf8")) as { mcp?: { servers?: unknown } };
        merge(parseJsonServers(openclawDoc?.mcp?.servers));
-@@ -1285,12 +1366,7 @@ export function discoverCodemodeServers(
+@@ -1285,12 +1370,7 @@ export function discoverCodemodeServers(
        } catch { /* absent */ }
      }
  
@@ -484,7 +488,7 @@ diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemo
 +      mcp: { retargeted: remote, replaced: remote, local: remote,
 +        remote: { type: "local", command: ["first"], environment: { LOCAL: "fixture" } },
 +        replacedCommand: { type: "local", command: "first", args: ["from-base"], environment: { LOCAL: "fixture" } },
-+        sameCommand: { type: "local", command: ["runtime", "one"], env: { LOCAL: "fixture" } },
++        sameCommand: { type: "local", command: ["runtime", "one"], environment: { LOCAL: "fixture", MODE: "old" } },
 +        changedScript: { type: "local", command: ["runtime", "one"], env: { LOCAL: "fixture" } },
 +        argsOnly: { type: "local", command: "runtime", args: ["old"], env: { LOCAL: "fixture" } },
 +        equivalent: { type: "local", command: "runtime", args: ["same"], env: { LOCAL: "fixture" } } },
@@ -496,7 +500,7 @@ diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemo
 +        local: { command: ["second"] },
 +        remote: { type: "remote", url: "https://new.invalid/mcp" },
 +        replacedCommand: { command: "second", env: { REPLACEMENT: "fixture" } },
-+        sameCommand: { command: ["runtime", "one"], env: { ADDED: "fixture" } },
++        sameCommand: { command: ["runtime", "one"], env: { ADDED: "fixture", MODE: "new" } },
 +        changedScript: { command: ["runtime", "two"] },
 +        argsOnly: { args: ["new"] },
 +        equivalent: { command: ["runtime", "same"] },
@@ -509,7 +513,7 @@ diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemo
 +    assert.deepEqual(servers.local, { command: "second" });
 +    assert.deepEqual(servers.remote, { url: "https://new.invalid/mcp" });
 +    assert.deepEqual(servers.replacedCommand, { command: "second", env: { REPLACEMENT: "fixture" } });
-+    assert.deepEqual(servers.sameCommand, { command: "runtime", args: ["one"], env: { LOCAL: "fixture", ADDED: "fixture" } });
++    assert.deepEqual(servers.sameCommand, { command: "runtime", args: ["one"], env: { LOCAL: "fixture", ADDED: "fixture", MODE: "new" } });
 +    assert.deepEqual(servers.changedScript, { command: "runtime", args: ["two"] });
 +    assert.deepEqual(servers.argsOnly, { command: "runtime", args: ["new"] });
 +    assert.deepEqual(servers.equivalent, { command: "runtime", args: ["same"], env: { LOCAL: "fixture" } });

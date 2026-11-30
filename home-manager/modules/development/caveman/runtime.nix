@@ -46,6 +46,8 @@ let
         buildGoDir test ./proxy/internal/store
         checkFlags=(-count=1 -run '^TestCachedPrefix(Components(RejectsAllItemReferenceForms|IgnoresReasoningEnvelopeAndTracksPrompt)|ViewMatchesDurableDigests)$')
         buildGoDir test ./proxy/providers/openai
+        checkFlags=(-count=1 -run '^TestParseUsageBytesSSEFieldOrder$')
+        buildGoDir test ./proxy/providers
         checkFlags=(-count=1 -run '^TestTargetCarriesTheLoginsCredentialAndTheHostsWire$')
         buildGoDir test ./proxy/internal/pool
       )
