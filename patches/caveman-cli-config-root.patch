@@ -11,7 +11,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
    writeFileSync,
  } from "node:fs";
  import { basename, join, resolve } from "node:path";
-+import { kiloPathFromEnv, openClawConfigPath } from "./harnesses/additional.js";
++import { kiloDirectoryConfigFiles, kiloGlobalConfigDir, kiloPathFromEnv, openClawConfigPath } from "./harnesses/additional.js";
 +import { opencodeConfigDir } from "./harnesses/opencode.js";
  
  export type CodemodeServerConfig = {
@@ -32,17 +32,21 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
    }
    const explicit = expandHomeOverride(env.OPENCODE_CONFIG, homeDir, env);
    if (explicit) paths.push(explicit);
-@@ -1177,15 +1180,27 @@ function kiloConfigPaths(
+@@ -1176,16 +1179,33 @@ function kiloConfigPaths(
+   trustWorkspace = false,
  ): string[] {
    const paths: string[] = [];
-   if (homeDir) {
+-  if (homeDir) {
 -    const configDir = expandHomeOverride(env.KILO_CONFIG_DIR, homeDir, env)
 -      ?? join(expandHomeOverride(env.XDG_CONFIG_HOME, homeDir, env) ?? join(homeDir, ".config"), "kilo");
 -    paths.push(join(configDir, "kilo.json"), join(configDir, "kilo.jsonc"));
-+    const configDir = join(expandHomeOverride(env.XDG_CONFIG_HOME, homeDir, env) ?? join(homeDir, ".config"), "kilo");
-+    for (const name of ["config.json", "kilo.json", "kilo.jsonc", "opencode.json", "opencode.jsonc"]) {
-+      paths.push(join(configDir, name));
-+    }
++  if (homeDir || env.XDG_CONFIG_HOME) {
++    try {
++      const configDir = kiloGlobalConfigDir(env, homeDir || undefined);
++      for (const name of ["config.json", "kilo.json", "kilo.jsonc", "opencode.json", "opencode.jsonc"]) {
++        paths.push(join(configDir, name));
++      }
++    } catch { /* invalid XDG root */ }
 +  }
 +  if (env.KILO_CONFIG) {
 +    try {
@@ -54,18 +58,21 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
    if (trustWorkspace && workspaceDir) {
      paths.push(join(workspaceDir, "kilo.json"), join(workspaceDir, "kilo.jsonc"));
    }
++  if (homeDir) {
++    for (const directory of [".kilocode", ".kilo"]) {
++      for (const name of kiloDirectoryConfigFiles) paths.push(join(homeDir, directory, name));
++    }
++  }
 +  if (env.KILO_CONFIG_DIR) {
 +    try {
 +      const directory = kiloPathFromEnv(env.KILO_CONFIG_DIR, "KILO_CONFIG_DIR");
-+      for (const name of ["kilo.jsonc", "kilo.json", "opencode.jsonc", "opencode.json"]) {
-+        paths.push(join(directory, name));
-+      }
++      for (const name of kiloDirectoryConfigFiles) paths.push(join(directory, name));
 +    } catch { /* invalid explicit path */ }
 +  }
    return paths;
  }
  
-@@ -1213,6 +1228,60 @@ export function discoverOpenCodeOwnServerNames(
+@@ -1213,6 +1233,73 @@ export function discoverOpenCodeOwnServerNames(
    return [...names];
  }
  
@@ -79,11 +86,18 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
 +  return result;
 +}
 +
++function kiloLocalCommand(value: unknown): string[] | undefined {
++  const command = Array.isArray(value) ? value : [value];
++  if (typeof command[0] !== "string" || !command[0].trim()) return undefined;
++  return [command[0].trim(), ...command.slice(1).filter((arg): arg is string => typeof arg === "string")];
++}
++
 +function mergeKiloServerConfig(prior: unknown, incoming: unknown): unknown {
 +  if (!isPlainRecord(prior) || !isPlainRecord(incoming)) return incoming;
-+  const kind = prior.type ?? (typeof prior.url === "string" ? "remote"
-+    : prior.command !== undefined ? "local" : undefined);
-+  const next = incoming.type ?? (typeof incoming.url === "string" ? "remote" : undefined);
++  const previousCommand = kiloLocalCommand(prior.command);
++  const incomingCommand = kiloLocalCommand(incoming.command);
++  const kind = prior.type ?? (typeof prior.url === "string" ? "remote" : previousCommand ? "local" : undefined);
++  const next = incoming.type ?? (typeof incoming.url === "string" ? "remote" : incomingCommand ? "local" : undefined);
 +  if ((next === "local" || next === "remote") && next !== kind) {
 +    const shared: Record<string, unknown> = Object.create(null);
 +    if (Object.hasOwn(prior, "enabled")) shared.enabled = prior.enabled;
@@ -93,6 +107,12 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
 +  if (typeof prior.url === "string" && typeof incoming.url === "string" &&
 +    prior.url.trim() !== incoming.url.trim()) {
 +    const { headers: _headers, oauth: _oauth, ...retained } = prior;
++    return mergeKiloConfig(retained, incoming);
++  }
++  if (kind === "local" && incomingCommand &&
++    (!previousCommand || incomingCommand.length !== previousCommand.length ||
++      incomingCommand.some((arg, index) => arg !== previousCommand[index]))) {
++    const { environment: _environment, env: _env, args: _args, ...retained } = prior;
 +    return mergeKiloConfig(retained, incoming);
 +  }
 +  return mergeKiloConfig(prior, incoming);
@@ -126,7 +146,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
  /**
   * Returns only the external MCP server names configured in Kilo's own config
   * files so `applyKiloCodemodeOverlay` disables only Kilo-owned servers.
-@@ -1223,16 +1292,7 @@ export function discoverKiloOwnServerNames(
+@@ -1223,16 +1310,7 @@ export function discoverKiloOwnServerNames(
    env: NodeJS.ProcessEnv = process.env,
    trustWorkspace = false,
  ): string[] {
@@ -144,7 +164,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
  }
  
  /**
-@@ -1271,8 +1331,7 @@ export function discoverCodemodeServers(
+@@ -1271,8 +1349,7 @@ export function discoverCodemodeServers(
        merge(parseJsonServers(cursorDoc?.mcpServers));
      } catch { /* absent */ }
  
@@ -154,7 +174,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
      try {
        const openclawDoc = parseJsonRelaxed(readFileSync(openclawPath, "utf8")) as { mcp?: { servers?: unknown } };
        merge(parseJsonServers(openclawDoc?.mcp?.servers));
-@@ -1285,12 +1344,7 @@ export function discoverCodemodeServers(
+@@ -1285,12 +1362,7 @@ export function discoverCodemodeServers(
        } catch { /* absent */ }
      }
  
@@ -182,7 +202,7 @@ diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harness
  }
  
  function buildDoctor(
-@@ -69,7 +69,7 @@ export type KiloConfigLocation = {
+@@ -69,14 +69,15 @@ export type KiloConfigLocation = {
    source: "KILO_CONFIG_DIR" | "KILO_CONFIG" | "XDG_CONFIG_HOME";
  };
  
@@ -191,7 +211,17 @@ diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harness
    if (/[\0\r\n]/.test(value)) throw new Error(`${name} contains an invalid path character`);
    return normalize(isAbsolute(value) ? value : resolve(value));
  }
-@@ -84,10 +84,7 @@ function kiloConfigInDirectory(directory: string, source: KiloConfigLocation["so
+ 
++export const kiloDirectoryConfigFiles = ["kilo.jsonc", "kilo.json", "opencode.jsonc", "opencode.json"] as const;
++
+ function kiloConfigInDirectory(directory: string, source: KiloConfigLocation["source"]): KiloConfigLocation {
+-  const candidates = ["kilo.jsonc", "kilo.json", "opencode.jsonc", "opencode.json"];
+-  const selected = candidates.map((name) => join(directory, name)).find((path) => existsSync(path))
++  const selected = kiloDirectoryConfigFiles.map((name) => join(directory, name)).find((path) => existsSync(path))
+     ?? join(directory, "kilo.json");
+   return { path: selected, jsonc: extname(selected).toLowerCase() === ".jsonc", source };
+ }
+@@ -84,12 +85,13 @@ function kiloConfigInDirectory(directory: string, source: KiloConfigLocation["so
  export function kiloConfigDir(env: NodeJS.ProcessEnv = process.env): string {
    const configuredDirectory = env.KILO_CONFIG_DIR;
    if (configuredDirectory) {
@@ -201,9 +231,16 @@ diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harness
 -    }
 +    return kiloPathFromEnv(configuredDirectory, "KILO_CONFIG_DIR");
    }
-   const configuredRoot = env.XDG_CONFIG_HOME || join(homedir(), ".config");
+-  const configuredRoot = env.XDG_CONFIG_HOME || join(homedir(), ".config");
++  return kiloGlobalConfigDir(env);
++}
++
++export function kiloGlobalConfigDir(env: NodeJS.ProcessEnv, homeDir = homedir()): string {
++  const configuredRoot = env.XDG_CONFIG_HOME || join(homeDir, ".config");
    const cleanedRoot = configuredRoot.replace(/[\r\n]+/g, "");
-@@ -99,18 +96,12 @@ export function kiloConfigDir(env: NodeJS.ProcessEnv = process.env): string {
+   if (!cleanedRoot) throw new Error("Kilo config root resolves to an empty path");
+   const root = normalize(isAbsolute(cleanedRoot) ? cleanedRoot : resolve(cleanedRoot));
+@@ -99,18 +101,12 @@ export function kiloConfigDir(env: NodeJS.ProcessEnv = process.env): string {
  export function kiloConfigLocation(env: NodeJS.ProcessEnv = process.env): KiloConfigLocation {
    const configuredDirectory = env.KILO_CONFIG_DIR;
    if (configuredDirectory) {
@@ -225,7 +262,7 @@ diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harness
    }
    return kiloConfigInDirectory(kiloConfigDir(env), "XDG_CONFIG_HOME");
  }
-@@ -133,14 +124,62 @@ export const kiloAdapter: HarnessAdapter = {
+@@ -133,14 +129,62 @@ export const kiloAdapter: HarnessAdapter = {
  
  // --- OpenClaw ---
  
@@ -387,7 +424,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
 diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemode.runtime.mjs
 --- a/packages/cli/tests/codemode.runtime.mjs
 +++ b/packages/cli/tests/codemode.runtime.mjs
-@@ -242,6 +242,122 @@ mcp_servers:
+@@ -242,6 +242,156 @@ mcp_servers:
    }
  });
  
@@ -441,14 +478,20 @@ diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemo
 +    const remote = { type: "remote", url: "https://base.invalid/mcp", headers: { "X-Base": "fixture" } };
 +    writeFileSync(join(base, "kilo.json"), JSON.stringify({
 +      mcp: { retargeted: remote, replaced: remote, local: remote,
-+        remote: { type: "local", command: ["first"], environment: { LOCAL: "fixture" } } },
++        remote: { type: "local", command: ["first"], environment: { LOCAL: "fixture" } },
++        replacedCommand: { type: "local", command: "first", args: ["from-base"], environment: { LOCAL: "fixture" } },
++        sameCommand: { type: "local", command: ["runtime", "one"], env: { LOCAL: "fixture" } },
++        changedScript: { type: "local", command: ["runtime", "one"], env: { LOCAL: "fixture" } } },
 +    }));
 +    writeFileSync(override, JSON.stringify({
 +      mcp: {
 +        retargeted: { url: "https://new.invalid/mcp" },
 +        replaced: { url: "https://new.invalid/mcp", headers: { "X-New": "fixture" } },
-+        local: { type: "local", command: ["second"] },
++        local: { command: ["second"] },
 +        remote: { type: "remote", url: "https://new.invalid/mcp" },
++        replacedCommand: { command: "second", env: { REPLACEMENT: "fixture" } },
++        sameCommand: { command: ["runtime", "one"], env: { ADDED: "fixture" } },
++        changedScript: { command: ["runtime", "two"] },
 +      },
 +    }));
 +    const env = { KILO_CONFIG: override };
@@ -457,7 +500,35 @@ diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemo
 +    assert.deepEqual(servers.replaced, { url: "https://new.invalid/mcp", headers: { "X-New": "fixture" } });
 +    assert.deepEqual(servers.local, { command: "second" });
 +    assert.deepEqual(servers.remote, { url: "https://new.invalid/mcp" });
++    assert.deepEqual(servers.replacedCommand, { command: "second", env: { REPLACEMENT: "fixture" } });
++    assert.deepEqual(servers.sameCommand, { command: "runtime", args: ["one"], env: { LOCAL: "fixture", ADDED: "fixture" } });
++    assert.deepEqual(servers.changedScript, { command: "runtime", args: ["two"] });
 +    assert.deepEqual(discoverKiloOwnServerNames(root, home, env).sort(), Object.keys(servers).sort());
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
++test("Kilo Code Mode uses the literal XDG root and home overlays", { skip: process.platform === "win32" }, () => {
++  const root = mkdtempSync(join(tmpdir(), "caveman-kilo-layers-"));
++  const home = join(root, "home");
++  const xdg = join(root, "config$TOKEN ");
++  const override = join(root, "override");
++  const directory = (path, servers) => {
++    mkdirSync(path, { recursive: true });
++    writeFileSync(join(path, "kilo.json"), JSON.stringify({ mcp: servers }));
++  };
++  const local = { type: "local", command: ["fixture"] };
++  try {
++    directory(join(xdg, "kilo"), { literal: local, disabled: local, explicit: local });
++    directory(join(root, "configwrong", "kilo"), { wrong: local });
++    directory(join(home, ".kilocode"), { homeLayer: local });
++    directory(join(home, ".kilo"), { disabled: { enabled: false }, explicit: { enabled: false } });
++    directory(override, { explicit: { enabled: true } });
++    const env = { XDG_CONFIG_HOME: xdg, TOKEN: "wrong", KILO_CONFIG_DIR: override };
++    const names = ["explicit", "homeLayer", "literal"];
++    assert.deepEqual(discoverKiloOwnServerNames(root, home, env).sort(), names);
++    assert.deepEqual(Object.keys(discoverCodemodeServers(root, home, env)).sort(), names);
 +  } finally {
 +    rmSync(root, { recursive: true, force: true });
 +  }

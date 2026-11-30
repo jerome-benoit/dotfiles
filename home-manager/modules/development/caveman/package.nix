@@ -130,7 +130,7 @@ let
       bun test ./packages/cli/tests/openclaw-config-root.test.ts
       CAVEMAN_TEST_SHELL=${lib.getExe bash} CAVEMAN_TEST_NODE=${lib.getExe nodejs_22} \
         node --test --test-name-pattern='normalized override|honors OPENCLAW_STATE_DIR|expands a literal HOME|reads the selected profile' ./packages/cli/tests/openclaw-wrap.runtime.mjs
-      node --test --test-name-pattern='Kilo (explicit overrides|Code Mode does not carry)|OpenClaw Code Mode resolves a literal HOME|OpenCode Code Mode keeps the literal config root' ./packages/cli/tests/codemode.runtime.mjs
+      node --test --test-name-pattern='Kilo (explicit overrides|Code Mode)|OpenClaw Code Mode resolves a literal HOME|OpenCode Code Mode keeps the literal config root' ./packages/cli/tests/codemode.runtime.mjs
       runHook postCheck
     '';
 

@@ -126,6 +126,12 @@ let
         postPatch = (previousAttrs.postPatch or "") + ''
           substituteInPlace packages/desktop/src/main/service/desktop-cli.ts \
             --replace-fail '@opencode-nix-cli-identity@' '${builtins.baseNameOf (toString cfg.opencodePackage)}'
+        ''
+        # Workaround: Icon Composer requires Xcode's actool, which is not a Nix build input.
+        # Remove when upstream's Darwin derivation can build without a host Xcode.
+        + lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
+          substituteInPlace packages/desktop/electron-builder.config.ts \
+            --replace-fail 'icon: "resources/icons/icon.icon"' 'icon: "resources/icons/icon.icns"'
         '';
 
         # Workaround: upstream stages the CLI outside the directory its Desktop build reads.
