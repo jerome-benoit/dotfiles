@@ -81,6 +81,8 @@ let
       pnpmConfigHook
     ];
     strictDeps = true;
+    nativeCheckInputs = [ pkgs.bun ];
+    doCheck = true;
     inherit pnpmWorkspaces;
     pnpmDeps = fetchPnpmDeps {
       pname = "caveman";
@@ -121,6 +123,12 @@ let
       test "$blocksRelease" = "v${pins.blocks.version}"
       pnpm --dir packages/cli run build
       runHook postBuild
+    '';
+
+    checkPhase = ''
+      runHook preCheck
+      bun test ./packages/cli/tests/openclaw-config-root.test.ts
+      runHook postCheck
     '';
 
     installPhase = ''

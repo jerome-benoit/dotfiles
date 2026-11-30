@@ -199,8 +199,9 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
 +	afterCR            bool
  }
  
- func (r *chatGPTSSECompletionReader) markClientWrite() {
+-func (r *chatGPTSSECompletionReader) markClientWrite() {
 -	if r.terminal {
++func (r *chatGPTSSECompletionReader) markClientWrite([]byte) {
 +	if r.terminal && len(r.ending) == 0 {
 +		r.deliveredSuccess = r.successful
  		r.delivered = true
@@ -434,7 +435,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
 -	typeToken, err := decoder.Token()
 -	typeName, ok := typeToken.(string)
 -	return err == nil && ok && terminalChatGPTResponseEvent(typeName)
-+	r.proof = responsesJSONProof{}
++	r.proof = responsesJSONProof{spill: r.proof.spill[:0]}
 +	r.dataSeen = false
 +	r.eventName = ""
  }
@@ -1865,9 +1866,12 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		// Live-zone duplicate-read collapsing (dedup.go): when a large tool_result
  		// repeats byte-for-byte in the SAME conversation, route its 2nd+ occurrence
  		// through a separate deterministic scope (`|dup`) so:
-@@ -2781,6 +2917,7 @@
+@@ -2779,8 +2915,9 @@
+ // partial body and the caller must panic(http.ErrAbortHandler) AFTER recording
+ // the row, so HTTP framing breaks instead of looking like a clean EOF.
  type streamCompletionTracker interface {
- 	markClientWrite()
+-	markClientWrite()
++	markClientWrite([]byte)
  	terminalDelivered() bool
 +	successfulTerminalDelivered() bool
  }
@@ -1889,16 +1893,22 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  			written += int64(nw)
  			if ew != nil {
  				return written, ew
-@@ -2826,6 +2961,9 @@
+@@ -2826,9 +2961,13 @@
  			if nr != nw {
  				return written, io.ErrShortWrite
  			}
-+			if err := controller.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
-+				return written, err
-+			}
- 			if completion != nil {
- 				completion.markClientWrite()
+-			if completion != nil {
+-				completion.markClientWrite()
++			flushErr := controller.Flush()
++			if flushErr != nil && !errors.Is(flushErr, http.ErrNotSupported) {
++				return written, flushErr
  			}
++			if completion != nil && flushErr == nil {
++				completion.markClientWrite(buf[:nr])
++			}
+ 		}
+ 		if er != nil {
+ 			if er != io.EOF {
 diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.go
 --- a/proxy/internal/gateway/raw_pin.go
 +++ b/proxy/internal/gateway/raw_pin.go
@@ -2227,7 +2237,7 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
 diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gateway/responses_completion.go
 --- /dev/null
 +++ b/proxy/internal/gateway/responses_completion.go
-@@ -0,0 +1,515 @@
+@@ -0,0 +1,567 @@
 +package gateway
 +
 +import (
@@ -2253,6 +2263,8 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +	proofUsage
 +	proofInput
 +	proofOutput
++	proofIncompleteDetails
++	proofIncompleteReason
 +)
 +
 +const (
@@ -2260,6 +2272,8 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +	proofResponseObject
 +	proofUsageObject
 +	proofEventUsageObject
++	proofDocumentIncomplete
++	proofEventIncomplete
 +)
 +
 +type proofFrame struct {
@@ -2269,22 +2283,33 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +	seen  uint16
 +}
 +
-+// responsesJSONProof validates one JSON object incrementally. It retains only
-+// protocol fields, never the output. The stack is bounded by nesting, not by
-+// document size; excess nesting or ambiguous proof fields fail closed.
++type responseUsageProof struct {
++	input, output, invalid bool
++}
++
++func (u responseUsageProof) complete() bool { return u.input && u.output && !u.invalid }
++
++// Match encoding/json's framing limit, independently of the cache proof budget.
++const responseJSONMaxNesting = 10000
++
++// responsesJSONProof validates framing incrementally without retaining output.
++// Deeper or ambiguous values may establish framing, but never cache proof.
 +type responsesJSONProof struct {
-+	stack                                           [128]proofFrame
-+	depth                                           int
-+	done, invalid                                   bool
-+	lex, number, hex                                byte
-+	literal                                         string
-+	escaped, key, capture, overflow                 bool
-+	token                                           [128]byte
-+	size                                            int
-+	object, eventType, status, eventStatus          string
-+	hasType, hasStatus                              bool
-+	providerError, hasResponse, eventID, eventUsage bool
-+	input, output, invalidUsage                     bool
++	stack                                  [128]proofFrame
++	spill                                  []proofFrame
++	noProof                                bool
++	depth                                  int
++	done, invalid                          bool
++	lex, number, hex                       byte
++	literal                                string
++	escaped, key, capture, overflow        bool
++	token                                  [128]byte
++	size                                   int
++	object, eventType, status, eventStatus string
++	hasType, hasStatus, hasEventStatus     bool
++	providerError, hasResponse, eventID    bool
++	outputLimited, eventOutputLimited      bool
++	documentUsage, eventUsage              responseUsageProof
 +}
 +
 +func (p *responsesJSONProof) feed(data []byte) {
@@ -2310,16 +2335,13 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +			p.push('{', proofRoot)
 +			continue
 +		}
-+		f := &p.stack[p.depth-1]
++		f := p.frame()
 +		switch f.state {
 +		case '{', 'k': // object key (or end of empty object)
 +			if c == '}' && f.state == '{' {
 +				p.pop()
 +			} else if c == '"' {
 +				p.startToken('"', true, f.zone != 0)
-+				if f.zone == proofEventUsageObject {
-+					p.eventUsage = true
-+				}
 +			} else {
 +				p.invalid = true
 +			}
@@ -2353,13 +2375,32 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +	}
 +}
 +
++func (p *responsesJSONProof) frame() *proofFrame {
++	if p.depth > len(p.stack) {
++		return &p.spill[p.depth-len(p.stack)-1]
++	}
++	return &p.stack[p.depth-1]
++}
++
 +func (p *responsesJSONProof) push(state byte, zone uint8) {
-+	if p.depth == len(p.stack) {
++	if p.depth == responseJSONMaxNesting {
 +		p.invalid = true
 +		return
 +	}
-+	p.stack[p.depth] = proofFrame{state: state, zone: zone}
++	if p.depth < len(p.stack) {
++		p.stack[p.depth] = proofFrame{state: state, zone: zone}
++	} else {
++		p.noProof = true
++		p.spill = append(p.spill[:p.depth-len(p.stack)], proofFrame{state: state})
++	}
 +	p.depth++
++}
++
++func (p *responsesJSONProof) usage(zone uint8) *responseUsageProof {
++	if zone == proofEventUsageObject {
++		return &p.eventUsage
++	}
++	return &p.documentUsage
 +}
 +
 +func (p *responsesJSONProof) pop() {
@@ -2379,14 +2420,21 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +		if f.zone == proofResponseObject {
 +			zone = proofEventUsageObject
 +		}
++	case proofIncompleteDetails:
++		zone = proofDocumentIncomplete
++		if f.zone == proofResponseObject {
++			zone = proofEventIncomplete
++		}
 +	case proofError:
 +		p.providerError = p.providerError || c != 'n'
-+	case proofObject, proofStatus, proofType, proofID:
++	case proofObject, proofStatus, proofType, proofID, proofIncompleteReason:
 +		if c != '"' && c != 'n' {
-+			p.invalid = true
++			p.noProof = true
 +		}
 +	case proofInput, proofOutput:
-+		p.invalidUsage = p.invalidUsage || c != '-' && (c < '0' || c > '9')
++		if c != '-' && (c < '0' || c > '9') {
++			p.usage(f.zone).invalid = true
++		}
 +	}
 +	switch c {
 +	case '{':
@@ -2394,7 +2442,7 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +	case '[':
 +		p.push(c, 0)
 +	case '"':
-+		p.startToken(c, false, key == proofObject || key == proofStatus || key == proofType || key == proofID)
++		p.startToken(c, false, key == proofObject || key == proofStatus || key == proofType || key == proofID || key == proofIncompleteReason)
 +	case 'n', 't', 'f':
 +		p.startToken('l', false, false)
 +		switch c {
@@ -2507,20 +2555,21 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +		return
 +	}
 +	value, err := strconv.ParseFloat(string(p.token[:p.size]), 64)
++	usage := p.usage(p.frame().zone)
 +	if err != nil || p.overflow || value < 0 || math.Trunc(value) != value || value >= 1<<63 {
-+		p.invalidUsage = true
++		usage.invalid = true
 +		return
 +	}
-+	if p.stack[p.depth-1].key == proofInput {
-+		p.input = true
++	if p.frame().key == proofInput {
++		usage.input = true
 +	} else {
-+		p.output = true
++		usage.output = true
 +	}
 +}
 +
 +func (p *responsesJSONProof) finishString() {
 +	p.lex = 0
-+	f := &p.stack[p.depth-1]
++	f := p.frame()
 +	if p.key {
 +		f.key, f.state = proofUnknown, ':'
 +	}
@@ -2546,7 +2595,7 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +		key := responseProofKey(f.zone, text)
 +		if key != proofUnknown {
 +			bit := uint16(1) << key
-+			p.invalid = f.seen&bit != 0
++			p.noProof = p.noProof || f.seen&bit != 0
 +			f.seen |= bit
 +			f.key = key
 +		}
@@ -2561,10 +2610,16 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +		if f.zone == proofRoot {
 +			p.status, p.hasStatus = text, true
 +		} else {
-+			p.eventStatus = text
++			p.eventStatus, p.hasEventStatus = text, true
 +		}
 +	case proofID:
 +		p.eventID = text != ""
++	case proofIncompleteReason:
++		if f.zone == proofDocumentIncomplete {
++			p.outputLimited = text == "max_output_tokens"
++		} else {
++			p.eventOutputLimited = text == "max_output_tokens"
++		}
 +	}
 +}
 +
@@ -2584,6 +2639,8 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +			return proofResponse
 +		case "usage":
 +			return proofUsage
++		case "incomplete_details":
++			return proofIncompleteDetails
 +		}
 +	case proofResponseObject:
 +		switch key {
@@ -2595,8 +2652,14 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +			return proofID
 +		case "usage":
 +			return proofUsage
++		case "incomplete_details":
++			return proofIncompleteDetails
 +		}
-+	case proofUsageObject:
++	case proofDocumentIncomplete, proofEventIncomplete:
++		if key == "reason" {
++			return proofIncompleteReason
++		}
++	case proofUsageObject, proofEventUsageObject:
 +		switch key {
 +		case "input_tokens", "prompt_tokens":
 +			return proofInput
@@ -2608,8 +2671,8 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +}
 +
 +func (p *responsesJSONProof) documentSucceeded() bool {
-+	return p.done && !p.invalid && !p.providerError && p.object == "response" && !p.hasType &&
-+		(p.status == "completed" || !p.hasStatus && p.input && p.output && !p.invalidUsage)
++	return p.done && !p.invalid && !p.noProof && !p.providerError && p.object == "response" && !p.hasType &&
++		(p.status == "completed" || p.status == "incomplete" && p.outputLimited || !p.hasStatus && p.documentUsage.complete())
 +}
 +
 +func (p *responsesJSONProof) eventOutcome(eventName string) (terminal, successful bool) {
@@ -2620,11 +2683,14 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +	if eventType == "" {
 +		eventType = eventName
 +	}
++	canProve := !p.noProof && !p.providerError && p.hasResponse
 +	switch eventType {
 +	case "response.completed", "response.done":
-+		return true, !p.providerError && p.hasResponse && (p.eventStatus == "completed" ||
-+			eventType == "response.completed" && p.eventStatus == "" && (p.eventID || p.eventUsage))
-+	case "response.failed", "response.incomplete", "error":
++		return true, canProve && (p.eventStatus == "completed" ||
++			eventType == "response.completed" && !p.hasEventStatus && (p.eventID || p.eventUsage.complete()))
++	case "response.incomplete":
++		return true, canProve && p.eventOutputLimited && (!p.hasEventStatus || p.eventStatus == "incomplete")
++	case "response.failed", "error":
 +		return true, false
 +	default:
 +		return false, false
@@ -2637,8 +2703,7 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +	source         io.Reader
 +	proof          responsesJSONProof
 +	eof            bool
-+	encoded        *io.PipeWriter
-+	result         chan bool
++	encoded        *encodedResponseProof
 +	decodedSuccess bool
 +}
 +
@@ -2675,15 +2740,11 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +	switch strings.ToLower(strings.TrimSpace(encoding)) {
 +	case "", "identity":
 +	case "gzip", "x-gzip", "deflate", "zstd":
-+		input, output := io.Pipe()
-+		r.encoded, r.result = output, make(chan bool, 1)
-+		go func() {
-+			defer input.Close()
++		r.encoded = startEncodedResponseProof(func(input io.Reader) bool {
 +			wire := bufio.NewReader(input)
 +			decoded, ok := decodedReader(wire, encoding)
 +			if !ok {
-+				r.result <- false
-+				return
++				return false
 +			}
 +			defer decoded.Close()
 +			var proof io.Reader
@@ -2700,12 +2761,11 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +			// zlib and raw DEFLATE stop at their first member. The same
 +			// buffer passed to the decoder still owns any unconsumed bytes.
 +			if err != nil || !succeeded() {
-+				r.result <- false
-+				return
++				return false
 +			}
 +			_, tailErr := wire.Peek(1)
-+			r.result <- tailErr == io.EOF
-+		}()
++			return tailErr == io.EOF
++		})
 +	default:
 +		return nil
 +	}
@@ -2713,13 +2773,12 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +}
 +
 +func (r *responsesJSONReader) close() {
-+	r.finishEncoded(io.ErrUnexpectedEOF)
++	r.finishEncoded(false)
 +}
 +
-+func (r *responsesJSONReader) finishEncoded(err error) {
++func (r *responsesJSONReader) finishEncoded(cleanEOF bool) {
 +	if r.encoded != nil {
-+		_ = r.encoded.CloseWithError(err)
-+		r.decodedSuccess = <-r.result
++		r.decodedSuccess = r.encoded.finish(cleanEOF)
 +		r.encoded = nil
 +	}
 +}
@@ -2728,25 +2787,28 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +	n, err := r.source.Read(p)
 +	if r.encoded == nil {
 +		r.proof.feed(p[:n])
-+	} else {
-+		_, _ = r.encoded.Write(p[:n])
-+		if err != nil {
-+			r.finishEncoded(err)
-+		}
 +	}
 +	r.eof = err == io.EOF
 +	return n, err
 +}
 +
-+func (r *responsesJSONReader) markClientWrite()        {}
++func (r *responsesJSONReader) markClientWrite(chunk []byte) {
++	if r.encoded != nil {
++		r.encoded.offer(chunk)
++	}
++}
 +func (r *responsesJSONReader) terminalDelivered() bool { return false }
 +func (r *responsesJSONReader) successfulTerminalDelivered() bool {
-+	return r.eof && (r.decodedSuccess || r.proof.documentSucceeded())
++	if !r.eof {
++		return false
++	}
++	r.finishEncoded(true)
++	return r.decodedSuccess || r.proof.documentSucceeded()
 +}
 diff --git a/proxy/internal/gateway/responses_completion_test.go b/proxy/internal/gateway/responses_completion_test.go
 --- /dev/null
 +++ b/proxy/internal/gateway/responses_completion_test.go
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,247 @@
 +package gateway
 +
 +import (
@@ -2760,6 +2822,7 @@ diff --git a/proxy/internal/gateway/responses_completion_test.go b/proxy/interna
 +	"strings"
 +	"testing"
 +	"testing/iotest"
++	"time"
 +)
 +
 +func TestResponsesCompletionJSON(t *testing.T) {
@@ -2773,6 +2836,8 @@ diff --git a/proxy/internal/gateway/responses_completion_test.go b/proxy/interna
 +		{"legacy partial usage", `{"object":"response","usage":{"output_tokens":2}}`, false},
 +		{"legacy explicitly empty status", `{"object":"response","status":"","usage":{"input_tokens":1,"output_tokens":2}}`, false},
 +		{"queued", `{"object":"response","status":"queued"}`, false},
++		{"output limit", `{"object":"response","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}`, true},
++		{"content filter", `{"object":"response","status":"incomplete","incomplete_details":{"reason":"content_filter"}}`, false},
 +		{"error", `{"object":"response","status":"completed","error":{"message":"failure"}}`, false},
 +		{"trailing document", completed + ` {}`, false},
 +		{"trailing comma", completed[:len(completed)-1] + `,}`, false},
@@ -2814,7 +2879,7 @@ diff --git a/proxy/internal/gateway/responses_completion_test.go b/proxy/interna
 +	}
 +	jsonProof.feed([]byte(`","object":"response","status":"completed"}`))
 +	sse.scan([]byte("\",\"status\":\"completed\"},\"type\":\"response.completed\"}\r\n"))
-+	sse.markClientWrite()
++	sse.markClientWrite(nil)
 +	if sse.successfulTerminalDelivered() {
 +		t.Fatal("SSE success before the blank line")
 +	}
@@ -2822,9 +2887,93 @@ diff --git a/proxy/internal/gateway/responses_completion_test.go b/proxy/interna
 +	if sse.successfulTerminalDelivered() {
 +		t.Fatal("SSE success before the delimiter write")
 +	}
-+	sse.markClientWrite()
++	sse.markClientWrite(nil)
 +	if !jsonProof.documentSucceeded() || !sse.successfulTerminalDelivered() {
 +		t.Fatal("valid terminal after large output was not recognized")
++	}
++}
++
++func TestResponsesCompletionDepthDoesNotTruncateSSE(t *testing.T) {
++	const head = `data: {"response":{"status":"completed","output":`
++	const tail = `},"type":"response.completed"}`
++	deep := head + strings.Repeat("[", 128) + "0" + strings.Repeat("]", 128) + tail
++	for _, tc := range []struct {
++		name, wire string
++		broken     bool
++	}{
++		{"delimited", deep + "\n\n", false},
++		{"delimiter repaired at EOF", deep, false},
++		{"invalid deep JSON", strings.Replace(deep, "0]", "0}", 1) + "\n\n", true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			r := &chatGPTSSECompletionReader{source: iotest.OneByteReader(strings.NewReader(tc.wire))}
++			w := httptest.NewRecorder()
++			_, err := copyFlush(&countingWriter{w: w}, r, r)
++			if (err != nil) != tc.broken || r.terminalDelivered() == tc.broken || r.successfulTerminalDelivered() {
++				t.Fatalf("deep SSE: terminal=%v accepted=%v err=%v", r.terminalDelivered(), r.successfulTerminalDelivered(), err)
++			}
++			if !tc.broken && w.Body.String() != deep+"\n\n" {
++				t.Fatal("deep SSE terminal did not reach the client intact")
++			}
++		})
++	}
++}
++
++func TestResponsesCompletionSlowEncoderProofNeverBlocksRelay(t *testing.T) {
++	for _, tc := range []struct {
++		name     string
++		source   func() io.Reader
++		want     string
++		accepted bool
++	}{
++		{"bytes with EOF", func() io.Reader { return iotest.DataErrReader(strings.NewReader("last block")) }, "last block", true},
++		{"relay buffer reuse", func() io.Reader {
++			return io.MultiReader(strings.NewReader("a"), strings.NewReader("bc"), strings.NewReader("def"))
++		}, "abcdef", true},
++		{"queue full", func() io.Reader {
++			sources := make([]io.Reader, encodedProofQueueDepth+1)
++			for i := range sources {
++				sources[i] = strings.NewReader("x")
++			}
++			return io.MultiReader(sources...)
++		}, strings.Repeat("x", encodedProofQueueDepth+1), false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			release := make(chan struct{})
++			released := false
++			defer func() {
++				if !released {
++					close(release)
++				}
++			}()
++			r := &responsesJSONReader{
++				source: tc.source(),
++				encoded: startEncodedResponseProof(func(src io.Reader) bool {
++					<-release
++					got, err := io.ReadAll(src)
++					return err == nil && string(got) == tc.want
++				}),
++			}
++			w := httptest.NewRecorder()
++			copied := make(chan error, 1)
++			go func() {
++				_, err := copyFlush(&countingWriter{w: w}, r, r)
++				copied <- err
++			}()
++			select {
++			case err := <-copied:
++				if err != nil || w.Body.String() != tc.want {
++					t.Fatalf("relay changed the body: %q, err=%v", w.Body.String(), err)
++				}
++			case <-time.After(5 * time.Second):
++				t.Fatal("relay waited for the blocked observer")
++			}
++			close(release)
++			released = true
++			if got := responsesAccepted(200, "", r); got != tc.accepted {
++				t.Fatalf("accepted=%v, want %v", got, tc.accepted)
++			}
++		})
 +	}
 +}
 +
@@ -2884,9 +3033,10 @@ diff --git a/proxy/internal/gateway/responses_completion_test.go b/proxy/interna
 +				r := observeResponses(source, http.Header{"Content-Encoding": {"deflate"}})
 +				w := httptest.NewRecorder()
 +				_, err := copyFlush(&countingWriter{w: w}, r, r)
++				accepted := responsesAccepted(200, "", r)
 +				r.close()
-+				if err != nil || !bytes.Equal(w.Body.Bytes(), body) || responsesAccepted(200, "", r) != (suffix == "") {
-+					t.Fatalf("raw=%v split=%v suffix=%q: correct wire=%v success=%v err=%v", raw, split, suffix, bytes.Equal(w.Body.Bytes(), body), responsesAccepted(200, "", r), err)
++				if err != nil || !bytes.Equal(w.Body.Bytes(), body) || accepted != (suffix == "") {
++					t.Fatalf("raw=%v split=%v suffix=%q: correct wire=%v accepted=%v err=%v", raw, split, suffix, bytes.Equal(w.Body.Bytes(), body), accepted, err)
 +				}
 +			}
 +		}
@@ -2905,6 +3055,118 @@ diff --git a/proxy/internal/gateway/responses_completion_test.go b/proxy/interna
 +		return n, errors.New("client write interrupted")
 +	}
 +	return w.body.Write(p)
++}
+diff --git a/proxy/internal/gateway/responses_encoded_proof.go b/proxy/internal/gateway/responses_encoded_proof.go
+--- /dev/null
++++ b/proxy/internal/gateway/responses_encoded_proof.go
+@@ -0,0 +1,108 @@
++package gateway
++
++import "io"
++
++const encodedProofQueueDepth = 4
++
++// The relay produces only flushed bytes. A slower observer may lose proof,
++// never delay or alter the response. The observer owns each chunk until read.
++type encodedResponseProof struct {
++	input   *encodedProofInput
++	done    chan struct{}
++	stopped bool // relay only
++	proved  bool // decoder only; read after done closes
++}
++
++func startEncodedResponseProof(prove func(io.Reader) bool) *encodedResponseProof {
++	p := &encodedResponseProof{
++		input: &encodedProofInput{
++			pending: make(chan []byte, encodedProofQueueDepth),
++			reuse:   make(chan []byte, encodedProofQueueDepth+1),
++			cancel:  make(chan struct{}),
++		},
++		done: make(chan struct{}),
++	}
++	go func() {
++		defer close(p.done)
++		p.proved = prove(p.input)
++	}()
++	return p
++}
++
++func (p *encodedResponseProof) offer(chunk []byte) {
++	if p.stopped || len(chunk) == 0 {
++		return
++	}
++	select {
++	case <-p.done:
++		return
++	default:
++	}
++	if len(p.input.pending) == cap(p.input.pending) {
++		p.stop()
++		return
++	}
++	var owned []byte
++	select {
++	case owned = <-p.input.reuse:
++	default:
++	}
++	// There is only one producer; the observer can only free more slots.
++	p.input.pending <- append(owned[:0], chunk...)
++}
++
++func (p *encodedResponseProof) stop() {
++	if !p.stopped {
++		p.stopped = true
++		close(p.input.cancel)
++	}
++}
++
++func (p *encodedResponseProof) finish(cleanEOF bool) bool {
++	if !cleanEOF {
++		p.stop()
++	}
++	close(p.input.pending)
++	<-p.done
++	return cleanEOF && !p.stopped && p.proved
++}
++
++type encodedProofInput struct {
++	pending chan []byte
++	reuse   chan []byte
++	cancel  chan struct{}
++	chunk   []byte
++	offset  int
++}
++
++func (r *encodedProofInput) Read(dst []byte) (int, error) {
++	if len(dst) == 0 {
++		return 0, nil
++	}
++	select {
++	case <-r.cancel:
++		return 0, io.ErrUnexpectedEOF
++	default:
++	}
++	if r.offset == len(r.chunk) {
++		select {
++		case <-r.cancel:
++			return 0, io.ErrUnexpectedEOF
++		case chunk, ok := <-r.pending:
++			if !ok {
++				return 0, io.EOF
++			}
++			r.chunk, r.offset = chunk, 0
++		}
++	}
++	n := copy(dst, r.chunk[r.offset:])
++	r.offset += n
++	if r.offset == len(r.chunk) {
++		select {
++		case r.reuse <- r.chunk:
++		default:
++		}
++		r.chunk, r.offset = nil, 0
++	}
++	return n, nil
 +}
 diff --git a/proxy/internal/gateway/retrieve_tool.go b/proxy/internal/gateway/retrieve_tool.go
 --- a/proxy/internal/gateway/retrieve_tool.go
@@ -3432,7 +3694,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal/gateway/websocket_transform_test.go
 --- a/proxy/internal/gateway/websocket_transform_test.go
 +++ b/proxy/internal/gateway/websocket_transform_test.go
-@@ -2,21 +2,518 @@
+@@ -2,21 +2,526 @@
  
  import (
  	"bytes"
@@ -3794,12 +4056,17 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +	large := strings.Replace(completedResponsesFixture, `"output":[]`, `"output":[{"text":"`+strings.Repeat("x", 5<<20)+`"}]`, 1)
 +	largeTerminal := `data: {"type":"response.completed","response":` + large + "}\n\n"
 +	multiline := "event: response.completed\rdata: {\"type\":\"response.completed\",\rdata: \"response\":{\"status\":\"completed\"}}\r\r"
++	outputLimited := `{"object":"response","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}`
++	limitedEvent := `data: {"type":"response.incomplete","response":` + outputLimited + "}\n\n"
 +	for _, tc := range []struct {
 +		path, name, response string
 +		json, gzip, pin      bool
 +	}{
 +		{"/v1/responses", "failed", responsesStream["failed"], false, false, false},
 +		{"/chatgpt/responses", "failed", responsesStream["failed"], false, false, false},
++		{"/v1/responses", "output token limit JSON", outputLimited, true, false, true},
++		{"/chatgpt/responses", "output token limit SSE", limitedEvent, false, false, true},
++		{"/chatgpt/responses", "content filter SSE", strings.Replace(limitedEvent, `"max_output_tokens"`, `"content_filter"`, 1), false, false, false},
 +		{"/v1/responses", "undelimited", incomplete, false, false, false},
 +		{"/chatgpt/responses", "undelimited", incomplete, false, false, false},
 +		{"/v1/responses", "gzip undelimited", incomplete, false, true, false},
@@ -3814,6 +4081,9 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +		{"/v1/responses", "terminal without response", "data: {\"type\":\"response.completed\"}\n\n", false, false, false},
 +		{"/v1/responses", "terminal with null response", "data: {\"type\":\"response.completed\",\"response\":null}\n\n", false, false, false},
 +		{"/chatgpt/responses", "terminal with empty response", "data: {\"type\":\"response.completed\",\"response\":{}}\n\n", false, false, false},
++		{"/v1/responses", "legacy junk usage", "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"junk\":null}}}\n\n", false, false, false},
++		{"/v1/responses", "legacy empty status with ID", "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"\"}}\n\n", false, false, false},
++		{"/v1/responses", "legacy valid ID", "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\"}}\n\n", false, false, true},
 +		{"/v1/responses", "large JSON", large, true, false, true},
 +		{"/chatgpt/responses", "large JSON", large, true, false, true},
 +		{"/chatgpt/responses", "large gzip JSON", large, true, true, true},
@@ -3953,7 +4223,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  func (m *memReadWriteCloser) Write(p []byte) (int, error) { return m.written.Write(p) }
  func (m *memReadWriteCloser) Close() error                { return nil }
  
-@@ -45,8 +542,9 @@
+@@ -45,8 +550,9 @@
  	defer store.Close()
  
  	srv := New(Config{
@@ -3965,7 +4235,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	})
  
  	var logLines strings.Builder
-@@ -72,7 +570,9 @@
+@@ -72,7 +578,9 @@
  	frame := encodeMaskedWSTextFrame(rawPayload)
  
  	sink := &memReadWriteCloser{}
@@ -3976,7 +4246,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +596,382 @@
+@@ -96,10 +604,382 @@
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -4360,7 +4630,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +982,7 @@
+@@ -110,7 +990,7 @@
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
