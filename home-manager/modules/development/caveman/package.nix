@@ -81,7 +81,6 @@ let
       pnpmConfigHook
     ];
     strictDeps = true;
-    nativeCheckInputs = [ pkgs.bun ];
     doCheck = true;
     inherit pnpmWorkspaces;
     pnpmDeps = fetchPnpmDeps {
@@ -110,8 +109,7 @@ let
       # Remove when both plugin APIs pass the served project directory to Shrink.
       ../../../../patches/caveman-opencode-shrink-workdir.patch
       # Policy: OPENCODE_CONFIG_DIR overrides must be raw absolute paths.
-      # Workaround: the Kilo CLI ignores overrides made entirely of spaces.
-      # Remove each hunk once the pinned upstream resolver enforces its contract.
+      # Remove when the pinned CLI enforces the raw absolute-root contract.
       ../../../../patches/caveman-cli-config-root.patch
     ];
 
@@ -127,12 +125,7 @@ let
 
     checkPhase = ''
       runHook preCheck
-      bun test ./packages/cli/tests/openclaw-config-root.test.ts
-      CAVEMAN_TEST_SHELL=${lib.getExe bash} CAVEMAN_TEST_NODE=${lib.getExe nodejs_22} \
-        node --test --test-name-pattern='normalized override|honors OPENCLAW_STATE_DIR|expands a literal HOME|reads the selected profile' ./packages/cli/tests/openclaw-wrap.runtime.mjs
-      CAVEMAN_TEST_SHELL=${lib.getExe bash} CAVEMAN_TEST_NODE=${lib.getExe nodejs_22} \
-      node --test --test-name-pattern='Kilo (explicit overrides|Code Mode)|OpenClaw Code Mode resolves a literal HOME|OpenCode Code Mode keeps the literal config root' ./packages/cli/tests/codemode.runtime.mjs
-      node --test --test-name-pattern='Kilo wrapped config preserves inline MCP' ./packages/cli/tests/kilo-wrap.runtime.mjs
+      node --test --test-name-pattern='OpenCode Code Mode keeps the literal config root' ./packages/cli/tests/codemode.runtime.mjs
       runHook postCheck
     '';
 

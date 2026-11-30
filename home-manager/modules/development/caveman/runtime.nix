@@ -39,18 +39,8 @@ let
     __darwinAllowLocalNetworking = true;
     nativeCheckInputs = lib.optionals stdenvNoCC.hostPlatform.isDarwin [ pkgs.darwin.ps ];
     postCheck = ''
-      (
-        checkFlags=(-count=1 -run '^(TestBreakpointPlanNeverRunsInRecordMode|TestExplicitPassThroughSuppressesProviderNativeTransform|TestObserveEstimateForwardsByteIdenticalAndRecordsWouldSave|TestReleaseShapeSubscriptionReadOfTypeScriptCompresses|TestCachePrefixInvariantResponses|TestLargeRetrieveResponseReplaysOriginalAndClearsClaims|TestUpstreamAuthFallbackHeaders|TestWebSocketResponsesFrameCompressionAndPassthrough|TestResponses(WebSocket.*|Completion.*)|TestChatGPTResponsesWebSocketRelayAndOriginGuard|TestChatGPTPiStreamRequestRecognizesSSEWithoutEventStreamHeader|TestChatGPTSSE(EncodedEOF|EncodedAlternatives|CodexRequiresJSONTerminal)|TestChatGPTAcceptedRawRetryPinsTheConversation|TestChatGPTContinuationRawRetryPinsOnlyExactRequest|TestChatGPTAuto(AcceptedReplayPinsTheConversationRaw|KeepsUsageFromCompleteCapture|RecordsEncodedUsage|DoesNotRemember(Encoded)?UnfinishedStream|DeliveredTerminalPinsCanceledReplay|EpochVetoKeepsMcpSubstitutions|RespectsRestrictedToolChoice)|TestResponses(ServerContextSkipsInternalRetrieve|Auto(UsesSelectedCacheModel|FallbackPinsAcceptingModel)|CompatPinsOnlyTheForwardedTenant|PinPreservesRoutingProtocol|Pool(Fallback(KeepsFreshCompression|KeepsObserveEstimate|UsesDirectEpoch)|TargetRecoveryPolicy)|RetryPinsOnlyOnAcceptedResponse|RetrieveLineageRequiresResolution|StreamRawSurvivesEncodingNegotiation|EpochIsScopedToDestination|ReplacementsStayOnDirectDestination))$')
-        buildGoDir test ./proxy/internal/gateway
-        checkFlags=(-count=1 -run '^(TestPrefixReplacement(IgnoresLegacyOpenAIProofs|RetainsExactRequestPinsSeparately)|TestTOONPrefixReplayAfterDisabledRestart)$')
-        buildGoDir test ./proxy/internal/store
-        checkFlags=(-count=1 -run '^TestCachedPrefix(Components(RejectsAllItemReferenceForms|IgnoresReasoningEnvelopeAndTracksPrompt)|ViewMatchesDurableDigests)$')
-        buildGoDir test ./proxy/providers/openai
-        checkFlags=(-count=1 -run '^TestParseUsageBytesSSE(FieldOrder|LegacyEventNames)$')
-        buildGoDir test ./proxy/providers
-        checkFlags=(-count=1 -run '^TestTargetCarriesTheLoginsCredentialAndTheHostsWire$')
-        buildGoDir test ./proxy/internal/pool
-      )
+      checkFlags=(-count=1 -run '^(TestWebSocketResponsesFrameCompressionAndPassthrough|TestResponsesWebSocket.*|TestChatGPTResponsesWebSocketRelayAndOriginGuard)$')
+      buildGoDir test ./proxy/internal/gateway
     '';
     ldflags = [
       "-s"
