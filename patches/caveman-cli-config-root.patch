@@ -7,15 +7,15 @@
 diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
 --- a/packages/cli/src/codemode.ts
 +++ b/packages/cli/src/codemode.ts
-@@ -12,6 +12,7 @@
+@@ -12,6 +12,7 @@ import {
    writeFileSync,
  } from "node:fs";
  import { basename, join, resolve } from "node:path";
-+import { kiloPathFromEnv } from "./harnesses/additional.js";
++import { kiloPathFromEnv, openClawConfigPath } from "./harnesses/additional.js";
  
  export type CodemodeServerConfig = {
    command?: string;
-@@ -1177,15 +1178,27 @@
+@@ -1177,15 +1178,27 @@ function kiloConfigPaths(
  ): string[] {
    const paths: string[] = [];
    if (homeDir) {
@@ -26,14 +26,14 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
 +    for (const name of ["config.json", "kilo.json", "kilo.jsonc", "opencode.json", "opencode.jsonc"]) {
 +      paths.push(join(configDir, name));
 +    }
-   }
--  const explicit = expandHomeOverride(env.KILO_CONFIG, homeDir, env);
--  if (explicit) paths.push(explicit);
++  }
 +  if (env.KILO_CONFIG) {
 +    try {
 +      paths.push(kiloPathFromEnv(env.KILO_CONFIG, "KILO_CONFIG"));
 +    } catch { /* invalid explicit path */ }
-+  }
+   }
+-  const explicit = expandHomeOverride(env.KILO_CONFIG, homeDir, env);
+-  if (explicit) paths.push(explicit);
    if (trustWorkspace && workspaceDir) {
      paths.push(join(workspaceDir, "kilo.json"), join(workspaceDir, "kilo.jsonc"));
    }
@@ -48,10 +48,20 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
    return paths;
  }
  
-@@ -1213,6 +1226,28 @@
+@@ -1213,6 +1226,41 @@ export function discoverOpenCodeOwnServerNames(
    return [...names];
  }
  
++// Kilo recursively merges objects; scalar and array overrides replace them.
++function mergeKiloConfig(prior: unknown, incoming: unknown): unknown {
++  if (!isPlainRecord(prior) || !isPlainRecord(incoming)) return incoming;
++  const result: Record<string, unknown> = Object.assign(Object.create(null), prior);
++  for (const [key, value] of Object.entries(incoming)) {
++    result[key] = mergeKiloConfig(result[key], value);
++  }
++  return result;
++}
++
 +function discoverKiloServers(
 +  workspaceDir: string, homeDir: string, env: NodeJS.ProcessEnv, trustWorkspace: boolean,
 +): Record<string, CodemodeServerConfig> {
@@ -63,11 +73,14 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
 +      const mcp = doc.mcp;
 +      const servers = mcp.servers;
 +      const nested = isOpenCodeV2McpObject(mcp) && isPlainRecord(servers);
-+      const entries = nested ? { ...mcp, ...servers } : mcp;
-+      for (const [name, incoming] of Object.entries(entries)) {
++      for (const [name, incoming] of Object.entries(mcp)) {
 +        if (nested && name === "servers") continue;
-+        const prior = flat[name];
-+        flat[name] = isPlainRecord(prior) && isPlainRecord(incoming) ? { ...prior, ...incoming } : incoming;
++        flat[name] = mergeKiloConfig(flat[name], incoming);
++      }
++      if (nested) {
++        for (const [name, incoming] of Object.entries(servers)) {
++          flat[name] = mergeKiloConfig(flat[name], incoming);
++        }
 +      }
 +    } catch { /* absent or unreadable */ }
 +  }
@@ -77,7 +90,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
  /**
   * Returns only the external MCP server names configured in Kilo's own config
   * files so `applyKiloCodemodeOverlay` disables only Kilo-owned servers.
-@@ -1223,16 +1258,7 @@
+@@ -1223,16 +1271,7 @@ export function discoverKiloOwnServerNames(
    env: NodeJS.ProcessEnv = process.env,
    trustWorkspace = false,
  ): string[] {
@@ -95,7 +108,17 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
  }
  
  /**
-@@ -1285,12 +1311,7 @@
+@@ -1271,8 +1310,7 @@ export function discoverCodemodeServers(
+       merge(parseJsonServers(cursorDoc?.mcpServers));
+     } catch { /* absent */ }
+ 
+-    const openclawPath = expandHomeOverride(env.OPENCLAW_CONFIG_PATH, homeDir, env)
+-      ?? join(expandHomeOverride(env.OPENCLAW_STATE_DIR, homeDir, env) ?? join(homeDir, ".openclaw"), "openclaw.json");
++    const openclawPath = openClawConfigPath(env, homeDir);
+     try {
+       const openclawDoc = parseJsonRelaxed(readFileSync(openclawPath, "utf8")) as { mcp?: { servers?: unknown } };
+       merge(parseJsonServers(openclawDoc?.mcp?.servers));
+@@ -1285,12 +1323,7 @@ export function discoverCodemodeServers(
        } catch { /* absent */ }
      }
  
@@ -112,16 +135,18 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
 diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harnesses/additional.ts
 --- a/packages/cli/src/harnesses/additional.ts
 +++ b/packages/cli/src/harnesses/additional.ts
-@@ -5,7 +5,7 @@
+@@ -4,8 +4,8 @@ import { extname, isAbsolute, join, normalize, resolve } from "node:path";
+ import { parseJsoncObject, validateYamlStructure } from "./shared.js";
  import type { HarnessAdapter, HarnessConfigValidation, HarnessDoctorReport, HarnessId } from "./types.js";
  
- function expandHomeTilde(value: string): string {
+-function expandHomeTilde(value: string): string {
 -  return value.replace(/^~(?=$|[\\/])/, homedir());
-+  return value.replace(/^~(?=$|[\\/])/, () => homedir());
++function expandHomeTilde(value: string, homeDir = homedir()): string {
++  return value.replace(/^~(?=$|[\\/])/, () => homeDir);
  }
  
  function buildDoctor(
-@@ -69,7 +69,7 @@
+@@ -69,7 +69,7 @@ export type KiloConfigLocation = {
    source: "KILO_CONFIG_DIR" | "KILO_CONFIG" | "XDG_CONFIG_HOME";
  };
  
@@ -130,7 +155,7 @@ diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harness
    if (/[\0\r\n]/.test(value)) throw new Error(`${name} contains an invalid path character`);
    return normalize(isAbsolute(value) ? value : resolve(value));
  }
-@@ -84,10 +84,7 @@
+@@ -84,10 +84,7 @@ function kiloConfigInDirectory(directory: string, source: KiloConfigLocation["so
  export function kiloConfigDir(env: NodeJS.ProcessEnv = process.env): string {
    const configuredDirectory = env.KILO_CONFIG_DIR;
    if (configuredDirectory) {
@@ -142,7 +167,7 @@ diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harness
    }
    const configuredRoot = env.XDG_CONFIG_HOME || join(homedir(), ".config");
    const cleanedRoot = configuredRoot.replace(/[\r\n]+/g, "");
-@@ -99,18 +96,12 @@
+@@ -99,18 +96,12 @@ export function kiloConfigDir(env: NodeJS.ProcessEnv = process.env): string {
  export function kiloConfigLocation(env: NodeJS.ProcessEnv = process.env): KiloConfigLocation {
    const configuredDirectory = env.KILO_CONFIG_DIR;
    if (configuredDirectory) {
@@ -164,12 +189,22 @@ diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harness
    }
    return kiloConfigInDirectory(kiloConfigDir(env), "XDG_CONFIG_HOME");
  }
-@@ -140,7 +131,7 @@
+@@ -133,14 +124,14 @@ export const kiloAdapter: HarnessAdapter = {
  
- export function openClawConfigPath(env: NodeJS.ProcessEnv = process.env): string {
+ // --- OpenClaw ---
+ 
+-export function openClawStateDir(env: NodeJS.ProcessEnv = process.env): string {
++export function openClawStateDir(env: NodeJS.ProcessEnv = process.env, homeDir = homedir()): string {
+   const configured = env.OPENCLAW_STATE_DIR?.trim();
+-  return configured ? expandHomeTilde(configured) : join(homedir(), ".openclaw");
++  return configured ? expandHomeTilde(configured, homeDir) : join(homeDir, ".openclaw");
+ }
+ 
+-export function openClawConfigPath(env: NodeJS.ProcessEnv = process.env): string {
++export function openClawConfigPath(env: NodeJS.ProcessEnv = process.env, homeDir = homedir()): string {
    const configured = env.OPENCLAW_CONFIG_PATH?.trim();
 -  return configured ? expandHomeTilde(configured) : join(openClawStateDir(env), "openclaw.json");
-+  return configured ? resolve(expandHomeTilde(configured)) : join(openClawStateDir(env), "openclaw.json");
++  return configured ? resolve(expandHomeTilde(configured, homeDir)) : join(openClawStateDir(env, homeDir), "openclaw.json");
  }
  
  export const openclawAdapter: HarnessAdapter = {
@@ -229,7 +264,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
 diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemode.runtime.mjs
 --- a/packages/cli/tests/codemode.runtime.mjs
 +++ b/packages/cli/tests/codemode.runtime.mjs
-@@ -242,6 +242,40 @@
+@@ -242,6 +242,61 @@ mcp_servers:
    }
  });
  
@@ -239,7 +274,12 @@ diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemo
 +  const cwd = process.cwd();
 +  const writeServer = (file, name) => writeFileSync(file, JSON.stringify({
 +    mcp: {
-+      ...Object.fromEntries([name, "shared"].map((key) => [key, { type: "remote", url: `https://${name}.invalid/mcp` }])),
++      [name]: { type: "remote", url: `https://${name}.invalid/mcp` },
++      shared: {
++        type: "remote",
++        url: `https://${name}.invalid/mcp`,
++        headers: name === "default" ? { Authorization: "Bearer test", Mode: "default" } : { Mode: name },
++      },
 +      ...(name === "default" ? { disabledByOverride: { type: "remote", url: "https://default.invalid/disabled" } } : {}),
 +      ...(name === "directory" ? { disabledByOverride: { enabled: false } } : {}),
 +    },
@@ -260,9 +300,25 @@ diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemo
 +      const servers = discoverCodemodeServers(root, home, env);
 +      assert.deepEqual(Object.keys(servers).sort(), names);
 +      assert.equal(servers.shared.url, `https://${winner}.invalid/mcp`);
++      assert.deepEqual({ ...servers.shared.headers }, { Authorization: "Bearer test", Mode: winner });
 +    }
 +  } finally {
 +    process.chdir(cwd);
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
++test("OpenClaw Code Mode resolves a literal HOME", { skip: process.platform === "win32" }, () => {
++  const root = mkdtempSync(join(tmpdir(), "caveman-openclaw-codemode-"));
++  const home = join(root, "home$&");
++  try {
++    mkdirSync(home);
++    writeFileSync(join(home, "custom.json"), JSON.stringify({
++      mcp: { servers: { claw: { command: "test-claw" } } },
++    }));
++    const servers = discoverCodemodeServers(root, home, { OPENCLAW_CONFIG_PATH: "~/custom.json" });
++    assert.equal(servers.claw?.command, "test-claw");
++  } finally {
 +    rmSync(root, { recursive: true, force: true });
 +  }
 +});
