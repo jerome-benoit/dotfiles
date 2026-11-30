@@ -32,14 +32,14 @@ index e47cc25a..17510496 100644
    const explicit = expandHomeOverride(env.OPENCODE_CONFIG, homeDir, env);
    if (explicit) paths.push(explicit);
 diff --git a/packages/cli/src/harnesses/opencode.ts b/packages/cli/src/harnesses/opencode.ts
-index eb572f4c..521db269 100644
+index eb572f4c..0f8f939f 100644
 --- a/packages/cli/src/harnesses/opencode.ts
 +++ b/packages/cli/src/harnesses/opencode.ts
 @@ -1,19 +1,21 @@
  import { existsSync, readFileSync } from "node:fs";
  import { homedir } from "node:os";
 -import { join, resolve } from "node:path";
-+import { isAbsolute, join } from "node:path";
++import { isAbsolute, join, resolve } from "node:path";
  import { parseJsoncObject } from "./shared.js";
  import type { HarnessAdapter, HarnessConfigValidation, HarnessDoctorReport } from "./types.js";
  
@@ -60,7 +60,7 @@ index eb572f4c..521db269 100644
 +    if (!isAbsolute(override)) throw new Error("OpenCode config root must be absolute");
 +    return override;
 +  }
-+  return join(env.XDG_CONFIG_HOME || join(homeDir, ".config"), "opencode");
++  return resolve(env.XDG_CONFIG_HOME || join(homeDir, ".config"), "opencode");
  }
  
  // OpenCode prefers opencode.jsonc over opencode.json when both exist.
@@ -127,3 +127,47 @@ index 584322c6..41b86218 100644
    assert.ok(existsSync(fx.plugin), "an unset-equivalent value must keep the default root");
  });
  
+diff --git a/packages/cli/tests/native-enable.runtime.mjs b/packages/cli/tests/native-enable.runtime.mjs
+index 2908b7a2..c8826c95 100644
+--- a/packages/cli/tests/native-enable.runtime.mjs
++++ b/packages/cli/tests/native-enable.runtime.mjs
+@@ -4527,6 +4527,39 @@ test("enable opencode writes where OpenCode reads: XDG_CONFIG_HOME and opencode.
+   assert.equal(readFileSync(configPath, "utf8"), original);
+ });
+ 
++test("disable opencode restores relative XDG from another working directory", { skip: process.platform === "win32" }, async () => {
++  for (const original of [null, '{\n  // mine\n  "model": "openai/gpt-5.5",\n}\n']) {
++    const fx = fixture();
++    try {
++      const first = join(fx.home, "first");
++      const second = join(fx.home, "second");
++      mkdirSync(first);
++      mkdirSync(second);
++      const env = { ...fx.env, OPENCODE_CONFIG_DIR: "", XDG_CONFIG_HOME: "xdg" };
++      const root = join(first, "xdg", "opencode");
++      const config = join(root, original === null ? "opencode.json" : "opencode.jsonc");
++      const plugin = join(root, "plugins", "caveman-native.js");
++      if (original !== null) {
++        mkdirSync(root, { recursive: true });
++        writeFileSync(config, original);
++      }
++      const enabled = await run(["enable", "opencode"], env, undefined, first);
++      assert.equal(enabled.code, 0, enabled.stderr);
++      assert.ok(existsSync(plugin));
++      assert.match(readFileSync(config, "utf8"), /\/w\/opencode\//);
++
++      const disabled = await run(["disable", "opencode"], env, undefined, second);
++      assert.equal(disabled.code, 0, disabled.stderr);
++      assert.equal(existsSync(plugin), false);
++      if (original === null) assert.equal(existsSync(config), false);
++      else assert.equal(readFileSync(config, "utf8"), original);
++      assert.equal(existsSync(join(second, "xdg")), false);
++    } finally {
++      rmSync(fx.home, { recursive: true, force: true });
++    }
++  }
++});
++
+ // OpenCode merges config.json, then opencode.json, then opencode.jsonc (one it
+ // seeds itself): Caveman's route in the .jsonc would win over the user's own
+ // endpoint in either of the others, and send their key to the public API.
