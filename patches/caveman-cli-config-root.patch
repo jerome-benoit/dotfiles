@@ -72,7 +72,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
    return paths;
  }
  
-@@ -1213,6 +1233,73 @@ export function discoverOpenCodeOwnServerNames(
+@@ -1213,6 +1233,77 @@ export function discoverOpenCodeOwnServerNames(
    return [...names];
  }
  
@@ -86,16 +86,16 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
 +  return result;
 +}
 +
-+function kiloLocalCommand(value: unknown): string[] | undefined {
-+  const command = Array.isArray(value) ? value : [value];
++function kiloLocalCommand(value: unknown, args?: unknown): string[] | undefined {
++  const command = Array.isArray(value) ? value : [value, ...(Array.isArray(args) ? args : [])];
 +  if (typeof command[0] !== "string" || !command[0].trim()) return undefined;
 +  return [command[0].trim(), ...command.slice(1).filter((arg): arg is string => typeof arg === "string")];
 +}
 +
 +function mergeKiloServerConfig(prior: unknown, incoming: unknown): unknown {
 +  if (!isPlainRecord(prior) || !isPlainRecord(incoming)) return incoming;
-+  const previousCommand = kiloLocalCommand(prior.command);
-+  const incomingCommand = kiloLocalCommand(incoming.command);
++  const previousCommand = kiloLocalCommand(prior.command, prior.args);
++  const incomingCommand = kiloLocalCommand(incoming.command, incoming.args);
 +  const kind = prior.type ?? (typeof prior.url === "string" ? "remote" : previousCommand ? "local" : undefined);
 +  const next = incoming.type ?? (typeof incoming.url === "string" ? "remote" : incomingCommand ? "local" : undefined);
 +  if ((next === "local" || next === "remote") && next !== kind) {
@@ -109,9 +109,13 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
 +    const { headers: _headers, oauth: _oauth, ...retained } = prior;
 +    return mergeKiloConfig(retained, incoming);
 +  }
-+  if (kind === "local" && incomingCommand &&
-+    (!previousCommand || incomingCommand.length !== previousCommand.length ||
-+      incomingCommand.some((arg, index) => arg !== previousCommand[index]))) {
++  const nextCommand = kiloLocalCommand(
++    Object.hasOwn(incoming, "command") ? incoming.command : prior.command,
++    Object.hasOwn(incoming, "args") ? incoming.args : prior.args,
++  );
++  if (kind === "local" && previousCommand &&
++    (!nextCommand || nextCommand.length !== previousCommand.length ||
++      nextCommand.some((arg, index) => arg !== previousCommand[index]))) {
 +    const { environment: _environment, env: _env, args: _args, ...retained } = prior;
 +    return mergeKiloConfig(retained, incoming);
 +  }
@@ -146,7 +150,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
  /**
   * Returns only the external MCP server names configured in Kilo's own config
   * files so `applyKiloCodemodeOverlay` disables only Kilo-owned servers.
-@@ -1223,16 +1310,7 @@ export function discoverKiloOwnServerNames(
+@@ -1223,16 +1314,7 @@ export function discoverKiloOwnServerNames(
    env: NodeJS.ProcessEnv = process.env,
    trustWorkspace = false,
  ): string[] {
@@ -164,7 +168,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
  }
  
  /**
-@@ -1271,8 +1349,7 @@ export function discoverCodemodeServers(
+@@ -1271,8 +1353,7 @@ export function discoverCodemodeServers(
        merge(parseJsonServers(cursorDoc?.mcpServers));
      } catch { /* absent */ }
  
@@ -174,7 +178,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
      try {
        const openclawDoc = parseJsonRelaxed(readFileSync(openclawPath, "utf8")) as { mcp?: { servers?: unknown } };
        merge(parseJsonServers(openclawDoc?.mcp?.servers));
-@@ -1285,12 +1362,7 @@ export function discoverCodemodeServers(
+@@ -1285,12 +1366,7 @@ export function discoverCodemodeServers(
        } catch { /* absent */ }
      }
  
@@ -424,7 +428,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
 diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemode.runtime.mjs
 --- a/packages/cli/tests/codemode.runtime.mjs
 +++ b/packages/cli/tests/codemode.runtime.mjs
-@@ -242,6 +242,156 @@ mcp_servers:
+@@ -242,6 +242,162 @@ mcp_servers:
    }
  });
  
@@ -481,7 +485,9 @@ diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemo
 +        remote: { type: "local", command: ["first"], environment: { LOCAL: "fixture" } },
 +        replacedCommand: { type: "local", command: "first", args: ["from-base"], environment: { LOCAL: "fixture" } },
 +        sameCommand: { type: "local", command: ["runtime", "one"], env: { LOCAL: "fixture" } },
-+        changedScript: { type: "local", command: ["runtime", "one"], env: { LOCAL: "fixture" } } },
++        changedScript: { type: "local", command: ["runtime", "one"], env: { LOCAL: "fixture" } },
++        argsOnly: { type: "local", command: "runtime", args: ["old"], env: { LOCAL: "fixture" } },
++        equivalent: { type: "local", command: "runtime", args: ["same"], env: { LOCAL: "fixture" } } },
 +    }));
 +    writeFileSync(override, JSON.stringify({
 +      mcp: {
@@ -492,6 +498,8 @@ diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemo
 +        replacedCommand: { command: "second", env: { REPLACEMENT: "fixture" } },
 +        sameCommand: { command: ["runtime", "one"], env: { ADDED: "fixture" } },
 +        changedScript: { command: ["runtime", "two"] },
++        argsOnly: { args: ["new"] },
++        equivalent: { command: ["runtime", "same"] },
 +      },
 +    }));
 +    const env = { KILO_CONFIG: override };
@@ -503,6 +511,8 @@ diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemo
 +    assert.deepEqual(servers.replacedCommand, { command: "second", env: { REPLACEMENT: "fixture" } });
 +    assert.deepEqual(servers.sameCommand, { command: "runtime", args: ["one"], env: { LOCAL: "fixture", ADDED: "fixture" } });
 +    assert.deepEqual(servers.changedScript, { command: "runtime", args: ["two"] });
++    assert.deepEqual(servers.argsOnly, { command: "runtime", args: ["new"] });
++    assert.deepEqual(servers.equivalent, { command: "runtime", args: ["same"], env: { LOCAL: "fixture" } });
 +    assert.deepEqual(discoverKiloOwnServerNames(root, home, env).sort(), Object.keys(servers).sort());
 +  } finally {
 +    rmSync(root, { recursive: true, force: true });

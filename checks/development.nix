@@ -154,6 +154,7 @@ let
             for file in cli-version.ts cli-stages.ts desktop-cli.ts; do
               cp ${inputs.opencode}/"$service/$file" "$service/$file"
             done
+            cp ${inputs.opencode}/packages/desktop/electron-builder.config.ts packages/desktop/
             chmod -R u+w packages
             for file in ${lib.escapeShellArgs package.desktopPackage.patches}; do
               patch -p1 < "$file"
