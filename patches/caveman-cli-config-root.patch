@@ -5,7 +5,7 @@
 # issues: https://github.com/JuliusBrussee/caveman/issues/1485 historical; absolute-root refusal is local policy.
 # removal: remove each hunk when the pinned CLI enforces the corresponding resolver contract.
 diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
-index e9883c43..b2b677bf 100644
+index e9883c43..b287d9f6 100644
 --- a/packages/cli/src/codemode.ts
 +++ b/packages/cli/src/codemode.ts
 @@ -11,7 +11,9 @@ import {
@@ -255,7 +255,15 @@ index e9883c43..b2b677bf 100644
  }
  
  /**
-@@ -1271,8 +1429,7 @@ export function discoverCodemodeServers(
+@@ -1253,6 +1411,7 @@ export function discoverCodemodeServers(
+   homeDir: string,
+   env: NodeJS.ProcessEnv = process.env,
+   trustWorkspace = false,
++  kiloWorkspaceDir = workspaceDir,
+ ): Record<string, CodemodeServerConfig> {
+   const merged: Record<string, CodemodeServerConfig> = {};
+   const merge = (src: Record<string, CodemodeServerConfig>) => {
+@@ -1271,8 +1430,7 @@ export function discoverCodemodeServers(
        merge(parseJsonServers(cursorDoc?.mcpServers));
      } catch { /* absent */ }
  
@@ -265,7 +273,7 @@ index e9883c43..b2b677bf 100644
      try {
        const openclawDoc = parseJsonRelaxed(readFileSync(openclawPath, "utf8")) as { mcp?: { servers?: unknown } };
        merge(parseJsonServers(openclawDoc?.mcp?.servers));
-@@ -1285,12 +1442,7 @@ export function discoverCodemodeServers(
+@@ -1285,12 +1443,7 @@ export function discoverCodemodeServers(
        } catch { /* absent */ }
      }
  
@@ -275,7 +283,7 @@ index e9883c43..b2b677bf 100644
 -        merge(parseOpenCodeMcp(kiloDoc?.mcp));
 -      } catch { /* absent */ }
 -    }
-+    merge(discoverKiloServers(workspaceDir, homeDir, env, trustWorkspace));
++    merge(discoverKiloServers(kiloWorkspaceDir, homeDir, env, trustWorkspace));
  
      const geminiHome = expandHomeOverride(env.GEMINI_CLI_HOME, homeDir, env) ?? homeDir;
      try {
@@ -473,7 +481,7 @@ diff --git a/packages/cli/src/harnesses/opencode.ts b/packages/cli/src/harnesses
  
  // OpenCode prefers opencode.jsonc over opencode.json when both exist.
 diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
-index 7fc9be3f..90426f75 100644
+index 7fc9be3f..2fc79744 100644
 --- a/packages/cli/src/index.ts
 +++ b/packages/cli/src/index.ts
 @@ -64,6 +64,7 @@ import {
@@ -484,17 +492,51 @@ index 7fc9be3f..90426f75 100644
    openClawStateDir,
    opencodeConfigDir,
    opencodeConfigPath,
-@@ -6960,7 +6961,8 @@ async function spawnWrapped(
+@@ -6933,7 +6934,14 @@ async function spawnWrapped(
+     process.stderr.write(`${mark("warn")} Hermes Code Mode is disabled: it does not preserve MCP filters and can overwrite Hermes configuration; launching without --codemode\n`);
+     if (opts.mcpMode === "codemode") opts.mcpMode = "auto";
+   }
+-  const codemodeRequested = Boolean(!direct && opts.codemode && agent && codemodeSupportedAgents.has(agent.id));
++  const workspaceDir = process.cwd();
++  const kiloWorkspace = !direct && opts.codemode && agent?.id === "kilo"
++    ? kiloCodemodeWorkspace(cmdArgs, workspaceDir)
++    : workspaceDir;
++  if (kiloWorkspace === null) {
++    process.stderr.write(`${mark("warn")} cannot resolve Kilo's project directory; launching without --codemode\n`);
++  }
++  const codemodeRequested = Boolean(!direct && opts.codemode && agent && codemodeSupportedAgents.has(agent.id) && kiloWorkspace !== null);
+   const ephemeralMcp = !direct && agent && (agent.id === "claude" || agent.id === "codex" || codemodeRequested)
+     && !opts.minimal && (opts.mcpMode === "auto" || opts.mcpMode === "codemode" || opts.codemode) && wrapRecoveryEligible(opts)
+     ? probeMcpBinary()
+@@ -6960,7 +6968,8 @@ async function spawnWrapped(
    const codemodeEnabled = Boolean(codemodeRequested && codemodeLaunch);
    const trustWorkspaceMcp = Boolean(opts.trustWorkspaceMcp || process.env.CAVEMAN_TRUST_WORKSPACE_MCP === "1");
    const codemodeServers: Record<string, CodemodeServerConfig> = codemodeEnabled
 -    ? discoverCodemodeServers(process.cwd(), homedir(), process.env, trustWorkspaceMcp)
-+    ? discoverCodemodeServers(process.cwd(), homedir(),
-+      agent?.id === "openclaw" ? openClawProfileConfigEnv(process.env, cmdArgs) : process.env, trustWorkspaceMcp)
++    ? discoverCodemodeServers(workspaceDir, homedir(),
++      agent?.id === "openclaw" ? openClawProfileConfigEnv(process.env, cmdArgs) : process.env, trustWorkspaceMcp, kiloWorkspace ?? workspaceDir)
      : {};
    const mcpRecovery = !direct && (
      Boolean(ephemeralMcpBinary && (agent?.id === "claude" || agent?.id === "codex"))
-@@ -7842,9 +7844,9 @@ function baseConfigPath(base: NonNullable<ConfigFileInjection["base_config"]>):
+@@ -7202,7 +7211,7 @@ async function spawnWrapped(
+       const cfgPath = writeEphemeralCodemodeConfig(cmDir, codemodeServers);
+       const cmEntry = {
+         command: codemodeLaunch.command,
+-        args: [...codemodeLaunch.args, "codemode", "--config", cfgPath, "--workspace", process.cwd()],
++        args: [...codemodeLaunch.args, "codemode", "--config", cfgPath, "--workspace", kiloWorkspace ?? workspaceDir],
+       };
+       if (agent.id === "gemini") {
+         env.GEMINI_CLI_SYSTEM_SETTINGS_PATH = writeGeminiCodemodeSettingsOverlay(
+@@ -7238,7 +7247,7 @@ async function spawnWrapped(
+         env.KILO_CONFIG_CONTENT = applyKiloCodemodeOverlay(
+           env.KILO_CONFIG_CONTENT,
+           cmEntry,
+-          discoverKiloOwnServerNames(process.cwd(), homedir(), process.env, trustWorkspaceMcp),
++          discoverKiloOwnServerNames(kiloWorkspace ?? workspaceDir, homedir(), process.env, trustWorkspaceMcp),
+         );
+       } else if (agent.id === "openclaw" && env.OPENCLAW_CONFIG_PATH) {
+         patchEphemeralOpenClawCodemode(env.OPENCLAW_CONFIG_PATH, cmEntry);
+@@ -7842,9 +7851,9 @@ function baseConfigPath(base: NonNullable<ConfigFileInjection["base_config"]>):
    return expandTilde(base.path);
  }
  
@@ -507,7 +549,7 @@ index 7fc9be3f..90426f75 100644
    try {
      return readJson5Lenient(path);
    } catch (e) {
-@@ -13410,7 +13412,7 @@ function withoutCavemanMcpServer(overlay: JsonObject): JsonObject {
+@@ -13410,7 +13419,7 @@ function withoutCavemanMcpServer(overlay: JsonObject): JsonObject {
  }
  
  function applyConfigFileInjection(env: NodeJS.ProcessEnv, agent: AgentProfile, inj: ConfigFileInjection, gw: string, modeGw = gw, mcpMode: McpSurfaceMode = "auto", agentArgs: string[] = [], upstreams?: PublishedUpstreams) {
@@ -516,7 +558,7 @@ index 7fc9be3f..90426f75 100644
    const mode = wrapMode(modeGw);
    const staticOverlay = mode === "managed" && inj.config_overlay.managed !== undefined ? inj.config_overlay.managed : inj.config_overlay.local;
    const builder = overlayBuilders[agent.id];
-@@ -13763,6 +13765,17 @@ export function buildWrapEnv(agent?: AgentProfile, gw = gatewayURL(), mcpMode: M
+@@ -13763,6 +13772,17 @@ export function buildWrapEnv(agent?: AgentProfile, gw = gatewayURL(), mcpMode: M
        ? { optionalOpenAIKeyReference: "{env:OPENAI_API_KEY}" }
        : {};
      let rendered = renderDeep(content, renderedGw, env, renderOptions);
@@ -534,11 +576,118 @@ index 7fc9be3f..90426f75 100644
      if (agent.id === "kilo" && mcpMode === "auto") {
        const ownedMcp = ownedMcpRegistration(agent.id, agentArgs);
        if (ownedMcp) {
+@@ -16631,13 +16651,14 @@ function kiloHigherPriorityRouteOverride(): AgentRouteOverride | null {
+   return null;
+ }
+ 
+-// Kilo's inline config selects a routed default, but its CLI model option has
+-// higher precedence and attach mode delegates inference to another server whose
+-// environment this process cannot control. Detect both before proxy/bootstrap
+-// work. Unknown short-option clusters fail direct instead of guessing yargs.
+-function kiloRouteOverride(agent: AgentProfile, args: string[]): AgentRouteOverride | null {
+-  const higherPriority = kiloHigherPriorityRouteOverride();
+-  if (higherPriority) return higherPriority;
++type KiloInvocation = {
++  command?: string;
++  modelValue?: string;
++  directory?: string;
++  ambiguousDirectory: boolean;
++};
++
++function parseKiloInvocation(args: string[]): KiloInvocation | AgentRouteOverride {
+   const separator = args.indexOf("--");
+   const parsedArgs = separator === -1 ? args : args.slice(0, separator);
+   const valueOptions = new Set([
+@@ -16655,6 +16676,9 @@ function kiloRouteOverride(agent: AgentProfile, args: string[]): AgentRouteOverr
+   let command: string | undefined;
+   let modelValue: string | undefined;
+   let modelOccurrences = 0;
++  let directory: string | undefined;
++  let directoryOccurrences = 0;
++  let ambiguousDirectory = false;
+   for (let index = 0; index < parsedArgs.length; index++) {
+     const arg = parsedArgs[index]!;
+     if (arg === "--attach" || arg.startsWith("--attach=")) {
+@@ -16677,15 +16701,16 @@ function kiloRouteOverride(agent: AgentProfile, args: string[]): AgentRouteOverr
+     const equals = arg.indexOf("=");
+     const optionName = equals === -1 ? arg : arg.slice(0, equals);
+     if (valueOptions.has(optionName)) {
+-      if (equals === -1) {
+-        const value = parsedArgs[index + 1];
+-        if (typeof value !== "string" || !value || value.startsWith("-")) {
+-          return { surface: optionName, reason: "is malformed and makes command routing ambiguous" };
+-        }
+-        index++;
+-      } else if (!arg.slice(equals + 1)) {
++      const value = equals === -1 ? parsedArgs[++index] : arg.slice(equals + 1);
++      if (!value || equals === -1 && value.startsWith("-")) {
+         return { surface: optionName, reason: "is malformed and makes command routing ambiguous" };
+       }
++      if (optionName === "--dir") {
++        directoryOccurrences++;
++        directory = value;
++      } else if (optionName === "--file" || optionName === "-f" || optionName === "--worktree") {
++        ambiguousDirectory = true;
++      }
+       continue;
+     }
+     if (booleanOptions.has(optionName)) {
+@@ -16700,7 +16725,7 @@ function kiloRouteOverride(agent: AgentProfile, args: string[]): AgentRouteOverr
+       continue;
+     }
+     if (arg.startsWith("-")) {
+-      return { surface: "arguments", reason: "cannot be parsed safely with Kilo 7.5.6 option arities" };
++      return { surface: "arguments", reason: "cannot be parsed safely with the supported Kilo CLI options" };
+     }
+     if (command === undefined) {
+       command = arg;
+@@ -16714,6 +16739,33 @@ function kiloRouteOverride(agent: AgentProfile, args: string[]): AgentRouteOverr
+     }
+   }
+   if (modelOccurrences > 1) return { surface: "--model", reason: "is repeated or malformed" };
++  return { command, modelValue, directory, ambiguousDirectory: directoryOccurrences > 1 || ambiguousDirectory };
++}
++
++function kiloCodemodeWorkspace(args: string[], cwd: string): string | null {
++  const invocation = parseKiloInvocation(args);
++  if ("surface" in invocation) return null;
++  const { directory, command, ambiguousDirectory } = invocation;
++  if (directory === undefined) return cwd;
++  if (command !== "run" || ambiguousDirectory) return null;
++  try {
++    // Kilo resolves the instance against cwd and the run handler against PWD.
++    const target = realpathSync(resolve(cwd, directory));
++    if (!isAbsolute(directory) && process.env.PWD && target !== realpathSync(resolve(process.env.PWD, directory))) return null;
++    return statSync(target).isDirectory() ? target : null;
++  } catch {
++    return null;
++  }
++}
++
++// Kilo's flags override the inline routing profile; reject ambiguous argv
++// before any bootstrap work and do not infer a local route for remote attach.
++function kiloRouteOverride(agent: AgentProfile, args: string[]): AgentRouteOverride | null {
++  const higherPriority = kiloHigherPriorityRouteOverride();
++  if (higherPriority) return higherPriority;
++  const invocation = parseKiloInvocation(args);
++  if ("surface" in invocation) return invocation;
++  const { modelValue } = invocation;
+ 
+   const routedModels = kiloProfileModelIds(agent);
+   if (routedModels.size === 0) return { surface: "routing profile", reason: "does not confine Kilo to Caveman providers" };
 diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemode.runtime.mjs
-index 5e37a653..efad2b1d 100644
+index 5e37a653..29b69e92 100644
 --- a/packages/cli/tests/codemode.runtime.mjs
 +++ b/packages/cli/tests/codemode.runtime.mjs
-@@ -242,6 +242,191 @@ mcp_servers:
+@@ -1,6 +1,6 @@
+ import { test } from "node:test";
+ import assert from "node:assert/strict";
+-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, chmodSync, existsSync, unlinkSync } from "node:fs";
++import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, chmodSync, existsSync, unlinkSync, realpathSync } from "node:fs";
+ import { join } from "node:path";
+ import { tmpdir } from "node:os";
+ import {
+@@ -242,6 +242,247 @@ mcp_servers:
    }
  });
  
@@ -680,6 +829,62 @@ index 5e37a653..efad2b1d 100644
 +      ["global", "shared"]);
 +  } finally {
 +    rmSync(root, { recursive: true, force: true });
++  }
++});
++
++test("Kilo Code Mode uses run --dir for discovery and the native overlay", { skip: process.platform === "win32" }, async () => {
++  const isolated = isolatedCliEnv();
++  const bin = join(isolated.home, "bin");
++  const cwd = join(isolated.home, "launch");
++  const target = join(cwd, "selected project");
++  const global = join(isolated.home, ".config", "kilo");
++  const project = join(target, ".kilo");
++  const mcp = join(bin, "caveman-mcp");
++  const entry = { type: "local", command: ["fixture"] };
++  try {
++    mkdirSync(global, { recursive: true });
++    mkdirSync(project, { recursive: true });
++    writeFileSync(join(global, "kilo.json"), JSON.stringify({ mcp: { shared: entry, kept: entry } }));
++    writeFileSync(join(project, "kilo.json"), JSON.stringify({ mcp: { shared: { enabled: false } } }));
++    writeFileSync(join(target, ".mcp.json"), JSON.stringify({ mcpServers: { wrongProject: { command: "fixture" } } }));
++    writeFileSync(join(isolated.home, "cloud.json"), JSON.stringify({ wrap: { proxy: false } }));
++    writeFileSync(mcp,
++      `#!/bin/sh\nprintf '%s\\n' '{"version":"0.5.0","capabilities":["mcp_recovery","codemode"]}'\n`, { mode: 0o755 });
++    const stub = `#!/bin/sh
++"${process.execPath}" -e 'const fs=require("fs"), mcp=JSON.parse(process.env.KILO_CONFIG_CONTENT).mcp;
++const cmd=mcp?.["caveman-codemode"]?.command;
++console.log(JSON.stringify({mcp, argv:process.argv.slice(1), workspace:cmd?.[cmd.indexOf("--workspace")+1],
++  servers:cmd ? JSON.parse(fs.readFileSync(cmd[cmd.indexOf("--config")+1], "utf8")).mcpServers : null}));' -- "$@"
++`;
++    for (const name of ["kilo", "kilocode"]) writeFileSync(join(bin, name), stub, { mode: 0o755 });
++    const env = {
++      ...isolated.env, PATH: `${bin}:/usr/bin:/bin`, CAVEMAN_MCP_BIN: mcp, CAVE_GATEWAY_URL: "http://127.0.0.1:18802",
++      PWD: cwd, KILO_DB: ":memory:", KILO_CONFIG: "", KILO_CONFIG_CONTENT: "", KILO_CONFIG_DIR: "",
++      KILO_DISABLE_PROJECT_CONFIG: "", KILO_TEST_MANAGED_CONFIG_DIR: join(isolated.home, "managed"),
++    };
++    for (const args of [["run", "--dir", "selected project", "hello"], ["run", `--dir=${target}`, "hello"]]) {
++      const res = await runCli(["wrap", "--codemode", "--trust-workspace-mcp", "kilo", ...args], { env, cwd });
++      assert.equal(res.code, 0, res.stderr);
++      const result = JSON.parse(res.stdout);
++      assert.deepEqual(result.argv, args);
++      assert.equal(result.workspace, realpathSync(target));
++      assert.deepEqual(Object.keys(result.servers), ["kept"]);
++      assert.deepEqual(result.mcp.kept, { enabled: false });
++      assert.equal(result.mcp.shared, undefined);
++    }
++    for (const [args, childEnv] of [
++      [["run", "--dir", target, "--dir", cwd, "hello"], env],
++      [["run", "--dir", "selected project", "hello"], { ...env, PWD: isolated.home }],
++    ]) {
++      const ambiguous = await runCli(["wrap", "--codemode", "kilo", ...args], { env: childEnv, cwd });
++      assert.equal(ambiguous.code, 0, ambiguous.stderr);
++      const result = JSON.parse(ambiguous.stdout);
++      assert.deepEqual(result.argv, args);
++      assert.equal(result.servers, null);
++      assert.match(ambiguous.stderr, /cannot resolve Kilo's project directory/);
++    }
++  } finally {
++    isolated.cleanup();
 +  }
 +});
 +
