@@ -7,15 +7,32 @@
 diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
 --- a/packages/cli/src/codemode.ts
 +++ b/packages/cli/src/codemode.ts
-@@ -12,6 +12,7 @@ import {
+@@ -12,6 +12,8 @@ import {
    writeFileSync,
  } from "node:fs";
  import { basename, join, resolve } from "node:path";
 +import { kiloPathFromEnv, openClawConfigPath } from "./harnesses/additional.js";
++import { opencodeConfigDir } from "./harnesses/opencode.js";
  
  export type CodemodeServerConfig = {
    command?: string;
-@@ -1177,15 +1178,27 @@ function kiloConfigPaths(
+@@ -1156,10 +1158,11 @@ function openCodeConfigPaths(
+   trustWorkspace = false,
+ ): string[] {
+   const paths: string[] = [];
+-  if (homeDir) {
+-    const configDir = expandHomeOverride(env.OPENCODE_CONFIG_DIR, homeDir, env)
+-      ?? join(expandHomeOverride(env.XDG_CONFIG_HOME, homeDir, env) ?? join(homeDir, ".config"), "opencode");
+-    paths.push(join(configDir, "opencode.json"), join(configDir, "opencode.jsonc"));
++  if (homeDir || env.OPENCODE_CONFIG_DIR || env.XDG_CONFIG_HOME) {
++    try {
++      const configDir = opencodeConfigDir(env, process.platform, homeDir || undefined);
++      paths.push(join(configDir, "opencode.json"), join(configDir, "opencode.jsonc"));
++    } catch { /* invalid OpenCode root; do not read the default in its place */ }
+   }
+   const explicit = expandHomeOverride(env.OPENCODE_CONFIG, homeDir, env);
+   if (explicit) paths.push(explicit);
+@@ -1177,15 +1180,27 @@ function kiloConfigPaths(
  ): string[] {
    const paths: string[] = [];
    if (homeDir) {
@@ -48,7 +65,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
    return paths;
  }
  
-@@ -1213,6 +1226,41 @@ export function discoverOpenCodeOwnServerNames(
+@@ -1213,6 +1228,60 @@ export function discoverOpenCodeOwnServerNames(
    return [...names];
  }
  
@@ -60,6 +77,25 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
 +    result[key] = mergeKiloConfig(result[key], value);
 +  }
 +  return result;
++}
++
++function mergeKiloServerConfig(prior: unknown, incoming: unknown): unknown {
++  if (!isPlainRecord(prior) || !isPlainRecord(incoming)) return incoming;
++  const kind = prior.type ?? (typeof prior.url === "string" ? "remote"
++    : prior.command !== undefined ? "local" : undefined);
++  const next = incoming.type ?? (typeof incoming.url === "string" ? "remote" : undefined);
++  if ((next === "local" || next === "remote") && next !== kind) {
++    const shared: Record<string, unknown> = Object.create(null);
++    if (Object.hasOwn(prior, "enabled")) shared.enabled = prior.enabled;
++    if (Object.hasOwn(prior, "timeout")) shared.timeout = prior.timeout;
++    return mergeKiloConfig(shared, incoming);
++  }
++  if (typeof prior.url === "string" && typeof incoming.url === "string" &&
++    prior.url.trim() !== incoming.url.trim()) {
++    const { headers: _headers, oauth: _oauth, ...retained } = prior;
++    return mergeKiloConfig(retained, incoming);
++  }
++  return mergeKiloConfig(prior, incoming);
 +}
 +
 +function discoverKiloServers(
@@ -75,11 +111,11 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
 +      const nested = isOpenCodeV2McpObject(mcp) && isPlainRecord(servers);
 +      for (const [name, incoming] of Object.entries(mcp)) {
 +        if (nested && name === "servers") continue;
-+        flat[name] = mergeKiloConfig(flat[name], incoming);
++        flat[name] = mergeKiloServerConfig(flat[name], incoming);
 +      }
 +      if (nested) {
 +        for (const [name, incoming] of Object.entries(servers)) {
-+          flat[name] = mergeKiloConfig(flat[name], incoming);
++          flat[name] = mergeKiloServerConfig(flat[name], incoming);
 +        }
 +      }
 +    } catch { /* absent or unreadable */ }
@@ -90,7 +126,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
  /**
   * Returns only the external MCP server names configured in Kilo's own config
   * files so `applyKiloCodemodeOverlay` disables only Kilo-owned servers.
-@@ -1223,16 +1271,7 @@ export function discoverKiloOwnServerNames(
+@@ -1223,16 +1292,7 @@ export function discoverKiloOwnServerNames(
    env: NodeJS.ProcessEnv = process.env,
    trustWorkspace = false,
  ): string[] {
@@ -108,7 +144,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
  }
  
  /**
-@@ -1271,8 +1310,7 @@ export function discoverCodemodeServers(
+@@ -1271,8 +1331,7 @@ export function discoverCodemodeServers(
        merge(parseJsonServers(cursorDoc?.mcpServers));
      } catch { /* absent */ }
  
@@ -118,7 +154,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
      try {
        const openclawDoc = parseJsonRelaxed(readFileSync(openclawPath, "utf8")) as { mcp?: { servers?: unknown } };
        merge(parseJsonServers(openclawDoc?.mcp?.servers));
-@@ -1285,12 +1323,7 @@ export function discoverCodemodeServers(
+@@ -1285,12 +1344,7 @@ export function discoverCodemodeServers(
        } catch { /* absent */ }
      }
  
@@ -189,29 +225,97 @@ diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harness
    }
    return kiloConfigInDirectory(kiloConfigDir(env), "XDG_CONFIG_HOME");
  }
-@@ -133,14 +124,14 @@ export const kiloAdapter: HarnessAdapter = {
+@@ -133,14 +124,62 @@ export const kiloAdapter: HarnessAdapter = {
  
  // --- OpenClaw ---
  
 -export function openClawStateDir(env: NodeJS.ProcessEnv = process.env): string {
-+export function openClawStateDir(env: NodeJS.ProcessEnv = process.env, homeDir = homedir()): string {
-   const configured = env.OPENCLAW_STATE_DIR?.trim();
+-  const configured = env.OPENCLAW_STATE_DIR?.trim();
 -  return configured ? expandHomeTilde(configured) : join(homedir(), ".openclaw");
-+  return configured ? expandHomeTilde(configured, homeDir) : join(homeDir, ".openclaw");
++const openClawProfilePattern = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
++
++function openClawHome(env: NodeJS.ProcessEnv, homeDir: string): string {
++  const override = env.OPENCLAW_HOME?.trim();
++  return override ? resolve(expandHomeTilde(override, homeDir)) : homeDir;
  }
  
 -export function openClawConfigPath(env: NodeJS.ProcessEnv = process.env): string {
++function openClawProfileDir(homeDir: string, raw?: string): string {
++  const profile = raw?.trim();
++  return join(homeDir, profile && profile.toLowerCase() !== "default" && openClawProfilePattern.test(profile)
++    ? `.openclaw-${profile}` : ".openclaw");
++}
++
++// Project config-related root profile flags without changing the host argv.
++export function openClawProfileConfigEnv(env: NodeJS.ProcessEnv, args: readonly string[]): NodeJS.ProcessEnv {
++  const commands: string[] = [];
++  let profile: string | undefined;
++  for (let i = 0; i < args.length; i++) {
++    const arg = args[i]!;
++    if (arg === "--") break;
++    if (arg === "--dev") {
++      if (commands[0] !== "gateway") profile = "dev";
++    } else if (arg === "--profile" || arg.startsWith("--profile=")) {
++      const value = arg === "--profile" ? args[++i] : arg.slice("--profile=".length);
++      if (!(commands[0] === "qa" && commands[1] === "matrix") && value && openClawProfilePattern.test(value)) {
++        profile = value;
++      }
++    } else if (!arg.startsWith("-") && commands.length < 2) {
++      commands.push(arg);
++    }
++  }
++  if (!profile) return env;
++  const homeDir = openClawHome(env, homedir());
++  const inherited = openClawProfileDir(homeDir, env.OPENCLAW_PROFILE);
++  const selected = openClawProfileDir(homeDir, profile);
++  const state = env.OPENCLAW_STATE_DIR?.trim();
++  const config = env.OPENCLAW_CONFIG_PATH?.trim();
++  const canonicalState = state && resolve(expandHomeTilde(state, homeDir)) === inherited;
++  const canonicalConfig = config && resolve(expandHomeTilde(config, homeDir)) === join(inherited, "openclaw.json");
++  return {
++    ...env,
++    OPENCLAW_PROFILE: profile,
++    OPENCLAW_STATE_DIR: state && !canonicalState ? state : selected,
++    OPENCLAW_CONFIG_PATH: inherited !== selected && (!state || canonicalState) && canonicalConfig ? undefined : config,
++  };
++}
++
++export function openClawStateDir(env: NodeJS.ProcessEnv = process.env, homeDir = homedir()): string {
++  const home = openClawHome(env, homeDir);
++  const configured = env.OPENCLAW_STATE_DIR?.trim();
++  return configured ? resolve(expandHomeTilde(configured, home)) : openClawProfileDir(home, env.OPENCLAW_PROFILE);
++}
++
 +export function openClawConfigPath(env: NodeJS.ProcessEnv = process.env, homeDir = homedir()): string {
    const configured = env.OPENCLAW_CONFIG_PATH?.trim();
 -  return configured ? expandHomeTilde(configured) : join(openClawStateDir(env), "openclaw.json");
-+  return configured ? resolve(expandHomeTilde(configured, homeDir)) : join(openClawStateDir(env, homeDir), "openclaw.json");
++  return configured ? resolve(expandHomeTilde(configured, openClawHome(env, homeDir))) : join(openClawStateDir(env, homeDir), "openclaw.json");
  }
  
  export const openclawAdapter: HarnessAdapter = {
+diff --git a/packages/cli/src/harnesses/index.ts b/packages/cli/src/harnesses/index.ts
+--- a/packages/cli/src/harnesses/index.ts
++++ b/packages/cli/src/harnesses/index.ts
+@@ -7,6 +7,7 @@ import {
+   kiloConfigLocation,
+   kiloConfigPath,
+   openClawConfigPath,
++  openClawProfileConfigEnv,
+   openClawStateDir,
+   openclawAdapter,
+   piAdapter,
+@@ -61,6 +62,7 @@ export {
+   kiloConfigLocation,
+   kiloConfigPath,
+   openClawConfigPath,
++  openClawProfileConfigEnv,
+   openClawStateDir,
+   openclawAdapter,
+   opencodeAdapter,
 diff --git a/packages/cli/src/harnesses/opencode.ts b/packages/cli/src/harnesses/opencode.ts
 --- a/packages/cli/src/harnesses/opencode.ts
 +++ b/packages/cli/src/harnesses/opencode.ts
-@@ -1,19 +1,18 @@
+@@ -1,19 +1,19 @@
  import { existsSync, readFileSync } from "node:fs";
  import { homedir } from "node:os";
 -import { join, resolve } from "node:path";
@@ -226,11 +330,12 @@ diff --git a/packages/cli/src/harnesses/opencode.ts b/packages/cli/src/harnesses
  export function opencodeConfigDir(
    env: NodeJS.ProcessEnv = process.env,
    _platform: NodeJS.Platform = process.platform,
++  homeDir = homedir(),
  ): string {
 -  const selected = env.OPENCODE_CONFIG_DIR ?? "";
 -  if (selected.trim()) return resolve(selected);
 -  return join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
-+  const root = env.OPENCODE_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
++  const root = env.OPENCODE_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(homeDir, ".config"), "opencode");
 +  if (!isAbsolute(root)) throw new Error("OpenCode config root must be absolute");
 +  return root;
  }
@@ -239,7 +344,25 @@ diff --git a/packages/cli/src/harnesses/opencode.ts b/packages/cli/src/harnesses
 diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
 --- a/packages/cli/src/index.ts
 +++ b/packages/cli/src/index.ts
-@@ -7842,9 +7842,9 @@
+@@ -64,6 +64,7 @@ import {
+   kiloConfigLocation,
+   kiloConfigPath,
+   openClawConfigPath,
++  openClawProfileConfigEnv,
+   openClawStateDir,
+   opencodeConfigDir,
+   opencodeConfigPath,
+@@ -6960,7 +6961,8 @@ async function spawnWrapped(
+   const codemodeEnabled = Boolean(codemodeRequested && codemodeLaunch);
+   const trustWorkspaceMcp = Boolean(opts.trustWorkspaceMcp || process.env.CAVEMAN_TRUST_WORKSPACE_MCP === "1");
+   const codemodeServers: Record<string, CodemodeServerConfig> = codemodeEnabled
+-    ? discoverCodemodeServers(process.cwd(), homedir(), process.env, trustWorkspaceMcp)
++    ? discoverCodemodeServers(process.cwd(), homedir(),
++      agent?.id === "openclaw" ? openClawProfileConfigEnv(process.env, cmdArgs) : process.env, trustWorkspaceMcp)
+     : {};
+   const mcpRecovery = !direct && (
+     Boolean(ephemeralMcpBinary && (agent?.id === "claude" || agent?.id === "codex"))
+@@ -7842,9 +7844,9 @@ function baseConfigPath(base: NonNullable<ConfigFileInjection["base_config"]>):
    return expandTilde(base.path);
  }
  
@@ -252,19 +375,19 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    try {
      return readJson5Lenient(path);
    } catch (e) {
-@@ -13410,7 +13410,7 @@
+@@ -13410,7 +13412,7 @@ function withoutCavemanMcpServer(overlay: JsonObject): JsonObject {
  }
  
  function applyConfigFileInjection(env: NodeJS.ProcessEnv, agent: AgentProfile, inj: ConfigFileInjection, gw: string, modeGw = gw, mcpMode: McpSurfaceMode = "auto", agentArgs: string[] = [], upstreams?: PublishedUpstreams) {
 -  const baseConfig = readBaseConfig(inj);
-+  const baseConfig = readBaseConfig(inj, agent.id === "openclaw" ? openClawConfigPath(env) : undefined);
++  const baseConfig = readBaseConfig(inj, agent.id === "openclaw" ? openClawConfigPath(openClawProfileConfigEnv(env, agentArgs)) : undefined);
    const mode = wrapMode(modeGw);
    const staticOverlay = mode === "managed" && inj.config_overlay.managed !== undefined ? inj.config_overlay.managed : inj.config_overlay.local;
    const builder = overlayBuilders[agent.id];
 diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemode.runtime.mjs
 --- a/packages/cli/tests/codemode.runtime.mjs
 +++ b/packages/cli/tests/codemode.runtime.mjs
-@@ -242,6 +242,61 @@ mcp_servers:
+@@ -242,6 +242,122 @@ mcp_servers:
    }
  });
  
@@ -277,7 +400,7 @@ diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemo
 +      [name]: { type: "remote", url: `https://${name}.invalid/mcp` },
 +      shared: {
 +        type: "remote",
-+        url: `https://${name}.invalid/mcp`,
++        url: "https://shared.invalid/mcp",
 +        headers: name === "default" ? { Authorization: "Bearer test", Mode: "default" } : { Mode: name },
 +      },
 +      ...(name === "default" ? { disabledByOverride: { type: "remote", url: "https://default.invalid/disabled" } } : {}),
@@ -299,12 +422,66 @@ diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemo
 +      assert.deepEqual(discoverKiloOwnServerNames(root, home, env).sort(), names);
 +      const servers = discoverCodemodeServers(root, home, env);
 +      assert.deepEqual(Object.keys(servers).sort(), names);
-+      assert.equal(servers.shared.url, `https://${winner}.invalid/mcp`);
++      assert.equal(servers.shared.url, "https://shared.invalid/mcp");
 +      assert.deepEqual({ ...servers.shared.headers }, { Authorization: "Bearer test", Mode: winner });
 +    }
 +  } finally {
 +    process.chdir(cwd);
 +    rmSync(root, { recursive: true, force: true });
++  }
++});
++
++test("Kilo Code Mode does not carry transport settings across destinations", () => {
++  const root = mkdtempSync(join(tmpdir(), "caveman-kilo-transport-"));
++  const home = join(root, "home");
++  const base = join(home, ".config", "kilo");
++  const override = join(root, "override.json");
++  try {
++    mkdirSync(base, { recursive: true });
++    const remote = { type: "remote", url: "https://base.invalid/mcp", headers: { "X-Base": "fixture" } };
++    writeFileSync(join(base, "kilo.json"), JSON.stringify({
++      mcp: { retargeted: remote, replaced: remote, local: remote,
++        remote: { type: "local", command: ["first"], environment: { LOCAL: "fixture" } } },
++    }));
++    writeFileSync(override, JSON.stringify({
++      mcp: {
++        retargeted: { url: "https://new.invalid/mcp" },
++        replaced: { url: "https://new.invalid/mcp", headers: { "X-New": "fixture" } },
++        local: { type: "local", command: ["second"] },
++        remote: { type: "remote", url: "https://new.invalid/mcp" },
++      },
++    }));
++    const env = { KILO_CONFIG: override };
++    const servers = discoverCodemodeServers(root, home, env);
++    assert.deepEqual(servers.retargeted, { url: "https://new.invalid/mcp" });
++    assert.deepEqual(servers.replaced, { url: "https://new.invalid/mcp", headers: { "X-New": "fixture" } });
++    assert.deepEqual(servers.local, { command: "second" });
++    assert.deepEqual(servers.remote, { url: "https://new.invalid/mcp" });
++    assert.deepEqual(discoverKiloOwnServerNames(root, home, env).sort(), Object.keys(servers).sort());
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
++test("OpenCode Code Mode keeps the literal config root", { skip: process.platform === "win32" }, () => {
++  const home = mkdtempSync(join(tmpdir(), "caveman-opencode-root-"));
++  const selected = join(home, "root$TOKEN ");
++  try {
++    mkdirSync(selected);
++    mkdirSync(join(home, ".config", "opencode"), { recursive: true });
++    writeFileSync(join(selected, "opencode.json"), JSON.stringify({
++      mcp: { servers: { selected: { type: "local", command: ["true"] } } },
++    }));
++    writeFileSync(join(home, ".config", "opencode", "opencode.json"), JSON.stringify({
++      mcp: { fallback: { type: "local", command: ["true"] } },
++    }));
++    const env = { OPENCODE_CONFIG_DIR: selected, TOKEN: "wrong" };
++    assert.deepEqual(discoverOpenCodeOwnServerNames(home, home, env), ["selected"]);
++    assert.equal(detectOpenCodeConfigSchema(home, home, env), "v2");
++    assert.deepEqual(discoverOpenCodeOwnServerNames(home, home, { OPENCODE_CONFIG_DIR: "" }), ["fallback"]);
++    assert.deepEqual(discoverOpenCodeOwnServerNames(home, home, { OPENCODE_CONFIG_DIR: "   " }), []);
++  } finally {
++    rmSync(home, { recursive: true, force: true });
 +  }
 +});
 +
@@ -318,6 +495,13 @@ diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemo
 +    }));
 +    const servers = discoverCodemodeServers(root, home, { OPENCLAW_CONFIG_PATH: "~/custom.json" });
 +    assert.equal(servers.claw?.command, "test-claw");
++    mkdirSync(join(home, ".openclaw-work"));
++    writeFileSync(join(home, ".openclaw-work", "openclaw.json"), JSON.stringify({
++      mcp: { servers: { work: { command: "test-work" } } },
++    }));
++    const profile = discoverCodemodeServers(root, root, { OPENCLAW_HOME: home, OPENCLAW_PROFILE: "work" });
++    assert.equal(profile.work?.command, "test-work");
++    assert.equal(profile.claw, undefined);
 +  } finally {
 +    rmSync(root, { recursive: true, force: true });
 +  }
@@ -347,15 +531,28 @@ diff --git a/packages/cli/tests/harness/stub-bin.mjs b/packages/cli/tests/harnes
      chmodSync(path, 0o755);
      return path;
    }
+diff --git a/packages/cli/tests/hooks.runtime.mjs b/packages/cli/tests/hooks.runtime.mjs
+--- a/packages/cli/tests/hooks.runtime.mjs
++++ b/packages/cli/tests/hooks.runtime.mjs
+@@ -1231,7 +1231,7 @@ test("hooks install opencode honors OPENCODE_CONFIG_DIR", async () => {
+ 
+ test("an empty OPENCODE_CONFIG_DIR keeps the default opencode root", async () => {
+   const fx = opencodeFixture("opencode 2.2.5");
+-  await runCli(["hooks", "install", "opencode"], { ...fx.env, OPENCODE_CONFIG_DIR: "   " });
++  await runCli(["hooks", "install", "opencode"], { ...fx.env, OPENCODE_CONFIG_DIR: "" });
+   assert.ok(existsSync(fx.plugin), "an unset-equivalent value must keep the default root");
+ });
+ 
 diff --git a/packages/cli/tests/openclaw-config-root.test.ts b/packages/cli/tests/openclaw-config-root.test.ts
+new file mode 100644
 --- /dev/null
 +++ b/packages/cli/tests/openclaw-config-root.test.ts
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,34 @@
 +import { expect, test } from "bun:test";
 +import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 +import { tmpdir } from "node:os";
 +import { join, sep } from "node:path";
-+import { openClawConfigPath } from "../src/harnesses/additional.js";
++import { openClawConfigPath, openClawProfileConfigEnv } from "../src/harnesses/additional.js";
 +
 +test("OpenClaw overrides normalize parent segments before filesystem access", () => {
 +  const root = mkdtempSync(join(tmpdir(), "caveman-openclaw-root-"));
@@ -369,6 +566,21 @@ diff --git a/packages/cli/tests/openclaw-config-root.test.ts b/packages/cli/test
 +  } finally {
 +    rmSync(root, { recursive: true, force: true });
 +  }
++});
++
++test("OpenClaw root profiles switch only canonical inherited paths", () => {
++  const home = join(tmpdir(), "home$&");
++  const old = join(home, ".openclaw-old", "openclaw.json");
++  const env = { OPENCLAW_HOME: home, OPENCLAW_PROFILE: "old", OPENCLAW_CONFIG_PATH: old };
++  for (const args of [["--profile", "work"], ["--profile=work"]]) {
++    expect(openClawConfigPath(openClawProfileConfigEnv(env, args))).toBe(join(home, ".openclaw-work", "openclaw.json"));
++  }
++  expect(openClawConfigPath(openClawProfileConfigEnv(env, ["--dev"]))).toBe(join(home, ".openclaw-dev", "openclaw.json"));
++  for (const args of [["gateway", "--dev"], ["qa", "matrix", "--profile", "work"], ["--", "--profile", "work"]]) {
++    expect(openClawConfigPath(openClawProfileConfigEnv(env, args))).toBe(old);
++  }
++  const custom = { ...env, OPENCLAW_CONFIG_PATH: "~/private.json" };
++  expect(openClawConfigPath(openClawProfileConfigEnv(custom, ["--profile", "work"]))).toBe(join(home, "private.json"));
 +});
 diff --git a/packages/cli/tests/openclaw-wrap.runtime.mjs b/packages/cli/tests/openclaw-wrap.runtime.mjs
 --- a/packages/cli/tests/openclaw-wrap.runtime.mjs
@@ -388,7 +600,7 @@ diff --git a/packages/cli/tests/openclaw-wrap.runtime.mjs b/packages/cli/tests/o
  import { fileURLToPath } from "node:url";
  import { nativeStub, nodeStub, stubEnv } from "./harness/stub-bin.mjs";
  
-@@ -90,7 +90,7 @@
+@@ -90,7 +90,7 @@ if (ARGV[0] === "version") process.stdout.write(JSON.stringify({ version: "test"
      delete env[key];
    }
    Object.assign(env, extra);
@@ -397,7 +609,7 @@ diff --git a/packages/cli/tests/openclaw-wrap.runtime.mjs b/packages/cli/tests/o
  }
  
  async function listeningProxy(t, binDir) {
-@@ -288,6 +288,50 @@
+@@ -288,6 +288,71 @@ test("wrap openclaw honors OPENCLAW_STATE_DIR when OPENCLAW_CONFIG_PATH is unset
    assert.equal(readFileSync(join(stateDir, "openclaw.json"), "utf8"), apiKeyConfig());
  });
  
@@ -443,6 +655,27 @@ diff --git a/packages/cli/tests/openclaw-wrap.runtime.mjs b/packages/cli/tests/o
 +    assert.equal(cfg.agents.defaults.model.primary, "myprov/gpt-literal");
 +    assert.equal(readFileSync(config, "utf8"), original);
 +  }
++});
++
++test("wrap openclaw reads the selected profile without changing its source", async (t) => {
++  const clawHome = temporary(t, "cave-openclaw-home-");
++  const defaultDir = join(clawHome, ".openclaw");
++  const workDir = join(clawHome, ".openclaw-work");
++  mkdirSync(defaultDir);
++  mkdirSync(workDir);
++  const base = join(defaultDir, "openclaw.json");
++  const work = join(workDir, "openclaw.json");
++  const wanted = apiKeyConfig().replaceAll("gpt-test", "gpt-work");
++  writeFileSync(base, apiKeyConfig());
++  writeFileSync(work, wanted);
++  const { env } = fixtureEnv(t, base, { OPENCLAW_HOME: clawHome, MYPROV_API_KEY: "sk-test" });
++  const out = await runCli(["wrap", "openclaw", "--profile", "work"], env);
++  assert.equal(out.code, 0, out.stderr);
++  const child = JSON.parse(out.stdout);
++  assert.equal(JSON.parse(child.config).agents.defaults.model.primary, "myprov/gpt-work");
++  assert.deepEqual(child.args, ["chat", "--profile", "work"]);
++  assert.equal(readFileSync(work, "utf8"), wanted);
++  assert.equal(readFileSync(base, "utf8"), apiKeyConfig());
 +});
 +
  test("wrap openclaw parses JSON5 base config with comments and trailing commas", async (t) => {
