@@ -5,7 +5,7 @@
 # issues: https://github.com/JuliusBrussee/caveman/issues/1485 historical; absolute-root refusal is local policy.
 # removal: remove each hunk when the pinned CLI enforces the corresponding resolver contract.
 diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
-index e9883c43..b287d9f6 100644
+index e9883c43..0268ec56 100644
 --- a/packages/cli/src/codemode.ts
 +++ b/packages/cli/src/codemode.ts
 @@ -11,7 +11,9 @@ import {
@@ -127,10 +127,22 @@ index e9883c43..b287d9f6 100644
  /**
   * Returns only the external MCP server names configured in OpenCode's own
   * config files. Used by `applyOpenCodeCodemodeOverlay` so we never inject
-@@ -1213,9 +1282,107 @@ export function discoverOpenCodeOwnServerNames(
+@@ -1213,26 +1282,102 @@ export function discoverOpenCodeOwnServerNames(
    return [...names];
  }
  
+-/**
+- * Returns only the external MCP server names configured in Kilo's own config
+- * files so `applyKiloCodemodeOverlay` disables only Kilo-owned servers.
+- */
+-export function discoverKiloOwnServerNames(
+-  workspaceDir: string,
+-  homeDir: string,
+-  env: NodeJS.ProcessEnv = process.env,
+-  trustWorkspace = false,
+-): string[] {
+-  const names = new Set<string>();
+-  for (const p of kiloConfigPaths(workspaceDir, homeDir, env, trustWorkspace)) {
 +// Kilo recursively merges objects; scalar and array overrides replace them.
 +function mergeKiloConfig(prior: unknown, incoming: unknown): unknown {
 +  if (!isPlainRecord(prior) || !isPlainRecord(incoming)) return incoming;
@@ -189,7 +201,10 @@ index e9883c43..b287d9f6 100644
 +  if (projectNames === null) return {};
 +  const flat: Record<string, unknown> = Object.create(null);
 +  for (const path of kiloConfigPaths(workspaceDir, homeDir, env, Boolean(projectEnabled && trustWorkspace))) {
-+    try {
+     try {
+-      const doc = parseJsonRelaxed(readFileSync(p, "utf8")) as { mcp?: unknown };
+-      for (const name of Object.keys(parseOpenCodeMcp(doc?.mcp))) {
+-        names.add(name);
 +      const doc: unknown = parseJsonRelaxed(readFileSync(path, "utf8"));
 +      if (!isPlainRecord(doc) || !isPlainRecord(doc.mcp)) continue;
 +      const mcp = doc.mcp;
@@ -203,9 +218,10 @@ index e9883c43..b287d9f6 100644
 +        for (const [name, incoming] of Object.entries(servers)) {
 +          flat[name] = mergeKiloServerConfig(flat[name], incoming);
 +        }
-+      }
-+    } catch { /* absent or unreadable */ }
-+  }
+       }
+     } catch { /* absent or unreadable */ }
+   }
+-  return [...names];
 +  if (projectNames) {
 +    for (const name of projectNames) delete flat[name];
 +  }
@@ -227,43 +243,28 @@ index e9883c43..b287d9f6 100644
 +    } catch { /* malformed inline configuration is handled by the wrapper */ }
 +  }
 +  return parseOpenCodeMcp(flat);
-+}
-+
- /**
-- * Returns only the external MCP server names configured in Kilo's own config
-- * files so `applyKiloCodemodeOverlay` disables only Kilo-owned servers.
-+ * Returns Kilo-owned external servers eligible for the shared bridge so the
-+ * overlay disables only the servers it takes over.
-  */
- export function discoverKiloOwnServerNames(
-   workspaceDir: string,
-@@ -1223,16 +1390,7 @@ export function discoverKiloOwnServerNames(
-   env: NodeJS.ProcessEnv = process.env,
-   trustWorkspace = false,
- ): string[] {
--  const names = new Set<string>();
--  for (const p of kiloConfigPaths(workspaceDir, homeDir, env, trustWorkspace)) {
--    try {
--      const doc = parseJsonRelaxed(readFileSync(p, "utf8")) as { mcp?: unknown };
--      for (const name of Object.keys(parseOpenCodeMcp(doc?.mcp))) {
--        names.add(name);
--      }
--    } catch { /* absent or unreadable */ }
--  }
--  return [...names];
-+  return Object.keys(discoverKiloServers(workspaceDir, homeDir, env, trustWorkspace));
  }
  
  /**
-@@ -1253,6 +1411,7 @@ export function discoverCodemodeServers(
+@@ -1248,13 +1393,15 @@ export function discoverKiloOwnServerNames(
+  * `trustWorkspace = true` (via `--trust-workspace-mcp` or
+  * `CAVEMAN_TRUST_WORKSPACE_MCP=1`) to explicitly opt in for trusted repos.
+  */
+-export function discoverCodemodeServers(
++export function discoverCodemodeCatalog(
+   workspaceDir: string,
    homeDir: string,
    env: NodeJS.ProcessEnv = process.env,
    trustWorkspace = false,
+-): Record<string, CodemodeServerConfig> {
 +  kiloWorkspaceDir = workspaceDir,
- ): Record<string, CodemodeServerConfig> {
++): { servers: Record<string, CodemodeServerConfig>; bridgedKiloServerNames: string[] } {
    const merged: Record<string, CodemodeServerConfig> = {};
++  let kiloServers: Record<string, CodemodeServerConfig> = {};
    const merge = (src: Record<string, CodemodeServerConfig>) => {
-@@ -1271,8 +1430,7 @@ export function discoverCodemodeServers(
+     for (const [name, cfg] of Object.entries(src)) {
+       if (isValidServer(cfg) && !isSelfServer(name, cfg)) merged[name] = cfg;
+@@ -1271,8 +1418,7 @@ export function discoverCodemodeServers(
        merge(parseJsonServers(cursorDoc?.mcpServers));
      } catch { /* absent */ }
  
@@ -273,7 +274,7 @@ index e9883c43..b287d9f6 100644
      try {
        const openclawDoc = parseJsonRelaxed(readFileSync(openclawPath, "utf8")) as { mcp?: { servers?: unknown } };
        merge(parseJsonServers(openclawDoc?.mcp?.servers));
-@@ -1285,12 +1443,7 @@ export function discoverCodemodeServers(
+@@ -1285,12 +1431,8 @@ export function discoverCodemodeServers(
        } catch { /* absent */ }
      }
  
@@ -283,10 +284,25 @@ index e9883c43..b287d9f6 100644
 -        merge(parseOpenCodeMcp(kiloDoc?.mcp));
 -      } catch { /* absent */ }
 -    }
-+    merge(discoverKiloServers(kiloWorkspaceDir, homeDir, env, trustWorkspace));
++    kiloServers = discoverKiloServers(kiloWorkspaceDir, homeDir, env, trustWorkspace);
++    merge(kiloServers);
  
      const geminiHome = expandHomeOverride(env.GEMINI_CLI_HOME, homeDir, env) ?? homeDir;
      try {
+@@ -1363,7 +1505,12 @@ export function discoverCodemodeServers(
+     } catch { /* absent */ }
+   }
+ 
+-  return merged;
++  return {
++    servers: merged,
++    // Merge preserves the winning object. A homonym from another source
++    // must not cause the native Kilo server to be masked.
++    bridgedKiloServerNames: Object.keys(kiloServers).filter((name) => merged[name] === kiloServers[name]),
++  };
+ }
+ 
+ /**
 diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harnesses/additional.ts
 --- a/packages/cli/src/harnesses/additional.ts
 +++ b/packages/cli/src/harnesses/additional.ts
@@ -481,10 +497,20 @@ diff --git a/packages/cli/src/harnesses/opencode.ts b/packages/cli/src/harnesses
  
  // OpenCode prefers opencode.jsonc over opencode.json when both exist.
 diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
-index 7fc9be3f..2fc79744 100644
+index 7fc9be3f..ccbc779b 100644
 --- a/packages/cli/src/index.ts
 +++ b/packages/cli/src/index.ts
-@@ -64,6 +64,7 @@ import {
+@@ -37,8 +37,7 @@ import {
+   applyKiloCodemodeOverlay,
+   applyOpenCodeCodemodeOverlay,
+   detectOpenCodeConfigSchema,
+-  discoverCodemodeServers,
+-  discoverKiloOwnServerNames,
++  discoverCodemodeCatalog,
+   discoverOpenCodeOwnServerNames,
+   NATIVE_CODEMODE_AGENTS,
+   patchEphemeralOpenClawCodemode,
+@@ -64,6 +63,7 @@ import {
    kiloConfigLocation,
    kiloConfigPath,
    openClawConfigPath,
@@ -492,7 +518,7 @@ index 7fc9be3f..2fc79744 100644
    openClawStateDir,
    opencodeConfigDir,
    opencodeConfigPath,
-@@ -6933,7 +6934,14 @@ async function spawnWrapped(
+@@ -6933,7 +6933,14 @@ async function spawnWrapped(
      process.stderr.write(`${mark("warn")} Hermes Code Mode is disabled: it does not preserve MCP filters and can overwrite Hermes configuration; launching without --codemode\n`);
      if (opts.mcpMode === "codemode") opts.mcpMode = "auto";
    }
@@ -508,17 +534,21 @@ index 7fc9be3f..2fc79744 100644
    const ephemeralMcp = !direct && agent && (agent.id === "claude" || agent.id === "codex" || codemodeRequested)
      && !opts.minimal && (opts.mcpMode === "auto" || opts.mcpMode === "codemode" || opts.codemode) && wrapRecoveryEligible(opts)
      ? probeMcpBinary()
-@@ -6960,7 +6968,8 @@ async function spawnWrapped(
+@@ -6959,9 +6966,10 @@ async function spawnWrapped(
+   }
    const codemodeEnabled = Boolean(codemodeRequested && codemodeLaunch);
    const trustWorkspaceMcp = Boolean(opts.trustWorkspaceMcp || process.env.CAVEMAN_TRUST_WORKSPACE_MCP === "1");
-   const codemodeServers: Record<string, CodemodeServerConfig> = codemodeEnabled
+-  const codemodeServers: Record<string, CodemodeServerConfig> = codemodeEnabled
 -    ? discoverCodemodeServers(process.cwd(), homedir(), process.env, trustWorkspaceMcp)
-+    ? discoverCodemodeServers(workspaceDir, homedir(),
+-    : {};
++  const { servers: codemodeServers, bridgedKiloServerNames } = codemodeEnabled
++    ? discoverCodemodeCatalog(workspaceDir, homedir(),
 +      agent?.id === "openclaw" ? openClawProfileConfigEnv(process.env, cmdArgs) : process.env, trustWorkspaceMcp, kiloWorkspace ?? workspaceDir)
-     : {};
++    : { servers: {}, bridgedKiloServerNames: [] };
    const mcpRecovery = !direct && (
      Boolean(ephemeralMcpBinary && (agent?.id === "claude" || agent?.id === "codex"))
-@@ -7202,7 +7211,7 @@ async function spawnWrapped(
+     || codemodeVerifiedRecovery
+@@ -7202,7 +7210,7 @@ async function spawnWrapped(
        const cfgPath = writeEphemeralCodemodeConfig(cmDir, codemodeServers);
        const cmEntry = {
          command: codemodeLaunch.command,
@@ -527,16 +557,16 @@ index 7fc9be3f..2fc79744 100644
        };
        if (agent.id === "gemini") {
          env.GEMINI_CLI_SYSTEM_SETTINGS_PATH = writeGeminiCodemodeSettingsOverlay(
-@@ -7238,7 +7247,7 @@ async function spawnWrapped(
+@@ -7238,7 +7246,7 @@ async function spawnWrapped(
          env.KILO_CONFIG_CONTENT = applyKiloCodemodeOverlay(
            env.KILO_CONFIG_CONTENT,
            cmEntry,
 -          discoverKiloOwnServerNames(process.cwd(), homedir(), process.env, trustWorkspaceMcp),
-+          discoverKiloOwnServerNames(kiloWorkspace ?? workspaceDir, homedir(), process.env, trustWorkspaceMcp),
++          bridgedKiloServerNames,
          );
        } else if (agent.id === "openclaw" && env.OPENCLAW_CONFIG_PATH) {
          patchEphemeralOpenClawCodemode(env.OPENCLAW_CONFIG_PATH, cmEntry);
-@@ -7842,9 +7851,9 @@ function baseConfigPath(base: NonNullable<ConfigFileInjection["base_config"]>):
+@@ -7842,9 +7850,9 @@ function baseConfigPath(base: NonNullable<ConfigFileInjection["base_config"]>):
    return expandTilde(base.path);
  }
  
@@ -549,7 +579,7 @@ index 7fc9be3f..2fc79744 100644
    try {
      return readJson5Lenient(path);
    } catch (e) {
-@@ -13410,7 +13419,7 @@ function withoutCavemanMcpServer(overlay: JsonObject): JsonObject {
+@@ -13410,7 +13418,7 @@ function withoutCavemanMcpServer(overlay: JsonObject): JsonObject {
  }
  
  function applyConfigFileInjection(env: NodeJS.ProcessEnv, agent: AgentProfile, inj: ConfigFileInjection, gw: string, modeGw = gw, mcpMode: McpSurfaceMode = "auto", agentArgs: string[] = [], upstreams?: PublishedUpstreams) {
@@ -558,7 +588,7 @@ index 7fc9be3f..2fc79744 100644
    const mode = wrapMode(modeGw);
    const staticOverlay = mode === "managed" && inj.config_overlay.managed !== undefined ? inj.config_overlay.managed : inj.config_overlay.local;
    const builder = overlayBuilders[agent.id];
-@@ -13763,6 +13772,17 @@ export function buildWrapEnv(agent?: AgentProfile, gw = gatewayURL(), mcpMode: M
+@@ -13763,6 +13771,17 @@ export function buildWrapEnv(agent?: AgentProfile, gw = gatewayURL(), mcpMode: M
        ? { optionalOpenAIKeyReference: "{env:OPENAI_API_KEY}" }
        : {};
      let rendered = renderDeep(content, renderedGw, env, renderOptions);
@@ -576,7 +606,7 @@ index 7fc9be3f..2fc79744 100644
      if (agent.id === "kilo" && mcpMode === "auto") {
        const ownedMcp = ownedMcpRegistration(agent.id, agentArgs);
        if (ownedMcp) {
-@@ -16631,13 +16651,14 @@ function kiloHigherPriorityRouteOverride(): AgentRouteOverride | null {
+@@ -16631,13 +16650,14 @@ function kiloHigherPriorityRouteOverride(): AgentRouteOverride | null {
    return null;
  }
  
@@ -588,9 +618,9 @@ index 7fc9be3f..2fc79744 100644
 -  const higherPriority = kiloHigherPriorityRouteOverride();
 -  if (higherPriority) return higherPriority;
 +type KiloInvocation = {
-+  command?: string;
-+  modelValue?: string;
-+  directory?: string;
++  command: string | undefined;
++  modelValue: string | undefined;
++  directory: string | undefined;
 +  ambiguousDirectory: boolean;
 +};
 +
@@ -598,7 +628,7 @@ index 7fc9be3f..2fc79744 100644
    const separator = args.indexOf("--");
    const parsedArgs = separator === -1 ? args : args.slice(0, separator);
    const valueOptions = new Set([
-@@ -16655,6 +16676,9 @@ function kiloRouteOverride(agent: AgentProfile, args: string[]): AgentRouteOverr
+@@ -16655,6 +16675,9 @@ function kiloRouteOverride(agent: AgentProfile, args: string[]): AgentRouteOverr
    let command: string | undefined;
    let modelValue: string | undefined;
    let modelOccurrences = 0;
@@ -608,7 +638,7 @@ index 7fc9be3f..2fc79744 100644
    for (let index = 0; index < parsedArgs.length; index++) {
      const arg = parsedArgs[index]!;
      if (arg === "--attach" || arg.startsWith("--attach=")) {
-@@ -16677,15 +16701,16 @@ function kiloRouteOverride(agent: AgentProfile, args: string[]): AgentRouteOverr
+@@ -16677,15 +16700,16 @@ function kiloRouteOverride(agent: AgentProfile, args: string[]): AgentRouteOverr
      const equals = arg.indexOf("=");
      const optionName = equals === -1 ? arg : arg.slice(0, equals);
      if (valueOptions.has(optionName)) {
@@ -632,7 +662,7 @@ index 7fc9be3f..2fc79744 100644
        continue;
      }
      if (booleanOptions.has(optionName)) {
-@@ -16700,7 +16725,7 @@ function kiloRouteOverride(agent: AgentProfile, args: string[]): AgentRouteOverr
+@@ -16700,7 +16724,7 @@ function kiloRouteOverride(agent: AgentProfile, args: string[]): AgentRouteOverr
        continue;
      }
      if (arg.startsWith("-")) {
@@ -641,7 +671,7 @@ index 7fc9be3f..2fc79744 100644
      }
      if (command === undefined) {
        command = arg;
-@@ -16714,6 +16739,33 @@ function kiloRouteOverride(agent: AgentProfile, args: string[]): AgentRouteOverr
+@@ -16714,6 +16738,33 @@ function kiloRouteOverride(agent: AgentProfile, args: string[]): AgentRouteOverr
      }
    }
    if (modelOccurrences > 1) return { surface: "--model", reason: "is repeated or malformed" };
@@ -676,7 +706,7 @@ index 7fc9be3f..2fc79744 100644
    const routedModels = kiloProfileModelIds(agent);
    if (routedModels.size === 0) return { surface: "routing profile", reason: "does not confine Kilo to Caveman providers" };
 diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemode.runtime.mjs
-index 5e37a653..29b69e92 100644
+index 5e37a653..d9b2a394 100644
 --- a/packages/cli/tests/codemode.runtime.mjs
 +++ b/packages/cli/tests/codemode.runtime.mjs
 @@ -1,6 +1,6 @@
@@ -687,7 +717,46 @@ index 5e37a653..29b69e92 100644
  import { join } from "node:path";
  import { tmpdir } from "node:os";
  import {
-@@ -242,6 +242,247 @@ mcp_servers:
+@@ -8,8 +8,7 @@ import {
+   applyOpenCodeCodemodeOverlay,
+   buildHermesEphemeralCodemodeHome,
+   detectOpenCodeConfigSchema,
+-  discoverCodemodeServers,
+-  discoverKiloOwnServerNames,
++  discoverCodemodeCatalog,
+   discoverOpenCodeOwnServerNames,
+   mergeHermesConfigEdits,
+   NATIVE_CODEMODE_AGENTS,
+@@ -23,8 +22,9 @@ import {
+   writeGeminiCodemodeSettingsOverlay,
+ } from "../dist/codemode.js";
+ import { isolatedCliEnv, runCli } from "./_cli.mjs";
++import { nativeStub, nodeStub } from "./harness/stub-bin.mjs";
+ 
+-test("discoverCodemodeServers merges codex, claude, and project .mcp.json while excluding self", () => {
++test("Code Mode merges codex, claude, and project .mcp.json while excluding self", () => {
+   const root = mkdtempSync(join(tmpdir(), "caveman-codemode-test-"));
+   const home = join(root, "home");
+   const ws = join(root, "repo");
+@@ -66,7 +66,7 @@ command = "caveman-mcp"
+     }));
+ 
+     // Default (untrusted workspace): ignores checkout `.mcp.json`, loads user-home configs only.
+-    const defaultDiscovered = discoverCodemodeServers(ws, home);
++    const { servers: defaultDiscovered } = discoverCodemodeCatalog(ws, home);
+     assert.equal(defaultDiscovered.caveman, undefined);
+     assert.equal(defaultDiscovered["caveman-codemode"], undefined);
+     assert.equal(defaultDiscovered.remote_http, undefined, "untrusted workspace .mcp.json must be skipped by default");
+@@ -76,7 +76,7 @@ command = "caveman-mcp"
+     assert.equal(defaultDiscovered.sentry?.command, "sentry-mcp");
+ 
+     // Explicit opt-in (`trustWorkspace = true`): merges project `.mcp.json` on top.
+-    const trusted = discoverCodemodeServers(ws, home, process.env, true);
++    const { servers: trusted } = discoverCodemodeCatalog(ws, home, process.env, true);
+     assert.equal(trusted.remote_http?.url, "https://example.invalid/mcp");
+     assert.equal(trusted.github?.command, "github-mcp-local");
+   } finally {
+@@ -242,6 +242,253 @@ mcp_servers:
    }
  });
  
@@ -719,8 +788,8 @@ index 5e37a653..29b69e92 100644
 +      [{ KILO_CONFIG: "  " }, ["default", "disabledByOverride", "file", "shared"], "file"],
 +      [{ KILO_CONFIG: "  ", KILO_CONFIG_DIR: " " }, ["default", "directory", "file", "shared"], "directory"],
 +    ]) {
-+      assert.deepEqual(discoverKiloOwnServerNames(root, home, env).sort(), names);
-+      const servers = discoverCodemodeServers(root, home, env);
++      const { servers, bridgedKiloServerNames } = discoverCodemodeCatalog(root, home, env);
++      assert.deepEqual(bridgedKiloServerNames.sort(), names);
 +      assert.deepEqual(Object.keys(servers).sort(), names);
 +      assert.equal(servers.shared.url, "https://shared.invalid/mcp");
 +      assert.deepEqual({ ...servers.shared.headers }, { Authorization: "Bearer test", Mode: winner });
@@ -762,7 +831,7 @@ index 5e37a653..29b69e92 100644
 +      },
 +    }));
 +    const env = { KILO_CONFIG: override };
-+    const servers = discoverCodemodeServers(root, home, env);
++    const { servers, bridgedKiloServerNames } = discoverCodemodeCatalog(root, home, env);
 +    assert.deepEqual(servers.retargeted, { url: "https://new.invalid/mcp" });
 +    assert.deepEqual(servers.replaced, { url: "https://new.invalid/mcp", headers: { "X-New": "fixture" } });
 +    assert.deepEqual(servers.local, { command: "second" });
@@ -772,7 +841,7 @@ index 5e37a653..29b69e92 100644
 +    assert.deepEqual(servers.changedScript, { command: "runtime", args: ["two"] });
 +    assert.deepEqual(servers.argsOnly, { command: "runtime", args: ["new"] });
 +    assert.deepEqual(servers.equivalent, { command: "runtime", args: ["same"], env: { LOCAL: "fixture" } });
-+    assert.deepEqual(discoverKiloOwnServerNames(root, home, env).sort(), Object.keys(servers).sort());
++    assert.deepEqual(bridgedKiloServerNames.sort(), Object.keys(servers).sort());
 +  } finally {
 +    rmSync(root, { recursive: true, force: true });
 +  }
@@ -799,8 +868,9 @@ index 5e37a653..29b69e92 100644
 +      KILO_CONFIG_CONTENT: JSON.stringify({ mcp: { homeLayer: { enabled: false }, inlineOnly: local } }),
 +    };
 +    const names = ["explicit", "literal"];
-+    assert.deepEqual(discoverKiloOwnServerNames(root, home, env).sort(), names);
-+    assert.deepEqual(Object.keys(discoverCodemodeServers(root, home, env)).sort(), names);
++    const { servers, bridgedKiloServerNames } = discoverCodemodeCatalog(root, home, env);
++    assert.deepEqual(bridgedKiloServerNames.sort(), names);
++    assert.deepEqual(Object.keys(servers).sort(), names);
 +  } finally {
 +    rmSync(root, { recursive: true, force: true });
 +  }
@@ -822,10 +892,11 @@ index 5e37a653..29b69e92 100644
 +    write(join(repo, ".kilo"), { shared: { enabled: false }, projectOnly: entry });
 +    write(workspace, { optedIn: entry });
 +    for (const [trust, names] of [[false, ["global"]], [true, ["global", "optedIn"]]]) {
-+      assert.deepEqual(discoverKiloOwnServerNames(workspace, home, {}, trust).sort(), names);
-+      assert.deepEqual(Object.keys(discoverCodemodeServers(workspace, home, {}, trust)).sort(), names);
++      const { servers, bridgedKiloServerNames } = discoverCodemodeCatalog(workspace, home, {}, trust);
++      assert.deepEqual(bridgedKiloServerNames.sort(), names);
++      assert.deepEqual(Object.keys(servers).sort(), names);
 +    }
-+    assert.deepEqual(discoverKiloOwnServerNames(workspace, home, { KILO_DISABLE_PROJECT_CONFIG: "TRUE" }, true).sort(),
++    assert.deepEqual(discoverCodemodeCatalog(workspace, home, { KILO_DISABLE_PROJECT_CONFIG: "TRUE" }, true).bridgedKiloServerNames.sort(),
 +      ["global", "shared"]);
 +  } finally {
 +    rmSync(root, { recursive: true, force: true });
@@ -839,24 +910,26 @@ index 5e37a653..29b69e92 100644
 +  const target = join(cwd, "selected project");
 +  const global = join(isolated.home, ".config", "kilo");
 +  const project = join(target, ".kilo");
-+  const mcp = join(bin, "caveman-mcp");
++  const gemini = join(isolated.home, ".gemini");
 +  const entry = { type: "local", command: ["fixture"] };
 +  try {
 +    mkdirSync(global, { recursive: true });
 +    mkdirSync(project, { recursive: true });
-+    writeFileSync(join(global, "kilo.json"), JSON.stringify({ mcp: { shared: entry, kept: entry } }));
++    mkdirSync(gemini, { recursive: true });
++    writeFileSync(join(global, "kilo.json"), JSON.stringify({ mcp: { shared: entry, kept: entry, collision: entry } }));
++    writeFileSync(join(gemini, "settings.json"), JSON.stringify({ mcpServers: { collision: { command: "gemini-fixture" } } }));
 +    writeFileSync(join(project, "kilo.json"), JSON.stringify({ mcp: { shared: { enabled: false } } }));
 +    writeFileSync(join(target, ".mcp.json"), JSON.stringify({ mcpServers: { wrongProject: { command: "fixture" } } }));
 +    writeFileSync(join(isolated.home, "cloud.json"), JSON.stringify({ wrap: { proxy: false } }));
-+    writeFileSync(mcp,
-+      `#!/bin/sh\nprintf '%s\\n' '{"version":"0.5.0","capabilities":["mcp_recovery","codemode"]}'\n`, { mode: 0o755 });
-+    const stub = `#!/bin/sh
-+"${process.execPath}" -e 'const fs=require("fs"), mcp=JSON.parse(process.env.KILO_CONFIG_CONTENT).mcp;
++    const mcp = nativeStub(bin, "caveman-mcp", `
++if (ARGV[0] === "version") process.stdout.write(JSON.stringify({version: "0.5.0", capabilities: ["mcp_recovery", "codemode"]}));
++`);
++    const stub = `import { readFileSync } from "node:fs";
++const mcp=JSON.parse(process.env.KILO_CONFIG_CONTENT).mcp;
 +const cmd=mcp?.["caveman-codemode"]?.command;
-+console.log(JSON.stringify({mcp, argv:process.argv.slice(1), workspace:cmd?.[cmd.indexOf("--workspace")+1],
-+  servers:cmd ? JSON.parse(fs.readFileSync(cmd[cmd.indexOf("--config")+1], "utf8")).mcpServers : null}));' -- "$@"
-+`;
-+    for (const name of ["kilo", "kilocode"]) writeFileSync(join(bin, name), stub, { mode: 0o755 });
++console.log(JSON.stringify({mcp, argv:ARGV, workspace:cmd?.[cmd.indexOf("--workspace")+1],
++  servers:cmd ? JSON.parse(readFileSync(cmd[cmd.indexOf("--config")+1], "utf8")).mcpServers : null}));`;
++    for (const name of ["kilo", "kilocode"]) nodeStub(bin, name, stub);
 +    const env = {
 +      ...isolated.env, PATH: `${bin}:/usr/bin:/bin`, CAVEMAN_MCP_BIN: mcp, CAVE_GATEWAY_URL: "http://127.0.0.1:18802",
 +      PWD: cwd, KILO_DB: ":memory:", KILO_CONFIG: "", KILO_CONFIG_CONTENT: "", KILO_CONFIG_DIR: "",
@@ -868,7 +941,9 @@ index 5e37a653..29b69e92 100644
 +      const result = JSON.parse(res.stdout);
 +      assert.deepEqual(result.argv, args);
 +      assert.equal(result.workspace, realpathSync(target));
-+      assert.deepEqual(Object.keys(result.servers), ["kept"]);
++      assert.deepEqual(Object.keys(result.servers).sort(), ["collision", "kept"]);
++      assert.equal(result.servers.collision.command, "gemini-fixture");
++      assert.equal(result.mcp.collision, undefined);
 +      assert.deepEqual(result.mcp.kept, { enabled: false });
 +      assert.equal(result.mcp.shared, undefined);
 +    }
@@ -918,13 +993,13 @@ index 5e37a653..29b69e92 100644
 +    writeFileSync(join(home, "custom.json"), JSON.stringify({
 +      mcp: { servers: { claw: { command: "test-claw" } } },
 +    }));
-+    const servers = discoverCodemodeServers(root, home, { OPENCLAW_CONFIG_PATH: "~/custom.json" });
++    const { servers } = discoverCodemodeCatalog(root, home, { OPENCLAW_CONFIG_PATH: "~/custom.json" });
 +    assert.equal(servers.claw?.command, "test-claw");
 +    mkdirSync(join(home, ".openclaw-work"));
 +    writeFileSync(join(home, ".openclaw-work", "openclaw.json"), JSON.stringify({
 +      mcp: { servers: { work: { command: "test-work" } } },
 +    }));
-+    const profile = discoverCodemodeServers(root, root, { OPENCLAW_HOME: home, OPENCLAW_PROFILE: "work" });
++    const { servers: profile } = discoverCodemodeCatalog(root, root, { OPENCLAW_HOME: home, OPENCLAW_PROFILE: "work" });
 +    assert.equal(profile.work?.command, "test-work");
 +    assert.equal(profile.claw, undefined);
 +  } finally {
@@ -935,6 +1010,24 @@ index 5e37a653..29b69e92 100644
  test("OpenCode/Kilo own-server scoping, JSONC parsing, Gemini/Qwen mcp.allowed, and Codex dotted TOML", () => {
    const root = mkdtempSync(join(tmpdir(), "caveman-multi-cm-"));
    const home = join(root, "home");
+@@ -271,7 +518,7 @@ test("OpenCode/Kilo own-server scoping, JSONC parsing, Gemini/Qwen mcp.allowed,
+ 
+     const ocOwn = discoverOpenCodeOwnServerNames(ws, home, {});
+     assert.deepEqual(ocOwn, ["oc_native"]);
+-    const kiloOwn = discoverKiloOwnServerNames(ws, home, {});
++    const { bridgedKiloServerNames: kiloOwn } = discoverCodemodeCatalog(ws, home, {});
+     assert.deepEqual(kiloOwn, ["kilo_srv"]);
+ 
+     const ocOverlay = JSON.parse(applyOpenCodeCodemodeOverlay(undefined, ocOwn, cmEntry));
+@@ -503,7 +750,7 @@ test("OpenCode V2 Code Mode discovers mcp.servers, masks with disabled: true, pr
+     writeFileSync(v2Path, v2Original);
+ 
+     // 1. Discovery reads V2 mcp.servers, skips disabled: true and self.
+-    const discovered = discoverCodemodeServers(ws, home, {});
++    const { servers: discovered } = discoverCodemodeCatalog(ws, home, {});
+     assert.equal(discovered.docs?.url, "https://docs.example.invalid/mcp");
+     assert.equal(discovered.local_tool?.command, "tool-mcp");
+     assert.deepEqual(discovered.local_tool?.args, ["--stdio"]);
 diff --git a/packages/cli/tests/harness/stub-bin.mjs b/packages/cli/tests/harness/stub-bin.mjs
 --- a/packages/cli/tests/harness/stub-bin.mjs
 +++ b/packages/cli/tests/harness/stub-bin.mjs
