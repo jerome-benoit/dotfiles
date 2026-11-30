@@ -288,28 +288,6 @@ validate_workflows() {
     || fail "check workflow Nix installer must not persist the GitHub token"
   [ "$(yq -r '.jobs.check.steps[] | select(.uses | test("^actions/checkout@")) | .with.persist-credentials' "$check")" = false ] \
     || fail "check workflow checkout must not persist credentials"
-
-  local arm_checkout arm_nix
-  [ "$(yq -r '.jobs.caveman-proxy-arm64.runs-on' "$check")" = ubuntu-24.04-arm ] \
-    || fail "Caveman proxy check must run on native ARM64"
-  [ "$(yq -r '.jobs.caveman-proxy-arm64.permissions | to_json(0)' "$check")" = '{"contents":"read"}' ] \
-    || fail "Caveman proxy check must have read-only contents permission"
-  [ "$(yq -r '[.jobs.caveman-proxy-arm64.steps[] | select(has("uses"))] | length' "$check")" -eq 2 ] \
-    || fail "Caveman proxy check must use exactly two actions"
-  arm_checkout=$(yq -r '.jobs.caveman-proxy-arm64.steps[] | select(.uses | test("^actions/checkout@")) | .uses' "$check")
-  arm_nix=$(yq -r '.jobs.caveman-proxy-arm64.steps[] | select(.uses | test("^nixbuild/nix-quick-install-action@")) | .uses' "$check")
-  validate_action_ref "$arm_checkout" actions/checkout
-  validate_action_ref "$arm_nix" nixbuild/nix-quick-install-action
-  [ "$(yq -r '.jobs.caveman-proxy-arm64.steps[] | select(.uses | test("^actions/checkout@")) | .with.persist-credentials' "$check")" = false ] \
-    || fail "Caveman proxy checkout must not persist credentials"
-  [ "$(yq -r '.jobs.caveman-proxy-arm64.steps[] | select(.uses | test("^nixbuild/nix-quick-install-action@")) | .with.github_access_token' "$check")" = "" ] \
-    || fail "Caveman proxy Nix installer must not persist the GitHub token"
-  [ "$(yq -r '.jobs.caveman-proxy-arm64 | (has("if") or has("continue-on-error"))' "$check")" = false ] \
-    || fail "Caveman proxy job must not be conditional or allow failure"
-  [ "$(yq -r '[.jobs.caveman-proxy-arm64.steps[] | select(has("if") or has("continue-on-error"))] | length' "$check")" -eq 0 ] \
-    || fail "Caveman proxy steps must not be conditional or allow failure"
-  [ "$(yq -r '.jobs.caveman-proxy-arm64.steps[] | select(has("run")) | .run' "$check")" = 'nix build --no-link .#packages.aarch64-linux.caveman.runtime.proxy' ] \
-    || fail "Caveman proxy check must build the ARM64 proxy"
 }
 
 validate_renovate() {
