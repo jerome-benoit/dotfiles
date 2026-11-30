@@ -116,27 +116,22 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  		}
  		rawRetried = true
  		logicalSent = logicalBody
-@@ -439,7 +447,9 @@
+@@ -439,7 +447,8 @@
  	stream := streamingResponse(resp.Header) || responsesStreamRequested
  	var responseBody io.Reader = resp.Body
  	var completionTracker streamCompletionTracker
 -	if responsesStreamRoute && stream && resp.StatusCode >= http.StatusOK &&
-+	encoding := strings.TrimSpace(resp.Header.Get("Content-Encoding"))
-+	identity := encoding == "" || strings.EqualFold(encoding, "identity")
++	identity := identityResponsesEncoding(resp.Header)
 +	if identity && responsesStreamRoute && stream && resp.StatusCode >= http.StatusOK &&
  		resp.StatusCode < http.StatusBadRequest {
  		// The request's own stream flag is not proof the RESPONSE is SSE. A 200
  		// carrying a genuine JSON body has no terminal Responses event, so the
-@@ -460,6 +470,16 @@
+@@ -460,6 +469,12 @@
  			w.Header().Del("Content-Length")
  		}
  	}
-+	if completionTracker == nil && identity && logicalBody != nil && isChatGPTEventStream(resp.Header) {
-+		reader := &chatGPTSSECompletionReader{source: responseBody, observeOnly: true}
-+		completionTracker, responseBody = reader, reader
-+	}
-+	if completionTracker == nil && logicalBody != nil && !isChatGPTEventStream(resp.Header) {
-+		if reader := newResponsesJSONReader(responseBody, encoding); reader != nil {
++	if completionTracker == nil && logicalBody != nil {
++		if reader := observeResponses(responseBody, resp.Header); reader != nil {
 +			defer reader.close()
 +			completionTracker, responseBody = reader, reader
 +		}
@@ -144,7 +139,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  	w.WriteHeader(resp.StatusCode)
  	counter, errCode := s.streamResponse(w, r, io.TeeReader(responseBody, respCapture), stream, requestID, completionTracker)
  	respBytes := counter.n
-@@ -482,11 +502,13 @@
+@@ -482,11 +497,13 @@
  	}
  
  	requestHashComplete := chatGPTRequestHashComplete(requestBodyFullyRead, r.ContentLength, reqCapture, requestBodyTracker)
@@ -162,7 +157,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  			rawRetried, false, false, comp, sentSeq, evidence.SessionID, requestID,
  		))
  	}
-@@ -745,27 +767,36 @@
+@@ -745,27 +762,36 @@
  	return false
  }
  
@@ -211,7 +206,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  		r.delivered = true
  	}
  }
-@@ -774,6 +805,10 @@
+@@ -774,6 +800,10 @@
  	return r.delivered
  }
  
@@ -222,7 +217,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  func isChatGPTEventStream(header http.Header) bool {
  	mediaType, _, err := mime.ParseMediaType(header.Get("Content-Type"))
  	return err == nil && strings.EqualFold(mediaType, "text/event-stream")
-@@ -809,15 +844,21 @@
+@@ -809,15 +839,21 @@
  	}
  
  	r.eof = true
@@ -248,7 +243,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  			r.endingErr = io.ErrUnexpectedEOF
  		}
  	}
-@@ -831,126 +872,113 @@
+@@ -831,126 +867,113 @@
  }
  
  func (r *chatGPTSSECompletionReader) scan(p []byte) {
@@ -575,7 +570,14 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
  			&chatGPTRoute{from: AutoModel, answer: route, model: model}, evidence)
  	}
  	if err != nil {
-@@ -331,18 +346,23 @@
+@@ -325,24 +340,29 @@
+ 	}
+ 	defer resp.Body.Close()
+ 	stream := streamingResponse(resp.Header)
+-	identity := resp.Header.Get("Content-Encoding") == "" || strings.EqualFold(resp.Header.Get("Content-Encoding"), "identity")
++	identity := identityResponsesEncoding(resp.Header)
+ 	// The capture reads the provider's own bytes: usage and last come from them.
+ 	respCapture := &cappedBuffer{limit: chatGPTCaptureLimit}
  	var served servedModel
  	sink := io.MultiWriter(respCapture, &served)
  	var scanner *providers.UsageScanner
@@ -604,8 +606,8 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
  		resp.Header.Set("Content-Length", strconv.Itoa(len(data)))
  		src = bytes.NewReader(data)
  	}
-+	if completionTracker == nil && candidate && !isChatGPTEventStream(resp.Header) {
-+		if reader := newResponsesJSONReader(src, resp.Header.Get("Content-Encoding")); reader != nil {
++	if completionTracker == nil && candidate {
++		if reader := observeResponses(src, resp.Header); reader != nil {
 +			defer reader.close()
 +			completionTracker, src = reader, reader
 +		}
@@ -1128,7 +1130,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	var comp *compressionOutcome
  	var lockedRoutes []compiledRoute
  	// toolSchemaHandle is the CCR handle of the original tool catalog, set only
-@@ -408,144 +426,240 @@
+@@ -408,144 +426,250 @@
  	// its forwarding was decided: one still in flight then (a fork's raw retry,
  	// say) may not have been cached, or pinned, yet.
  	sentSeq := s.prefixSeq.Add(1)
@@ -1321,10 +1323,20 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
 +					replacementScope = "|responses-pool:" + hex.EncodeToString(epochRoute[:])
 +					// The direct retrieval loop cannot run on a pool target.
 +					serverRetrieve, serverRetrieveAllowed = false, false
++					switch {
++					case pool.Via != "local":
++						markerOnlyAllowed = false
++					case pool.Mode == AuthModePAYG:
++						// Still require the caller's recovery proof below.
++					case pool.Mode == AuthModeSubscription || pool.Mode == AuthModeOAuth:
++						markerOnlyAllowed = markerOnlyAllowed && pool.Wire == translate.Responses && s.liveZoneCompressionAllowed(adapter, body)
++					default:
++						markerOnlyAllowed = false
+ 					}
 +					if pool.Via != "cloud" && pool.Wire != translate.Responses {
 +						// Cross-wire translation forwards top-level tools, not additional_tools.
 +						markerOnlyAllowed = markerOnlyAllowed && hasTopLevelMcpRetrieveTool(body)
- 					}
++					}
 +				} else if providerUsesResponsesTools(meta.Provider, meta.Endpoint) && markerOnlyAllowed {
 +					// A caller with MCP recovery does not need an injected tool.
 +					serverRetrieve, serverRetrieveAllowed = false, false
@@ -1491,7 +1503,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  					RuntimeMode: rc.RuntimeMode,
  					AuthMode:    string(authMode),
  					Optimizers:  rc.Optimizers,
-@@ -553,13 +667,21 @@
+@@ -553,13 +677,21 @@
  				})
  				if terr != nil {
  					if s.logger != nil {
@@ -1517,7 +1529,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  			if s.breakpointPlanAllowed(evidence.SessionID) {
  				if planned, ok := s.planBreakpoints(adapter, transform.Body, meta, authMode == AuthModePAYG); ok {
  					transform.Body = planned
-@@ -567,77 +689,29 @@
+@@ -567,77 +699,29 @@
  					breakpointPlanned = true
  				}
  			}
@@ -1611,7 +1623,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		// An Anthropic message thread binds server-side message IDs to Anthropic's
  		// own server (never route thread:create or thread:continue to a pool target)
  		// and locks the thread fingerprint to Turn 1's model on continuation.
-@@ -690,6 +764,11 @@
+@@ -690,6 +774,11 @@
  			}
  			w.Header().Del("x-caveman-routed-from")
  			answer.reject(false) // the rest of this ask stays on the asked model
@@ -1623,7 +1635,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  			// The asked model runs at the answered effort, as a non-pool answer
  			// would, fitted to that model's levels (the word was chosen for the target).
  			answer = RouteAnswer{Outcome: "degraded", Reason: result.errMsg, DecisionID: answer.DecisionID,
-@@ -713,12 +792,18 @@
+@@ -713,12 +802,18 @@
  		if (answer.Outcome != "off" || answer.Reason != "") && !s.routes.keyRefused(run.key) {
  			transform.Body = run.withCacheKey(meta.Provider, transform.Body)
  		}
@@ -1645,7 +1657,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  			run.localTurnEffort = true
  			run.key = localTurnEffortSessionKey(run, adapter, meta, transform.Body)
  			answer, active := planLocalTurnEffort(meta.Provider, meta.Endpoint, meta.Model, transform.Body)
-@@ -756,8 +841,11 @@
+@@ -756,8 +851,11 @@
  	providerCachePrefixSHA256, providerCacheComponentSHA256, cacheBoundaryKnown := providerPrefixEvidence(adapter, transform.Body, meta)
  	cacheBustCause := ""
  	rawRetried := false
@@ -1658,7 +1670,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	if err != nil {
  		if errors.Is(err, providers.ErrGoogleRequestCredentials) {
  			httpx.Error(w, r, http.StatusBadRequest, "cave_provider_credentials_conflict", providers.ErrGoogleRequestCredentials.Error())
-@@ -770,16 +858,18 @@
+@@ -770,16 +868,18 @@
  	if !statsPricingOriginKnown(meta.Provider, upstreamURL) {
  		evidence.statsPricingUnsupportedReason = "custom_provider_origin"
  	}
@@ -1683,7 +1695,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	switch {
  	case meta.Model != agentModel:
  		// An identity answer, so the agent's copy can name the model it asked for.
-@@ -971,8 +1061,17 @@
+@@ -971,8 +1071,17 @@
  			return
  		}
  		retryServed := retryResp.StatusCode >= 200 && retryResp.StatusCode < 300
@@ -1703,7 +1715,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		}
  		// Only a served retry is evidence: when the refused bytes differed from
  		// the original in the model alone, the provider refused that model
-@@ -988,6 +1087,7 @@
+@@ -988,6 +1097,7 @@
  			evidence.route.reject(refused) // the rest of this ask stays on the asked model and the request's own effort
  		}
  		rawRetried = true
@@ -1711,7 +1723,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		resp = retryResp
  		upstreamHeaders = retryHeaders
  		if run != nil {
-@@ -1034,22 +1134,20 @@
+@@ -1034,22 +1144,20 @@
  	// of transforms is skipped: its raw bytes are the caller's choice, not ours.
  	// Splitting two large bodies is not free, so it runs alongside the response
  	// stream; estimateWG is joined before every record() that reads the cause.
@@ -1742,7 +1754,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		if run != nil {
  			run.effort = ""
  		}
-@@ -1059,6 +1157,7 @@
+@@ -1059,6 +1167,7 @@
  			evidence.route = RouteAnswer{Outcome: "degraded", Reason: "replayed_original"}
  		}
  		transform = providers.TransformResult{Body: body, OptimizerIDs: []string{}}
@@ -1750,19 +1762,14 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		evidence.acceptedBody = body
  		transformedHash = rawHash
  		providerCachePrefixSHA256, providerCacheComponentSHA256, cacheBoundaryKnown = providerPrefixEvidence(adapter, body, meta)
-@@ -1162,7 +1261,19 @@
+@@ -1162,7 +1271,14 @@
  	case moved && meta.Stream:
  		src = newShownModel(src, meta.Model, agentModel)
  	}
 -	counter, copyErrCode := s.streamResponse(w, r, src, meta.Stream, requestID, nil)
 +	var completion streamCompletionTracker
 +	if cacheTarget != (cacheRoute{}) {
-+		if isChatGPTEventStream(resp.Header) {
-+			if encoding == "" || strings.EqualFold(encoding, "identity") {
-+				reader := &chatGPTSSECompletionReader{source: src, observeOnly: true}
-+				completion, src = reader, reader
-+			}
-+		} else if reader := newResponsesJSONReader(src, encoding); reader != nil {
++		if reader := observeResponses(src, resp.Header); reader != nil {
 +			defer reader.close()
 +			completion, src = reader, reader
 +		}
@@ -1771,7 +1778,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	ttfb := time.Since(start).Milliseconds()
  	if !counter.firstByteAt.IsZero() {
  		ttfb = counter.firstByteAt.Sub(start).Milliseconds()
-@@ -1175,6 +1286,16 @@
+@@ -1175,6 +1291,16 @@
  		errCode = copyErrCode
  	}
  	finalUsage := usageScanner.Usage()
@@ -1788,7 +1795,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	if errCode == "" && finalUsage.ProviderError {
  		// Provider SDKs raise on these events even though HTTP headers already
  		// committed status 200. Keep the wire intact and record the failed call.
-@@ -1242,7 +1363,7 @@
+@@ -1242,7 +1368,7 @@
  		combinedUsage.CallObservations = append(append([]providers.UsageObservation{}, retrieveCalls...), finalUsage)
  	}
  	estimateWG.Wait() // join the observe estimate; overlapped the upstream round-trip + response stream
@@ -1797,7 +1804,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	if copyErrCode != "" {
  		// Headers are committed. Abort HTTP framing instead of returning a clean
  		// EOF for an incomplete SSE/gzip body; never replay a partial response.
-@@ -1490,7 +1611,7 @@
+@@ -1490,7 +1616,7 @@
  // only ever saw client-caused divergence, and its one action — forwarding the
  // original bytes — moved that divergence earlier, to the first block it had
  // compressed (#1105). A partial/invalid framework declaration fails closed.
@@ -1806,7 +1813,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  	epoch := strings.TrimSpace(r.Header.Get("x-cave-cache-epoch"))
  	digest := strings.TrimSpace(r.Header.Get("x-cave-cache-prefix-sha256"))
  	if epoch == "" && digest == "" {
-@@ -1499,8 +1620,16 @@
+@@ -1499,8 +1625,16 @@
  	if epoch == "" || digest == "" || s.cacheGuard == nil {
  		return false
  	}
@@ -1824,7 +1831,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		PrefixSHA256:  digest,
  		BoundaryKnown: true,
  		AdapterKnown:  s.prefixStabilized(adapter),
-@@ -1748,7 +1877,7 @@
+@@ -1748,7 +1882,7 @@
  	requestID string,
  	lockedRoutes []compiledRoute,
  ) *compressionOutcome {
@@ -1833,7 +1840,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  }
  
  // rewriteRequest is compressRequest with the new-compression veto exposed:
-@@ -1763,6 +1892,7 @@
+@@ -1763,6 +1897,7 @@
  	lockedRoutes []compiledRoute,
  	allowNew bool,
  	sessionID string,
@@ -1841,7 +1848,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  ) *compressionOutcome {
  	if s.compressor == nil {
  		return nil
-@@ -1822,7 +1952,7 @@
+@@ -1822,7 +1957,7 @@
  		epochPending     map[[32]byte]compactedEpochEntry
  	)
  	if s.epoch != nil && len(lockedRoutes) == 0 && s.prefixCache != nil {
@@ -1850,7 +1857,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		epochEcon = epochEconomicsFor(meta.Provider, meta.Model, body)
  		epochTTLExpired, epochTurnCount, epochLastCompact, _, epochFrozen = s.epoch.beginTurn(epochConvKey, epochEcon)
  	}
-@@ -1886,6 +2016,7 @@
+@@ -1886,6 +2021,7 @@
  			route := lockedRoutes[routeByBlock[i]]
  			cacheScope = "locked:" + route.SegmentKind + ":" + route.SegmentID + ":" + route.TransformID + s.toolSchemaCacheScope()
  		}
@@ -1858,7 +1865,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  		// Live-zone duplicate-read collapsing (dedup.go): when a large tool_result
  		// repeats byte-for-byte in the SAME conversation, route its 2nd+ occurrence
  		// through a separate deterministic scope (`|dup`) so:
-@@ -2781,6 +2912,7 @@
+@@ -2781,6 +2917,7 @@
  type streamCompletionTracker interface {
  	markClientWrite()
  	terminalDelivered() bool
@@ -1866,6 +1873,32 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
  }
  
  func (s *Server) streamResponse(w http.ResponseWriter, r *http.Request, src io.Reader, stream bool, requestID string, completion streamCompletionTracker) (*countingWriter, string) {
+@@ -2811,14 +2948,12 @@
+ 
+ func copyFlush(dst *countingWriter, src io.Reader, completion streamCompletionTracker) (int64, error) {
+ 	buf := make([]byte, 32*1024)
++	controller := http.NewResponseController(dst.w)
+ 	var written int64
+ 	for {
+ 		nr, er := src.Read(buf)
+ 		if nr > 0 {
+ 			nw, ew := dst.write(buf[:nr])
+-			if f, ok := dst.w.(http.Flusher); ok {
+-				f.Flush()
+-			}
+ 			written += int64(nw)
+ 			if ew != nil {
+ 				return written, ew
+@@ -2826,6 +2961,9 @@
+ 			if nr != nw {
+ 				return written, io.ErrShortWrite
+ 			}
++			if err := controller.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
++				return written, err
++			}
+ 			if completion != nil {
+ 				completion.markClientWrite()
+ 			}
 diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.go
 --- a/proxy/internal/gateway/raw_pin.go
 +++ b/proxy/internal/gateway/raw_pin.go
@@ -2194,13 +2227,15 @@ diff --git a/proxy/internal/gateway/raw_pin.go b/proxy/internal/gateway/raw_pin.
 diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gateway/responses_completion.go
 --- /dev/null
 +++ b/proxy/internal/gateway/responses_completion.go
-@@ -0,0 +1,470 @@
+@@ -0,0 +1,515 @@
 +package gateway
 +
 +import (
++	"bufio"
 +	"encoding/json"
 +	"io"
 +	"math"
++	"net/http"
 +	"strconv"
 +	"strings"
 +)
@@ -2607,9 +2642,35 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +	decodedSuccess bool
 +}
 +
++type responsesCompletionReader interface {
++	io.Reader
++	streamCompletionTracker
++	close()
++}
++
++func responsesEncoding(headers http.Header) string {
++	return strings.ToLower(strings.TrimSpace(strings.Join(headers.Values("Content-Encoding"), ",")))
++}
++
++func identityResponsesEncoding(headers http.Header) bool {
++	encoding := responsesEncoding(headers)
++	return encoding == "" || encoding == "identity"
++}
++
++func (r *chatGPTSSECompletionReader) close() {}
++
++func observeResponses(source io.Reader, headers http.Header) responsesCompletionReader {
++	sse := isChatGPTEventStream(headers)
++	encoding := responsesEncoding(headers)
++	if sse && (encoding == "" || encoding == "identity") {
++		return &chatGPTSSECompletionReader{source: source, observeOnly: true}
++	}
++	return newResponsesDocumentReader(source, encoding, sse)
++}
++
 +// Decode only for evidence; the relay still sends the original wire bytes.
-+// The pipe adds backpressure without retaining a second response body.
-+func newResponsesJSONReader(source io.Reader, encoding string) *responsesJSONReader {
++// Encoded completion is judged only after clean wire EOF, never on cancellation.
++func newResponsesDocumentReader(source io.Reader, encoding string, sse bool) responsesCompletionReader {
 +	r := &responsesJSONReader{source: source}
 +	switch strings.ToLower(strings.TrimSpace(encoding)) {
 +	case "", "identity":
@@ -2618,15 +2679,32 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 +		r.encoded, r.result = output, make(chan bool, 1)
 +		go func() {
 +			defer input.Close()
-+			decoded, ok := decodedReader(input, encoding)
++			wire := bufio.NewReader(input)
++			decoded, ok := decodedReader(wire, encoding)
 +			if !ok {
 +				r.result <- false
 +				return
 +			}
 +			defer decoded.Close()
-+			proof := responsesJSONReader{source: decoded}
-+			_, err := io.Copy(io.Discard, &proof)
-+			r.result <- err == nil && proof.successfulTerminalDelivered()
++			var proof io.Reader
++			var succeeded func() bool
++			if sse {
++				stream := &chatGPTSSECompletionReader{source: decoded, observeOnly: true}
++				proof = stream
++				succeeded = func() bool { return stream.terminal && stream.successful }
++			} else {
++				document := &responsesJSONReader{source: decoded}
++				proof, succeeded = document, document.successfulTerminalDelivered
++			}
++			_, err := io.Copy(io.Discard, proof)
++			// zlib and raw DEFLATE stop at their first member. The same
++			// buffer passed to the decoder still owns any unconsumed bytes.
++			if err != nil || !succeeded() {
++				r.result <- false
++				return
++			}
++			_, tailErr := wire.Peek(1)
++			r.result <- tailErr == io.EOF
 +		}()
 +	default:
 +		return nil
@@ -2668,13 +2746,16 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 diff --git a/proxy/internal/gateway/responses_completion_test.go b/proxy/internal/gateway/responses_completion_test.go
 --- /dev/null
 +++ b/proxy/internal/gateway/responses_completion_test.go
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,159 @@
 +package gateway
 +
 +import (
 +	"bytes"
++	"compress/flate"
++	"compress/zlib"
 +	"errors"
 +	"io"
++	"net/http"
 +	"net/http/httptest"
 +	"strings"
 +	"testing"
@@ -2763,6 +2844,52 @@ diff --git a/proxy/internal/gateway/responses_completion_test.go b/proxy/interna
 +	_, err := copyFlush(&countingWriter{w: w}, j, j)
 +	if !errors.Is(err, broken) || j.successfulTerminalDelivered() {
 +		t.Fatalf("closed JSON without clean EOF: success=%v err=%v", j.successfulTerminalDelivered(), err)
++	}
++}
++
++func TestResponsesCompletionRequiresSuccessfulFlush(t *testing.T) {
++	event := strings.NewReader("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n")
++	w := &responseFlushErrorWriter{httptest.NewRecorder()}
++	r := &chatGPTSSECompletionReader{source: event}
++	_, err := copyFlush(&countingWriter{w: w}, r, r)
++	if !errors.Is(err, io.ErrClosedPipe) || r.terminalDelivered() {
++		t.Fatalf("failed flush authorized delivery: delivered=%v err=%v", r.terminalDelivered(), err)
++	}
++}
++
++type responseFlushErrorWriter struct{ *httptest.ResponseRecorder }
++
++func (*responseFlushErrorWriter) FlushError() error { return io.ErrClosedPipe }
++
++func TestResponsesCompletionRequiresDeflateEOF(t *testing.T) {
++	for _, raw := range []bool{false, true} {
++		var wire bytes.Buffer
++		var encoder io.WriteCloser
++		if raw {
++			encoder, _ = flate.NewWriter(&wire, flate.NoCompression)
++		} else {
++			encoder = zlib.NewWriter(&wire)
++		}
++		_, _ = io.WriteString(encoder, `{"object":"response","status":"completed"}`)
++		if err := encoder.Close(); err != nil {
++			t.Fatal(err)
++		}
++		for _, suffix := range []string{"", "trailing"} {
++			for _, split := range []bool{false, true} {
++				body := append(bytes.Clone(wire.Bytes()), suffix...)
++				var source io.Reader = bytes.NewReader(body)
++				if split {
++					source = io.MultiReader(bytes.NewReader(wire.Bytes()), strings.NewReader(suffix))
++				}
++				r := observeResponses(source, http.Header{"Content-Encoding": {"deflate"}})
++				w := httptest.NewRecorder()
++				_, err := copyFlush(&countingWriter{w: w}, r, r)
++				r.close()
++				if err != nil || !bytes.Equal(w.Body.Bytes(), body) || responsesAccepted(200, "", r) != (suffix == "") {
++					t.Fatalf("raw=%v split=%v suffix=%q: correct wire=%v success=%v err=%v", raw, split, suffix, bytes.Equal(w.Body.Bytes(), body), responsesAccepted(200, "", r), err)
++				}
++			}
++		}
 +	}
 +}
 +
@@ -2955,7 +3082,17 @@ diff --git a/proxy/internal/gateway/retrieve_tool.go b/proxy/internal/gateway/re
 diff --git a/proxy/internal/gateway/route_pool.go b/proxy/internal/gateway/route_pool.go
 --- a/proxy/internal/gateway/route_pool.go
 +++ b/proxy/internal/gateway/route_pool.go
-@@ -132,11 +132,7 @@
+@@ -31,6 +31,9 @@
+ 	Model  string // the catalog model name Cloud answered
+ 	Wire   string // the upstream's grammar (translate.Messages|Chat|Responses)
+ 	URL    string
++	// Mode comes from the local login catalog, never from the caller or a
++	// Cloud routing answer. Empty means the target's policy is unknown.
++	Mode AuthMode
+ 	// Header carries the credential and the host's own headers.
+ 	Header http.Header
+ 	// Forward names caller headers copied as they came (a host whose terms
+@@ -132,11 +135,7 @@
  			}
  		}
  	}
@@ -2968,7 +3105,7 @@ diff --git a/proxy/internal/gateway/route_pool.go b/proxy/internal/gateway/route
  	if target.Via == "cloud" && effort != "" {
  		header.Set("x-caveman-effort", effort) // the gateway applies it in the target's own shape
  	}
-@@ -210,6 +206,25 @@
+@@ -210,6 +209,25 @@
  	return out
  }
  
@@ -3295,7 +3432,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal/gateway/websocket_transform_test.go
 --- a/proxy/internal/gateway/websocket_transform_test.go
 +++ b/proxy/internal/gateway/websocket_transform_test.go
-@@ -2,21 +2,449 @@
+@@ -2,21 +2,518 @@
  
  import (
  	"bytes"
@@ -3312,6 +3449,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  
  	"github.com/JuliusBrussee/caveman/engine"
  	"github.com/JuliusBrussee/caveman/engine/ccr"
++	"github.com/JuliusBrussee/caveman/proxy/internal/translate"
 +	"github.com/JuliusBrussee/caveman/proxy/providers"
 +	"github.com/JuliusBrussee/caveman/proxy/providers/openai"
 +	"github.com/JuliusBrussee/caveman/proxy/providers/openaicompat"
@@ -3474,6 +3612,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +			body := chatGPTTurn(strings.Repeat("compressible context ", 100))
 +			if tc.crossWire {
 +				target = localTarget("pool.test")
++				target.Mode = AuthModePAYG
 +				body = strings.Replace(body, `"input":[`, `"input":[{"type":"additional_tools","tools":[{"type":"function","name":"mcp__caveman__caveman_retrieve"}]},`, 1)
 +			}
 +			rt := &captureTransport{statuses: []int{503, 200}}
@@ -3496,8 +3635,8 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +			})
 +			defer srv.Close()
 +			rec := postResponses(t, srv, body)
-+			if tc.crossWire && (len(rt.bodies) == 0 || bytes.Contains(rt.bodies[0], []byte("<<ccr:"))) {
-+				t.Fatal("pool received compressed data without its caller's retrieve tool")
++			if len(rt.bodies) == 0 || bytes.Contains(rt.bodies[0], []byte("<<ccr:")) {
++				t.Fatal("pool received compressed data without an attested recovery policy")
 +			}
 +			if tc.poolServes {
 +				row := sink.last(t)
@@ -3514,11 +3653,76 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +	}
 +}
 +
++func TestResponsesCompletionAutoEncodedSSE(t *testing.T) {
++	var wire bytes.Buffer
++	zip := gzip.NewWriter(&wire)
++	_, _ = io.WriteString(zip, responsesStream["done"])
++	if err := zip.Close(); err != nil {
++		t.Fatal(err)
++	}
++	rt := &captureTransport{statuses: []int{400, 200, 200}, responses: []string{"", "", completedResponsesFixture}}
++	srv := chatGPTCompressServer(roundTripFunc(func(r *http.Request) (*http.Response, error) {
++		resp, err := rt.RoundTrip(r)
++		if err == nil && len(rt.bodies) == 2 {
++			_ = resp.Body.Close()
++			resp.Body = io.NopCloser(bytes.NewReader(wire.Bytes()))
++			resp.Header.Set("Content-Type", "text/event-stream")
++			resp.Header.Set("Content-Encoding", "gzip")
++		}
++		return resp, err
++	}))
++	defer srv.Close()
++	body := strings.Replace(chatGPTTurn(strings.Repeat("Auto context ", 100)), "gpt-5.5", AutoModel, 1)
++	rec := serveChatGPT(srv, body)
++	if rec.Code != 200 || !bytes.Equal(rec.Body.Bytes(), wire.Bytes()) {
++		t.Fatalf("Auto changed the encoded reply: status=%d", rec.Code)
++	}
++	serveChatGPT(srv, body)
++	if len(rt.bodies) != 3 || bytes.Equal(rt.bodies[0], rt.bodies[1]) || !bytes.Equal(rt.bodies[1], rt.bodies[2]) {
++		t.Fatal("Auto did not retain the raw replay after a completed encoded SSE")
++	}
++}
++
++func TestResponsesPoolTargetRecoveryPolicy(t *testing.T) {
++	for _, tc := range []struct {
++		name     string
++		mode     AuthMode
++		setting  string
++		compress bool
++	}{
++		{"unknown", "", "", false},
++		{"subscription off", AuthModeSubscription, "off", false},
++		{"oauth off", AuthModeOAuth, "off", false},
++		{"oauth live zone", AuthModeOAuth, "live_zone", true},
++		{"metered unaffected", AuthModePAYG, "off", true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			target := localTarget("pool.test")
++			target.Mode, target.Wire = tc.mode, translate.Responses
++			rt := &captureTransport{statuses: []int{503, 200}}
++			srv := New(Config{
++				Adapters: []providers.Adapter{openai.New("https://api.openai.com")},
++				Auth:     stubAuth{rc: RequestContext{RuntimeMode: "compress"}}, Creds: stubCreds{key: "sk-byok"},
++				HTTPClient: &http.Client{Transport: rt}, PrefixCache: newTestPrefixCache(),
++				Compressor: &liveZoneCompressor{}, RecoveryViaMCP: true, SubscriptionCompress: tc.setting,
++				Cloud: &fakeCloud{answer: RouteAnswer{Outcome: "routed", Target: target}},
++			})
++			defer srv.Close()
++			rec := postResponses(t, srv, chatGPTTurn(strings.Repeat("compressible pool context ", 100)))
++			if rec.Code != 200 || len(rt.bodies) != 2 || bytes.Contains(rt.bodies[0], []byte("<<ccr:")) != tc.compress ||
++				!bytes.Contains(rt.bodies[1], []byte("<<ccr:")) {
++				t.Fatalf("target policy or direct fallback changed: status=%d sends=%d", rec.Code, len(rt.bodies))
++			}
++		})
++	}
++}
++
 +func TestResponsesPoolFallbackUsesDirectEpoch(t *testing.T) {
 +	for _, directVeto := range []bool{false, true} {
 +		t.Run(fmt.Sprintf("direct-veto=%v", directVeto), func(t *testing.T) {
 +			const origin = "https://api.openai.com"
-+			target := cloudTarget()
++			target := localTarget("pool.test")
++			target.Mode, target.Wire = AuthModePAYG, translate.Responses
 +			adapter := openai.New(origin)
 +			rt := &captureTransport{statuses: []int{503, 200}}
 +			srv := New(Config{
@@ -3599,6 +3803,8 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +		{"/v1/responses", "undelimited", incomplete, false, false, false},
 +		{"/chatgpt/responses", "undelimited", incomplete, false, false, false},
 +		{"/v1/responses", "gzip undelimited", incomplete, false, true, false},
++		{"/v1/responses", "gzip completed SSE", responsesStream["done"], false, true, true},
++		{"/chatgpt/responses", "gzip completed SSE", responsesStream["done"], false, true, true},
 +		{"/v1/responses", "SSE mislabeled as JSON", incomplete, true, false, false},
 +		{"/chatgpt/responses", "SSE mislabeled as JSON", incomplete, true, false, false},
 +		{"/v1/responses", "gzip SSE mislabeled as JSON", incomplete, true, true, false},
@@ -3747,7 +3953,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  func (m *memReadWriteCloser) Write(p []byte) (int, error) { return m.written.Write(p) }
  func (m *memReadWriteCloser) Close() error                { return nil }
  
-@@ -45,8 +473,9 @@
+@@ -45,8 +542,9 @@
  	defer store.Close()
  
  	srv := New(Config{
@@ -3759,7 +3965,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	})
  
  	var logLines strings.Builder
-@@ -72,7 +501,9 @@
+@@ -72,7 +570,9 @@
  	frame := encodeMaskedWSTextFrame(rawPayload)
  
  	sink := &memReadWriteCloser{}
@@ -3770,7 +3976,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +527,382 @@
+@@ -96,10 +596,382 @@
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -4154,7 +4360,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +913,7 @@
+@@ -110,7 +982,7 @@
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
@@ -4163,6 +4369,70 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	if _, err := pingRW.Write(pingFrame); err != nil {
  		t.Fatalf("write ping: %v", err)
  	}
+diff --git a/proxy/internal/pool/pool.go b/proxy/internal/pool/pool.go
+--- a/proxy/internal/pool/pool.go
++++ b/proxy/internal/pool/pool.go
+@@ -462,9 +462,19 @@
+ 	if entry.wire == translate.Chat && dialect == "" {
+ 		dialect = "openai_chat"
+ 	}
++	var mode gateway.AuthMode
++	switch {
++	case provider.Kind == "oauth":
++		mode = gateway.AuthModeOAuth
++	case provider.Kind == "api_key" && provider.Billing == "subscription":
++		mode = gateway.AuthModeSubscription
++	case provider.Kind == "api_key" && provider.Billing == "metered":
++		mode = gateway.AuthModePAYG
++	}
+ 	return gateway.RouteTarget{
+ 		PoolID: entry.ID, Via: "local", Host: provider.ID, Model: entry.Model,
+ 		Wire: entry.wire, URL: strings.TrimSuffix(provider.BaseURL, "/") + wire.Path, Header: header,
++		Mode:    mode,
+ 		Forward: provider.ForwardHeaders, Affinity: provider.Affinity,
+ 		Translate: translate.Options{
+ 			Model: entry.wireID, Dialect: dialect, Route: route, Replay: provider.Replay,
+diff --git a/proxy/internal/pool/pool_test.go b/proxy/internal/pool/pool_test.go
+--- a/proxy/internal/pool/pool_test.go
++++ b/proxy/internal/pool/pool_test.go
+@@ -11,6 +11,8 @@
+ 	"strings"
+ 	"testing"
+ 	"time"
++
++	"github.com/JuliusBrussee/caveman/proxy/internal/gateway"
+ )
+ 
+ // home writes a fake credential store: an index and 0600 secret files.
+@@ -107,7 +109,7 @@
+ }
+ 
+ func TestTargetCarriesTheLoginsCredentialAndTheHostsWire(t *testing.T) {
+-	store := NewStore(home(t, map[string]string{"openrouter": "sk-or", "deepseek": "sk-ds", "anthropic": "sk-ant", "moonshot": "sk-moonshot"}))
++	store := NewStore(home(t, map[string]string{"openrouter": "sk-or", "deepseek": "sk-ds", "anthropic": "sk-ant", "moonshot": "sk-moonshot", "zai-coding-plan": "sk-plan"}))
+ 	entries := store.Entries("messages", "claude", 64, nil)
+ 	find := func(id string) Entry {
+ 		for _, entry := range entries {
+@@ -124,7 +126,7 @@
+ 	}
+ 	if target.URL != "https://openrouter.ai/api/v1/chat/completions" || target.Header.Get("authorization") != "Bearer sk-or" ||
+ 		target.Translate.Model != "moonshotai/kimi-k3" || target.Translate.Route != "openrouter/kimi-k3" || target.Translate.Dialect != "openrouter" ||
+-		target.Header.Get("X-Title") != "caveman" || target.Affinity != "x-session-id" || target.Model != "kimi-k3" || target.Via != "local" {
++		target.Header.Get("X-Title") != "caveman" || target.Affinity != "x-session-id" || target.Model != "kimi-k3" || target.Via != "local" || target.Mode != gateway.AuthModePAYG {
+ 		t.Fatalf("openrouter target = %+v", target)
+ 	}
+ 	target, _ = store.Target(find("anthropic/claude-sonnet-5-5"))
+@@ -135,6 +137,10 @@
+ 	if target.Translate.Route != "deepseek" || !target.Translate.Replay {
+ 		t.Fatalf("deepseek target = %+v", target)
+ 	}
++	plan, err := store.Target(Entry{Host: "zai-coding-plan", wire: "messages"})
++	if err != nil || plan.Mode != gateway.AuthModeSubscription {
++		t.Fatalf("API-key plan policy = %q, err=%v", plan.Mode, err)
++	}
+ 	entries = store.Entries("chat", "opencode", 64, nil)
+ 	target, err = store.Target(find("moonshot/kimi-k3"))
+ 	if err != nil {
 diff --git a/proxy/internal/store/prefix_cache_test.go b/proxy/internal/store/prefix_cache_test.go
 --- a/proxy/internal/store/prefix_cache_test.go
 +++ b/proxy/internal/store/prefix_cache_test.go

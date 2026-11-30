@@ -1,37 +1,9 @@
 # base: JuliusBrussee/caveman 4df9715b97f1e7bfb2d5ca8a25a3a4526a8f977e
 # prerequisites: caveman-opencode-shrink-workdir.patch
-# intent: require a raw absolute OpenCode root and preserve literal Kilo config overrides.
+# intent: match OpenCode, Kilo and OpenClaw config path resolution.
 # upstream: https://github.com/JuliusBrussee/caveman/pull/1507; raw trailing spaces already preserved in pin.
 # issues: https://github.com/JuliusBrussee/caveman/issues/1485 historical; absolute-root refusal is local policy.
 # removal: remove each hunk when the pinned CLI enforces the corresponding resolver contract.
-diff --git a/packages/cli/src/harnesses/opencode.ts b/packages/cli/src/harnesses/opencode.ts
---- a/packages/cli/src/harnesses/opencode.ts
-+++ b/packages/cli/src/harnesses/opencode.ts
-@@ -1,19 +1,18 @@
- import { existsSync, readFileSync } from "node:fs";
- import { homedir } from "node:os";
--import { join, resolve } from "node:path";
-+import { isAbsolute, join } from "node:path";
- import { parseJsoncObject } from "./shared.js";
- import type { HarnessAdapter, HarnessConfigValidation, HarnessDoctorReport } from "./types.js";
- 
--// OpenCode reads OPENCODE_CONFIG_DIR when set to a non-whitespace value
--// (preserving trailing spaces in directory names per #1485), else
-+// Require an absolute OpenCode config root without trimming the override.
- // $XDG_CONFIG_HOME/opencode, else ~/.config/opencode on every platform.
- export function opencodeConfigDir(
-   env: NodeJS.ProcessEnv = process.env,
-   _platform: NodeJS.Platform = process.platform,
- ): string {
--  const selected = env.OPENCODE_CONFIG_DIR ?? "";
--  if (selected.trim()) return resolve(selected);
--  return join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
-+  const root = env.OPENCODE_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
-+  if (!isAbsolute(root)) throw new Error("OpenCode config root must be absolute");
-+  return root;
- }
- 
- // OpenCode prefers opencode.jsonc over opencode.json when both exist.
 diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harnesses/additional.ts
 --- a/packages/cli/src/harnesses/additional.ts
 +++ b/packages/cli/src/harnesses/additional.ts
@@ -69,3 +41,63 @@ diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harness
    }
    return kiloConfigInDirectory(kiloConfigDir(env), "XDG_CONFIG_HOME");
  }
+@@ -140,7 +131,7 @@
+ 
+ export function openClawConfigPath(env: NodeJS.ProcessEnv = process.env): string {
+   const configured = env.OPENCLAW_CONFIG_PATH?.trim();
+-  return configured ? expandHomeTilde(configured) : join(openClawStateDir(env), "openclaw.json");
++  return configured ? resolve(expandHomeTilde(configured)) : join(openClawStateDir(env), "openclaw.json");
+ }
+ 
+ export const openclawAdapter: HarnessAdapter = {
+diff --git a/packages/cli/src/harnesses/opencode.ts b/packages/cli/src/harnesses/opencode.ts
+--- a/packages/cli/src/harnesses/opencode.ts
++++ b/packages/cli/src/harnesses/opencode.ts
+@@ -1,19 +1,18 @@
+ import { existsSync, readFileSync } from "node:fs";
+ import { homedir } from "node:os";
+-import { join, resolve } from "node:path";
++import { isAbsolute, join } from "node:path";
+ import { parseJsoncObject } from "./shared.js";
+ import type { HarnessAdapter, HarnessConfigValidation, HarnessDoctorReport } from "./types.js";
+ 
+-// OpenCode reads OPENCODE_CONFIG_DIR when set to a non-whitespace value
+-// (preserving trailing spaces in directory names per #1485), else
++// Require an absolute OpenCode config root without trimming the override.
+ // $XDG_CONFIG_HOME/opencode, else ~/.config/opencode on every platform.
+ export function opencodeConfigDir(
+   env: NodeJS.ProcessEnv = process.env,
+   _platform: NodeJS.Platform = process.platform,
+ ): string {
+-  const selected = env.OPENCODE_CONFIG_DIR ?? "";
+-  if (selected.trim()) return resolve(selected);
+-  return join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
++  const root = env.OPENCODE_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
++  if (!isAbsolute(root)) throw new Error("OpenCode config root must be absolute");
++  return root;
+ }
+ 
+ // OpenCode prefers opencode.jsonc over opencode.json when both exist.
+diff --git a/packages/cli/tests/openclaw-config-root.test.ts b/packages/cli/tests/openclaw-config-root.test.ts
+--- /dev/null
++++ b/packages/cli/tests/openclaw-config-root.test.ts
+@@ -0,0 +1,19 @@
++import { expect, test } from "bun:test";
++import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join, sep } from "node:path";
++import { openClawConfigPath } from "../src/harnesses/additional.js";
++
++test("OpenClaw overrides normalize parent segments before filesystem access", () => {
++  const root = mkdtempSync(join(tmpdir(), "caveman-openclaw-root-"));
++  try {
++    mkdirSync(join(root, "other", "nested"), { recursive: true });
++    symlinkSync(join(root, "other", "nested"), join(root, "link"), "junction");
++    writeFileSync(join(root, "openclaw.json"), "selected");
++    writeFileSync(join(root, "other", "openclaw.json"), "not selected");
++    const path = openClawConfigPath({ OPENCLAW_CONFIG_PATH: [root, "link", "..", "openclaw.json"].join(sep) });
++    expect(readFileSync(path, "utf8")).toBe("selected");
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
