@@ -64,6 +64,38 @@ index eb572f4c..0f8f939f 100644
  }
  
  // OpenCode prefers opencode.jsonc over opencode.json when both exist.
+diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
+index 26e5561b..52130f48 100644
+--- a/packages/cli/src/index.ts
++++ b/packages/cli/src/index.ts
+@@ -4491,7 +4491,7 @@ export function syncAutoEntries(): void {
+ 
+ // After a native disable: a saved model choice of Auto would reach the
+ // provider directly and fail, so it goes (only that exact value).
+-function clearAutoModelChoice(agent: NativeAgent): void {
++function clearAutoModelChoice(agent: NativeAgent, journal?: NativeJournal): void {
+   try {
+     if (agent === "claude") {
+       for (const dir of claudeProfileRoots()) {
+@@ -4503,7 +4503,8 @@ function clearAutoModelChoice(agent: NativeAgent): void {
+         } catch { /* this profile only; the others still lose the choice */ }
+       }
+     } else if (agent === "opencode") {
+-      const path = opencodeConfigPath();
++      const path = journal?.operations.find((operation) => operation.kind === "opencode-config")?.file;
++      if (!path) return;
+       const bytes = fileBytes(path);
+       const root = parseJsonFileObject(path, bytes);
+       if (bytes && typeof root.model === "string" && root.model.endsWith(`/${AUTO_MODEL}`)) { delete root.model; atomicWriteFile(path, jsonBytes(root, bytes)); }
+@@ -12075,7 +12076,7 @@ function disableNativeAgent(target: NativeAgent, { quiet = false, allClaudeProfi
+     return false;
+   }
+   if (disabled.journal) cleanupNativeAgentFiles(target, disabled.journal);
+-  clearAutoModelChoice(target);
++  clearAutoModelChoice(target, disabled.journal);
+   if (optOut) setNativeOptOut(target, true);
+   if (quiet) return true;
+   const name = findAgent(target)?.display_name ?? target;
 diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemode.runtime.mjs
 index 5e37a653..99dfab7a 100644
 --- a/packages/cli/tests/codemode.runtime.mjs
@@ -128,10 +160,10 @@ index 584322c6..41b86218 100644
  });
  
 diff --git a/packages/cli/tests/native-enable.runtime.mjs b/packages/cli/tests/native-enable.runtime.mjs
-index 2908b7a2..c8826c95 100644
+index 2908b7a2..193b5a80 100644
 --- a/packages/cli/tests/native-enable.runtime.mjs
 +++ b/packages/cli/tests/native-enable.runtime.mjs
-@@ -4527,6 +4527,39 @@ test("enable opencode writes where OpenCode reads: XDG_CONFIG_HOME and opencode.
+@@ -4527,6 +4527,69 @@ test("enable opencode writes where OpenCode reads: XDG_CONFIG_HOME and opencode.
    assert.equal(readFileSync(configPath, "utf8"), original);
  });
  
@@ -165,6 +197,36 @@ index 2908b7a2..c8826c95 100644
 +    } finally {
 +      rmSync(fx.home, { recursive: true, force: true });
 +    }
++  }
++});
++
++test("disable opencode clears Auto only in the journaled config", { skip: process.platform === "win32" }, async () => {
++  const fx = fixture();
++  try {
++    const first = join(fx.home, "first");
++    const second = join(fx.home, "second");
++    const config = join(first, "xdg", "opencode", "opencode.json");
++    const foreign = join(second, "xdg", "opencode", "opencode.json");
++    const target = join(fx.home, "dotfiles.json");
++    const env = { ...fx.env, OPENCODE_CONFIG_DIR: "", XDG_CONFIG_HOME: "xdg" };
++    const foreignBytes = '{"model":"openai/caveman-auto","theme":"foreign"}\n';
++    mkdirSync(dirname(config), { recursive: true });
++    mkdirSync(dirname(foreign), { recursive: true });
++    writeFileSync(target, '{"theme":"keep"}\n');
++    writeFileSync(foreign, foreignBytes);
++    symlinkSync(target, config);
++    const enabled = await run(["enable", "opencode"], env, undefined, first);
++    assert.equal(enabled.code, 0, enabled.stderr);
++    const installed = JSON.parse(readFileSync(target, "utf8"));
++    writeFileSync(target, JSON.stringify({ ...installed, model: "openai/caveman-auto" }));
++
++    const disabled = await run(["disable", "opencode"], env, undefined, second);
++    assert.equal(disabled.code, 0, disabled.stderr);
++    assert.equal(lstatSync(config).isSymbolicLink(), true);
++    assert.deepEqual(JSON.parse(readFileSync(target, "utf8")), { theme: "keep" });
++    assert.equal(readFileSync(foreign, "utf8"), foreignBytes);
++  } finally {
++    rmSync(fx.home, { recursive: true, force: true });
 +  }
 +});
 +
