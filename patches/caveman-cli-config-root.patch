@@ -5,6 +5,7 @@
 # issues: https://github.com/JuliusBrussee/caveman/issues/1485 historical; absolute-root refusal is local policy.
 # removal: remove each hunk when the pinned CLI enforces the corresponding resolver contract.
 diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
+index e9883c43..f5b94e42 100644
 --- a/packages/cli/src/codemode.ts
 +++ b/packages/cli/src/codemode.ts
 @@ -12,6 +12,8 @@ import {
@@ -72,7 +73,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
    return paths;
  }
  
-@@ -1213,6 +1233,81 @@ export function discoverOpenCodeOwnServerNames(
+@@ -1213,9 +1233,101 @@ export function discoverOpenCodeOwnServerNames(
    return [...names];
  }
  
@@ -148,13 +149,35 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
 +      }
 +    } catch { /* absent or unreadable */ }
 +  }
++  if (env.KILO_CONFIG_CONTENT) {
++    try {
++      const doc: unknown = parseJsonRelaxed(env.KILO_CONFIG_CONTENT);
++      if (isPlainRecord(doc) && isPlainRecord(doc.mcp)) {
++        const mcp = doc.mcp;
++        const nested = isOpenCodeV2McpObject(mcp) && isPlainRecord(mcp.servers);
++        // Inline definitions stay with Kilo, which resolves native references.
++        // Do not export an overridden file definition to the shared bridge.
++        for (const name of Object.keys(mcp)) {
++          if (!nested || name !== "servers") delete flat[name];
++        }
++        if (nested) {
++          for (const name of Object.keys(mcp.servers as Record<string, unknown>)) delete flat[name];
++        }
++      }
++    } catch { /* malformed inline configuration is handled by the wrapper */ }
++  }
 +  return parseOpenCodeMcp(flat);
 +}
 +
  /**
-  * Returns only the external MCP server names configured in Kilo's own config
-  * files so `applyKiloCodemodeOverlay` disables only Kilo-owned servers.
-@@ -1223,16 +1318,7 @@ export function discoverKiloOwnServerNames(
+- * Returns only the external MCP server names configured in Kilo's own config
+- * files so `applyKiloCodemodeOverlay` disables only Kilo-owned servers.
++ * Returns Kilo-owned external servers eligible for the shared bridge so the
++ * overlay disables only the servers it takes over.
+  */
+ export function discoverKiloOwnServerNames(
+   workspaceDir: string,
+@@ -1223,16 +1335,7 @@ export function discoverKiloOwnServerNames(
    env: NodeJS.ProcessEnv = process.env,
    trustWorkspace = false,
  ): string[] {
@@ -172,7 +195,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
  }
  
  /**
-@@ -1271,8 +1357,7 @@ export function discoverCodemodeServers(
+@@ -1271,8 +1374,7 @@ export function discoverCodemodeServers(
        merge(parseJsonServers(cursorDoc?.mcpServers));
      } catch { /* absent */ }
  
@@ -182,7 +205,7 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
      try {
        const openclawDoc = parseJsonRelaxed(readFileSync(openclawPath, "utf8")) as { mcp?: { servers?: unknown } };
        merge(parseJsonServers(openclawDoc?.mcp?.servers));
-@@ -1285,12 +1370,7 @@ export function discoverCodemodeServers(
+@@ -1285,12 +1387,7 @@ export function discoverCodemodeServers(
        } catch { /* absent */ }
      }
  
@@ -390,6 +413,7 @@ diff --git a/packages/cli/src/harnesses/opencode.ts b/packages/cli/src/harnesses
  
  // OpenCode prefers opencode.jsonc over opencode.json when both exist.
 diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
+index 7fc9be3f..90426f75 100644
 --- a/packages/cli/src/index.ts
 +++ b/packages/cli/src/index.ts
 @@ -64,6 +64,7 @@ import {
@@ -432,10 +456,29 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    const mode = wrapMode(modeGw);
    const staticOverlay = mode === "managed" && inj.config_overlay.managed !== undefined ? inj.config_overlay.managed : inj.config_overlay.local;
    const builder = overlayBuilders[agent.id];
+@@ -13763,6 +13765,17 @@ export function buildWrapEnv(agent?: AgentProfile, gw = gatewayURL(), mcpMode: M
+       ? { optionalOpenAIKeyReference: "{env:OPENAI_API_KEY}" }
+       : {};
+     let rendered = renderDeep(content, renderedGw, env, renderOptions);
++    if (agent.id === "kilo" && env[inj.env_var]) {
++      let original: unknown;
++      try { original = parseJsonc(env[inj.env_var]!); }
++      catch { throw new Error("cannot preserve Kilo inline MCP configuration"); }
++      if (!isPlainObject(original)) throw new Error("Kilo inline configuration must be a JSON object");
++      if (original.mcp !== undefined) {
++        if (!isPlainObject(original.mcp)) throw new Error("Kilo inline MCP configuration must be an object");
++        if (Object.hasOwn(original.mcp, "caveman")) throw new Error("Kilo inline MCP configuration overrides Caveman recovery");
++        rendered = deepMerge(rendered, { mcp: original.mcp });
++      }
++    }
+     if (agent.id === "kilo" && mcpMode === "auto") {
+       const ownedMcp = ownedMcpRegistration(agent.id, agentArgs);
+       if (ownedMcp) {
 diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemode.runtime.mjs
+index 5e37a653..5cdcb377 100644
 --- a/packages/cli/tests/codemode.runtime.mjs
 +++ b/packages/cli/tests/codemode.runtime.mjs
-@@ -242,6 +242,162 @@ mcp_servers:
+@@ -242,6 +242,165 @@ mcp_servers:
    }
  });
  
@@ -542,8 +585,11 @@ diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemo
 +    directory(join(home, ".kilocode"), { homeLayer: local });
 +    directory(join(home, ".kilo"), { disabled: { enabled: false }, explicit: { enabled: false } });
 +    directory(override, { explicit: { enabled: true } });
-+    const env = { XDG_CONFIG_HOME: xdg, TOKEN: "wrong", KILO_CONFIG_DIR: override };
-+    const names = ["explicit", "homeLayer", "literal"];
++    const env = {
++      XDG_CONFIG_HOME: xdg, TOKEN: "wrong", KILO_CONFIG_DIR: override,
++      KILO_CONFIG_CONTENT: JSON.stringify({ mcp: { homeLayer: { enabled: false }, inlineOnly: local } }),
++    };
++    const names = ["explicit", "literal"];
 +    assert.deepEqual(discoverKiloOwnServerNames(root, home, env).sort(), names);
 +    assert.deepEqual(Object.keys(discoverCodemodeServers(root, home, env)).sort(), names);
 +  } finally {
@@ -631,6 +677,32 @@ diff --git a/packages/cli/tests/hooks.runtime.mjs b/packages/cli/tests/hooks.run
    assert.ok(existsSync(fx.plugin), "an unset-equivalent value must keep the default root");
  });
  
+diff --git a/packages/cli/tests/kilo-wrap.runtime.mjs b/packages/cli/tests/kilo-wrap.runtime.mjs
+index 07a85bc7..92d18190 100644
+--- a/packages/cli/tests/kilo-wrap.runtime.mjs
++++ b/packages/cli/tests/kilo-wrap.runtime.mjs
+@@ -523,6 +523,21 @@ test("managed Kilo config keeps gateway and upstream credentials separate", () =
+   }
+ });
+ 
++test("Kilo wrapped config preserves inline MCP disables and native references", () => {
++  withEnv({
++    KILO_CONFIG_CONTENT: `{
++      "mcp": {
++        "disabled": {"enabled":false},
++        "native":{"type":"remote","url":"{env:NATIVE_MCP_URL}"},
++      },
++    }`,
++  }, () => {
++    const config = JSON.parse(buildWrapEnv(kilo, "https://gateway.example").KILO_CONFIG_CONTENT);
++    assert.deepEqual(config.mcp.disabled, { enabled: false });
++    assert.equal(config.mcp.native.url, "{env:NATIVE_MCP_URL}");
++  });
++});
++
+ test("managed Kilo omits upstream header when no OpenAI credential is inherited", () => {
+   withEnv({ CAVE_API_KEY: "cave_gateway_secret", OPENAI_API_KEY: undefined }, () => {
+     const raw = buildWrapEnv(kilo, "https://gateway.example").KILO_CONFIG_CONTENT;
 diff --git a/packages/cli/tests/openclaw-config-root.test.ts b/packages/cli/tests/openclaw-config-root.test.ts
 new file mode 100644
 --- /dev/null
