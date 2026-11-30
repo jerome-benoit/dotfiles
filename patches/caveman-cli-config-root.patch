@@ -4,7 +4,7 @@
 # upstream: https://github.com/JuliusBrussee/caveman/pull/1507; absolute-root refusal is local policy.
 # removal: remove when the pinned CLI enforces the raw absolute-root contract.
 diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
-index e9883c43..8b637fd7 100644
+index e47cc25a..17510496 100644
 --- a/packages/cli/src/codemode.ts
 +++ b/packages/cli/src/codemode.ts
 @@ -12,6 +12,7 @@ import {
@@ -32,10 +32,10 @@ index e9883c43..8b637fd7 100644
    const explicit = expandHomeOverride(env.OPENCODE_CONFIG, homeDir, env);
    if (explicit) paths.push(explicit);
 diff --git a/packages/cli/src/harnesses/opencode.ts b/packages/cli/src/harnesses/opencode.ts
-index eb572f4c..29f23e07 100644
+index eb572f4c..521db269 100644
 --- a/packages/cli/src/harnesses/opencode.ts
 +++ b/packages/cli/src/harnesses/opencode.ts
-@@ -1,19 +1,18 @@
+@@ -1,19 +1,21 @@
  import { existsSync, readFileSync } from "node:fs";
  import { homedir } from "node:os";
 -import { join, resolve } from "node:path";
@@ -55,17 +55,29 @@ index eb572f4c..29f23e07 100644
 -  const selected = env.OPENCODE_CONFIG_DIR ?? "";
 -  if (selected.trim()) return resolve(selected);
 -  return join(env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode");
-+  const root = env.OPENCODE_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(homeDir, ".config"), "opencode");
-+  if (!isAbsolute(root)) throw new Error("OpenCode config root must be absolute");
-+  return root;
++  const override = env.OPENCODE_CONFIG_DIR;
++  if (override) {
++    if (!isAbsolute(override)) throw new Error("OpenCode config root must be absolute");
++    return override;
++  }
++  return join(env.XDG_CONFIG_HOME || join(homeDir, ".config"), "opencode");
  }
  
  // OpenCode prefers opencode.jsonc over opencode.json when both exist.
 diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemode.runtime.mjs
-index 5e37a653..866bf61a 100644
+index 5e37a653..99dfab7a 100644
 --- a/packages/cli/tests/codemode.runtime.mjs
 +++ b/packages/cli/tests/codemode.runtime.mjs
-@@ -242,6 +242,28 @@ mcp_servers:
+@@ -1,7 +1,7 @@
+ import { test } from "node:test";
+ import assert from "node:assert/strict";
+ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, chmodSync, existsSync, unlinkSync } from "node:fs";
+-import { join } from "node:path";
++import { join, relative } from "node:path";
+ import { tmpdir } from "node:os";
+ import {
+   applyKiloCodemodeOverlay,
+@@ -242,6 +242,36 @@ mcp_servers:
    }
  });
  
@@ -86,6 +98,14 @@ index 5e37a653..866bf61a 100644
 +    assert.equal(detectOpenCodeConfigSchema(home, home, env), "v2");
 +    assert.deepEqual(discoverOpenCodeOwnServerNames(home, home, { OPENCODE_CONFIG_DIR: "" }), ["fallback"]);
 +    assert.deepEqual(discoverOpenCodeOwnServerNames(home, home, { OPENCODE_CONFIG_DIR: "   " }), []);
++    const xdg = relative(process.cwd(), join(home, "xdg$TOKEN "));
++    mkdirSync(join(xdg, "opencode"), { recursive: true });
++    writeFileSync(join(xdg, "opencode", "opencode.json"), JSON.stringify({
++      mcp: { servers: { xdg: { type: "local", command: ["true"] } } },
++    }));
++    const relativeXdg = { XDG_CONFIG_HOME: xdg, OPENCODE_CONFIG_DIR: "", TOKEN: "wrong" };
++    assert.deepEqual(discoverOpenCodeOwnServerNames(home, home, relativeXdg), ["xdg"]);
++    assert.equal(detectOpenCodeConfigSchema(home, home, relativeXdg), "v2");
 +  } finally {
 +    rmSync(home, { recursive: true, force: true });
 +  }

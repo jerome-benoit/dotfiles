@@ -1,10 +1,62 @@
 # base: JuliusBrussee/caveman 4df9715b97f1e7bfb2d5ca8a25a3a4526a8f977e
 # prerequisites: none
-# intent: apply the HTTP subscription recovery gate to WebSocket Responses and retain oversized frame boundaries.
+# intent: require recovery for WebSocket Responses rewrites, honor explicit pass-through, and retain oversized frame boundaries.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622
-# removal: remove each fix once the pinned upstream source includes it.
+# removal: remove each guard or framing fix once the pinned upstream source enforces it.
+diff --git a/proxy/internal/gateway/websocket_route.go b/proxy/internal/gateway/websocket_route.go
+index 5eb64251..e18d9d8d 100644
+--- a/proxy/internal/gateway/websocket_route.go
++++ b/proxy/internal/gateway/websocket_route.go
+@@ -143,6 +143,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
+ 	if transport == nil {
+ 		transport = http.DefaultTransport
+ 	}
++	passThrough := strings.TrimSpace(r.Header.Get("x-cave-transforms")) == "caveman.pass-through.v1"
+ 	var responseBody io.ReadCloser
+ 	defer func() {
+ 		// Also closes a 101 response when hijacking the client fails, before the
+@@ -175,7 +176,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
+ 				}
+ 				// Intercept uncompressed RFC 6455 client response.create frames for
+ 				// OpenAI/Codex Responses WebSocket routes when compression is active.
+-				if s.compressor != nil && rc.RuntimeMode == "compress" && !wsResponseHasDeflate(resp.Header.Get("Sec-WebSocket-Extensions")) {
++				if s.compressor != nil && rc.RuntimeMode == "compress" && !passThrough && !wsResponseHasDeflate(resp.Header.Get("Sec-WebSocket-Extensions")) {
+ 					canonical := rc.Optimizers[providers.CanonicalToolOrderOptimizerID]
+ 					sessionID := boundedEvidenceToken(r.Header.Get("x-cave-session"), 256)
+ 					duplex = newWSClientFrameRewriter(duplex, s, r.URL.Path, sessionID, canonical)
+diff --git a/proxy/internal/gateway/websocket_route_test.go b/proxy/internal/gateway/websocket_route_test.go
+index 675ee188..7564ecb8 100644
+--- a/proxy/internal/gateway/websocket_route_test.go
++++ b/proxy/internal/gateway/websocket_route_test.go
+@@ -103,7 +103,8 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
+ 		t.Run(path, func(t *testing.T) {
+ 			captureDir := t.TempDir()
+ 			t.Setenv("CAVE_CAPTURE_DIR", captureDir)
+-			requestFrame := maskedWebSocketFrame(1, `{"type":"response.create","input":"unchanged"}`)
++			// A rewrite with tool canonicalization enabled would reverse this ordering.
++			requestFrame := encodeMaskedWSTextFrame([]byte(`{"type":"response.create","model":"gpt-5.4","input":"unchanged","tools":[{"type":"function","name":"z_tool","parameters":{"type":"object"}},{"type":"function","name":"a_tool","parameters":{"type":"object"}}]}`))
+ 			// Fragmented text, a ping, binary bytes, and a close frame all stay opaque.
+ 			responseFrames := []byte{0x01, 2, 'o', 'k', 0x80, 1, '!', 0x89, 1, '?', 0x82, 3, 0, 255, 1, 0x88, 2, 3, 232}
+ 			backendDone := make(chan struct{})
+@@ -144,6 +145,8 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
+ 			})})
+ 			comp, sink := &liveZoneCompressor{}, &captureSink{}
+ 			srv.compressor, srv.sink = comp, sink
++			srv.recoveryViaMCP = true
++			srv.auth = stubAuth{rc: RequestContext{Label: "local", RuntimeMode: "compress", Optimizers: map[string]bool{providers.CanonicalToolOrderOptimizerID: true}}}
+ 			defer srv.Close()
+ 			handlerDone := make(chan struct{})
+ 			frontend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+@@ -153,6 +156,7 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
+ 			defer frontend.Close()
+ 			req := websocketRequest(t, frontend.URL+path+"?test=a%2Fb")
+ 			req.Header.Set("Connection", "Upgrade, X-Secret-Hop, Authorization")
++			req.Header.Set("X-Cave-Transforms", "caveman.pass-through.v1")
+ 			for _, name := range []string{"OpenAI-Organization", "OpenAI-Project", "OpenAI-Beta", "Sec-WebSocket-Protocol"} {
+ 				req.Header.Set(name, "responses")
+ 			}
 diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gateway/websocket_transform.go
-index bbfceba2..bb6c6972 100644
+index bbfceba2..a4880c9f 100644
 --- a/proxy/internal/gateway/websocket_transform.go
 +++ b/proxy/internal/gateway/websocket_transform.go
 @@ -5,6 +5,7 @@ import (
@@ -80,24 +132,66 @@ index bbfceba2..bb6c6972 100644
  }
  
  func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte, bool) {
-@@ -124,6 +145,9 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -124,6 +145,13 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  	if !ok || typ != "response.create" {
  		return nil, false
  	}
-+	if w.endpoint == "/chatgpt/responses" && !w.srv.liveZoneCompressionAllowed(wsOpenAIAdapter, payload) {
++	if w.endpoint == "/chatgpt/responses" {
++		if !w.srv.liveZoneCompressionAllowed(wsOpenAIAdapter, payload) {
++			return nil, false
++		}
++	} else if !w.srv.mcpRecoveryAvailable(payload) {
 +		return nil, false
 +	}
  	model, _ := jsonsplice.StringField(payload, root, "model")
  	meta := providers.RequestMetadata{
  		Provider: "openai",
 diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal/gateway/websocket_transform_test.go
-index ed282769..4eb5cd84 100644
+index ed282769..5e584ff6 100644
 --- a/proxy/internal/gateway/websocket_transform_test.go
 +++ b/proxy/internal/gateway/websocket_transform_test.go
-@@ -96,6 +96,60 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -45,8 +45,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+ 	defer store.Close()
+ 
+ 	srv := New(Config{
+-		Compressor:  &dedupTestCompressor{eng: engine.New(store, nil), store: store},
+-		PrefixCache: newMemPrefixCache(),
++		Compressor:     &dedupTestCompressor{eng: engine.New(store, nil), store: store},
++		PrefixCache:    newMemPrefixCache(),
++		RecoveryViaMCP: true,
+ 	})
+ 
+ 	var logLines strings.Builder
+@@ -96,6 +97,86 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
++	t.Run("direct frames require their own recovery proof", func(t *testing.T) {
++		gateway := New(Config{Compressor: srv.compressor})
++		defer gateway.Close()
++		withTool := bytes.Replace(rawPayload, []byte(`"tools":[`),
++			[]byte(`"tools":[{"type":"function","name":"mcp__caveman__caveman_retrieve","parameters":{"type":"object"}},`), 1)
++		for _, path := range []string{"/v1/responses", "/openai/v1/responses"} {
++			t.Run(path, func(t *testing.T) {
++				sink := &memReadWriteCloser{}
++				rw := newWSClientFrameRewriter(sink, gateway, path, "", true)
++				if _, err := rw.Write(encodeMaskedWSTextFrame(withTool)); err != nil {
++					t.Fatal(err)
++				}
++				if !strings.Contains(decodeMaskedWSTextFrame(t, sink.written.Bytes()), "<<ccr:") {
++					t.Fatal("request-provided MCP proof did not enable compression")
++				}
++				sink.written.Reset()
++				if _, err := rw.Write(frame); err != nil {
++					t.Fatal(err)
++				}
++				if !bytes.Equal(sink.written.Bytes(), frame) {
++					t.Fatal("frame without MCP proof changed after an eligible frame")
++				}
++			})
++		}
++	})
++
 +	t.Run("oversized frame preserves following frame", func(t *testing.T) {
 +		t.Setenv("CAVE_MAX_REQUEST_BYTES", fmt.Sprint(len(rawPayload)))
 +		oversized := encodeMaskedWSTextFrame(bytes.Repeat([]byte{'x'}, len(rawPayload)+1))
