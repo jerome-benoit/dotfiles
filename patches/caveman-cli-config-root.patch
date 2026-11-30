@@ -5,7 +5,7 @@
 # issues: https://github.com/JuliusBrussee/caveman/issues/1485 historical; absolute-root refusal is local policy.
 # removal: remove each hunk when the pinned CLI enforces the corresponding resolver contract.
 diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
-index e9883c43..0268ec56 100644
+index e9883c43..e9033e9d 100644
 --- a/packages/cli/src/codemode.ts
 +++ b/packages/cli/src/codemode.ts
 @@ -11,7 +11,9 @@ import {
@@ -127,7 +127,7 @@ index e9883c43..0268ec56 100644
  /**
   * Returns only the external MCP server names configured in OpenCode's own
   * config files. Used by `applyOpenCodeCodemodeOverlay` so we never inject
-@@ -1213,26 +1282,102 @@ export function discoverOpenCodeOwnServerNames(
+@@ -1213,26 +1282,130 @@ export function discoverOpenCodeOwnServerNames(
    return [...names];
  }
  
@@ -193,13 +193,35 @@ index e9883c43..0268ec56 100644
 +  return mergeKiloConfig(prior, incoming);
 +}
 +
++const kiloNativeReference = /\{(?:env|file):[^}]+\}/;
++
++function hasKiloNativeReference(value: unknown): boolean {
++  if (typeof value === "string") return kiloNativeReference.test(value);
++  if (Array.isArray(value)) return value.some(hasKiloNativeReference);
++  return isPlainRecord(value) && Object.entries(value).some(
++    ([key, child]) => kiloNativeReference.test(key) || hasKiloNativeReference(child),
++  );
++}
++
 +function discoverKiloServers(
 +  workspaceDir: string, homeDir: string, env: NodeJS.ProcessEnv, trustWorkspace: boolean,
 +): Record<string, CodemodeServerConfig> {
 +  const projectEnabled = workspaceDir && !/^(?:true|1)$/i.test(env.KILO_DISABLE_PROJECT_CONFIG ?? "");
 +  const projectNames = projectEnabled ? kiloProjectMcpNames(workspaceDir, homeDir, trustWorkspace) : undefined;
-+  if (projectNames === null) return {};
++  if (projectNames === null || (projectNames && [...projectNames].some((name) => kiloNativeReference.test(name)))) return {};
 +  const flat: Record<string, unknown> = Object.create(null);
++  const native = new Set<string>();
++  const mergeServer = (name: string, incoming: unknown) => {
++    // Kilo substitutes per source before merging. An unresolved transport
++    // can affect inheritance even if a later layer replaces the reference.
++    if (native.has(name)) return;
++    if (hasKiloNativeReference(incoming)) {
++      native.add(name);
++      delete flat[name];
++    } else {
++      flat[name] = mergeKiloServerConfig(flat[name], incoming);
++    }
++  };
 +  for (const path of kiloConfigPaths(workspaceDir, homeDir, env, Boolean(projectEnabled && trustWorkspace))) {
      try {
 -      const doc = parseJsonRelaxed(readFileSync(p, "utf8")) as { mcp?: unknown };
@@ -212,11 +234,13 @@ index e9883c43..0268ec56 100644
 +      const nested = isOpenCodeV2McpObject(mcp) && isPlainRecord(servers);
 +      for (const [name, incoming] of Object.entries(mcp)) {
 +        if (nested && name === "servers") continue;
-+        flat[name] = mergeKiloServerConfig(flat[name], incoming);
++        if (kiloNativeReference.test(name)) return {};
++        mergeServer(name, incoming);
 +      }
 +      if (nested) {
 +        for (const [name, incoming] of Object.entries(servers)) {
-+          flat[name] = mergeKiloServerConfig(flat[name], incoming);
++          if (kiloNativeReference.test(name)) return {};
++          mergeServer(name, incoming);
 +        }
        }
      } catch { /* absent or unreadable */ }
@@ -234,10 +258,14 @@ index e9883c43..0268ec56 100644
 +        // Inline definitions stay with Kilo, which resolves native references.
 +        // Do not export an overridden file definition to the shared bridge.
 +        for (const name of Object.keys(mcp)) {
++          if (kiloNativeReference.test(name)) return {};
 +          if (!nested || name !== "servers") delete flat[name];
 +        }
 +        if (nested) {
-+          for (const name of Object.keys(mcp.servers as Record<string, unknown>)) delete flat[name];
++          for (const name of Object.keys(mcp.servers as Record<string, unknown>)) {
++            if (kiloNativeReference.test(name)) return {};
++            delete flat[name];
++          }
 +        }
 +      }
 +    } catch { /* malformed inline configuration is handled by the wrapper */ }
@@ -246,7 +274,7 @@ index e9883c43..0268ec56 100644
  }
  
  /**
-@@ -1248,13 +1393,15 @@ export function discoverKiloOwnServerNames(
+@@ -1248,13 +1421,15 @@ export function discoverKiloOwnServerNames(
   * `trustWorkspace = true` (via `--trust-workspace-mcp` or
   * `CAVEMAN_TRUST_WORKSPACE_MCP=1`) to explicitly opt in for trusted repos.
   */
@@ -264,7 +292,7 @@ index e9883c43..0268ec56 100644
    const merge = (src: Record<string, CodemodeServerConfig>) => {
      for (const [name, cfg] of Object.entries(src)) {
        if (isValidServer(cfg) && !isSelfServer(name, cfg)) merged[name] = cfg;
-@@ -1271,8 +1418,7 @@ export function discoverCodemodeServers(
+@@ -1271,8 +1446,7 @@ export function discoverCodemodeServers(
        merge(parseJsonServers(cursorDoc?.mcpServers));
      } catch { /* absent */ }
  
@@ -274,7 +302,7 @@ index e9883c43..0268ec56 100644
      try {
        const openclawDoc = parseJsonRelaxed(readFileSync(openclawPath, "utf8")) as { mcp?: { servers?: unknown } };
        merge(parseJsonServers(openclawDoc?.mcp?.servers));
-@@ -1285,12 +1431,8 @@ export function discoverCodemodeServers(
+@@ -1285,12 +1459,8 @@ export function discoverCodemodeServers(
        } catch { /* absent */ }
      }
  
@@ -289,7 +317,7 @@ index e9883c43..0268ec56 100644
  
      const geminiHome = expandHomeOverride(env.GEMINI_CLI_HOME, homeDir, env) ?? homeDir;
      try {
-@@ -1363,7 +1505,12 @@ export function discoverCodemodeServers(
+@@ -1363,7 +1533,12 @@ export function discoverCodemodeServers(
      } catch { /* absent */ }
    }
  
@@ -304,6 +332,7 @@ index e9883c43..0268ec56 100644
  
  /**
 diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harnesses/additional.ts
+index 417df2ad..282958e8 100644
 --- a/packages/cli/src/harnesses/additional.ts
 +++ b/packages/cli/src/harnesses/additional.ts
 @@ -4,8 +4,8 @@ import { extname, isAbsolute, join, normalize, resolve } from "node:path";
@@ -408,7 +437,7 @@ diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harness
 +    if (arg === "--dev") {
 +      if (commands[0] !== "gateway") profile = "dev";
 +    } else if (arg === "--profile" || arg.startsWith("--profile=")) {
-+      const value = arg === "--profile" ? args[++i] : arg.slice("--profile=".length);
++      const value = (arg === "--profile" ? args[++i] : arg.slice("--profile=".length))?.trim();
 +      if (!(commands[0] === "qa" && commands[1] === "matrix") && value && openClawProfilePattern.test(value)) {
 +        profile = value;
 +      }
@@ -706,7 +735,7 @@ index 7fc9be3f..ccbc779b 100644
    const routedModels = kiloProfileModelIds(agent);
    if (routedModels.size === 0) return { surface: "routing profile", reason: "does not confine Kilo to Caveman providers" };
 diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemode.runtime.mjs
-index 5e37a653..d9b2a394 100644
+index 5e37a653..71f12afd 100644
 --- a/packages/cli/tests/codemode.runtime.mjs
 +++ b/packages/cli/tests/codemode.runtime.mjs
 @@ -1,6 +1,6 @@
@@ -756,7 +785,7 @@ index 5e37a653..d9b2a394 100644
      assert.equal(trusted.remote_http?.url, "https://example.invalid/mcp");
      assert.equal(trusted.github?.command, "github-mcp-local");
    } finally {
-@@ -242,6 +242,253 @@ mcp_servers:
+@@ -242,6 +242,263 @@ mcp_servers:
    }
  });
  
@@ -916,9 +945,16 @@ index 5e37a653..d9b2a394 100644
 +    mkdirSync(global, { recursive: true });
 +    mkdirSync(project, { recursive: true });
 +    mkdirSync(gemini, { recursive: true });
-+    writeFileSync(join(global, "kilo.json"), JSON.stringify({ mcp: { shared: entry, kept: entry, collision: entry } }));
++    writeFileSync(join(global, "label.txt"), "fixture");
++    writeFileSync(join(global, "kilo.json"), JSON.stringify({ mcp: {
++      shared: entry, kept: entry, collision: entry,
++      fromFile: { type: "local", command: ["fixture", "{file:label.txt}"] },
++      fromEnv: { type: "remote", url: "https://fixture.invalid/mcp", headers: { "X-Label": "{env:KILO_FIXTURE_LABEL}" } },
++    } }));
 +    writeFileSync(join(gemini, "settings.json"), JSON.stringify({ mcpServers: { collision: { command: "gemini-fixture" } } }));
-+    writeFileSync(join(project, "kilo.json"), JSON.stringify({ mcp: { shared: { enabled: false } } }));
++    writeFileSync(join(project, "kilo.json"), JSON.stringify({
++      mcp: { shared: { enabled: false }, fromFile: { timeout: 5000 } },
++    }));
 +    writeFileSync(join(target, ".mcp.json"), JSON.stringify({ mcpServers: { wrongProject: { command: "fixture" } } }));
 +    writeFileSync(join(isolated.home, "cloud.json"), JSON.stringify({ wrap: { proxy: false } }));
 +    const mcp = nativeStub(bin, "caveman-mcp", `
@@ -933,6 +969,7 @@ index 5e37a653..d9b2a394 100644
 +    const env = {
 +      ...isolated.env, PATH: `${bin}:/usr/bin:/bin`, CAVEMAN_MCP_BIN: mcp, CAVE_GATEWAY_URL: "http://127.0.0.1:18802",
 +      PWD: cwd, KILO_DB: ":memory:", KILO_CONFIG: "", KILO_CONFIG_CONTENT: "", KILO_CONFIG_DIR: "",
++      KILO_FIXTURE_LABEL: "fixture",
 +      KILO_DISABLE_PROJECT_CONFIG: "", KILO_TEST_MANAGED_CONFIG_DIR: join(isolated.home, "managed"),
 +    };
 +    for (const args of [["run", "--dir", "selected project", "hello"], ["run", `--dir=${target}`, "hello"]]) {
@@ -945,6 +982,8 @@ index 5e37a653..d9b2a394 100644
 +      assert.equal(result.servers.collision.command, "gemini-fixture");
 +      assert.equal(result.mcp.collision, undefined);
 +      assert.deepEqual(result.mcp.kept, { enabled: false });
++      assert.equal(result.mcp.fromFile, undefined);
++      assert.equal(result.mcp.fromEnv, undefined);
 +      assert.equal(result.mcp.shared, undefined);
 +    }
 +    for (const [args, childEnv] of [
@@ -1010,7 +1049,7 @@ index 5e37a653..d9b2a394 100644
  test("OpenCode/Kilo own-server scoping, JSONC parsing, Gemini/Qwen mcp.allowed, and Codex dotted TOML", () => {
    const root = mkdtempSync(join(tmpdir(), "caveman-multi-cm-"));
    const home = join(root, "home");
-@@ -271,7 +518,7 @@ test("OpenCode/Kilo own-server scoping, JSONC parsing, Gemini/Qwen mcp.allowed,
+@@ -271,7 +528,7 @@ test("OpenCode/Kilo own-server scoping, JSONC parsing, Gemini/Qwen mcp.allowed,
  
      const ocOwn = discoverOpenCodeOwnServerNames(ws, home, {});
      assert.deepEqual(ocOwn, ["oc_native"]);
@@ -1019,7 +1058,7 @@ index 5e37a653..d9b2a394 100644
      assert.deepEqual(kiloOwn, ["kilo_srv"]);
  
      const ocOverlay = JSON.parse(applyOpenCodeCodemodeOverlay(undefined, ocOwn, cmEntry));
-@@ -503,7 +750,7 @@ test("OpenCode V2 Code Mode discovers mcp.servers, masks with disabled: true, pr
+@@ -503,7 +760,7 @@ test("OpenCode V2 Code Mode discovers mcp.servers, masks with disabled: true, pr
      writeFileSync(v2Path, v2Original);
  
      // 1. Discovery reads V2 mcp.servers, skips disabled: true and self.
@@ -1089,6 +1128,7 @@ index 07a85bc7..92d18190 100644
      const raw = buildWrapEnv(kilo, "https://gateway.example").KILO_CONFIG_CONTENT;
 diff --git a/packages/cli/tests/openclaw-config-root.test.ts b/packages/cli/tests/openclaw-config-root.test.ts
 new file mode 100644
+index 00000000..3fa34244
 --- /dev/null
 +++ b/packages/cli/tests/openclaw-config-root.test.ts
 @@ -0,0 +1,41 @@
@@ -1116,7 +1156,7 @@ new file mode 100644
 +  const home = join(tmpdir(), "home$&");
 +  const old = join(home, ".openclaw-old", "openclaw.json");
 +  const env = { OPENCLAW_HOME: home, OPENCLAW_PROFILE: "old", OPENCLAW_CONFIG_PATH: old };
-+  for (const args of [["--profile", "work"], ["--profile=work"]]) {
++  for (const args of [["--profile", "work"], ["--profile=work"], ["--profile", " work "], ["--profile= work "]]) {
 +    expect(openClawConfigPath(openClawProfileConfigEnv(env, args))).toBe(join(home, ".openclaw-work", "openclaw.json"));
 +  }
 +  expect(openClawConfigPath(openClawProfileConfigEnv(env, ["--dev"]))).toBe(join(home, ".openclaw-dev", "openclaw.json"));
@@ -1134,6 +1174,7 @@ new file mode 100644
 +  expect(openClawConfigPath(openClawProfileConfigEnv(custom, ["--profile", "work"]))).toBe(join(home, "private.json"));
 +});
 diff --git a/packages/cli/tests/openclaw-wrap.runtime.mjs b/packages/cli/tests/openclaw-wrap.runtime.mjs
+index ca7252ef..aee4073b 100644
 --- a/packages/cli/tests/openclaw-wrap.runtime.mjs
 +++ b/packages/cli/tests/openclaw-wrap.runtime.mjs
 @@ -1,11 +1,11 @@
@@ -1160,7 +1201,7 @@ diff --git a/packages/cli/tests/openclaw-wrap.runtime.mjs b/packages/cli/tests/o
  }
  
  async function listeningProxy(t, binDir) {
-@@ -288,6 +288,71 @@ test("wrap openclaw honors OPENCLAW_STATE_DIR when OPENCLAW_CONFIG_PATH is unset
+@@ -288,6 +288,73 @@ test("wrap openclaw honors OPENCLAW_STATE_DIR when OPENCLAW_CONFIG_PATH is unset
    assert.equal(readFileSync(join(stateDir, "openclaw.json"), "utf8"), apiKeyConfig());
  });
  
@@ -1220,11 +1261,13 @@ diff --git a/packages/cli/tests/openclaw-wrap.runtime.mjs b/packages/cli/tests/o
 +  writeFileSync(base, apiKeyConfig());
 +  writeFileSync(work, wanted);
 +  const { env } = fixtureEnv(t, base, { OPENCLAW_HOME: clawHome, MYPROV_API_KEY: "sk-test" });
-+  const out = await runCli(["wrap", "openclaw", "--profile", "work"], env);
-+  assert.equal(out.code, 0, out.stderr);
-+  const child = JSON.parse(out.stdout);
-+  assert.equal(JSON.parse(child.config).agents.defaults.model.primary, "myprov/gpt-work");
-+  assert.deepEqual(child.args, ["chat", "--profile", "work"]);
++  for (const args of [["--profile", " work "], ["--profile= work "]]) {
++    const out = await runCli(["wrap", "openclaw", ...args], env);
++    assert.equal(out.code, 0, out.stderr);
++    const child = JSON.parse(out.stdout);
++    assert.equal(JSON.parse(child.config).agents.defaults.model.primary, "myprov/gpt-work");
++    assert.deepEqual(child.args, ["chat", ...args]);
++  }
 +  assert.equal(readFileSync(work, "utf8"), wanted);
 +  assert.equal(readFileSync(base, "utf8"), apiKeyConfig());
 +});
