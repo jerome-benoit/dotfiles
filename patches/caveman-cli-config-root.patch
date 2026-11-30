@@ -7,6 +7,15 @@
 diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harnesses/additional.ts
 --- a/packages/cli/src/harnesses/additional.ts
 +++ b/packages/cli/src/harnesses/additional.ts
+@@ -5,7 +5,7 @@
+ import type { HarnessAdapter, HarnessConfigValidation, HarnessDoctorReport, HarnessId } from "./types.js";
+ 
+ function expandHomeTilde(value: string): string {
+-  return value.replace(/^~(?=$|[\\/])/, homedir());
++  return value.replace(/^~(?=$|[\\/])/, () => homedir());
+ }
+ 
+ function buildDoctor(
 @@ -84,10 +84,7 @@
  export function kiloConfigDir(env: NodeJS.ProcessEnv = process.env): string {
    const configuredDirectory = env.KILO_CONFIG_DIR;
@@ -81,7 +90,7 @@ diff --git a/packages/cli/src/harnesses/opencode.ts b/packages/cli/src/harnesses
 diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
 --- a/packages/cli/src/index.ts
 +++ b/packages/cli/src/index.ts
-@@ -7838,9 +7838,9 @@
+@@ -7842,9 +7842,9 @@
    return expandTilde(base.path);
  }
  
@@ -94,7 +103,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    try {
      return readJson5Lenient(path);
    } catch (e) {
-@@ -12833,7 +12833,7 @@
+@@ -13410,7 +13410,7 @@
  }
  
  function applyConfigFileInjection(env: NodeJS.ProcessEnv, agent: AgentProfile, inj: ConfigFileInjection, gw: string, modeGw = gw, mcpMode: McpSurfaceMode = "auto", agentArgs: string[] = [], upstreams?: PublishedUpstreams) {
@@ -142,7 +151,7 @@ diff --git a/packages/cli/tests/openclaw-wrap.runtime.mjs b/packages/cli/tests/o
  import { fileURLToPath } from "node:url";
  import { nativeStub, nodeStub, stubEnv } from "./harness/stub-bin.mjs";
  
-@@ -288,6 +288,28 @@
+@@ -288,6 +288,48 @@
    assert.equal(readFileSync(join(stateDir, "openclaw.json"), "utf8"), apiKeyConfig());
  });
  
@@ -166,6 +175,26 @@ diff --git a/packages/cli/tests/openclaw-wrap.runtime.mjs b/packages/cli/tests/o
 +  assert.equal(cfg.agents.defaults.model.primary, "myprov/gpt-selected");
 +  assert.equal(readFileSync(lexical, "utf8"), wanted);
 +  assert.equal(readFileSync(physical, "utf8"), other);
++});
++
++test("wrap openclaw expands a literal HOME with replacement metacharacters", async (t) => {
++  const { env, home } = fixtureEnv(t, undefined, { MYPROV_API_KEY: "sk-test" });
++  const literalHome = join(home, "literal $&");
++  mkdirSync(literalHome);
++  writeWrapConfig(literalHome, { proxy: false, browse: false });
++  env.HOME = literalHome;
++  env.USERPROFILE = literalHome;
++  const config = join(literalHome, "openclaw.json");
++  const original = apiKeyConfig().replaceAll("gpt-test", "gpt-literal");
++  writeFileSync(config, original);
++
++  for (const override of [{ OPENCLAW_CONFIG_PATH: "~/openclaw.json" }, { OPENCLAW_STATE_DIR: "~/" }]) {
++    const out = await runCli(["wrap", "openclaw"], { ...env, ...override });
++    assert.equal(out.code, 0, out.stderr);
++    const cfg = JSON.parse(JSON.parse(out.stdout).config);
++    assert.equal(cfg.agents.defaults.model.primary, "myprov/gpt-literal");
++    assert.equal(readFileSync(config, "utf8"), original);
++  }
 +});
 +
  test("wrap openclaw parses JSON5 base config with comments and trailing commas", async (t) => {
