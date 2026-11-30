@@ -1,8 +1,9 @@
 # base: JuliusBrussee/caveman 4df9715b97f1e7bfb2d5ca8a25a3a4526a8f977e
 # prerequisites: none
-# intent: honor WebSocket recovery and cache policies and preserve oversized frame boundaries.
+# intent: preserve WebSocket frame boundaries and share request recovery and cache identity with HTTP Responses.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622
-# removal: remove when the pinned proxy preserves frame boundaries and scopes recovery and cache decisions to the upstream request.
+# removal: retire WebSocket hunks when upstream preserves oversized frame boundaries and gates recovery on the effective request.
+# removal: retire HTTP hunks when upstream separates terminal delivery, usage and routing from cache proof and preserves compressed relays.
 diff --git a/proxy/internal/gateway/cache_prefix_invariant_test.go b/proxy/internal/gateway/cache_prefix_invariant_test.go
 --- a/proxy/internal/gateway/cache_prefix_invariant_test.go
 +++ b/proxy/internal/gateway/cache_prefix_invariant_test.go
@@ -163,7 +164,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  		resp.StatusCode < http.StatusBadRequest {
  		// The request's own stream flag is not proof the RESPONSE is SSE. A 200
  		// carrying a genuine JSON body has no terminal Responses event, so the
-@@ -453,15 +452,72 @@ func (s *Server) chatgpt(w http.ResponseWriter, r *http.Request) {
+@@ -453,15 +452,73 @@ func (s *Server) chatgpt(w http.ResponseWriter, r *http.Request) {
  			sseBody = sniffSSEBody(buffered)
  		}
  		if sseBody {
@@ -179,7 +180,8 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
 +	declaredSSE := isChatGPTEventStream(resp.Header)
 +	if !identity && validateResponsesStream && resp.StatusCode >= http.StatusOK &&
 +		resp.StatusCode < http.StatusBadRequest && (declaredSSE || responsesStreamRequested) {
-+		if reader := newResponsesDocumentReader(responseBody, responsesEncoding(resp.Header), declaredSSE, responsesStreamRequested, rc.AgentSlug == "codex"); reader != nil {
++		framing := responsesFraming{sse: declaredSSE, sniff: responsesStreamRequested, codex: rc.AgentSlug == "codex"}
++		if reader := newResponsesDocumentReader(responseBody, responsesEncoding(resp.Header), framing); reader != nil {
 +			reader.encoded.required = r.Context()
 +			defer reader.close()
 +			completionTracker, responseBody, encodedStream = reader, reader, reader
@@ -239,7 +241,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  	respBytes := counter.n
  
  	// The streaming path forwarded the request without ever holding it whole, so it
-@@ -482,15 +538,21 @@ func (s *Server) chatgpt(w http.ResponseWriter, r *http.Request) {
+@@ -482,15 +539,21 @@ func (s *Server) chatgpt(w http.ResponseWriter, r *http.Request) {
  	}
  
  	requestHashComplete := chatGPTRequestHashComplete(requestBodyFullyRead, r.ContentLength, reqCapture, requestBodyTracker)
@@ -267,7 +269,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  
  	// Path, status, and timing only — request headers carry the operator's
  	// OAuth credential and are never logged on this route.
-@@ -514,15 +576,12 @@ func transformedChatGPTHash(raw []byte, transformed []byte) []byte {
+@@ -514,15 +577,12 @@ func transformedChatGPTHash(raw []byte, transformed []byte) []byte {
  	return sum[:]
  }
  
@@ -286,7 +288,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  	}
  	var originalLogicalBody []byte
  	if requestHashComplete && reqCapture != nil && !reqCapture.truncated {
-@@ -705,25 +764,25 @@ const chatGPTSSESniffBuffer = 512
+@@ -705,25 +765,25 @@ const chatGPTSSESniffBuffer = 512
  const chatGPTSSESniffLimit = 16
  
  // sniffSSEBody reports whether a response body opens as an SSE stream, without
@@ -327,7 +329,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  }
  
  // looksLikeSSE reports whether a response body prefix opens as an SSE stream:
-@@ -745,33 +804,48 @@ func looksLikeSSE(prefix []byte) bool {
+@@ -745,33 +805,48 @@ func looksLikeSSE(prefix []byte) bool {
  	return false
  }
  
@@ -391,7 +393,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  }
  
  func isChatGPTEventStream(header http.Header) bool {
-@@ -809,15 +883,19 @@ func (r *chatGPTSSECompletionReader) Read(p []byte) (int, error) {
+@@ -809,15 +884,19 @@ func (r *chatGPTSSECompletionReader) Read(p []byte) (int, error) {
  	}
  
  	r.eof = true
@@ -416,7 +418,7 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  			r.endingErr = io.ErrUnexpectedEOF
  		}
  	}
-@@ -831,126 +909,121 @@ func (r *chatGPTSSECompletionReader) Read(p []byte) (int, error) {
+@@ -831,125 +910,124 @@ func (r *chatGPTSSECompletionReader) Read(p []byte) (int, error) {
  }
  
  func (r *chatGPTSSECompletionReader) scan(p []byte) {
@@ -569,8 +571,12 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
  
 -func (r *chatGPTSSECompletionReader) finalEventIsTerminal() bool {
 -	return !r.eventOverflow && chatGPTSSEEventIsTerminal(r.event)
--}
--
++func (r *chatGPTSSECompletionReader) acceptEvent() bool {
++	outcome := r.proof.eventOutcome(r.eventName, r.codex)
++	r.terminal = mergeResponseTerminal(r.terminal, outcome)
++	return outcome != sseNoTerminal
+ }
+ 
 -func chatGPTSSEEventIsTerminal(frame []byte) bool {
 -	var data []byte
 -	for _, line := range bytes.Split(frame, []byte{'\n'}) {
@@ -621,23 +627,19 @@ diff --git a/proxy/internal/gateway/chatgpt.go b/proxy/internal/gateway/chatgpt.
 -	switch eventType {
 -	case "response.completed", "response.incomplete", "response.done", "response.failed", "error":
 -		return true
--	default:
--		return false
-+func (r *chatGPTSSECompletionReader) acceptEvent() bool {
-+	outcome := r.proof.eventOutcome(r.eventName, r.codex)
-+	// A later event cannot upgrade failed or ambiguous protected evidence.
++// A later event cannot upgrade failed or ambiguous protected evidence.
++func mergeResponseTerminal(prior, outcome sseTerminalOutcome) sseTerminalOutcome {
 +	switch {
-+	case outcome == sseTerminalFailed:
-+		r.terminal = outcome
-+	case outcome == sseTerminalUnproven && r.terminal != sseTerminalFailed:
-+		r.terminal = outcome
-+	case r.terminal == sseNoTerminal:
-+		r.terminal = outcome
++	case outcome == sseTerminalFailed,
++		outcome == sseTerminalUnproven && prior != sseTerminalFailed,
++		prior == sseNoTerminal:
++		return outcome
+ 	default:
+-		return false
++		return prior
  	}
-+	return outcome != sseNoTerminal
  }
  
- func (c *cappedBuffer) Write(p []byte) (int, error) {
 diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/chatgpt_auto.go
 --- a/proxy/internal/gateway/chatgpt_auto.go
 +++ b/proxy/internal/gateway/chatgpt_auto.go
@@ -874,7 +876,7 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
  		if run.effort == "" {
  			run.effort = effortInForce("/v1/responses", sent)
  		}
-@@ -390,13 +436,67 @@ func (s *Server) chatGPTAuto(w http.ResponseWriter, r *http.Request, rc RequestC
+@@ -390,13 +436,68 @@ func (s *Server) chatGPTAuto(w http.ResponseWriter, r *http.Request, rc RequestC
  			InputTokens: usage.InputTokens, CacheReadTokens: usage.CachedInputTokens, Compacted: run.compacted, sent: model, provider: "openai",
  		}, time.Now(), model != fallback && !run.perRequest, len(asked))
  	} else if held {
@@ -898,7 +900,8 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
 +		return true
 +	}
 +	r, ok := completion.(*responsesJSONReader)
-+	return ok && status >= 200 && status < 300 && copyError == "" && r.canceledTerminal == sseTerminalSucceeded
++	return ok && status >= 200 && status < 300 && copyError == "" &&
++		(r.canceledTerminal == sseTerminalSucceeded || r.jsonLineRouteSucceeded())
 +}
 +
 +// An intact relay with unavailable optional evidence does not establish a new
@@ -906,7 +909,7 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
 +func (rs *routeSessions) unholdAfterResponse(key string, status int, copyError string, providerError bool, completion streamCompletionTracker) {
 +	if r, ok := completion.(*responsesJSONReader); ok &&
 +		status >= 200 && status < 300 && copyError == "" && !providerError &&
-+		(r.decodedResult == encodedObservationLost || r.decodedResult == encodedBudgetExceeded) {
++		(r.decodedResult == encodedObservationLost || r.decodedResult == encodedBudgetExceeded || r.lineBudgetExceeded) {
 +		return
 +	}
 +	rs.unhold(key)
@@ -943,7 +946,7 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
  // autoSniffBytes is how much of a /chatgpt POST is read to tell whether it
  // names Auto; the rest streams as before when it does not.
  const autoSniffBytes = 64 << 10
-@@ -467,17 +567,8 @@ func decodedReader(body io.Reader, encoding string) (io.ReadCloser, bool) {
+@@ -467,17 +568,8 @@ func decodedReader(body io.Reader, encoding string) (io.ReadCloser, bool) {
  		}
  		return reader, true
  	case "deflate":
@@ -963,7 +966,7 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
  	case "zstd":
  		// One goroutine-free decoder: the default starts stream goroutines
  		// that only Close stops.
-@@ -490,6 +581,15 @@ func decodedReader(body io.Reader, encoding string) (io.ReadCloser, bool) {
+@@ -490,6 +582,15 @@ func decodedReader(body io.Reader, encoding string) (io.ReadCloser, bool) {
  	return nil, false
  }
  
@@ -979,7 +982,7 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
  // upstreamBody is a decoded request body handed to the HTTP transport, which
  // may close it from another goroutine while a Read is still in flight; the
  // decoders are not safe for that, so a Close during a Read waits for it.
-@@ -603,7 +703,7 @@ func (s *Server) chatGPTAutoDoor(w http.ResponseWriter, r *http.Request, rc Requ
+@@ -603,7 +704,7 @@ func (s *Server) chatGPTAutoDoor(w http.ResponseWriter, r *http.Request, rc Requ
  	resp, err := s.httpClient.Do(req)
  	if err != nil {
  		httpx.Error(w, r, http.StatusBadGateway, "cave_upstream_unreachable", "ChatGPT upstream is unreachable.")
@@ -988,7 +991,7 @@ diff --git a/proxy/internal/gateway/chatgpt_auto.go b/proxy/internal/gateway/cha
  		return
  	}
  	defer resp.Body.Close()
-@@ -616,7 +716,7 @@ func (s *Server) chatGPTAutoDoor(w http.ResponseWriter, r *http.Request, rc Requ
+@@ -616,7 +717,7 @@ func (s *Server) chatGPTAutoDoor(w http.ResponseWriter, r *http.Request, rc Requ
  	copySafeResponseHeaders(w.Header(), resp.Header)
  	w.WriteHeader(resp.StatusCode)
  	counter, errCode := s.streamResponse(w, r, src, stream, requestID, nil)
@@ -1066,7 +1069,7 @@ diff --git a/proxy/internal/gateway/chatgpt_auto_test.go b/proxy/internal/gatewa
  }
  
  // A 429 without Retry-After on the routed model and on the replay: the
-@@ -766,11 +798,145 @@ var responsesStream = map[string]string{
+@@ -766,11 +798,204 @@ var responsesStream = map[string]string{
  	"start":     "event: response.created\ndata: {\"type\":\"response.created\"}\n\n",
  	"delta":     "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n",
  	"big":       "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"" + strings.Repeat("x", chatGPTCaptureLimit) + "\"}\n\n",
@@ -1210,10 +1213,69 @@ diff --git a/proxy/internal/gateway/chatgpt_auto_test.go b/proxy/internal/gatewa
 +	}
 +}
 +
++func TestResponsesCompletionJSONLRoutesWithoutCacheProof(t *testing.T) {
++	const prefix = "{\"type\":\"response.in_progress\"}\r\n"
++	const usage = `{"input_tokens":23,"output_tokens":5,"total_tokens":28}`
++	for _, path := range []string{"/v1/responses", "/chatgpt/responses"} {
++		for _, tc := range []struct {
++			kind, mediaType, encoding string
++			routed                    bool
++		}{
++			{"completed", "application/jsonl", "identity", true},
++			{"completed", "application/x-ndjson", "gzip", true},
++			{"in_progress", "application/jsonl", "identity", false},
++			{"failed", "application/x-ndjson", "gzip", false},
++		} {
++			t.Run(path+"/"+tc.encoding+"/"+tc.kind, func(t *testing.T) {
++				wire := []byte(prefix + `{"type":"response.` + tc.kind + `","response":{"id":"resp_fixture","usage":` + usage + `}}`)
++				header := http.Header{"Content-Type": {tc.mediaType}}
++				if tc.encoding == "gzip" {
++					wire = encodedBody(t, "gzip", wire)
++					header.Set("Content-Encoding", "gzip")
++				}
++				r := observeResponses(bytes.NewReader(wire), header, true, true)
++				check := httptest.NewRecorder()
++				if _, err := copyFlush(&countingWriter{w: check}, r, r); err != nil || responsesAccepted(200, "", r) {
++					t.Fatalf("JSONL enabled cache evidence: %v", err)
++				}
++				r.close()
++				rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
++					return &http.Response{StatusCode: 200, Header: header.Clone(), Body: io.NopCloser(bytes.NewReader(wire)), Request: r}, nil
++				})
++				cloud := &fakeCloud{answer: RouteAnswer{Model: "gpt-6-astra", Outcome: "routed"}}
++				sink := &captureSink{}
++				srv := New(Config{
++					Auth: stubAuth{rc: RequestContext{Label: "local", RuntimeMode: "active"}}, Sink: sink,
++					Adapters: []providers.Adapter{openai.New("https://api.openai.com")}, Creds: stubCreds{key: "sk-test-key"},
++					ChatGPTUpstream: DefaultChatGPTUpstream, HTTPClient: &http.Client{Transport: rt}, Cloud: cloud,
++				})
++				defer srv.Close()
++				for range 2 {
++					req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(chatGPTAutoBodyText))
++					req.Header.Set("Authorization", "Bearer sk-test-key")
++					req.Header.Set("x-cave-agent", "codex")
++					req.Header.Set("session_id", "codex-jsonl-routing")
++					req.Header.Set("Accept-Encoding", tc.encoding)
++					rec := httptest.NewRecorder()
++					srv.Handler().ServeHTTP(rec, req)
++					row := sink.last(t)
++					if rec.Code != 200 || !bytes.Equal(rec.Body.Bytes(), wire) || row.InputTokens != 23 || row.OutputTokens != 5 ||
++						(row.ErrorCode != "") != (tc.kind == "failed") {
++						t.Fatalf("JSONL relay or usage changed: status=%d error=%q usage=%d/%d", rec.Code, row.ErrorCode, row.InputTokens, row.OutputTokens)
++					}
++				}
++				if len(cloud.asks) != 2 || (cloud.asks[1].Last != nil) != tc.routed {
++					t.Fatalf("wrong JSONL route history: %+v", cloud.asks)
++				}
++			})
++		}
++	}
++}
++
  func TestChatGPTAutoStreamEndsOnTheRoutedModel(t *testing.T) {
  	for _, tc := range streamEnds {
  		t.Run(tc.name, func(t *testing.T) {
-@@ -786,6 +952,90 @@ func TestChatGPTAutoStreamEndsOnTheRoutedModel(t *testing.T) {
+@@ -786,6 +1011,90 @@ func TestChatGPTAutoStreamEndsOnTheRoutedModel(t *testing.T) {
  	}
  }
  
@@ -3171,7 +3233,7 @@ diff --git a/proxy/internal/gateway/proxy.go b/proxy/internal/gateway/proxy.go
 -	counter, copyErrCode := s.streamResponse(w, r, src, meta.Stream, requestID, nil)
 +	var completion streamCompletionTracker
 +	requireResponsesCompletion := providerUsesResponsesTools(meta.Provider, meta.Endpoint) &&
-+		(meta.Stream || isChatGPTEventStream(resp.Header))
++		(meta.Stream || isChatGPTEventStream(resp.Header) || isJSONLineStream(resp.Header))
 +	if cacheTarget != (cacheRoute{}) || requireResponsesCompletion {
 +		if reader := observeResponses(src, resp.Header, meta.Stream, rc.AgentSlug == "codex"); reader != nil {
 +			defer reader.close()
@@ -3737,7 +3799,7 @@ diff --git a/proxy/internal/gateway/responses_completion.go b/proxy/internal/gat
 new file mode 100644
 --- /dev/null
 +++ b/proxy/internal/gateway/responses_completion.go
-@@ -0,0 +1,889 @@
+@@ -0,0 +1,948 @@
 +package gateway
 +
 +import (
@@ -4398,6 +4460,10 @@ new file mode 100644
 +	}
 +}
 +
++type responsesFraming struct {
++	sse, sniff, jsonLines, codex bool
++}
++
 +// The caller also requires a clean relay copy. Unlike SSE, a closing brace
 +// is not deliverable proof before upstream EOF rules out trailing data.
 +type responsesJSONReader struct {
@@ -4409,6 +4475,10 @@ new file mode 100644
 +	observed, delivered int64              // identity bytes read and successfully flushed
 +	decodedTerminal     sseTerminalOutcome // worker-owned, read only after its done channel closes
 +	canceledTerminal    sseTerminalOutcome
++	framing             responsesFraming
++	lineOutcome         sseTerminalOutcome
++	malformedLine       bool
++	lineBudgetExceeded  bool
 +}
 +
 +type responsesCompletionReader interface {
@@ -4430,18 +4500,21 @@ new file mode 100644
 +func (r *chatGPTSSECompletionReader) close() {}
 +
 +func observeResponses(source io.Reader, headers http.Header, sniff, codex bool) responsesCompletionReader {
-+	if isJSONLineStream(headers) {
-+		return nil
++	framing := responsesFraming{
++		sse: isChatGPTEventStream(headers), sniff: sniff, jsonLines: isJSONLineStream(headers), codex: codex,
 +	}
-+	sse := isChatGPTEventStream(headers)
++	if framing.jsonLines {
++		framing.sniff = false
++	}
 +	encoding := responsesEncoding(headers)
++	sse := framing.sse
 +	if sse && (encoding == "" || encoding == "identity") {
 +		return &chatGPTSSECompletionReader{source: source, observeOnly: true, codex: codex}
 +	}
-+	if sniff && (encoding == "" || encoding == "identity") {
++	if framing.sniff && (encoding == "" || encoding == "identity") {
 +		return &sniffedResponsesReader{source: source, codex: codex}
 +	}
-+	if reader := newResponsesDocumentReader(source, encoding, sse, sniff, codex); reader != nil {
++	if reader := newResponsesDocumentReader(source, encoding, framing); reader != nil {
 +		return reader
 +	}
 +	return nil
@@ -4474,13 +4547,13 @@ new file mode 100644
 +
 +// Decode only for evidence; the relay still sends the original wire bytes.
 +// Encoded completion is judged only after clean wire EOF, never on cancellation.
-+func newResponsesDocumentReader(source io.Reader, encoding string, sse, sniff, codex bool) *responsesJSONReader {
-+	r := &responsesJSONReader{source: source}
++func newResponsesDocumentReader(source io.Reader, encoding string, framing responsesFraming) *responsesJSONReader {
++	r := &responsesJSONReader{source: source, framing: framing}
 +	switch strings.ToLower(strings.TrimSpace(encoding)) {
 +	case "", "identity":
 +	case "gzip", "x-gzip", "deflate", "zstd":
 +		r.encoded = startEncodedResponseProof(func(input io.Reader) encodedProofResult {
-+			return decodeResponsesCompletion(input, encoding, sse, sniff, codex, maxResponseProofBytes, &r.decodedTerminal)
++			return decodeResponsesCompletion(input, encoding, framing, maxResponseProofBytes, &r.decodedTerminal)
 +		})
 +	default:
 +		return nil
@@ -4492,7 +4565,7 @@ new file mode 100644
 +// zstd window. This limit applies to proof, not response capture.
 +const maxResponseProofBytes = 32 << 20
 +
-+func decodeResponsesCompletion(input io.Reader, encoding string, sse, sniff, codex bool, limit int64, terminal *sseTerminalOutcome) encodedProofResult {
++func decodeResponsesCompletion(input io.Reader, encoding string, framing responsesFraming, limit int64, terminal *sseTerminalOutcome) encodedProofResult {
 +	wireBudget := &io.LimitedReader{R: input, N: limit + 1}
 +	wire := bufio.NewReader(wireBudget)
 +	decoded, ok := decodedResponseReader(wire, encoding)
@@ -4505,18 +4578,18 @@ new file mode 100644
 +	defer decoded.Close()
 +	bounded := &io.LimitedReader{R: decoded, N: limit + 1}
 +	var source io.Reader = bounded
-+	if !sse && sniff {
++	if !framing.sse && framing.sniff {
 +		buffered := bufio.NewReaderSize(source, chatGPTSSESniffBuffer)
-+		source, sse = buffered, sniffSSEBody(buffered)
++		source, framing.sse = buffered, sniffSSEBody(buffered)
 +	}
 +	var proof responsesCompletionReader
 +	var stream *chatGPTSSECompletionReader
 +	var document *responsesJSONReader
-+	if sse {
-+		stream = &chatGPTSSECompletionReader{source: source, observeOnly: true, codex: codex}
++	if framing.sse {
++		stream = &chatGPTSSECompletionReader{source: source, observeOnly: true, codex: framing.codex}
 +		proof = stream
 +	} else {
-+		document = &responsesJSONReader{source: source}
++		document = &responsesJSONReader{source: source, framing: framing}
 +		proof = document
 +	}
 +	_, err := io.Copy(io.Discard, proof)
@@ -4551,12 +4624,23 @@ new file mode 100644
 +			*terminal = stream.terminal
 +		}
 +		if stream.terminal == sseTerminalFailed {
-+			return encodedSSEApplicationFailed
++			return encodedApplicationFailed
 +		}
 +		if stream.terminal == sseTerminalSucceeded {
 +			return encodedSucceeded
 +		}
 +		return encodedSSETerminal
++	}
++	if framing.jsonLines {
++		switch document.lineOutcome {
++		case sseTerminalFailed:
++			return encodedApplicationFailed
++		case sseTerminalSucceeded:
++			if !document.malformedLine {
++				return encodedRoutingSucceeded
++			}
++		}
++		return encodedDocument
 +	}
 +	if document.proof.documentSucceeded() {
 +		return encodedSucceeded
@@ -4590,11 +4674,47 @@ new file mode 100644
 +func (r *responsesJSONReader) Read(p []byte) (int, error) {
 +	n, err := r.source.Read(p)
 +	if r.encoded == nil {
-+		r.proof.feed(p[:n])
 +		r.observed += int64(n)
++		if !r.framing.jsonLines {
++			r.proof.feed(p[:n])
++		} else if r.observed > maxResponseProofBytes {
++			r.lineBudgetExceeded = true
++		} else {
++			for chunk := p[:n]; len(chunk) != 0; {
++				end := bytes.IndexByte(chunk, '\n')
++				if end < 0 {
++					r.proof.feed(chunk)
++					break
++				}
++				r.proof.feed(chunk[:end])
++				r.finishJSONLine()
++				chunk = chunk[end+1:]
++			}
++			if err == io.EOF {
++				r.finishJSONLine()
++			}
++		}
 +	}
 +	r.eof = err == io.EOF
 +	return n, err
++}
++
++func (r *responsesJSONReader) finishJSONLine() {
++	if r.proof.depth == 0 && !r.proof.done && !r.proof.invalid {
++		return // blank line
++	}
++	r.malformedLine = r.malformedLine || !r.proof.done || r.proof.invalid
++	r.lineOutcome = mergeResponseTerminal(r.lineOutcome, r.proof.eventOutcome("", r.framing.codex))
++	r.proof = responsesJSONProof{spill: r.proof.spill[:0]}
++}
++
++func (r *responsesJSONReader) jsonLineRouteSucceeded() bool {
++	if !r.framing.jsonLines || !r.eof {
++		return false
++	}
++	r.finishEncoded(true)
++	return r.decodedResult == encodedRoutingSucceeded ||
++		r.observed == r.delivered && !r.lineBudgetExceeded && !r.malformedLine && r.lineOutcome == sseTerminalSucceeded
 +}
 +
 +func (r *responsesJSONReader) markClientWrite(chunk []byte) {
@@ -4613,7 +4733,7 @@ new file mode 100644
 +	return r.canceledTerminal != sseNoTerminal
 +}
 +func (r *responsesJSONReader) successfulTerminalDelivered() bool {
-+	if !r.eof {
++	if !r.eof || r.framing.jsonLines {
 +		return false
 +	}
 +	r.finishEncoded(true)
@@ -4625,7 +4745,8 @@ new file mode 100644
 +	if r.eof {
 +		r.finishEncoded(true)
 +	}
-+	return r.decodedResult == encodedSSEApplicationFailed || r.canceledTerminal == sseTerminalFailed
++	return r.decodedResult == encodedApplicationFailed || r.canceledTerminal == sseTerminalFailed ||
++		r.framing.jsonLines && r.eof && r.observed == r.delivered && r.lineOutcome == sseTerminalFailed
 +}
 diff --git a/proxy/internal/gateway/responses_completion_test.go b/proxy/internal/gateway/responses_completion_test.go
 new file mode 100644
@@ -4911,7 +5032,7 @@ new file mode 100644
 +		{int64(len(body)), encodedSucceeded},
 +		{int64(len(body) - 1), encodedBudgetExceeded},
 +	} {
-+		if got := decodeResponsesCompletion(bytes.NewReader(wire), "gzip", true, false, false, tc.limit, nil); got != tc.want {
++		if got := decodeResponsesCompletion(bytes.NewReader(wire), "gzip", responsesFraming{sse: true}, tc.limit, nil); got != tc.want {
 +			t.Fatalf("budget %d: result %v, want %v", tc.limit, got, tc.want)
 +		}
 +	}
@@ -4921,7 +5042,7 @@ new file mode 100644
 +			body = "data: {\"type\":\"response.completed\",\"response\":" + body + "}\n\n"
 +		}
 +		wire := encodedBody(t, "gzip", []byte(body))
-+		if got := decodeResponsesCompletion(bytes.NewReader(wire), "gzip", false, true, false, int64(len(body)-1), nil); got != encodedBudgetExceeded {
++		if got := decodeResponsesCompletion(bytes.NewReader(wire), "gzip", responsesFraming{sniff: true}, int64(len(body)-1), nil); got != encodedBudgetExceeded {
 +			t.Fatalf("over-budget response (SSE=%t) produced proof: %v", sse, got)
 +		}
 +	}
@@ -4966,7 +5087,7 @@ new file mode 100644
 +			t.Fatal(err)
 +		}
 +		ctx, cancel := context.WithCancel(context.Background())
-+		r := newResponsesDocumentReader(bytes.NewReader(wire.Bytes()), "gzip", true, false, false)
++		r := newResponsesDocumentReader(bytes.NewReader(wire.Bytes()), "gzip", responsesFraming{sse: true})
 +		r.encoded.required = ctx
 +		rec := httptest.NewRecorder()
 +		_, err := copyFlush(&countingWriter{w: rec}, r, r)
@@ -5079,7 +5200,7 @@ diff --git a/proxy/internal/gateway/responses_encoded_proof.go b/proxy/internal/
 new file mode 100644
 --- /dev/null
 +++ b/proxy/internal/gateway/responses_encoded_proof.go
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,188 @@
 +package gateway
 +
 +import (
@@ -5098,7 +5219,8 @@ new file mode 100644
 +	encodedSucceeded
 +	encodedSSETruncated
 +	encodedSSETerminal
-+	encodedSSEApplicationFailed
++	encodedApplicationFailed
++	encodedRoutingSucceeded
 +	encodedDocument
 +	encodedBudgetExceeded
 +	encodedObservationLost
@@ -5278,7 +5400,7 @@ diff --git a/proxy/internal/gateway/retrieve_tool.go b/proxy/internal/gateway/re
  	"bytes"
  	"context"
  	"encoding/json"
-@@ -8,8 +9,10 @@ import (
+@@ -8,9 +9,12 @@ import (
  	"net/http"
  	"net/url"
  	"slices"
@@ -5287,9 +5409,11 @@ diff --git a/proxy/internal/gateway/retrieve_tool.go b/proxy/internal/gateway/re
  
 +	"github.com/JuliusBrussee/caveman/proxy/internal/translate"
  	"github.com/JuliusBrussee/caveman/proxy/providers"
++	"github.com/JuliusBrussee/caveman/proxy/providers/jsonsplice"
  	"github.com/JuliusBrussee/caveman/shared/platform/env"
  	"github.com/JuliusBrussee/caveman/shared/platform/redact"
-@@ -178,6 +181,34 @@ func hasMcpRetrieveTool(body []byte) bool {
+ )
+@@ -178,6 +182,47 @@ func hasMcpRetrieveTool(body []byte) bool {
  	})
  }
  
@@ -5302,16 +5426,29 @@ diff --git a/proxy/internal/gateway/retrieve_tool.go b/proxy/internal/gateway/re
 +// Restricted choices do not prove that the retrieval tool can be called.
 +// An injected tool must not satisfy a caller's mandatory tool call.
 +func responsesRecoveryChoiceAllows(body []byte, internal bool) bool {
-+	var root struct {
-+		Choice *string `json:"tool_choice"`
-+	}
-+	if json.Unmarshal(body, &root) != nil {
++	root, ok := jsonsplice.Root(body)
++	if !ok {
 +		return false
 +	}
-+	if root.Choice == nil {
++	fields, ok := jsonsplice.ObjectFields(body, root)
++	if !ok {
++		return false
++	}
++	// Translation reads decoded member names exactly. Never let a folded
++	// or duplicate name establish permission for a recoverable rewrite.
++	choiceSpan, unambiguous := jsonsplice.UnambiguousField(fields, "tool_choice")
++	if !unambiguous {
++		return false
++	}
++	selected := body[choiceSpan.Start:choiceSpan.End]
++	if len(selected) == 0 || bytes.Equal(selected, []byte("null")) {
 +		return true
 +	}
-+	switch *root.Choice {
++	var choice string
++	if json.Unmarshal(selected, &choice) != nil {
++		return false
++	}
++	switch choice {
 +	case "auto":
 +		return true
 +	case "required":
@@ -5324,7 +5461,7 @@ diff --git a/proxy/internal/gateway/retrieve_tool.go b/proxy/internal/gateway/re
  func requestToolMatches(body []byte, match func(string) bool) bool {
  	var root map[string]any
  	if json.Unmarshal(body, &root) != nil {
-@@ -899,15 +930,15 @@ func stripRetrieveCall(provider, routePath string, respBody []byte) ([]byte, boo
+@@ -899,15 +944,15 @@ func stripRetrieveCall(provider, routePath string, respBody []byte) ([]byte, boo
  	return out, true
  }
  
@@ -5343,7 +5480,7 @@ diff --git a/proxy/internal/gateway/retrieve_tool.go b/proxy/internal/gateway/re
  }
  
  func retrieveFailureResponse(kind, message string) *http.Response {
-@@ -939,6 +970,59 @@ func maxRetrieveResponseBytes() int64 {
+@@ -939,6 +984,59 @@ func maxRetrieveResponseBytes() int64 {
  	return int64(env.Int("CAVE_MAX_RETRIEVE_RESPONSE_BYTES", defaultMaxRetrieveResponseBytes))
  }
  
@@ -5403,7 +5540,7 @@ diff --git a/proxy/internal/gateway/retrieve_tool.go b/proxy/internal/gateway/re
  func readRetrieveResponseBody(resp *http.Response) ([]byte, bool, error) {
  	maxBytes := maxRetrieveResponseBytes()
  	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-@@ -990,52 +1074,77 @@ func replayOriginalResponse(ctx context.Context, upstream *http.Client, reqURL *
+@@ -990,52 +1088,77 @@ func replayOriginalResponse(ctx context.Context, upstream *http.Client, reqURL *
  	return resp, true
  }
  
@@ -5504,7 +5641,7 @@ diff --git a/proxy/internal/gateway/retrieve_tool.go b/proxy/internal/gateway/re
  		}
  		// Intercepted response is a real provider call. Capture its usage before
  		// any recovery/build/continuation step can fail.
-@@ -1047,15 +1156,15 @@ func (s *Server) runRetrieveLoop(ctx context.Context, upstream *http.Client, req
+@@ -1047,15 +1170,15 @@ func (s *Server) runRetrieveLoop(ctx context.Context, upstream *http.Client, req
  			if s.logger != nil {
  				s.logger.Warn("ccr retrieve failed; forwarding cleaned response", "error", redact.Error(err), "request_id", requestID)
  			}
@@ -5523,7 +5660,7 @@ diff --git a/proxy/internal/gateway/retrieve_tool.go b/proxy/internal/gateway/re
  		}
  		nextReq.Header = headers.Clone()
  		nextResp, err := upstream.Do(nextReq)
-@@ -1063,22 +1172,21 @@ func (s *Server) runRetrieveLoop(ctx context.Context, upstream *http.Client, req
+@@ -1063,22 +1186,21 @@ func (s *Server) runRetrieveLoop(ctx context.Context, upstream *http.Client, req
  			if s.logger != nil {
  				s.logger.Warn("ccr retrieve continuation upstream failed", "error", redact.Error(err), "request_id", requestID)
  			}
@@ -5951,7 +6088,7 @@ diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gate
 diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal/gateway/websocket_transform_test.go
 --- a/proxy/internal/gateway/websocket_transform_test.go
 +++ b/proxy/internal/gateway/websocket_transform_test.go
-@@ -2,21 +2,753 @@ package gateway
+@@ -2,21 +2,775 @@ package gateway
  
  import (
  	"bytes"
@@ -6012,9 +6149,31 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +		`{"input":[],"input":[]}`,
 +		`{"input":[],"prompt":null,"\u0070rompt":null}`,
 +		`{"input":[],"tool_choice":"auto","tool_choice":"auto"}`,
++		`{"input":[],"TOOL_CHOICE":"auto"}`,
 +	} {
 +		if _, ok := openai.InspectCachedPrefix([]byte(sample)); ok || !openai.ResponsesHasServerContext([]byte(sample)) {
 +			t.Fatalf("ambiguous Responses document authorized prefix proof: %s", sample)
++		}
++	}
++}
++
++func TestResponsesCompletionRecoveryChoiceIsUnambiguous(t *testing.T) {
++	for _, tc := range []struct {
++		doc           string
++		mcp, internal bool
++	}{
++		{`{}`, true, true},
++		{`{"tool_choice":null}`, true, true},
++		{`{"tool_\u0063hoice":"auto"}`, true, true},
++		{`{"tool_choice":"required"}`, true, false},
++		{`{"tool_choice":"none"}`, false, false},
++		{`{"tool_choice":{"type":"function","name":"read"}}`, false, false},
++		{`{"TOOL_CHOICE":"auto"}`, false, false},
++		{`{"tool_choice":"auto","tool_\u0063hoice":"auto"}`, false, false},
++	} {
++		body := []byte(tc.doc)
++		if responsesRecoveryChoiceAllows(body, false) != tc.mcp || responsesRecoveryChoiceAllows(body, true) != tc.internal {
++			t.Fatalf("wrong recovery decision for %s", tc.doc)
 +		}
 +	}
 +}
@@ -6708,7 +6867,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  func (m *memReadWriteCloser) Write(p []byte) (int, error) { return m.written.Write(p) }
  func (m *memReadWriteCloser) Close() error                { return nil }
  
-@@ -45,8 +777,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -45,8 +799,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	defer store.Close()
  
  	srv := New(Config{
@@ -6720,7 +6879,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	})
  
  	var logLines strings.Builder
-@@ -72,7 +805,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -72,7 +827,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	frame := encodeMaskedWSTextFrame(rawPayload)
  
  	sink := &memReadWriteCloser{}
@@ -6731,7 +6890,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +831,387 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -96,10 +853,416 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -6783,6 +6942,35 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
 +		got := decodeMaskedWSTextFrame(t, sink.written.Bytes())
 +		if !strings.Contains(got, `"output":`+strconv.Quote(logLines.String())) || !strings.Contains(got, "<<ccr:") {
 +			t.Fatal("hidden result must stay byte-identical while the ordinary result compresses")
++		}
++	})
++
++	t.Run("HTTP raw pin is local to the output schema", func(t *testing.T) {
++		proxy := New(Config{
++			Compressor:  &dedupTestCompressor{eng: engine.New(store, nil), store: store},
++			PrefixCache: newMemPrefixCache(), RecoveryViaMCP: true,
++		})
++		defer proxy.Close()
++		meta := providers.RequestMetadata{Provider: "openai", Endpoint: "/responses", Model: "gpt-5.4"}
++		format := func(name string) string {
++			return `"text":{"format":{"type":"json_schema","name":` + strconv.Quote(name) +
++				`,"schema":{"type":"object","properties":{` + strconv.Quote(name) + `:{"type":"string"}}}}}`
++		}
++		short, err := json.Marshal(map[string]any{"model": reqObj["model"], "tools": reqObj["tools"], "input": reqObj["input"].([]any)[:1]})
++		if err != nil {
++			t.Fatal(err)
++		}
++		proxy.pinRaw(wsOpenAIAdapter, meta, route, []byte("{"+format("first")+","+string(short[1:])), []byte(gotText))
++		for _, name := range []string{"first", "second"} {
++			frame := encodeMaskedWSTextFrame([]byte("{" + format(name) + "," + string(rawPayload[1:])))
++			sink := &memReadWriteCloser{}
++			rw := newWSClientFrameRewriter(sink, proxy, request, route, "", true, nil)
++			if _, err := rw.Write(frame); err != nil {
++				t.Fatal(err)
++			}
++			if bytes.Equal(sink.written.Bytes(), frame) != (name == "first") {
++				t.Fatalf("pin incorrectly shared or dropped for schema %s", name)
++			}
 +		}
 +	})
 +
@@ -7120,7 +7308,7 @@ diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +1222,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -110,7 +1273,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
@@ -7969,7 +8157,38 @@ diff --git a/proxy/providers/adapter.go b/proxy/providers/adapter.go
 diff --git a/proxy/providers/jsonsplice/jsonsplice.go b/proxy/providers/jsonsplice/jsonsplice.go
 --- a/proxy/providers/jsonsplice/jsonsplice.go
 +++ b/proxy/providers/jsonsplice/jsonsplice.go
-@@ -246,28 +246,44 @@ func AppendObjectFields(body []byte, object Span, fields ...FieldInsertion) ([]b
+@@ -5,6 +5,7 @@ import (
+ 	"encoding/json"
+ 	"fmt"
+ 	"slices"
++	"strings"
+ )
+ 
+ // maxSpliceBytes bounds the inputs of an edit so the output's size
+@@ -64,6 +65,22 @@ func ObjectFields(body []byte, object Span) ([]ObjectField, bool) {
+ 	return out, true
+ }
+ 
++// UnambiguousField returns an empty span for a missing member and ok=false
++// for duplicate or case-folded names. The requested spelling is exact.
++func UnambiguousField(fields []ObjectField, name string) (Span, bool) {
++	var span Span
++	for _, field := range fields {
++		if !strings.EqualFold(field.Key, name) {
++			continue
++		}
++		if field.Key != name || span != (Span{}) {
++			return Span{}, false
++		}
++		span = field.Value
++	}
++	return span, true
++}
++
+ func Root(body []byte) (Span, bool) {
+ 	if !json.Valid(body) {
+ 		return Span{}, false
+@@ -246,28 +263,44 @@ func AppendObjectFields(body []byte, object Span, fields ...FieldInsertion) ([]b
  // and raw escaping. Returns (nil, false) if the field is absent or object is
  // malformed.
  func DeleteObjectField(body []byte, object Span, name string) ([]byte, bool) {
@@ -8019,7 +8238,7 @@ diff --git a/proxy/providers/jsonsplice/jsonsplice.go b/proxy/providers/jsonspli
  		}
  		next := space(body, valEnd)
  		if key == name {
-@@ -277,13 +293,7 @@ func DeleteObjectField(body []byte, object Span, name string) ([]byte, bool) {
+@@ -277,13 +310,7 @@ func DeleteObjectField(body []byte, object Span, name string) ([]byte, bool) {
  			} else if prevComma >= 0 {
  				delStart = prevComma
  			}
@@ -8034,7 +8253,7 @@ diff --git a/proxy/providers/jsonsplice/jsonsplice.go b/proxy/providers/jsonspli
  		}
  		if next < object.End && body[next] == ',' {
  			prevComma = next
-@@ -292,7 +302,7 @@ func DeleteObjectField(body []byte, object Span, name string) ([]byte, bool) {
+@@ -292,7 +319,7 @@ func DeleteObjectField(body []byte, object Span, name string) ([]byte, bool) {
  			break
  		}
  	}
@@ -8046,15 +8265,18 @@ diff --git a/proxy/providers/jsonsplice/jsonsplice.go b/proxy/providers/jsonspli
 diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/cached_prefix.go
 --- a/proxy/providers/openai/cached_prefix.go
 +++ b/proxy/providers/openai/cached_prefix.go
-@@ -2,6 +2,7 @@ package openai
+@@ -1,7 +1,10 @@
+ package openai
  
  import (
++	"bytes"
  	"encoding/binary"
++	"encoding/json"
 +	"hash"
  	"slices"
  	"strings"
  
-@@ -16,7 +17,7 @@ import (
+@@ -16,7 +19,7 @@ import (
  //     `system`/`developer` conversation items (Chat Completions or Responses).
  //  1. tools: the raw `tools` JSON array (so prefixMonitor head-drift analysis
  //     can inspect the tool-name multiset directly).
@@ -8063,7 +8285,7 @@ diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/ca
  //
  // Non-prefix inference controls (`reasoning`, `reasoning_effort`,
  // `max_output_tokens`, `max_tokens`, `max_completion_tokens`, `prompt_cache_key`,
-@@ -28,27 +29,78 @@ import (
+@@ -28,33 +31,130 @@ import (
  // Matches the gateway's `sharedComponents(adapter) == 2` invariant for
  // `CachedPrefixInspector`.
  func CachedPrefixComponents(body []byte) (components [][]byte, cached int, ok bool) {
@@ -8110,6 +8332,43 @@ diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/ca
 +	h.Write(value)
 +}
 +
++const responsesSystemComponent = "system-v4"
++
++// responsesPrefixFormat only treats known, unambiguous structured formats as
++// reusable prefix components. The default text format needs no component.
++func responsesPrefixFormat(body []byte, root jsonsplice.Span) ([]byte, bool) {
++	text, found := jsonsplice.Field(body, root, "text")
++	if !found || bytes.Equal(body[text.Start:text.End], []byte("null")) {
++		return nil, true
++	}
++	fields, valid := jsonsplice.ObjectFields(body, text)
++	if !valid {
++		return nil, false
++	}
++	span, valid := jsonsplice.UnambiguousField(fields, "format")
++	format := body[span.Start:span.End]
++	if !valid || len(format) == 0 || bytes.Equal(format, []byte("null")) {
++		return nil, valid
++	}
++	fields, valid = jsonsplice.ObjectFields(body, span)
++	if !valid {
++		return nil, false
++	}
++	kind, valid := jsonsplice.UnambiguousField(fields, "type")
++	var formatType string
++	if !valid || json.Unmarshal(body[kind.Start:kind.End], &formatType) != nil {
++		return nil, false
++	}
++	switch formatType {
++	case "text":
++		return nil, true
++	case "json_schema", "json_object":
++		return format, true
++	default:
++		return nil, false
++	}
++}
++
 +// InspectCachedPrefix returns a view for callers that only need component hashes.
 +func InspectCachedPrefix(body []byte) (CachedPrefix, bool) {
 +	root, ok := jsonsplice.Root(body)
@@ -8128,7 +8387,7 @@ diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/ca
 +			if responsesUseServerContext(body, jsonSpan{start: root.Start, end: root.End}) {
 +				return CachedPrefix{}, false
 +			}
-+			systemName = "system-v3"
++			systemName = responsesSystemComponent
 +		}
  		elems, valid := jsonsplice.Elements(body, list)
  		if !valid {
@@ -8145,24 +8404,39 @@ diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/ca
  	}
  
  	var sysBuf []byte
-@@ -66,7 +118,11 @@ func CachedPrefixComponents(body []byte) (components [][]byte, cached int, ok bo
+ 	if instrSpan, found := jsonsplice.Field(body, root, "instructions"); found {
+ 		sysBuf = append(sysBuf, framePrefixComponent("instructions", body[instrSpan.Start:instrSpan.End])...)
+ 	}
++	if systemName == responsesSystemComponent {
++		format, valid := responsesPrefixFormat(body, root)
++		if !valid {
++			return CachedPrefix{}, false
++		}
++		if format != nil {
++			sysBuf = append(sysBuf, framePrefixComponent("text.format", format)...)
++		}
++	}
+ 	var extraToolsBuf []byte
+ 	firstConv := 0
+ 	for firstConv < len(items) {
+@@ -66,7 +166,11 @@ func CachedPrefixComponents(body []byte) (components [][]byte, cached int, ok bo
  		}
  		if isAdditionalToolsItem(body, items[firstConv]) {
  			item := items[firstConv]
 -			extraToolsBuf = append(extraToolsBuf, body[item.Start:item.End]...)
 +			value := body[item.Start:item.End]
-+			if systemName == "system-v3" {
++			if systemName == responsesSystemComponent {
 +				value = framePrefixComponent("additional_tools", value)
 +			}
 +			extraToolsBuf = append(extraToolsBuf, value...)
  			firstConv++
  			continue
  		}
-@@ -76,17 +132,23 @@ func CachedPrefixComponents(body []byte) (components [][]byte, cached int, ok bo
+@@ -76,17 +180,23 @@ func CachedPrefixComponents(body []byte) (components [][]byte, cached int, ok bo
  	var toolsVal []byte
  	if toolsSpan, found := jsonsplice.Field(body, root, "tools"); found {
  		toolsVal = body[toolsSpan.Start:toolsSpan.End]
-+		if systemName == "system-v3" && len(extraToolsBuf) > 0 {
++		if systemName == responsesSystemComponent && len(extraToolsBuf) > 0 {
 +			toolsVal = append(extraToolsBuf, framePrefixComponent("tools", toolsVal)...)
 +		}
  	} else if len(extraToolsBuf) > 0 {
@@ -8175,7 +8449,7 @@ diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/ca
 -	for _, item := range items[firstConv:] {
 -		components = append(components, framePrefixComponent("item", body[item.Start:item.End]))
 +	// Reject opaque history before any caller uses it as prefix evidence.
-+	if systemName == "system-v3" {
++	if systemName == responsesSystemComponent {
 +		for _, item := range items[firstConv:] {
 +			typ, _ := jsonsplice.StringField(body, item, "type")
 +			if isResponsesItemReference(body, jsonSpan{start: item.Start, end: item.End}, typ) {
@@ -8188,7 +8462,7 @@ diff --git a/proxy/providers/openai/cached_prefix.go b/proxy/providers/openai/ca
  }
  
  func isAdditionalToolsItem(body []byte, span jsonsplice.Span) bool {
-@@ -125,8 +187,12 @@ func isLeadingSystemOrDeveloperItem(body []byte, span jsonsplice.Span) bool {
+@@ -125,8 +235,12 @@ func isLeadingSystemOrDeveloperItem(body []byte, span jsonsplice.Span) bool {
  }
  
  func framePrefixComponent(name string, value []byte) []byte {
@@ -8215,7 +8489,7 @@ diff --git a/proxy/providers/openai/content_compress.go b/proxy/providers/openai
  )
  
  const minCompressBlockBytes = 512
-@@ -183,6 +184,80 @@ func chatZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate, bool
+@@ -183,6 +184,86 @@ func chatZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate, bool
  	return out, true
  }
  
@@ -8228,6 +8502,10 @@ diff --git a/proxy/providers/openai/content_compress.go b/proxy/providers/openai
 +	}
 +	var seen uint8
 +	for _, field := range fields {
++		if field.Key != "text" && strings.EqualFold(field.Key, "text") ||
++			field.Key != "tool_choice" && strings.EqualFold(field.Key, "tool_choice") {
++			return true
++		}
 +		var bit uint8
 +		switch field.Key {
 +		case "previous_response_id":
@@ -8242,6 +8520,8 @@ diff --git a/proxy/providers/openai/content_compress.go b/proxy/providers/openai
 +			bit = 16
 +		case "tool_choice":
 +			bit = 32
++		case "text":
++			bit = 64
 +		default:
 +			continue
 +		}
@@ -8296,7 +8576,7 @@ diff --git a/proxy/providers/openai/content_compress.go b/proxy/providers/openai
  func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate, bool) {
  	input, ok := findObjectField(body, root, "input")
  	if !ok {
-@@ -202,7 +277,8 @@ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate,
+@@ -202,7 +283,8 @@ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate,
  		return nil, false
  	}
  	latestUser, latestTool := -1, -1
@@ -8306,7 +8586,7 @@ diff --git a/proxy/providers/openai/content_compress.go b/proxy/providers/openai
  	isToolOutput := make([]bool, len(items))
  	for i, item := range items {
  		if item.start >= item.end || body[item.start] != '{' {
-@@ -216,11 +292,11 @@ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate,
+@@ -216,11 +298,11 @@ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate,
  			isToolOutput[i] = true
  		case typ == "function_call" || typ == "custom_tool_call":
  			name, _ := objectStringField(body, item, "name")
@@ -8322,7 +8602,7 @@ diff --git a/proxy/providers/openai/content_compress.go b/proxy/providers/openai
  		case role == "user":
  			latestUser = i
  		}
-@@ -248,9 +324,11 @@ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate,
+@@ -248,9 +330,11 @@ func responsesZones(body []byte, root jsonSpan, liveOnly bool) ([]zoneCandidate,
  		var candidates []spliceCandidate
  		switch {
  		case typ == "function_call_output" || typ == "custom_tool_call_output":
@@ -8375,7 +8655,23 @@ diff --git a/proxy/providers/openai/turn_effort_test.go b/proxy/providers/openai
  // TestStatelessAdapterNeverMutatesTopLevelTurnEffort verifies the cache-safety
  // invariant: the stateless OpenAI adapter MUST NOT mutate top-level
  // `reasoning.effort` / `reasoning_effort` for `turn-effort-step` (which busts
-@@ -93,6 +115,23 @@ func TestCachedPrefixComponentsIgnoresReasoningEnvelopeAndTracksPrompt(t *testin
+@@ -59,6 +81,15 @@ func TestCachedPrefixComponentsIgnoresReasoningEnvelopeAndTracksPrompt(t *testin
+ 		}
+ 	}
+ 
++	// All spellings of the default text format share the same prefix.
++	for _, format := range []string{`null`, `{"type":"text"}`} {
++		withFormat := append([]byte(`{"text":{"format":`+format+`},`), base[1:]...)
++		c, _, ok := CachedPrefixComponents(withFormat)
++		if !ok || !bytes.Equal(c1[0], c[0]) {
++			t.Fatalf("default format changed the system prefix: %s", format)
++		}
++	}
++
+ 	// Chat Completions leading system message folds into component 0 so
+ 	// sharedComponents == 2 and conversationComponents == 3 align with Anthropic.
+ 	chatA := []byte(`{"model":"gpt-5.4","reasoning_effort":"high","tools":[{"type":"function","function":{"name":"read"}}],"messages":[{"role":"system","content":"sys"},{"role":"user","content":"hi A"}]}`)
+@@ -93,6 +124,23 @@ func TestCachedPrefixComponentsIgnoresReasoningEnvelopeAndTracksPrompt(t *testin
  	if !bytes.Equal(xa[1], xb[1]) || bytes.Equal(xa[2], xb[2]) {
  		t.Fatalf("additional_tools should fold into shared component[1] and leave user prompts distinct in component[2]")
  	}
