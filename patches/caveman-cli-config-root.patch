@@ -15,21 +15,17 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
  
  export type CodemodeServerConfig = {
    command?: string;
-@@ -1176,13 +1177,19 @@
-   trustWorkspace = false,
+@@ -1177,15 +1178,27 @@
  ): string[] {
    const paths: string[] = [];
--  if (homeDir) {
+   if (homeDir) {
 -    const configDir = expandHomeOverride(env.KILO_CONFIG_DIR, homeDir, env)
 -      ?? join(expandHomeOverride(env.XDG_CONFIG_HOME, homeDir, env) ?? join(homeDir, ".config"), "kilo");
 -    paths.push(join(configDir, "kilo.json"), join(configDir, "kilo.jsonc"));
-+  if (env.KILO_CONFIG_DIR || homeDir) {
-+    try {
-+      const configDir = env.KILO_CONFIG_DIR
-+        ? kiloPathFromEnv(env.KILO_CONFIG_DIR, "KILO_CONFIG_DIR")
-+        : join(expandHomeOverride(env.XDG_CONFIG_HOME, homeDir, env) ?? join(homeDir, ".config"), "kilo");
-+      paths.push(join(configDir, "kilo.json"), join(configDir, "kilo.jsonc"));
-+    } catch { /* invalid explicit path: never fall back to the default */ }
++    const configDir = join(expandHomeOverride(env.XDG_CONFIG_HOME, homeDir, env) ?? join(homeDir, ".config"), "kilo");
++    for (const name of ["config.json", "kilo.json", "kilo.jsonc", "opencode.json", "opencode.jsonc"]) {
++      paths.push(join(configDir, name));
++    }
    }
 -  const explicit = expandHomeOverride(env.KILO_CONFIG, homeDir, env);
 -  if (explicit) paths.push(explicit);
@@ -41,6 +37,78 @@ diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
    if (trustWorkspace && workspaceDir) {
      paths.push(join(workspaceDir, "kilo.json"), join(workspaceDir, "kilo.jsonc"));
    }
++  if (env.KILO_CONFIG_DIR) {
++    try {
++      const directory = kiloPathFromEnv(env.KILO_CONFIG_DIR, "KILO_CONFIG_DIR");
++      for (const name of ["kilo.jsonc", "kilo.json", "opencode.jsonc", "opencode.json"]) {
++        paths.push(join(directory, name));
++      }
++    } catch { /* invalid explicit path */ }
++  }
+   return paths;
+ }
+ 
+@@ -1213,6 +1226,28 @@
+   return [...names];
+ }
+ 
++function discoverKiloServers(
++  workspaceDir: string, homeDir: string, env: NodeJS.ProcessEnv, trustWorkspace: boolean,
++): Record<string, CodemodeServerConfig> {
++  const flat: Record<string, unknown> = Object.create(null);
++  for (const path of kiloConfigPaths(workspaceDir, homeDir, env, trustWorkspace)) {
++    try {
++      const doc: unknown = parseJsonRelaxed(readFileSync(path, "utf8"));
++      if (!isPlainRecord(doc) || !isPlainRecord(doc.mcp)) continue;
++      const mcp = doc.mcp;
++      const servers = mcp.servers;
++      const nested = isOpenCodeV2McpObject(mcp) && isPlainRecord(servers);
++      const entries = nested ? { ...mcp, ...servers } : mcp;
++      for (const [name, incoming] of Object.entries(entries)) {
++        if (nested && name === "servers") continue;
++        const prior = flat[name];
++        flat[name] = isPlainRecord(prior) && isPlainRecord(incoming) ? { ...prior, ...incoming } : incoming;
++      }
++    } catch { /* absent or unreadable */ }
++  }
++  return parseOpenCodeMcp(flat);
++}
++
+ /**
+  * Returns only the external MCP server names configured in Kilo's own config
+  * files so `applyKiloCodemodeOverlay` disables only Kilo-owned servers.
+@@ -1223,16 +1258,7 @@
+   env: NodeJS.ProcessEnv = process.env,
+   trustWorkspace = false,
+ ): string[] {
+-  const names = new Set<string>();
+-  for (const p of kiloConfigPaths(workspaceDir, homeDir, env, trustWorkspace)) {
+-    try {
+-      const doc = parseJsonRelaxed(readFileSync(p, "utf8")) as { mcp?: unknown };
+-      for (const name of Object.keys(parseOpenCodeMcp(doc?.mcp))) {
+-        names.add(name);
+-      }
+-    } catch { /* absent or unreadable */ }
+-  }
+-  return [...names];
++  return Object.keys(discoverKiloServers(workspaceDir, homeDir, env, trustWorkspace));
+ }
+ 
+ /**
+@@ -1285,12 +1311,7 @@
+       } catch { /* absent */ }
+     }
+ 
+-    for (const p of kiloConfigPaths(workspaceDir, homeDir, env, trustWorkspace)) {
+-      try {
+-        const kiloDoc = parseJsonRelaxed(readFileSync(p, "utf8")) as { mcp?: unknown };
+-        merge(parseOpenCodeMcp(kiloDoc?.mcp));
+-      } catch { /* absent */ }
+-    }
++    merge(discoverKiloServers(workspaceDir, homeDir, env, trustWorkspace));
+ 
+     const geminiHome = expandHomeOverride(env.GEMINI_CLI_HOME, homeDir, env) ?? homeDir;
+     try {
 diff --git a/packages/cli/src/harnesses/additional.ts b/packages/cli/src/harnesses/additional.ts
 --- a/packages/cli/src/harnesses/additional.ts
 +++ b/packages/cli/src/harnesses/additional.ts
@@ -161,7 +229,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
 diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemode.runtime.mjs
 --- a/packages/cli/tests/codemode.runtime.mjs
 +++ b/packages/cli/tests/codemode.runtime.mjs
-@@ -242,6 +242,30 @@
+@@ -242,6 +242,40 @@
    }
  });
  
@@ -170,7 +238,11 @@ diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemo
 +  const home = join(root, "home");
 +  const cwd = process.cwd();
 +  const writeServer = (file, name) => writeFileSync(file, JSON.stringify({
-+    mcp: { [name]: { type: "remote", url: `https://${name}.invalid/mcp` } },
++    mcp: {
++      ...Object.fromEntries([name, "shared"].map((key) => [key, { type: "remote", url: `https://${name}.invalid/mcp` }])),
++      ...(name === "default" ? { disabledByOverride: { type: "remote", url: "https://default.invalid/disabled" } } : {}),
++      ...(name === "directory" ? { disabledByOverride: { enabled: false } } : {}),
++    },
 +  }));
 +  try {
 +    mkdirSync(join(home, ".config", "kilo"), { recursive: true });
@@ -179,9 +251,15 @@ diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemo
 +    writeServer(join(root, " ", "kilo.json"), "directory");
 +    writeServer(join(root, "  "), "file");
 +    process.chdir(root);
-+    for (const [env, expected] of [[{ KILO_CONFIG_DIR: " " }, ["directory"]], [{ KILO_CONFIG: "  " }, ["default", "file"]]]) {
-+      assert.deepEqual(discoverKiloOwnServerNames(root, home, env), expected);
-+      assert.deepEqual(Object.keys(discoverCodemodeServers(root, home, env)), expected);
++    for (const [env, names, winner] of [
++      [{ KILO_CONFIG_DIR: " " }, ["default", "directory", "shared"], "directory"],
++      [{ KILO_CONFIG: "  " }, ["default", "disabledByOverride", "file", "shared"], "file"],
++      [{ KILO_CONFIG: "  ", KILO_CONFIG_DIR: " " }, ["default", "directory", "file", "shared"], "directory"],
++    ]) {
++      assert.deepEqual(discoverKiloOwnServerNames(root, home, env).sort(), names);
++      const servers = discoverCodemodeServers(root, home, env);
++      assert.deepEqual(Object.keys(servers).sort(), names);
++      assert.equal(servers.shared.url, `https://${winner}.invalid/mcp`);
 +    }
 +  } finally {
 +    process.chdir(cwd);
