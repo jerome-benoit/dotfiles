@@ -78,6 +78,31 @@ diff --git a/packages/cli/src/harnesses/opencode.ts b/packages/cli/src/harnesses
  }
  
  // OpenCode prefers opencode.jsonc over opencode.json when both exist.
+diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
+--- a/packages/cli/src/index.ts
++++ b/packages/cli/src/index.ts
+@@ -7838,9 +7838,9 @@
+   return expandTilde(base.path);
+ }
+ 
+-function readBaseConfig(inj: ConfigFileInjection): unknown {
+-  if (!inj.base_config) return {};
+-  const path = baseConfigPath(inj.base_config);
++function readBaseConfig(inj: ConfigFileInjection, override?: string): unknown {
++  const path = override ?? (inj.base_config && baseConfigPath(inj.base_config));
++  if (!path) return {};
+   try {
+     return readJson5Lenient(path);
+   } catch (e) {
+@@ -12833,7 +12833,7 @@
+ }
+ 
+ function applyConfigFileInjection(env: NodeJS.ProcessEnv, agent: AgentProfile, inj: ConfigFileInjection, gw: string, modeGw = gw, mcpMode: McpSurfaceMode = "auto", agentArgs: string[] = [], upstreams?: PublishedUpstreams) {
+-  const baseConfig = readBaseConfig(inj);
++  const baseConfig = readBaseConfig(inj, agent.id === "openclaw" ? openClawConfigPath(env) : undefined);
+   const mode = wrapMode(modeGw);
+   const staticOverlay = mode === "managed" && inj.config_overlay.managed !== undefined ? inj.config_overlay.managed : inj.config_overlay.local;
+   const builder = overlayBuilders[agent.id];
 diff --git a/packages/cli/tests/openclaw-config-root.test.ts b/packages/cli/tests/openclaw-config-root.test.ts
 --- /dev/null
 +++ b/packages/cli/tests/openclaw-config-root.test.ts
@@ -101,3 +126,48 @@ diff --git a/packages/cli/tests/openclaw-config-root.test.ts b/packages/cli/test
 +    rmSync(root, { recursive: true, force: true });
 +  }
 +});
+diff --git a/packages/cli/tests/openclaw-wrap.runtime.mjs b/packages/cli/tests/openclaw-wrap.runtime.mjs
+--- a/packages/cli/tests/openclaw-wrap.runtime.mjs
++++ b/packages/cli/tests/openclaw-wrap.runtime.mjs
+@@ -2,10 +2,10 @@
+ import assert from "node:assert/strict";
+ import { spawn } from "node:child_process";
+ import { createHash } from "node:crypto";
+-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+ import { createServer } from "node:net";
+ import { tmpdir } from "node:os";
+-import { basename, dirname, join } from "node:path";
++import { basename, dirname, join, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { nativeStub, nodeStub, stubEnv } from "./harness/stub-bin.mjs";
+ 
+@@ -288,6 +288,28 @@
+   assert.equal(readFileSync(join(stateDir, "openclaw.json"), "utf8"), apiKeyConfig());
+ });
+ 
++test("wrap openclaw reads the normalized override before following symlinks", async (t) => {
++  const dir = temporary(t, "cave-openclaw-alias-");
++  const target = join(dir, "target");
++  mkdirSync(join(target, "nested"), { recursive: true });
++  symlinkSync(join(target, "nested"), join(dir, "link"), "junction");
++  const lexical = join(dir, "openclaw.json");
++  const physical = join(target, "openclaw.json");
++  const wanted = apiKeyConfig().replaceAll("gpt-test", "gpt-selected");
++  const other = apiKeyConfig().replaceAll("gpt-test", "gpt-not-selected");
++  writeFileSync(lexical, wanted);
++  writeFileSync(physical, other);
++  const override = [dir, "link", "..", "openclaw.json"].join(sep);
++  const { env } = fixtureEnv(t, override, { MYPROV_API_KEY: "sk-alias" });
++
++  const out = await runCli(["wrap", "openclaw"], env);
++  assert.equal(out.code, 0, out.stderr);
++  const cfg = JSON.parse(JSON.parse(out.stdout).config);
++  assert.equal(cfg.agents.defaults.model.primary, "myprov/gpt-selected");
++  assert.equal(readFileSync(lexical, "utf8"), wanted);
++  assert.equal(readFileSync(physical, "utf8"), other);
++});
++
+ test("wrap openclaw parses JSON5 base config with comments and trailing commas", async (t) => {
+   const dir = temporary(t, "cave-openclaw-json5-");
+   const base = join(dir, "openclaw.json");
