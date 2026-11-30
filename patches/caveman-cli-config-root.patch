@@ -5,13 +5,15 @@
 # issues: https://github.com/JuliusBrussee/caveman/issues/1485 historical; absolute-root refusal is local policy.
 # removal: remove each hunk when the pinned CLI enforces the corresponding resolver contract.
 diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
-index e9883c43..f5b94e42 100644
+index e9883c43..b2b677bf 100644
 --- a/packages/cli/src/codemode.ts
 +++ b/packages/cli/src/codemode.ts
-@@ -12,6 +12,8 @@ import {
+@@ -11,7 +11,9 @@ import {
+   symlinkSync,
    writeFileSync,
  } from "node:fs";
- import { basename, join, resolve } from "node:path";
+-import { basename, join, resolve } from "node:path";
++import { basename, dirname, join, resolve } from "node:path";
 +import { kiloDirectoryConfigFiles, kiloGlobalConfigDir, kiloPathFromEnv, openClawConfigPath } from "./harnesses/additional.js";
 +import { opencodeConfigDir } from "./harnesses/opencode.js";
  
@@ -33,7 +35,7 @@ index e9883c43..f5b94e42 100644
    }
    const explicit = expandHomeOverride(env.OPENCODE_CONFIG, homeDir, env);
    if (explicit) paths.push(explicit);
-@@ -1176,16 +1179,33 @@ function kiloConfigPaths(
+@@ -1176,19 +1179,85 @@ function kiloConfigPaths(
    trustWorkspace = false,
  ): string[] {
    const paths: string[] = [];
@@ -73,7 +75,59 @@ index e9883c43..f5b94e42 100644
    return paths;
  }
  
-@@ -1213,9 +1233,101 @@ export function discoverOpenCodeOwnServerNames(
++// Project layers belong to Kilo unless we can reproduce their resolution.
++// Only names cross this boundary: an untrusted file can veto a bridged copy
++// but cannot supply a command, URL or environment.
++function kiloProjectMcpNames(workspaceDir: string, homeDir: string, trustWorkspace: boolean): Set<string> | null {
++  const names = new Set<string>();
++  const workspace = resolve(workspaceDir);
++  const home = homeDir ? resolve(homeDir) : undefined;
++  for (let dir = workspace; ; dir = dirname(dir)) {
++    let checkout = false;
++    try {
++      // Linked worktrees can inherit a primary checkout's config. Leave those
++      // servers native rather than guessing which checkout defines them.
++      if (!lstatSync(join(dir, ".git")).isDirectory()) return null;
++      checkout = true;
++    } catch (error) {
++      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
++    }
++    const files: string[] = [];
++    if (!trustWorkspace || dir !== workspace) {
++      files.push(join(dir, "kilo.json"), join(dir, "kilo.jsonc"));
++    }
++    files.push(join(dir, "opencode.json"), join(dir, "opencode.jsonc"));
++    if (dir !== home) {
++      for (const folder of [".kilocode", ".kilo"]) {
++        for (const name of kiloDirectoryConfigFiles) files.push(join(dir, folder, name));
++      }
++    }
++    for (const path of files) {
++      let raw: string;
++      try {
++        if (!lstatSync(path).isFile()) return null;
++        raw = readFileSync(path, "utf8");
++      } catch (error) {
++        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
++        return null;
++      }
++      try {
++        const doc = parseJsonRelaxed(raw);
++        if (!isPlainRecord(doc) || doc.mcp === undefined) continue;
++        if (!isPlainRecord(doc.mcp)) return null;
++        for (const name of Object.keys(doc.mcp)) names.add(name);
++      } catch {
++        return null;
++      }
++    }
++    if (checkout || dir === dirname(dir)) return names;
++  }
++}
++
+ /**
+  * Returns only the external MCP server names configured in OpenCode's own
+  * config files. Used by `applyOpenCodeCodemodeOverlay` so we never inject
+@@ -1213,9 +1282,107 @@ export function discoverOpenCodeOwnServerNames(
    return [...names];
  }
  
@@ -130,8 +184,11 @@ index e9883c43..f5b94e42 100644
 +function discoverKiloServers(
 +  workspaceDir: string, homeDir: string, env: NodeJS.ProcessEnv, trustWorkspace: boolean,
 +): Record<string, CodemodeServerConfig> {
++  const projectEnabled = workspaceDir && !/^(?:true|1)$/i.test(env.KILO_DISABLE_PROJECT_CONFIG ?? "");
++  const projectNames = projectEnabled ? kiloProjectMcpNames(workspaceDir, homeDir, trustWorkspace) : undefined;
++  if (projectNames === null) return {};
 +  const flat: Record<string, unknown> = Object.create(null);
-+  for (const path of kiloConfigPaths(workspaceDir, homeDir, env, trustWorkspace)) {
++  for (const path of kiloConfigPaths(workspaceDir, homeDir, env, Boolean(projectEnabled && trustWorkspace))) {
 +    try {
 +      const doc: unknown = parseJsonRelaxed(readFileSync(path, "utf8"));
 +      if (!isPlainRecord(doc) || !isPlainRecord(doc.mcp)) continue;
@@ -148,6 +205,9 @@ index e9883c43..f5b94e42 100644
 +        }
 +      }
 +    } catch { /* absent or unreadable */ }
++  }
++  if (projectNames) {
++    for (const name of projectNames) delete flat[name];
 +  }
 +  if (env.KILO_CONFIG_CONTENT) {
 +    try {
@@ -177,7 +237,7 @@ index e9883c43..f5b94e42 100644
   */
  export function discoverKiloOwnServerNames(
    workspaceDir: string,
-@@ -1223,16 +1335,7 @@ export function discoverKiloOwnServerNames(
+@@ -1223,16 +1390,7 @@ export function discoverKiloOwnServerNames(
    env: NodeJS.ProcessEnv = process.env,
    trustWorkspace = false,
  ): string[] {
@@ -195,7 +255,7 @@ index e9883c43..f5b94e42 100644
  }
  
  /**
-@@ -1271,8 +1374,7 @@ export function discoverCodemodeServers(
+@@ -1271,8 +1429,7 @@ export function discoverCodemodeServers(
        merge(parseJsonServers(cursorDoc?.mcpServers));
      } catch { /* absent */ }
  
@@ -205,7 +265,7 @@ index e9883c43..f5b94e42 100644
      try {
        const openclawDoc = parseJsonRelaxed(readFileSync(openclawPath, "utf8")) as { mcp?: { servers?: unknown } };
        merge(parseJsonServers(openclawDoc?.mcp?.servers));
-@@ -1285,12 +1387,7 @@ export function discoverCodemodeServers(
+@@ -1285,12 +1442,7 @@ export function discoverCodemodeServers(
        } catch { /* absent */ }
      }
  
@@ -475,10 +535,10 @@ index 7fc9be3f..90426f75 100644
        const ownedMcp = ownedMcpRegistration(agent.id, agentArgs);
        if (ownedMcp) {
 diff --git a/packages/cli/tests/codemode.runtime.mjs b/packages/cli/tests/codemode.runtime.mjs
-index 5e37a653..5cdcb377 100644
+index 5e37a653..efad2b1d 100644
 --- a/packages/cli/tests/codemode.runtime.mjs
 +++ b/packages/cli/tests/codemode.runtime.mjs
-@@ -242,6 +242,165 @@ mcp_servers:
+@@ -242,6 +242,191 @@ mcp_servers:
    }
  });
  
@@ -592,6 +652,32 @@ index 5e37a653..5cdcb377 100644
 +    const names = ["explicit", "literal"];
 +    assert.deepEqual(discoverKiloOwnServerNames(root, home, env).sort(), names);
 +    assert.deepEqual(Object.keys(discoverCodemodeServers(root, home, env)).sort(), names);
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
++test("Kilo Code Mode leaves project overrides native and respects the project veto", () => {
++  const root = mkdtempSync(join(tmpdir(), "caveman-kilo-project-"));
++  const home = join(root, "home");
++  const repo = join(root, "repo");
++  const workspace = join(repo, "sub");
++  const entry = { type: "local", command: ["fixture"] };
++  const write = (dir, mcp) => {
++    mkdirSync(dir, { recursive: true });
++    writeFileSync(join(dir, "kilo.json"), JSON.stringify({ mcp }));
++  };
++  try {
++    mkdirSync(join(repo, ".git"), { recursive: true });
++    write(join(home, ".kilo"), { shared: entry, global: entry });
++    write(join(repo, ".kilo"), { shared: { enabled: false }, projectOnly: entry });
++    write(workspace, { optedIn: entry });
++    for (const [trust, names] of [[false, ["global"]], [true, ["global", "optedIn"]]]) {
++      assert.deepEqual(discoverKiloOwnServerNames(workspace, home, {}, trust).sort(), names);
++      assert.deepEqual(Object.keys(discoverCodemodeServers(workspace, home, {}, trust)).sort(), names);
++    }
++    assert.deepEqual(discoverKiloOwnServerNames(workspace, home, { KILO_DISABLE_PROJECT_CONFIG: "TRUE" }, true).sort(),
++      ["global", "shared"]);
 +  } finally {
 +    rmSync(root, { recursive: true, force: true });
 +  }
