@@ -511,41 +511,74 @@
  pub fn image_blocks_from_attachments(attachments: &[KernelAttachment]) -> Vec<ToolContentBlock> {
 --- a/crates/pa-core/tests/kernel_cell_timeout.rs
 +++ b/crates/pa-core/tests/kernel_cell_timeout.rs
-@@ -371,15 +371,14 @@
+@@ -371,52 +371,125 @@
          .to_string()
  }
  
--/// `stop_cell` stops only the named backgrounded cell and runs the call's
--/// code once the stop settled: a blocking cell stops on its interrupt while
--/// an awaiting cell beside it keeps running, and a cell that ignores the
--/// interrupt restarts the kernel before the code runs.
++/// One isolated live kernel with a release gate and completion channel.
++struct LiveCellFixture {
++    tool: pa_core::ToolDefinition,
++    outcomes: tokio::sync::mpsc::UnboundedReceiver<pa_core::kernel::shared::BackgroundCellOutcome>,
++    go: PathBuf,
++    // Drop the tool and its kernel before removing their working directory.
++    _dir: tempfile::TempDir,
++}
++
++impl LiveCellFixture {
++    fn new(kernel_python: PathBuf) -> Self {
++        use pa_core::kernel::provisioner::{
++            IpythonKernelProvisioner as KernelProvisioner, IpythonKernelProvisionerOptions,
++        };
++
++        let dir = tempfile::tempdir().expect("temp dir");
++        let go = dir.path().join("go");
++        let (outcome_tx, outcomes) = tokio::sync::mpsc::unbounded_channel();
++        let provisioner = KernelProvisioner::new(
++            dir.path(),
++            IpythonKernelProvisionerOptions {
++                python: Some(kernel_python),
++                cell_timeout_ms: Some(60_000),
++                on_background_cell: Some(std::sync::Arc::new(move |outcome| {
++                    let _ = outcome_tx.send(outcome);
++                })),
++                ..Default::default()
++            },
++        );
++        let tool = pa_core::create_ipython_tool_definition(
++            "",
++            pa_core::IpythonToolOptions {
++                provisioner: std::sync::Arc::new(provisioner),
++                on_late_sent_agent_message: None,
++            },
++        );
++        Self {
++            tool,
++            outcomes,
++            go,
++            _dir: dir,
++        }
++    }
++}
++
 +/// Release a real detached cell only after its call returns, then carry its
 +/// late display attachments through the notice, loop, and provider boundary.
- #[tokio::test]
--async fn stop_cell_stops_only_the_named_backgrounded_cell_then_runs_the_code() {
++#[tokio::test]
 +async fn detached_cell_media_reaches_the_provider_boundary() {
-     use pa_core::kernel::provisioner::{
-         IpythonKernelProvisioner as KernelProvisioner, IpythonKernelProvisionerOptions,
-     };
-+
-     let Some(kernel_python) = kernel_python() else {
-         return;
-     };
-@@ -404,6 +403,80 @@
-             on_late_sent_agent_message: None,
-         },
-     );
++    let Some(kernel_python) = kernel_python() else {
++        return;
++    };
++    let mut fixture = LiveCellFixture::new(kernel_python);
 +    let code = format!(
 +        "import asyncio, os\nfrom rlm import emit\nwhile not os.path.exists({:?}):\n    await asyncio.sleep(0.05)\nprint('media ready')\nfor mime_type, data in [('video/mp4', 'bXA0'), ('image/png', 'cG5n'), ('video/webm', 'd2VibQ==')]:\n    emit({{'application/vnd.prime-agent.attachment+json': {{'mime_type': mime_type, 'data': data}}}})",
-+        go.display().to_string(),
++        fixture.go.display().to_string(),
 +    );
 +    let cell_id = backgrounded_cell(
-+        &repl_call(&tool, json!({ "code": code, "timeout": 1 }))
++        &repl_call(&fixture.tool, json!({ "code": code, "timeout": 1 }))
 +            .await
 +            .expect("the cell auto-backgrounds"),
 +    );
-+    std::fs::write(&go, "").expect("release the detached cell");
-+    let outcome = next_outcome(&mut outcome_rx).await;
++    std::fs::write(&fixture.go, "").expect("release the detached cell");
++    let outcome = next_outcome(&mut fixture.outcomes).await;
 +    assert_eq!(outcome.cell_id, cell_id);
 +    assert_eq!(
 +        outcome.result.status,
@@ -576,39 +609,115 @@
 +    assert_eq!(serde_json::to_value(user.content).unwrap(), expected);
 +}
 +
-+/// `stop_cell` stops only the named backgrounded cell and runs the call's
-+/// code once the stop settled: a blocking cell stops on its interrupt while
-+/// an awaiting cell beside it keeps running, and a cell that ignores the
-+/// interrupt restarts the kernel before the code runs.
-+#[tokio::test]
-+async fn stop_cell_stops_only_the_named_backgrounded_cell_then_runs_the_code() {
-+    use pa_core::kernel::provisioner::{
-+        IpythonKernelProvisioner as KernelProvisioner, IpythonKernelProvisionerOptions,
-+    };
-+    let Some(kernel_python) = kernel_python() else {
-+        return;
-+    };
-+    let dir = tempfile::tempdir().expect("temp dir");
-+    let go = dir.path().join("go");
-+    let (outcome_tx, mut outcome_rx) = tokio::sync::mpsc::unbounded_channel();
-+    let provisioner = KernelProvisioner::new(
-+        dir.path(),
-+        IpythonKernelProvisionerOptions {
-+            python: Some(kernel_python),
-+            cell_timeout_ms: Some(60_000),
-+            on_background_cell: Some(std::sync::Arc::new(move |outcome| {
-+                let _ = outcome_tx.send(outcome);
-+            })),
-+            ..Default::default()
-+        },
-+    );
-+    let tool = pa_core::create_ipython_tool_definition(
-+        "",
-+        pa_core::IpythonToolOptions {
-+            provisioner: std::sync::Arc::new(provisioner),
-+            on_late_sent_agent_message: None,
-+        },
-+    );
- 
-     repl_call(&tool, json!({ "code": "x = 41" })).await.unwrap();
+ /// `stop_cell` stops only the named backgrounded cell and runs the call's
+ /// code once the stop settled: a blocking cell stops on its interrupt while
+ /// an awaiting cell beside it keeps running, and a cell that ignores the
+ /// interrupt restarts the kernel before the code runs.
+ #[tokio::test]
+ async fn stop_cell_stops_only_the_named_backgrounded_cell_then_runs_the_code() {
+-    use pa_core::kernel::provisioner::{
+-        IpythonKernelProvisioner as KernelProvisioner, IpythonKernelProvisionerOptions,
+-    };
+     let Some(kernel_python) = kernel_python() else {
+         return;
+     };
+-    let dir = tempfile::tempdir().expect("temp dir");
+-    let go = dir.path().join("go");
+-    let (outcome_tx, mut outcome_rx) = tokio::sync::mpsc::unbounded_channel();
+-    let provisioner = KernelProvisioner::new(
+-        dir.path(),
+-        IpythonKernelProvisionerOptions {
+-            python: Some(kernel_python),
+-            cell_timeout_ms: Some(60_000),
+-            on_background_cell: Some(std::sync::Arc::new(move |outcome| {
+-                let _ = outcome_tx.send(outcome);
+-            })),
+-            ..Default::default()
+-        },
+-    );
+-    let tool = pa_core::create_ipython_tool_definition(
+-        "",
+-        pa_core::IpythonToolOptions {
+-            provisioner: std::sync::Arc::new(provisioner),
+-            on_late_sent_agent_message: None,
+-        },
+-    );
+-
+-    repl_call(&tool, json!({ "code": "x = 41" })).await.unwrap();
++    let mut fixture = LiveCellFixture::new(kernel_python);
++
++    repl_call(&fixture.tool, json!({ "code": "x = 41" }))
++        .await
++        .unwrap();
      let awaiter = backgrounded_cell(
+         &repl_call(
+-            &tool,
+-            json!({ "code": format!("import asyncio, os\nwhile not os.path.exists({:?}):\n    await asyncio.sleep(0.05)\nprint('awaiter done')", go.display().to_string()), "timeout": 1 }),
++            &fixture.tool,
++            json!({ "code": format!("import asyncio, os\nwhile not os.path.exists({:?}):\n    await asyncio.sleep(0.05)\nprint('awaiter done')", fixture.go.display().to_string()), "timeout": 1 }),
+         )
+         .await
+         .unwrap(),
+     );
+     let blocker = backgrounded_cell(
+         &repl_call(
+-            &tool,
++            &fixture.tool,
+             json!({ "code": "import time\ntime.sleep(120)", "timeout": 1 }),
+         )
+         .await
+@@ -424,7 +497,7 @@
+     );
+ 
+     let text = repl_call(
+-        &tool,
++        &fixture.tool,
+         json!({ "code": "print(x + 1)", "stop_cell": blocker }),
+     )
+     .await
+@@ -432,7 +505,7 @@
+     assert_eq!(text.trim_end(), format!("Stopped cell '{blocker}'.\n42"));
+     // The awaiting cell cannot settle before the release below, so the first
+     // completion is the stopped cell's.
+-    let stopped = next_outcome(&mut outcome_rx).await;
++    let stopped = next_outcome(&mut fixture.outcomes).await;
+     assert_eq!(stopped.cell_id, blocker);
+     assert_eq!(
+         stopped.result.error.map(|error| error.ename).as_deref(),
+@@ -440,7 +513,7 @@
+     );
+ 
+     let refusal = repl_call(
+-        &tool,
++        &fixture.tool,
+         json!({ "code": "print('ran')", "stop_cell": blocker }),
+     )
+     .await
+@@ -450,8 +523,8 @@
+         format!("No running backgrounded cell '{blocker}', so this cell did not run.")
+     );
+ 
+-    std::fs::write(&go, "").expect("release the awaiting cell");
+-    let completion = next_outcome(&mut outcome_rx).await;
++    std::fs::write(&fixture.go, "").expect("release the awaiting cell");
++    let completion = next_outcome(&mut fixture.outcomes).await;
+     assert_eq!(completion.cell_id, awaiter);
+     assert_eq!(
+         completion.result.status,
+@@ -464,14 +537,14 @@
+ 
+     let stubborn = backgrounded_cell(
+         &repl_call(
+-            &tool,
++            &fixture.tool,
+             json!({ "code": "import time\ntry:\n    time.sleep(120)\nexcept KeyboardInterrupt:\n    while True:\n        time.sleep(0.05)", "timeout": 1 }),
+         )
+         .await
+         .unwrap(),
+     );
+     let text = repl_call(
+-        &tool,
++        &fixture.tool,
+         json!({ "code": "print('fresh')", "stop_cell": stubborn }),
+     )
+     .await
