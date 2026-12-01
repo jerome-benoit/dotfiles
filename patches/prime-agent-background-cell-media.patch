@@ -1,0 +1,614 @@
+# base: v0.10.7 (e955fba0803be8450ade01644e3d8082052ae763)
+# prerequisites: none
+# intent: preserve supported image/video attachments in background-cell completion rows through the agent/provider boundary.
+# upstream: https://github.com/PrimeIntellect-ai/prime-agent/discussions/4363; v0.10.7 filters background videos and loop user content lacks a video variant.
+# removal: remove when upstream preserves MP4/WebM background completions through custom-row delivery and loop-to-provider conversion.
+
+--- a/crates/pa-agent/src/agent.rs
++++ b/crates/pa-agent/src/agent.rs
+@@ -218,7 +218,8 @@
+                             .iter()
+                             .filter_map(|part| match part {
+                                 crate::types::UserPart::Text(text) => Some(text.text.as_str()),
+-                                crate::types::UserPart::Image(_) => None,
++                                crate::types::UserPart::Image(_)
++                                | crate::types::UserPart::Video(_) => None,
+                             })
+                             .collect();
+                         (!text.is_empty()).then(|| text.join(" "))
+--- a/crates/pa-agent/src/types.rs
++++ b/crates/pa-agent/src/types.rs
+@@ -242,6 +242,7 @@
+ pub enum UserPart {
+     Text(TextContent),
+     Image(ImageContent),
++    Video(VideoContent),
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+--- a/crates/pa-core/src/session_engine/bash_notices.rs
++++ b/crates/pa-core/src/session_engine/bash_notices.rs
+@@ -53,7 +53,7 @@
+     /// the ONE settled-result conversion and formatter the foreground tool
+     /// result uses (`convert_execute_result` + `settled_cell_output_text`),
+     /// so the two lanes can never drift; a host stop's cause rides the
+-    /// model-visible text. Rich completions (image attachments) ride
++    /// model-visible text. Rich completions (image/video attachments) ride
+     /// content blocks — the inbox's text-only route declines them, so those
+     /// rows deliver through the full-row lane while text-only completions
+     /// stay in the inbox.
+@@ -77,16 +77,11 @@
+             &result,
+             result.background_output.as_deref(),
+         );
+-        let images: Vec<crate::kernel::shared::KernelAttachment> =
+-            crate::tools::ipython::image_attachments(&result)
+-                .into_iter()
+-                .cloned()
+-                .map(|attachment| crate::kernel::shared::KernelAttachment {
+-                    mime_type: attachment.mime_type,
+-                    data: attachment.data,
+-                    path: None,
+-                })
+-                .collect();
++        let mut attachments =
++            crate::tools::ipython::image_blocks_from_attachments(&result.attachments);
++        attachments.extend(crate::tools::ipython::video_blocks_from_attachments(
++            &result.attachments,
++        ));
+         Self {
+             row: messages::create_background_cell_completion_message(
+                 &outcome.cell_id,
+@@ -94,7 +89,7 @@
+                 duration_ms,
+                 &reason,
+                 &output,
+-                &images,
++                &attachments,
+                 crate::autonomous::now_millis(),
+             ),
+             preview_label: BACKGROUND_CELL_PREVIEW_LABEL,
+@@ -410,23 +405,12 @@
+             crate::kernel::shared::DetachReason::WaitBudget(200),
+             result,
+         ));
+-        let content = &notice.row.content;
+-        let pa_types::ai::UserContent::Blocks(blocks) = content else {
+-            panic!("a rich completion rides blocks: {content:?}")
+-        };
+-        assert_eq!(
+-            blocks.len(),
+-            2,
+-            "the text header plus the image: {blocks:?}"
+-        );
+-        assert!(
+-            notice
+-                .row
+-                .content
+-                .text()
+-                .starts_with("[cell-done id:cell-7 status:ok"),
+-            "the blocks keep a readable text preview: {}",
+-            notice.row.content.text()
++        assert_eq!(
++            serde_json::to_value(&notice.row.content).unwrap(),
++            serde_json::json!([
++                { "type": "text", "text": "[cell-done id:cell-7 status:ok duration:1.2s]\n\nwork finished" },
++                { "type": "image", "data": "aGVsbG8=", "mimeType": "image/png" },
++            ])
+         );
+         let details = notice.row.details.as_ref().expect("the details row");
+         assert_eq!(
+@@ -437,27 +421,152 @@
+             details.get("bashCommands").is_none(),
+             "the unread structured result details are not duplicated onto the row: {details}"
+         );
+-        assert!(
+-            serde_json::to_value(&notice.row)
+-                .expect("the row serializes")
+-                .to_string()
+-                .contains("aGVsbG8="),
+-            "the image payload rides the row"
+-        );
+     }
+ 
+     /// A text-only completion stays a plain text row (the inbox route).
+     #[test]
+     fn a_text_completion_stays_plain_text() {
++        for attachments in [None, Some(vec![])] {
++            let mut result =
++                settled_result(crate::kernel::shared::ExecuteStatus::Error, 1_000, "boom");
++            result.attachments = attachments;
++            let notice = KernelNotice::background_cell_completion(&outcome(
++                "cell-8",
++                crate::kernel::shared::DetachReason::Interrupted,
++                result,
++            ));
++            assert_eq!(
++                notice.row,
++                pa_types::session::CustomMessage {
++                    custom_type: "async_background_cell".to_string(),
++                    content: pa_types::ai::UserContent::Text(
++                        "[cell-done id:cell-8 status:error duration:1.0s]\n\nboom".to_string(),
++                    ),
++                    display: true,
++                    details: Some(serde_json::json!({
++                        "cellId": "cell-8", "status": "error", "durationMs": 1_000,
++                        "reason": "interrupted",
++                    })),
++                    timestamp: notice.row.timestamp,
++                    rest: serde_json::Map::default(),
++                }
++            );
++        }
++    }
++
++    #[test]
++    fn background_completions_carry_mp4_and_webm() {
++        for mime_type in ["video/mp4", "video/webm"] {
++            let mut result = settled_result(crate::kernel::shared::ExecuteStatus::Ok, 250, "done");
++            result.attachments = Some(vec![crate::kernel::shared::KernelAttachment {
++                mime_type: mime_type.to_string(),
++                data: "bWVkaWE=".to_string(),
++                path: Some("/tmp/media".to_string()),
++            }]);
++            let notice = KernelNotice::background_cell_completion(&outcome(
++                "cell-video",
++                crate::kernel::shared::DetachReason::WaitBudget(100),
++                result,
++            ));
++            assert_eq!(
++                serde_json::to_value(&notice.row.content).unwrap(),
++                serde_json::json!([
++                    { "type": "text", "text": "[cell-done id:cell-video status:ok duration:0.2s]\n\ndone" },
++                    { "type": "video", "data": "bWVkaWE=", "mimeType": mime_type },
++                ])
++            );
++        }
++    }
++
++    #[test]
++    fn mixed_background_media_matches_foreground_order_and_filtering() {
++        let mut result = settled_result(crate::kernel::shared::ExecuteStatus::Ok, 1_234, "stdout");
++        result.stderr = "stderr".to_string();
++        result.result = Some("value".to_string());
++        result.attachments = Some(
++            [
++                ("video/webm", "d2VibQ=="),
++                ("application/pdf", "cGRm"),
++                ("image/png", "cG5n"),
++                ("video/avi", "YXZp"),
++                ("video/mp4", "bXA0"),
++                ("image/jpeg", "anBlZw=="),
++            ]
++            .into_iter()
++            .map(
++                |(mime_type, data)| crate::kernel::shared::KernelAttachment {
++                    mime_type: mime_type.to_string(),
++                    data: data.to_string(),
++                    path: None,
++                },
++            )
++            .collect(),
++        );
+         let notice = KernelNotice::background_cell_completion(&outcome(
+-            "cell-8",
+-            crate::kernel::shared::DetachReason::Interrupted,
+-            settled_result(crate::kernel::shared::ExecuteStatus::Error, 1_000, "boom"),
++            "cell-mixed",
++            crate::kernel::shared::DetachReason::WaitBudget(200),
++            result,
+         ));
+-        assert!(matches!(
++        assert_eq!(
++            serde_json::to_value(&notice.row.content).unwrap(),
++            serde_json::json!([
++                { "type": "text", "text": "[cell-done id:cell-mixed status:ok duration:1.2s]\n\nstdout\nstderr\nvalue" },
++                { "type": "image", "data": "cG5n", "mimeType": "image/png" },
++                { "type": "image", "data": "anBlZw==", "mimeType": "image/jpeg" },
++                { "type": "video", "data": "d2VibQ==", "mimeType": "video/webm" },
++                { "type": "video", "data": "bXA0", "mimeType": "video/mp4" },
++            ])
++        );
++    }
++
++    #[test]
++    fn unsupported_background_attachments_stay_plain_text() {
++        let mut result = settled_result(crate::kernel::shared::ExecuteStatus::Ok, 0, "done");
++        result.attachments = Some(
++            ["application/pdf", "video/avi"]
++                .into_iter()
++                .map(|mime_type| crate::kernel::shared::KernelAttachment {
++                    mime_type: mime_type.to_string(),
++                    data: "ZGF0YQ==".to_string(),
++                    path: None,
++                })
++                .collect(),
++        );
++        let notice = KernelNotice::background_cell_completion(&outcome(
++            "cell-unsupported",
++            crate::kernel::shared::DetachReason::WaitBudget(100),
++            result,
++        ));
++        assert_eq!(
+             notice.row.content,
+-            pa_types::ai::UserContent::Text(_)
++            pa_types::ai::UserContent::Text(
++                "[cell-done id:cell-unsupported status:ok duration:0.0s]\n\ndone".to_string(),
++            )
++        );
++    }
++
++    #[test]
++    fn background_media_keeps_a_bounded_unicode_output_tail() {
++        let tail = "x".repeat(1_999);
++        let output = format!("é{tail}\n \t");
++        let mut result = settled_result(crate::kernel::shared::ExecuteStatus::Ok, 1_234, &output);
++        result.attachments = Some(vec![crate::kernel::shared::KernelAttachment {
++            mime_type: "video/mp4".to_string(),
++            data: "bWVkaWE=".to_string(),
++            path: None,
++        }]);
++        let notice = KernelNotice::background_cell_completion(&outcome(
++            "cell-unicode",
++            crate::kernel::shared::DetachReason::WaitBudget(200),
++            result,
+         ));
++        assert_eq!(
++            serde_json::to_value(&notice.row.content).unwrap(),
++            serde_json::json!([
++                { "type": "text", "text": format!("[cell-done id:cell-unicode status:ok duration:1.2s]\n\n{tail}") },
++                { "type": "video", "data": "bWVkaWE=", "mimeType": "video/mp4" },
++            ])
++        );
+     }
+ 
+     #[test]
+--- a/crates/pa-core/src/session_engine/harness_digest.rs
++++ b/crates/pa-core/src/session_engine/harness_digest.rs
+@@ -242,7 +242,7 @@
+                         .iter()
+                         .find_map(|part| match part {
+                             UserPart::Text(text) => Some(text.text.as_str()),
+-                            UserPart::Image(_) => None,
++                            UserPart::Image(_) | UserPart::Video(_) => None,
+                         })
+                         .unwrap_or(""),
+                 };
+@@ -547,7 +547,7 @@
+             .iter()
+             .filter_map(|part| match part {
+                 pa_agent::types::UserPart::Text(text) => Some(text.text.clone()),
+-                pa_agent::types::UserPart::Image(_) => None,
++                pa_agent::types::UserPart::Image(_) | pa_agent::types::UserPart::Video(_) => None,
+             })
+             .collect::<Vec<_>>()
+             .join(" "),
+--- a/crates/pa-core/src/session_engine/image_gate.rs
++++ b/crates/pa-core/src/session_engine/image_gate.rs
+@@ -55,7 +55,7 @@
+                         for part in parts.drain(..) {
+                             let part = match part {
+                                 UserPart::Image(_) => UserPart::Text(placeholder()),
+-                                part @ UserPart::Text(_) => part,
++                                part @ (UserPart::Text(_) | UserPart::Video(_)) => part,
+                             };
+                             let repeated = matches!((&part, kept.last()),
+                                 (UserPart::Text(text), Some(UserPart::Text(previous)))
+@@ -162,6 +162,37 @@
+         assert_eq!(without_images(vec![user, tool_result]), expected);
+     }
+ 
++    #[test]
++    fn user_videos_survive_image_blocking_and_placeholder_coalescing() {
++        for mime_type in ["video/mp4", "video/webm"] {
++            let video = pa_agent::types::VideoContent {
++                data: "bWVkaWE=".to_string(),
++                mime_type: mime_type.to_string(),
++            };
++            let user = Message::User(UserMessage {
++                content: UserContent::Parts(vec![
++                    UserPart::Text(text("look")),
++                    UserPart::Image(image()),
++                    UserPart::Image(image()),
++                    UserPart::Video(video.clone()),
++                    UserPart::Image(image()),
++                ]),
++                timestamp: 3,
++            });
++            assert_eq!(
++                without_images(vec![user]),
++                vec![Message::User(UserMessage {
++                    content: UserContent::Parts(vec![
++                        UserPart::Text(text("look")),
++                        UserPart::Text(placeholder()),
++                        UserPart::Video(video),
++                        UserPart::Text(placeholder()),
++                    ]),
++                    timestamp: 3,
++                })]
++            );
++        }
++    }
+     #[tokio::test]
+     async fn a_gated_stream_fn_sends_no_image_while_images_are_blocked() {
+         let tmp = tempfile::tempdir().unwrap();
+--- a/crates/pa-core/src/session_engine/messages.rs
++++ b/crates/pa-core/src/session_engine/messages.rs
+@@ -240,7 +240,7 @@
+ /// `[cell-done id:<id> status:<status> duration:<d>]` plus a bounded tail of
+ /// the cell's output (the one settled-output composition the foreground
+ /// tool result shares, so a host stop's cause rides the model-visible
+-/// text). Rich completions (image attachments) ride content blocks beside
++/// text). Rich completions (image/video attachments) ride content blocks beside
+ /// the text header — the inbox's text-only route declines block content,
+ /// so those rows deliver through the full-row lane while text-only
+ /// completions stay in the inbox. The details keep the row's identity
+@@ -252,9 +252,11 @@
+     duration_ms: u64,
+     reason: &str,
+     output: &str,
+-    images: &[crate::kernel::shared::KernelAttachment],
++    attachments: &[crate::tools::tool_definition::ToolContentBlock],
+     timestamp: u64,
+ ) -> pa_types::session::CustomMessage {
++    use crate::tools::tool_definition::ToolContentBlock;
++
+     const OUTPUT_TAIL_CAP: usize = 2_000;
+     let header_id = sanitize_message_header_value(cell_id);
+     let seconds = duration_ms / 1000;
+@@ -277,20 +279,26 @@
+         text.push_str("\n\n");
+         text.push_str(tail);
+     }
+-    let content = if images.is_empty() {
++    let content = if attachments.is_empty() {
+         UserContent::Text(text)
+     } else {
+-        let mut blocks = vec![UserContentBlock::Text(pa_types::ai::TextContent {
+-            text,
+-            text_signature: None,
+-            rest: serde_json::Map::default(),
+-        })];
+-        blocks.extend(images.iter().map(|image| {
+-            UserContentBlock::Image(pa_types::ai::ImageContent {
+-                data: image.data.clone(),
+-                mime_type: image.mime_type.clone(),
+-                rest: serde_json::Map::default(),
+-            })
++        let mut blocks = vec![text_block(text)];
++        blocks.extend(attachments.iter().map(|attachment| match attachment {
++            ToolContentBlock::Text { text } => text_block(text.clone()),
++            ToolContentBlock::Image { data, mime_type } => {
++                UserContentBlock::Image(pa_types::ai::ImageContent {
++                    data: data.clone(),
++                    mime_type: mime_type.clone(),
++                    rest: serde_json::Map::default(),
++                })
++            }
++            ToolContentBlock::Video { data, mime_type } => {
++                UserContentBlock::Video(pa_types::ai::VideoContent {
++                    data: data.clone(),
++                    mime_type: mime_type.clone(),
++                    rest: serde_json::Map::default(),
++                })
++            }
+         }));
+         UserContent::Blocks(blocks)
+     };
+@@ -749,6 +757,81 @@
+     }
+ 
+     #[test]
++    fn background_cell_videos_survive_loop_and_provider_conversion() {
++        use crate::tools::tool_definition::ToolContentBlock;
++
++        let attachments = [
++            ToolContentBlock::Video {
++                data: "bXA0".to_string(),
++                mime_type: "video/mp4".to_string(),
++            },
++            ToolContentBlock::Video {
++                data: "d2VibQ==".to_string(),
++                mime_type: "video/webm".to_string(),
++            },
++        ];
++        let row = create_background_cell_completion_message(
++            "cell-video",
++            "ok",
++            1_234,
++            "wait-budget:200",
++            "finished",
++            &attachments,
++            42,
++        );
++        let row: pa_agent::types::AgentMessage =
++            serde_json::from_value(serde_json::to_value(AgentMessage::Custom(row)).unwrap())
++                .unwrap();
++        let converted = loop_convert_to_llm(vec![row]);
++        let [pa_agent::types::Message::User(user)] = converted.as_slice() else {
++            panic!("the rich completion must reach the loop: {converted:?}");
++        };
++        assert_eq!(user.timestamp, 42);
++        assert_eq!(
++            user.content,
++            pa_agent::types::UserContent::Parts(vec![
++                pa_agent::types::UserPart::Text(pa_agent::types::TextContent {
++                    text: "[cell-done id:cell-video status:ok duration:1.2s]\n\nfinished"
++                        .to_string(),
++                    text_signature: None,
++                }),
++                pa_agent::types::UserPart::Video(pa_agent::types::VideoContent {
++                    data: "bXA0".to_string(),
++                    mime_type: "video/mp4".to_string(),
++                }),
++                pa_agent::types::UserPart::Video(pa_agent::types::VideoContent {
++                    data: "d2VibQ==".to_string(),
++                    mime_type: "video/webm".to_string(),
++                }),
++            ])
++        );
++        let provider: pa_types::ai::Message =
++            serde_json::from_value(serde_json::to_value(&converted[0]).unwrap()).unwrap();
++        let pa_types::ai::Message::User(provider) = provider else {
++            panic!("expected provider user message");
++        };
++        assert_eq!(provider.timestamp, 42);
++        assert_eq!(
++            provider.content,
++            UserContent::Blocks(vec![
++                text_block(
++                    "[cell-done id:cell-video status:ok duration:1.2s]\n\nfinished".to_string(),
++                ),
++                UserContentBlock::Video(pa_types::ai::VideoContent {
++                    data: "bXA0".to_string(),
++                    mime_type: "video/mp4".to_string(),
++                    rest: serde_json::Map::default(),
++                }),
++                UserContentBlock::Video(pa_types::ai::VideoContent {
++                    data: "d2VibQ==".to_string(),
++                    mime_type: "video/webm".to_string(),
++                    rest: serde_json::Map::default(),
++                }),
++            ])
++        );
++    }
++
++    #[test]
+     fn heartbeat_prompt_message_matches_the_ts_shape() {
+         let job = AgentCronJob {
+             id: "job-1".to_string(),
+--- a/crates/pa-core/src/session_engine/tests.rs
++++ b/crates/pa-core/src/session_engine/tests.rs
+@@ -433,7 +433,7 @@
+             .iter()
+             .filter_map(|part| match part {
+                 pa_agent::types::UserPart::Text(text) => Some(text.text.clone()),
+-                pa_agent::types::UserPart::Image(_) => None,
++                pa_agent::types::UserPart::Image(_) | pa_agent::types::UserPart::Video(_) => None,
+             })
+             .collect::<Vec<_>>()
+             .join(" "),
+--- a/crates/pa-core/src/tools/ipython.rs
++++ b/crates/pa-core/src/tools/ipython.rs
+@@ -196,18 +196,6 @@
+ }
+ 
+ // Tool definition
+-
+-/// The image-mime attachments of one settled cell, in order: the
+-/// background completion notice turns them into content blocks (the
+-/// foreground tool result does the same for its image blocks).
+-#[must_use]
+-pub fn image_attachments(result: &ExecuteResult) -> Vec<&KernelAttachment> {
+-    result
+-        .attachments
+-        .iter()
+-        .filter(|a| IMAGE_MIME_TYPES.contains(&a.mime_type.as_str()))
+-        .collect()
+-}
+ 
+ /// Turn kernel image attachments into image blocks; non-images are dropped.
+ pub fn image_blocks_from_attachments(attachments: &[KernelAttachment]) -> Vec<ToolContentBlock> {
+--- a/crates/pa-core/tests/kernel_cell_timeout.rs
++++ b/crates/pa-core/tests/kernel_cell_timeout.rs
+@@ -371,15 +371,14 @@
+         .to_string()
+ }
+ 
+-/// `stop_cell` stops only the named backgrounded cell and runs the call's
+-/// code once the stop settled: a blocking cell stops on its interrupt while
+-/// an awaiting cell beside it keeps running, and a cell that ignores the
+-/// interrupt restarts the kernel before the code runs.
++/// Release a real detached cell only after its call returns, then carry its
++/// late display attachments through the notice, loop, and provider boundary.
+ #[tokio::test]
+-async fn stop_cell_stops_only_the_named_backgrounded_cell_then_runs_the_code() {
++async fn detached_cell_media_reaches_the_provider_boundary() {
+     use pa_core::kernel::provisioner::{
+         IpythonKernelProvisioner as KernelProvisioner, IpythonKernelProvisionerOptions,
+     };
++
+     let Some(kernel_python) = kernel_python() else {
+         return;
+     };
+@@ -404,6 +403,80 @@
+             on_late_sent_agent_message: None,
+         },
+     );
++    let code = format!(
++        "import asyncio, os\nfrom rlm import emit\nwhile not os.path.exists({:?}):\n    await asyncio.sleep(0.05)\nprint('media ready')\nfor mime_type, data in [('video/mp4', 'bXA0'), ('image/png', 'cG5n'), ('video/webm', 'd2VibQ==')]:\n    emit({{'application/vnd.prime-agent.attachment+json': {{'mime_type': mime_type, 'data': data}}}})",
++        go.display().to_string(),
++    );
++    let cell_id = backgrounded_cell(
++        &repl_call(&tool, json!({ "code": code, "timeout": 1 }))
++            .await
++            .expect("the cell auto-backgrounds"),
++    );
++    std::fs::write(&go, "").expect("release the detached cell");
++    let outcome = next_outcome(&mut outcome_rx).await;
++    assert_eq!(outcome.cell_id, cell_id);
++    assert_eq!(
++        outcome.result.status,
++        pa_core::kernel::shared::ExecuteStatus::Ok
++    );
++    let notice =
++        pa_core::session_engine::bash_notices::KernelNotice::background_cell_completion(&outcome);
++    let expected = json!([
++        { "type": "text", "text": format!("[cell-done id:{cell_id} status:ok duration:{}.{:01}s]\n\nmedia ready", outcome.result.duration_ms / 1_000, (outcome.result.duration_ms % 1_000) / 100) },
++        { "type": "image", "data": "cG5n", "mimeType": "image/png" },
++        { "type": "video", "data": "bXA0", "mimeType": "video/mp4" },
++        { "type": "video", "data": "d2VibQ==", "mimeType": "video/webm" },
++    ]);
++    assert_eq!(serde_json::to_value(&notice.row.content).unwrap(), expected);
++    let row: pa_agent::types::AgentMessage = serde_json::from_value(
++        serde_json::to_value(pa_types::session::AgentMessage::Custom(notice.row)).unwrap(),
++    )
++    .unwrap();
++    let converted = pa_core::session_engine::messages::loop_convert_to_llm(vec![row]);
++    let [message] = converted.as_slice() else {
++        panic!("the detached completion must reach the provider: {converted:?}");
++    };
++    let provider: pa_types::ai::Message =
++        serde_json::from_value(serde_json::to_value(message).unwrap()).unwrap();
++    let pa_types::ai::Message::User(user) = provider else {
++        panic!("expected provider user message");
++    };
++    assert_eq!(serde_json::to_value(user.content).unwrap(), expected);
++}
++
++/// `stop_cell` stops only the named backgrounded cell and runs the call's
++/// code once the stop settled: a blocking cell stops on its interrupt while
++/// an awaiting cell beside it keeps running, and a cell that ignores the
++/// interrupt restarts the kernel before the code runs.
++#[tokio::test]
++async fn stop_cell_stops_only_the_named_backgrounded_cell_then_runs_the_code() {
++    use pa_core::kernel::provisioner::{
++        IpythonKernelProvisioner as KernelProvisioner, IpythonKernelProvisionerOptions,
++    };
++    let Some(kernel_python) = kernel_python() else {
++        return;
++    };
++    let dir = tempfile::tempdir().expect("temp dir");
++    let go = dir.path().join("go");
++    let (outcome_tx, mut outcome_rx) = tokio::sync::mpsc::unbounded_channel();
++    let provisioner = KernelProvisioner::new(
++        dir.path(),
++        IpythonKernelProvisionerOptions {
++            python: Some(kernel_python),
++            cell_timeout_ms: Some(60_000),
++            on_background_cell: Some(std::sync::Arc::new(move |outcome| {
++                let _ = outcome_tx.send(outcome);
++            })),
++            ..Default::default()
++        },
++    );
++    let tool = pa_core::create_ipython_tool_definition(
++        "",
++        pa_core::IpythonToolOptions {
++            provisioner: std::sync::Arc::new(provisioner),
++            on_late_sent_agent_message: None,
++        },
++    );
+ 
+     repl_call(&tool, json!({ "code": "x = 41" })).await.unwrap();
+     let awaiter = backgrounded_cell(

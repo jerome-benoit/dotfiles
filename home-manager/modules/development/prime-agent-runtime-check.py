@@ -49,7 +49,7 @@ def check_mcp(root, env):
         f"pathlib.Path({str(result_file)!r}).write_text(json.dumps({{'tools': tools, 'value': value, 'rejected': rejected}}))"
     )
     script = {"responses": [
-        {"content": [{"type": "toolCall", "name": "ipython", "arguments": {"code": code}}]},
+        {"content": [{"type": "toolCall", "name": "python_repl", "arguments": {"code": code}}]},
         "MCP check complete",
     ]}
     result = run(
@@ -120,7 +120,7 @@ def check_selected_sources(root, env):
         "{'value': await edit(), 'file': edit.__file__, 'unique': await nix_source_probe()}))"
     )
     script = {"responses": [
-        {"content": [{"type": "toolCall", "name": "ipython", "arguments": {"code": code}}]},
+        {"content": [{"type": "toolCall", "name": "python_repl", "arguments": {"code": code}}]},
         "Source check complete",
     ]}
     result = run(
@@ -217,7 +217,7 @@ def check_kernel(root, env):
         "json.dumps({'value': await nix_check(), 'prefix': sys.prefix}))"
     )
     script = {"responses": [
-        {"content": [{"type": "toolCall", "name": "ipython", "arguments": {"code": code}}]},
+        {"content": [{"type": "toolCall", "name": "python_repl", "arguments": {"code": code}}]},
         "Kernel check complete",
     ]}
     result = run(
@@ -347,11 +347,10 @@ def check_print_admission(root, env, hello, other):
         thread = threading.Thread(target=serve, daemon=True)
         thread.start()
         try:
-            fallback = json.dumps({"responses": ["Incorrect daemonless fallback"]})
             for flag in ["-p", "--print"]:
                 result = run(
                     [binary, flag, "Check generation admission", "--daemon-socket", address],
-                    {**env, "PRIME_AGENT_FAUX_SCRIPT": fallback},
+                    env,
                     root,
                 )
                 assert result.returncode != 0, (flag, result.stdout, result.stderr)
@@ -436,9 +435,10 @@ def check_daemon(root, env):
             f"pathlib.Path({str(background_file)!r}).write_text("
             "json.dumps({'pid': nix_generation_background.pid}))"
         )
-        script_file.write_text(json.dumps({"responses": [
-            {"content": [{"type": "toolCall", "name": "ipython", "arguments": {"code": background_code}}]},
+        script_file.write_text(json.dumps({"engine": "faux", "responses": [
+            {"content": [{"type": "toolCall", "name": "python_repl", "arguments": {"code": background_code}}]},
             "Session preserved",
+            "Session still usable",
         ]}))
         created = request({"type": "create", "config": {
             "cwd": str(root), "sessionDir": str(root / "sessions"), "script": str(script_file),
@@ -456,7 +456,7 @@ def check_daemon(root, env):
         for flag in ["-p", "--print"]:
             refused_print = run(
                 [other, flag, "Check preserved daemon", "--daemon-socket", address],
-                {**client_env, "PRIME_AGENT_FAUX_SCRIPT": json.dumps({"responses": ["Incorrect fallback"]})},
+                client_env,
                 root,
             )
             assert refused_print.returncode != 0, (flag, refused_print.stdout, refused_print.stderr)

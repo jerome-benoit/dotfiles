@@ -220,6 +220,9 @@ let
           # Workaround: name-only imports can bypass the selected non-project skill source.
           # Remove when upstream binds imports to resolved skill packages.
           ../../../patches/prime-agent-python-skill-source.patch
+          # Workaround: background-cell completions drop supported videos (Discussion #4363).
+          # Remove when upstream preserves media through completion and provider conversion.
+          ../../../patches/prime-agent-background-cell-media.patch
         ];
         PRIME_AGENT_NIX_MANAGED = "1";
         # Upstream tests exercise installer-owned builds; installCheck and
