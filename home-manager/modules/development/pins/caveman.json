@@ -10,29 +10,29 @@
   },
   "proxyVendorHash": "sha256-nalzs/k9zJM6pRoZdk99Z2VG8pfhuS5z4wxoWa3PuTQ=",
   "runtime": {
-    "version": "5.0.0",
+    "version": "5.1.0",
     "urlTemplate": "https://github.com/JuliusBrussee/caveman/releases/download/bin-v{version}/{name}_{platform}",
     "hashes": {
       "darwin_arm64": {
-        "caveman-browse": "sha256-4RFd2VC7ne7wFfl1D1fQ1AsgD1+nIljohykBk8kAwvo=",
-        "caveman-engine": "sha256-j3NUbXmA8Q9y85+TaRxaDC2qMGp8uTVBp4j8XtpURAk=",
-        "caveman-mcp": "sha256-NOJSBnirpTvjXw07f1pTwMKUi8y/jFjPe7Ocwiwwn4g=",
-        "caveman-shrink": "sha256-/+vDtuQKIzq36ho290Q5Nlf7EndaoEVByQvLoVWHaeI=",
-        "cavemem": "sha256-8nefg/YKWqM0870prEIJ0z8oe6ShGClABt6Znmrmd2U="
+        "caveman-browse": "sha256-h/WfmbNt6bf4lCgM/hSu64LgszpDV7uya8UafEgJys4=",
+        "caveman-engine": "sha256-R+Shdv3vvTc8OF2JlUFV8BPjhPBsWh8Kt/Mep10oA6A=",
+        "caveman-mcp": "sha256-xFbl4UsK6F/5Wwch0Fq/ziGH9i1dJHMILbk7sHhmuGs=",
+        "caveman-shrink": "sha256-CrqTnNLMW/Mlu+ScabuWCn4eXIMUDc0RL/PXIkQJUzI=",
+        "cavemem": "sha256-fqha/T+QYtOfRWxT/238nR4kQrhJjv01F4s7mfD3Zfk="
       },
       "linux_amd64": {
-        "caveman-browse": "sha256-dLt6+p5Wt7QEXGh8J1sShbt+Qsv9V5fmMwNk/IhT7xU=",
-        "caveman-engine": "sha256-+ZThICT4PIvhZGdI+PXlRes4xxDDt7KC9rybx4fA+Us=",
-        "caveman-mcp": "sha256-Dp4NB8DIduH1E33xsk4H3ILo2sBvh8bUWU1pJ94LYxQ=",
-        "caveman-shrink": "sha256-j/+uDHWAbCO0IB5KiVnRS2Smp79P6cKBemS1UPsG9Xk=",
-        "cavemem": "sha256-4MbHXnGMQG/y/gubW8NUQNnvJR41HlCmyYOdSghTEv0="
+        "caveman-browse": "sha256-RpUp+FlMT6J4kM9cIBpWCgUTo4WkteVt45YgGFJcgY8=",
+        "caveman-engine": "sha256-QOhknha9Hc5W5qqeW0Hq29fd1Qt1TDfq8T6ZQ8JpPBE=",
+        "caveman-mcp": "sha256-KB91Pp8eBZlzBuOi06iafFmPdAx/JUNmWKa3vgTtH80=",
+        "caveman-shrink": "sha256-/71RScpyql74FpybdwdpkgUUaGSsy9WB49iumQjRnqE=",
+        "cavemem": "sha256-74wgYqxWG2XGwgyqVjpq6X4kQM7sFvsqI/HljgtXQ+E="
       },
       "linux_arm64": {
-        "caveman-browse": "sha256-s1G81tzF+Fdf2Ho0Io4HmMti60l25xrpcNDxJIgafzk=",
-        "caveman-engine": "sha256-rMqnxz/CC6Zq9ANVJkUqFCyK8jT7bs8REJATALMbOLs=",
-        "caveman-mcp": "sha256-35XJhvNVrScOaXVKpvqMfr52PB0lbH85AITsv/raxGA=",
-        "caveman-shrink": "sha256-LmDCV8LzyIdGe7QsMVK+OLltcd9l8Pd+bvi2z0o5OA0=",
-        "cavemem": "sha256-XviE7oh7pPIg1SEay1m++LBq3gwXIXSKzDSN6NtElT4="
+        "caveman-browse": "sha256-HPrJTDWRnQNeDrBAg/GFNCIkH939BZGMBjeqe+ReF7g=",
+        "caveman-engine": "sha256-fS2XQQqOB1cZ6tBXJa/IBNUWR9xSyl/9Us/8IQkmPY0=",
+        "caveman-mcp": "sha256-+WaMpAxScgrg2P8L4iiwRCaDv4vjzHQmf1T5aqYKNTQ=",
+        "caveman-shrink": "sha256-VBP634OmJO67i59RV8FFbvw3KfTG8LgXOqDd8n4NXNc=",
+        "cavemem": "sha256-bFUpAcSIdFMxHZ3YsWbvEyM/9HLUDIF9W2Ltf9sJ+nk="
       }
     }
   },

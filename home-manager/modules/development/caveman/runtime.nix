@@ -21,14 +21,22 @@ let
     platforms.${stdenvNoCC.hostPlatform.system}
       or (throw "Caveman runtime is unsupported on ${stdenvNoCC.hostPlatform.system}");
   proxyPatch = ../../../../patches/caveman-proxy-websocket.patch;
+  # Workaround: Trim-2 misses JSON HTTP 5xx statuses when compressing logs.
+  # Remove when upstream preserves these failures and counts them in omission summaries.
+  trimStatusPatch = ../../../../patches/caveman-trim2-http-status.patch;
   proxy = pkgs.buildGoModule {
     pname = "caveman-proxy";
     version = pins.runtimeVersion;
     inherit src;
     vendorHash = pins.proxyVendorHash;
-    patches = [ proxyPatch ];
-    # The gateway patch does not change Go dependencies.
-    overrideModAttrs = _: prev: { patches = lib.remove proxyPatch prev.patches; };
+    patches = [
+      proxyPatch
+      trimStatusPatch
+    ];
+    # Neither patch changes Go dependencies.
+    overrideModAttrs = _: prev: {
+      patches = lib.filter (patch: patch != proxyPatch && patch != trimStatusPatch) prev.patches;
+    };
     subPackages = [ "proxy/cmd/caveman-proxy" ];
     env.CGO_ENABLED = "1";
     # Match the upstream Linux resolver choices without disabling tree-sitter.
@@ -41,6 +49,8 @@ let
     postCheck = ''
       checkFlags=(-count=1 -run '^(TestWebSocketResponsesFrameCompressionAndPassthrough|TestResponsesWebSocket.*|TestChatGPTResponsesWebSocketRelayAndOriginGuard)$')
       buildGoDir test ./proxy/internal/gateway
+      checkFlags=(-count=1 -run '^Test(StructuredHTTPStatusAnnotation|AnnotateOmittedLogAndCode)$')
+      buildGoDir test ./engine/trim2
     '';
     ldflags = [
       "-s"
