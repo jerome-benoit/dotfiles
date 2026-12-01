@@ -20,7 +20,37 @@ let
   platform =
     platforms.${stdenvNoCC.hostPlatform.system}
       or (throw "Caveman runtime is unsupported on ${stdenvNoCC.hostPlatform.system}");
-  binaries = pins.runtime.${platform};
+  proxyPatch = ../../../../patches/caveman-proxy-websocket.patch;
+  proxy = pkgs.buildGoModule {
+    pname = "caveman-proxy";
+    version = pins.runtimeVersion;
+    inherit src;
+    vendorHash = pins.proxyVendorHash;
+    patches = [ proxyPatch ];
+    # The gateway patch does not change Go dependencies.
+    overrideModAttrs = _: prev: { patches = lib.remove proxyPatch prev.patches; };
+    subPackages = [ "proxy/cmd/caveman-proxy" ];
+    env.CGO_ENABLED = "1";
+    # Match the upstream Linux resolver choices without disabling tree-sitter.
+    tags = lib.optionals stdenvNoCC.hostPlatform.isLinux [
+      "netgo"
+      "osusergo"
+    ];
+    __darwinAllowLocalNetworking = true;
+    nativeCheckInputs = lib.optionals stdenvNoCC.hostPlatform.isDarwin [ pkgs.darwin.ps ];
+    postCheck = ''
+      checkFlags=(-count=1 -run '^(TestWebSocketResponsesFrameCompressionAndPassthrough|TestResponsesWebSocket.*|TestChatGPTResponsesWebSocketRelayAndOriginGuard)$')
+      buildGoDir test ./proxy/internal/gateway
+    '';
+    ldflags = [
+      "-s"
+      "-w"
+      "-X main.version=bin-v${pins.runtimeVersion}"
+    ];
+  };
+  binaries = pins.runtime.${platform} // {
+    caveman-proxy = "${proxy}/bin/caveman-proxy";
+  };
   blocks = callPackage ./blocks.nix { pins = pins.blocks; };
   browserExecutable =
     if stdenvNoCC.hostPlatform.isDarwin then
@@ -136,10 +166,10 @@ stdenvNoCC.mkDerivation {
     runHook postInstall
   '';
 
-  passthru = { inherit browserExecutable; };
+  passthru = { inherit browserExecutable proxy; };
 
   meta = {
-    description = "Pinned Caveman companion binaries and source-built Blocks with native runtime dependencies";
+    description = "Pinned Caveman companion binaries with source-built Proxy and Blocks";
     homepage = "https://github.com/JuliusBrussee/caveman";
     license = with lib.licenses; [
       asl20

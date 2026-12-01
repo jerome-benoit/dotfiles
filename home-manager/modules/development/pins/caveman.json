@@ -1,5 +1,5 @@
 {
-  "pnpmDepsHash": "sha256-7exEh7FPbq8uX+DdQxPXmGBG/o72lXjqJytcpXr8zKU=",
+  "pnpmDepsHash": "sha256-+zWPsBk/74xwmaS9GuvAVA5CnB6v1bwnJIleKn3jNwk=",
   "blocks": {
     "version": "0.1.0-rc.5",
     "src": {
@@ -8,33 +8,31 @@
     },
     "vendorHash": "sha256-Jyx3bqWyK1Vthzfb5/rvenknlurQry4henFZHqjkGks="
   },
+  "proxyVendorHash": "sha256-nalzs/k9zJM6pRoZdk99Z2VG8pfhuS5z4wxoWa3PuTQ=",
   "runtime": {
-    "version": "4.2.0",
+    "version": "5.0.0",
     "urlTemplate": "https://github.com/JuliusBrussee/caveman/releases/download/bin-v{version}/{name}_{platform}",
     "hashes": {
       "darwin_arm64": {
-        "caveman-browse": "sha256-1N7avw/MHNahp8Zc8mmhPKOmhHHH/BGPcB7GwEvGvJg=",
-        "caveman-engine": "sha256-CiXS1jrOV69gOzSCE9tsSN/Xy3lqrI4+spxz5Hv4BmA=",
-        "caveman-mcp": "sha256-0at/bGliI3je4SEhklRZUyURoocSCRXwdtAgKzQ6mtM=",
-        "caveman-proxy": "sha256-11DUBqEdW9KyiXtSol8OC1ZIWgwRBvH+NKBcbna38TU=",
-        "caveman-shrink": "sha256-mWutagSzUykckzZreYjl2ywoCowex9rVqABxUy9HU00=",
-        "cavemem": "sha256-T9TLcMAJqzeec4X9LDjfAIwlhYWHnVlNdz1ZxI6Q0oI="
+        "caveman-browse": "sha256-4RFd2VC7ne7wFfl1D1fQ1AsgD1+nIljohykBk8kAwvo=",
+        "caveman-engine": "sha256-j3NUbXmA8Q9y85+TaRxaDC2qMGp8uTVBp4j8XtpURAk=",
+        "caveman-mcp": "sha256-NOJSBnirpTvjXw07f1pTwMKUi8y/jFjPe7Ocwiwwn4g=",
+        "caveman-shrink": "sha256-/+vDtuQKIzq36ho290Q5Nlf7EndaoEVByQvLoVWHaeI=",
+        "cavemem": "sha256-8nefg/YKWqM0870prEIJ0z8oe6ShGClABt6Znmrmd2U="
       },
       "linux_amd64": {
-        "caveman-browse": "sha256-Qqd4J3mzO/BesL6Mk4nE1QfzSa5tbtS2Ow7tgBZyPSA=",
-        "caveman-engine": "sha256-iERmg0WwlP9G7mA3qy6EU9/Je5efPpw6m1IMUJve+GA=",
-        "caveman-mcp": "sha256-JXmZL6qU8saPkaW1RK2Z+qd9h7HKh7PmvGNMqiH7jXM=",
-        "caveman-proxy": "sha256-FWdK99I+U6LKqZTf4CEIuM3oH5AQNbRQ9xO7fFwabZ8=",
-        "caveman-shrink": "sha256-hKtPaaGlqKhq8NSe79qQ4HropCXBbhHoiq/AE2DcmvU=",
-        "cavemem": "sha256-PF6viX+gHTXVTVYXXMG+voF4FFcfbTyu7HltsQ83xgc="
+        "caveman-browse": "sha256-dLt6+p5Wt7QEXGh8J1sShbt+Qsv9V5fmMwNk/IhT7xU=",
+        "caveman-engine": "sha256-+ZThICT4PIvhZGdI+PXlRes4xxDDt7KC9rybx4fA+Us=",
+        "caveman-mcp": "sha256-Dp4NB8DIduH1E33xsk4H3ILo2sBvh8bUWU1pJ94LYxQ=",
+        "caveman-shrink": "sha256-j/+uDHWAbCO0IB5KiVnRS2Smp79P6cKBemS1UPsG9Xk=",
+        "cavemem": "sha256-4MbHXnGMQG/y/gubW8NUQNnvJR41HlCmyYOdSghTEv0="
       },
       "linux_arm64": {
-        "caveman-browse": "sha256-voeyHDpHUNpbbGkAavS2bvpu4S0X7KiavCJ1ar29olw=",
-        "caveman-engine": "sha256-LhYXViAghj6Od+DL6oV5PZ04J9dHR1JrGgdta/oduEk=",
-        "caveman-mcp": "sha256-rBbiUsMbkSJBc+pXmS/I/E+h5KtcrMZnJ/QjqMBp2v4=",
-        "caveman-proxy": "sha256-MSTvaHE2/ayPYisYYs3FU+YPQjy221HKLyZVCGxJHBU=",
-        "caveman-shrink": "sha256-V5XKjd29NTMLC9ZqdbpWkqIjONZIQacZzivVq9RX2MI=",
-        "cavemem": "sha256-Z3uSEf6TyS7bF6fv44AMxqR8cguz7XeDWo6UoNhA6ak="
+        "caveman-browse": "sha256-s1G81tzF+Fdf2Ho0Io4HmMti60l25xrpcNDxJIgafzk=",
+        "caveman-engine": "sha256-rMqnxz/CC6Zq9ANVJkUqFCyK8jT7bs8REJATALMbOLs=",
+        "caveman-mcp": "sha256-35XJhvNVrScOaXVKpvqMfr52PB0lbH85AITsv/raxGA=",
+        "caveman-shrink": "sha256-LmDCV8LzyIdGe7QsMVK+OLltcd9l8Pd+bvi2z0o5OA0=",
+        "cavemem": "sha256-XviE7oh7pPIg1SEay1m++LBq3gwXIXSKzDSN6NtElT4="
       }
     }
   },
@@ -46,7 +44,7 @@
       "NOTICE.browse": "sha256-rIsib7bl18oggEeUvz2pxbrTAwGRwxKonWxVwMFOEE8=",
       "NOTICE.engine-pixel": "sha256-u03sYr/FOdf37fZtT6we37hO63BXM/j2NhHgqocXE3g=",
       "SPLEEN_LICENSE.txt": "sha256-8z/oZ51bKr7MTxMTzmxr+lgmKWTeX3vKFGWWpzGAR68=",
-      "THIRD_PARTY_GO_LICENSES.tar.gz": "sha256-ekpthnFBcRBfpVCQMMIIVJSuo2jVmhpSfH+ZSz8SmgY=",
+      "THIRD_PARTY_GO_LICENSES.tar.gz": "sha256-uHvzc2t5zb4AHFq6gyJ6YyDxjjo5BjKeDh3ZgUAqICY=",
       "UNIFONT_LICENSE.txt": "sha256-HnTLgr9HaEPpfCWWKXsEIZsaflH3I4lEqMAxy5QB+oc="
     }
   }

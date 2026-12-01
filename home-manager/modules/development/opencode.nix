@@ -11,12 +11,12 @@ let
   upstreamOpencodePackage = inputs.opencode.packages.${system}.default or null;
   # Workaround: the pinned source ships stale node_modules hashes.
   # Reuse native hashes from https://github.com/anomalyco/opencode/pull/66375.
-  # Its aba07835 revision has the same dependency inputs as this pin.
+  # Its 9fdeaad4 revision has the same dependency inputs as this pin.
   # Remove when the pinned source supplies valid hashes on all supported systems.
   dependencyHashes = {
-    x86_64-linux = "sha256-1XC9ohZg6TT/e4j3j0SYBThXuaCwGrAO3tWb1n50Nx4=";
-    aarch64-linux = "sha256-hrtbp7DyqvCAiZin0GIAr1QspydyScGezmYZGPkw9L4=";
-    aarch64-darwin = "sha256-mMlIfMs7L3yNW6DV5ggMtd7NJI1z1lmM0e+TF6wJbqI=";
+    x86_64-linux = "sha256-IQmeXlaBODwO8oIGeQuQYiSRRKqVwo2P8UpRsYfFhAg=";
+    aarch64-linux = "sha256-+LjhxY054MMEG3lmkCk6riPk+x/uGV+j0ZOGEBj9KIQ=";
+    aarch64-darwin = "sha256-a+wFH4GWGfZ5Cf41dgDfXUevze4j5KrLWBWDBWdPkpU=";
   };
   baseOpencodePackage =
     if upstreamOpencodePackage == null then
@@ -25,7 +25,7 @@ let
       upstreamOpencodePackage.overrideAttrs (previousAttrs: {
         node_modules = previousAttrs.node_modules.overrideAttrs (dependencyAttrs: {
           outputHash =
-            if (inputs.opencode.rev or null) == "68ea328db1978f31bc0ab42e1cba618d79eeac92" then
+            if (inputs.opencode.rev or null) == "7e1e0293f95a07cf2451f7e0587ba7577e4a72b3" then
               dependencyHashes.${system} or dependencyAttrs.outputHash
             else
               dependencyAttrs.outputHash;
@@ -123,10 +123,18 @@ let
         # builds of the same version, architecture, and channel, and retains both
         # bundled and adopted stages for the current architecture.
         patches = (previousAttrs.patches or [ ]) ++ [ ../../../patches/opencode-nix-cli-stages.patch ];
-        postPatch = (previousAttrs.postPatch or "") + ''
-          substituteInPlace packages/desktop/src/main/service/desktop-cli.ts \
-            --replace-fail '@opencode-nix-cli-identity@' '${builtins.baseNameOf (toString cfg.opencodePackage)}'
-        '';
+        postPatch =
+          (previousAttrs.postPatch or "")
+          + ''
+            substituteInPlace packages/desktop/src/main/service/desktop-cli.ts \
+              --replace-fail '@opencode-nix-cli-identity@' '${builtins.baseNameOf (toString cfg.opencodePackage)}'
+          ''
+          # Workaround: Icon Composer requires Xcode's actool, which is not a Nix build input.
+          # Remove when upstream's Darwin derivation can build without a host Xcode.
+          + lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
+            substituteInPlace packages/desktop/electron-builder.config.ts \
+              --replace-fail 'icon: "resources/icons/icon.icon"' 'icon: "resources/icons/icon.icns"'
+          '';
 
         # Workaround: upstream stages the CLI outside the directory its Desktop build reads.
         # Remove when upstream's Nix staging matches packages/cli/dist.

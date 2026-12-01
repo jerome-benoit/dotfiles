@@ -480,18 +480,20 @@ console.log(JSON.stringify(output));
 
 
 def hermes_yaml(f):
-    # Both real writers must preserve Hermes' directive and existing list shape.
+    # Both real writers preserve directives, indentation and foreign Labs memberships.
     config = f.paths("hermes")
+    foreign_plugins = ["existing", "byterover", "retaindb", "github-copilot"]
     for native in (False, True):
         for width in (2, 4):
             put(config, "# user header\n\n%YAML 1.1\n---\nplugins:\n  enabled:\n"
-                + " " * width + "- existing\n_config_version: 52\n")
+                + "".join(" " * width + f"- {name}\n" for name in foreign_plugins)
+                + "_config_version: 52\n")
             arguments = ("enable", "hermes") if native else ("tools", "hooks", "install", "hermes")
             plugin = "caveman_native" if native else "caveman_shrink"
             for _ in range(2):
                 f.cli(*arguments)
                 document = yaml.safe_load(config.read_text())
-                assert document["plugins"]["enabled"] == [plugin, "existing"], document
+                assert document["plugins"]["enabled"] == [plugin, *foreign_plugins], document
                 assert document["_config_version"] == 52, document
                 if native:
                     assert document["model"]["base_url"] == f.env["CAVE_GATEWAY_URL"] + "/w/hermes/v1"
@@ -499,6 +501,7 @@ def hermes_yaml(f):
                 f.cli("disable", "hermes")
             else:
                 f.cli("tools", "hooks", "uninstall", "hermes")
+            assert yaml.safe_load(config.read_text())["plugins"]["enabled"] == foreign_plugins
 
 
 def hermes_semantic_ownership(f):
@@ -506,7 +509,7 @@ def hermes_semantic_ownership(f):
     # false negative in the global recovery status after Hermes rewrites YAML.
     config = f.paths("hermes")
     journal_path = f.cave / "integrations/hermes.json"
-    plain_plugins = ["3d-tools", "1password", "1.2.3", "1e3-tools",
+    plain_plugins = ["byterover", "retaindb", "github-copilot", "3d-tools", "1password", "1.2.3", "1e3-tools",
                      "0x10-plugin", "2026-10-27-plugin", "-helper", "?helper",
                      ":helper", "-1-helper", "-0x10-plugin", "team:helper", "team#helper",
                      "caveman_native\u00a0", "foreign\u2003#plugin", "foreign:\u00a0plugin"]

@@ -243,7 +243,7 @@ pkgs.runCommand "check-hermes-agent"
   ''
     ${configuration.config.services.hermes-agent.package.hermesVenv}/bin/python -I -B \
       ${./hermes-provider.py} ${plugin}
-    # Run selected upstream regressions, one fresh installed process per file.
+    # Run selected upstream regressions, one fresh installed process per selector.
     # Copy tests alone: upstream child probes add their test root to PYTHONPATH.
     python3 - ${configuration.config.services.hermes-agent.package.hermesVenv}/bin/python \
       ${runtimeTestPython}/${runtimeTestPython.sitePackages} ${inputs.hermes-agent}/tests <<'PY'
@@ -282,6 +282,11 @@ pkgs.runCommand "check-hermes-agent"
         "hermes_cli/test_program_resume.py": [
             "test_the_env_load_claims_the_token_before_any_child_can_start",
         ],
+        "hermes_cli/test_secret_source_refresh_launch_scope.py": [
+            "test_forced_rediscovery_keeps_launch_env_in_the_bound_launch_scope",
+            "test_a_rotated_then_removed_sources_write_leaves_the_frozen_launch_env",
+            "test_an_unstamped_scope_on_a_pinned_host_belongs_to_the_pinned_home",
+        ],
         "tools/test_hermes_subprocess_env.py": [
             "TestInternalDynamicSecrets::test_osc7577_token_scrubbed_from_subprocesses",
         ],
@@ -316,13 +321,15 @@ pkgs.runCommand "check-hermes-agent"
                 "HERMES_DISABLE_LAZY_INSTALLS": "1", "HERMES_TEST_ISOLATION": "1",
                 "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
             }
-            subprocess.run(
-                [interpreter, "-I", "-B", "-c", runner, pytest_path,
-                 "-c", os.devnull, "--noconftest", "--import-mode=importlib", "-p", "no:cacheprovider",
-                 "-o", "markers=platforms(*ids): supported platforms",
-                 "-q", *(str(test) + "::" + selector for selector in selectors)],
-                cwd=root, env=environment, check=True, timeout=120,
-            )
+            # Upstream conftest resets process-global state; isolate each selector instead.
+            for selector in selectors:
+                subprocess.run(
+                    [interpreter, "-I", "-B", "-c", runner, pytest_path,
+                     "-c", os.devnull, "--noconftest", "--import-mode=importlib", "-p", "no:cacheprovider",
+                     "-o", "markers=platforms(*ids): supported platforms\nrequire_symlinks: requires POSIX symlinks",
+                     "-q", str(test) + "::" + selector],
+                    cwd=root, env=environment, check=True, timeout=120,
+                )
     PY
     ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
       # Same wrapper fixup and exact locked wheel; no compiler on caller PATH.

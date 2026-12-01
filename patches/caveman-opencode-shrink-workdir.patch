@@ -1,4 +1,4 @@
-# base: JuliusBrussee/caveman e74a11ccdb38b98d15c9f9545787c907dd15f0ab
+# base: JuliusBrussee/caveman 4df9715b97f1e7bfb2d5ca8a25a3a4526a8f977e
 # prerequisites: caveman-nix-managed-install.patch, caveman-nix-registration-paths.patch, caveman-hermes-native-yaml.patch, caveman-hermes-codemode-scope.patch
 # intent: run the OpenCode Shrink subprocess in the served project for both plugin APIs.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1578
@@ -6,7 +6,7 @@
 diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
 --- a/packages/cli/src/index.ts
 +++ b/packages/cli/src/index.ts
-@@ -19737,11 +19737,12 @@ function opencodeShrinkPluginPreamble(): string {
+@@ -19631,11 +19631,12 @@
  import { execFileSync } from "node:child_process";
  
  // Returns the rewritten command, or undefined to leave the original alone.
@@ -20,7 +20,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
        encoding: "utf8",
        windowsHide: true,
      });
-@@ -19759,10 +19760,10 @@ function rewrite(command) {
+@@ -19653,10 +19654,10 @@
  // V1: a named factory returning a hook map, mutating output.args.command.
  function opencodeShrinkPluginHookMapV1(): string {
    return `
@@ -33,7 +33,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
      if (next) output.args.command = next;
    },
  });
-@@ -19783,7 +19784,7 @@ ${extra}  async setup(ctx) {
+@@ -19677,7 +19678,7 @@
        if (event?.tool !== "bash" && event?.tool !== "shell") return;
        const input = event.input;
        if (!input || typeof input !== "object") return;

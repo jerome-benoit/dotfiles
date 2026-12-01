@@ -17,6 +17,11 @@ let
   primeAgentRuntimeProject = lib.importTOML "${primeAgentRuntimeRoot}/pyproject.toml";
   primeAgentRuntimeLock = lib.importTOML "${primeAgentRuntimeRoot}/uv.lock";
   cavemanSource = self.inputs.caveman;
+  cavemanProxy = self.packages.${pkgs.stdenv.hostPlatform.system}.caveman.runtime.proxy;
+  proxyVendorProbe = import ../scripts/caveman-proxy-vendor-probe.nix {
+    flake = self;
+    system = pkgs.stdenv.hostPlatform.system;
+  };
   binaryRelease = builtins.match "bin-v([^\n]+)\n?" (
     builtins.readFile "${cavemanSource}/packages/cli/BINARY_RELEASE"
   );
@@ -175,6 +180,7 @@ let
         runtime
         licenses
         ;
+      proxyVendorHash = cavemanProxy.goModules.outputHash;
       src = {
         inherit (cavemanSource) rev narHash;
       };
@@ -318,6 +324,17 @@ let
           exit 1
           ;;
       esac
+    elif [ "$#" -eq 5 ] && [ "$1" = build ] && [ "$2" = --impure ] && [ "$3" = --no-link ] \
+      && [ "$4" = --file ] && [ "$NIX_HASH_FIX_ROOT" = "$MOCK_FLAKE_ROOT" ] \
+      && [ "$5" = "$MOCK_FLAKE_ROOT/scripts/caveman-proxy-vendor-probe.nix" ]; then
+      name=caveman-proxy-vendor-go-modules
+      if [ -n "''${MOCK_PROXY_VENDOR_WRONG_MISMATCH:-}" ]; then
+        name=unrelated-go-modules
+      fi
+      printf "error: hash mismatch in fixed-output derivation '/nix/store/00000000000000000000000000000000-%s.drv':\n" "$name" >&2
+      printf '         specified: sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n' >&2
+      printf '            got:    sha256-VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV=\n' >&2
+      exit 1
     elif [ "$#" -eq 5 ] && [ "$1" = build ] && [ "$2" = --impure ] \
       && [ "$3" = --no-link ] && [ "$4" = --expr ]; then
       if [[ "$5" == *"src = flake.inputs.caveman;"* ]]; then
@@ -464,6 +481,11 @@ assert builtins.attrNames rlmPackages == sources.primeAgent.rlmExtraPackages;
 assert builtins.all consumerContractValid consumerSystems;
 assert blocksRelease != null && sources.caveman.blocks.version == builtins.head blocksRelease;
 assert binaryRelease != null && sources.caveman.runtimeVersion == builtins.head binaryRelease;
+assert proxyVendorProbe.name == "caveman-proxy-vendor-go-modules";
+assert proxyVendorProbe.outputHash == lib.fakeHash;
+assert proxyVendorProbe.outputHashMode == "recursive";
+assert proxyVendorProbe.src == cavemanProxy.goModules.src;
+assert proxyVendorProbe.patches == cavemanProxy.goModules.patches;
 pkgs.runCommandLocal "check-ci-contract"
   {
     nativeBuildInputs = [
@@ -712,7 +734,7 @@ pkgs.runCommandLocal "check-ci-contract"
     cmp "$TMPDIR/pending-flake.lock" flake.lock
     assert_tracked_clean
     assert_remote_unchanged "$remoteBefore"
-    for failure in MOCK_CAVEMAN_SOURCE_MISSING MOCK_BLOCKS_SOURCE_MISSING MOCK_BLOCKS_VENDOR_WRONG_MISMATCH MOCK_PNPM_VENDOR_WRONG_MISMATCH; do
+    for failure in MOCK_CAVEMAN_SOURCE_MISSING MOCK_BLOCKS_SOURCE_MISSING MOCK_BLOCKS_VENDOR_WRONG_MISMATCH MOCK_PNPM_VENDOR_WRONG_MISMATCH MOCK_PROXY_VENDOR_WRONG_MISMATCH; do
       if env "$failure=1" bash ${self}/scripts/fix-nix-hashes.sh update "$cavemanBase" \
         > "$TMPDIR/blocks-error.log" 2>&1; then
         echo "update accepted invalid locked source or vendor evidence" >&2
@@ -723,6 +745,7 @@ pkgs.runCommandLocal "check-ci-contract"
         MOCK_BLOCKS_SOURCE_MISSING) expected="missing Blocks source" ;;
         MOCK_BLOCKS_VENDOR_WRONG_MISMATCH) expected="cannot determine Blocks vendor hash" ;;
         MOCK_PNPM_VENDOR_WRONG_MISMATCH) expected="cannot determine Caveman pnpm hash" ;;
+        MOCK_PROXY_VENDOR_WRONG_MISMATCH) expected="cannot determine Caveman proxy vendor hash" ;;
       esac
       grep -Fq "$expected" "$TMPDIR/blocks-error.log"
       test "$(git rev-parse HEAD)" = "$before"
@@ -741,9 +764,10 @@ pkgs.runCommandLocal "check-ci-contract"
     cmp "$TMPDIR/updated-prime.json" "$primePin"
     jq -e --argjson runtime ${lib.escapeShellArg (builtins.toJSON updateTestCavemanRuntime)} \
       --argjson licenses ${lib.escapeShellArg (builtins.toJSON updateTestCavemanLicenses)} '
-      keys == ["blocks", "licenses", "pnpmDepsHash", "runtime"]
+      keys == ["blocks", "licenses", "pnpmDepsHash", "proxyVendorHash", "runtime"]
       and .runtime.version == "9.9.9"
       and .pnpmDepsHash == "sha256-NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN="
+      and .proxyVendorHash == "sha256-VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV="
       and .blocks.version == "9.8.7"
       and .blocks.src.hash == "sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
       and .blocks.vendorHash == "sha256-GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG="

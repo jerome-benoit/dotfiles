@@ -133,12 +133,10 @@ let
             exit 0
           '';
           selectedInputs = inputs // {
-            opencode.packages.${pkgs.stdenv.hostPlatform.system} = {
-              default = cli.overrideAttrs {
-                # Preserve the upstream dependency interface while isolating CLI staging.
-                node_modules = inputs.opencode.packages.${pkgs.stdenv.hostPlatform.system}.default.node_modules;
-              };
-              opencode-desktop = lib.makeOverridable (_: pkgs.hello) { };
+            opencode = inputs.opencode // {
+              packages.${pkgs.stdenv.hostPlatform.system}.opencode-desktop = lib.makeOverridable (
+                _: pkgs.hello
+              ) { };
             };
           };
           config =
@@ -146,6 +144,7 @@ let
               modules.development.opencode = {
                 enable = true;
                 enableDesktop = true;
+                opencodePackage = cli;
               };
             }).config;
           package = config.modules.development.opencode;
@@ -155,6 +154,7 @@ let
             for file in cli-version.ts cli-stages.ts desktop-cli.ts; do
               cp ${inputs.opencode}/"$service/$file" "$service/$file"
             done
+            cp ${inputs.opencode}/packages/desktop/electron-builder.config.ts packages/desktop/
             chmod -R u+w packages
             for file in ${lib.escapeShellArgs package.desktopPackage.patches}; do
               patch -p1 < "$file"

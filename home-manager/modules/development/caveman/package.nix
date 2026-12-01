@@ -81,6 +81,7 @@ let
       pnpmConfigHook
     ];
     strictDeps = true;
+    doCheck = true;
     inherit pnpmWorkspaces;
     pnpmDeps = fetchPnpmDeps {
       pname = "caveman";
@@ -108,7 +109,7 @@ let
       # Remove when both plugin APIs pass the served project directory to Shrink.
       ../../../../patches/caveman-opencode-shrink-workdir.patch
       # Policy: OPENCODE_CONFIG_DIR overrides must be raw absolute paths.
-      # Remove both root patches when the pinned upstream sources enforce this contract.
+      # Remove when the pinned CLI enforces the raw absolute-root contract.
       ../../../../patches/caveman-cli-config-root.patch
     ];
 
@@ -120,6 +121,14 @@ let
       test "$blocksRelease" = "v${pins.blocks.version}"
       pnpm --dir packages/cli run build
       runHook postBuild
+    '';
+
+    checkPhase = ''
+      runHook preCheck
+      node --test --test-name-pattern='OpenCode Code Mode keeps the literal config root' ./packages/cli/tests/codemode.runtime.mjs
+      CAVEMAN_TEST_SHELL=${lib.getExe bash} \
+        node --test --test-name-pattern='^disable opencode (restores relative XDG|clears Auto only)' ./packages/cli/tests/native-enable.runtime.mjs
+      runHook postCheck
     '';
 
     installPhase = ''

@@ -1,4 +1,4 @@
-# base: JuliusBrussee/caveman e74a11ccdb38b98d15c9f9545787c907dd15f0ab
+# base: JuliusBrussee/caveman 4df9715b97f1e7bfb2d5ca8a25a3a4526a8f977e
 # prerequisites: caveman-nix-managed-install.patch
 # intent: separate closure-local execution from durable profile registrations and migrate active journal paths.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/863 managed capability context, not an exact generic bug fix.
@@ -7,7 +7,7 @@
 diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
 --- a/packages/cli/src/index.ts
 +++ b/packages/cli/src/index.ts
-@@ -656,7 +656,7 @@ setModuleHost({
+@@ -674,7 +674,7 @@ setModuleHost({
      wired: Boolean(readNativeJournal(id) || readPendingNativeJournal(id)),
      optedOut: nativeOptedOut(id),
    })),
@@ -16,7 +16,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
      .map((mutation) => ({ file: mutation.file, exists: mutation.before !== null, kind: mutation.kind })),
    claudeProfiles: () => { try { return claudeProfileRoots(); } catch { return [claudeConfigDir()]; } },
    agentIncomplete: (agent) => {
-@@ -3749,6 +3749,7 @@ function recoverPendingAgentNativeRemoval(agent: "claude" | "codex"): void {
+@@ -3767,6 +3767,7 @@ function recoverPendingAgentNativeRemoval(agent: "claude" | "codex"): void {
  }
  
  function preflightAgentNativeSetup(agent: "claude" | "codex"): void {
@@ -24,7 +24,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    recoverPendingAgentNativeRemoval(agent);
    recoverPendingAgentNativeBundle(agent);
    const profile = findAgent(agent)!;
-@@ -6952,7 +6953,7 @@ async function spawnWrapped(
+@@ -6968,7 +6969,7 @@ async function spawnWrapped(
    const delegateAlreadyInstalled = Boolean(!direct && agent && mcpServerInstalled(agent.id, "caveman-delegate"));
    const ephemeralDelegateMcp = !direct && agent && (agent.id === "claude" || agent.id === "codex")
      && !opts.minimal && opts.delegate && !delegateAlreadyInstalled
@@ -33,7 +33,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
      : null;
    if (!direct && agent && (agent.id === "claude" || agent.id === "codex") && opts.delegate && !delegateAlreadyInstalled && !ephemeralDelegateMcp) {
      process.stderr.write("caveman: delegate enabled but caveman-delegate server is unavailable; launching without delegate\n");
-@@ -8264,6 +8265,67 @@ function stableNodePath(): string {
+@@ -8243,6 +8244,67 @@ function stableNodePath(): string {
    return onPath && !FNM_MULTISHELL.test(onPath) && samePath(onPath, process.execPath) ? onPath : process.execPath;
  }
  
@@ -101,7 +101,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
  export function hookExecutableInvocation(
    executable: string,
    script: string | undefined,
-@@ -8310,19 +8372,21 @@ export function hostShellInvocation(
+@@ -8289,19 +8351,21 @@ export function hostShellInvocation(
    return bare.join(" ");
  }
  
@@ -127,7 +127,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
  }
  
  function nativeHookEntry(command: string, agentId?: "claude" | "codex" | "gemini"): Record<string, unknown> {
-@@ -8448,7 +8512,7 @@ function nativeShrinkEnabled(): boolean {
+@@ -8427,7 +8491,7 @@ function nativeShrinkEnabled(): boolean {
    return resolveCapabilities({ forStart: true }).values["think.shrink"].value as boolean;
  }
  
@@ -136,7 +136,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    const root = JSON.parse(JSON.stringify(base)) as Record<string, unknown>;
    const hooks = root.hooks && typeof root.hooks === "object" && !Array.isArray(root.hooks)
      ? root.hooks as Record<string, unknown>
-@@ -8459,7 +8523,7 @@ function nativeHooksDocument(agentId: "claude" | "codex" | "gemini", includeShri
+@@ -8438,7 +8502,7 @@ function nativeHooksDocument(agentId: "claude" | "codex" | "gemini", includeShri
      // Codex runs no PostToolUseFailure event; hooks/list drops the entry.
      ? ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "PreCompact", "PostCompact", "SubagentStart", "SubagentStop", "Stop", "SessionEnd"]
      : ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PreCompact", "SubagentStart", "SubagentStop", "Stop", "SessionEnd"];
@@ -145,7 +145,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    const identity = `native-hook:${agentId}`;
    for (const event of lifecycle) {
      // Replace, never accumulate: a caveman native-hook entry for this agent
-@@ -8475,7 +8539,7 @@ function nativeHooksDocument(agentId: "claude" | "codex" | "gemini", includeShri
+@@ -8454,7 +8518,7 @@ function nativeHooksDocument(agentId: "claude" | "codex" | "gemini", includeShri
    {
      const shrinkEvent = agentId === "gemini" ? "BeforeTool" : "PreToolUse";
      const list = Array.isArray(hooks[shrinkEvent]) ? hooks[shrinkEvent] as Array<Record<string, unknown>> : [];
@@ -154,7 +154,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
      // Same replace-not-accumulate rule as the native hook: a shrink-hook entry
      // under another caveman path is ours. When the switch is OFF the rule has
      // to reach OUR path too (#1049): `base` is the host's live file, so a
-@@ -8502,7 +8566,7 @@ function nativeHooksDocument(agentId: "claude" | "codex" | "gemini", includeShri
+@@ -8481,7 +8545,7 @@ function nativeHooksDocument(agentId: "claude" | "codex" | "gemini", includeShri
    }
    if (agentId === "claude" && includeRecall) {
      const list = Array.isArray(hooks.UserPromptSubmit) ? hooks.UserPromptSubmit as Array<Record<string, unknown>> : [];
@@ -163,7 +163,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
      if (!list.some((entry) => hookEntryCommand(entry) === recallCommand)) {
        list.push(nativeHookEntry(recallCommand, agentId));
      }
-@@ -8735,7 +8799,7 @@ function buildCodexEphemeralHome(
+@@ -8714,7 +8778,7 @@ function buildCodexEphemeralHome(
  
    // The hooks the native door writes (codexNativeMutations): no shrink-hook,
    // and not the installer's always-on voice hook beside ours.
@@ -172,7 +172,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    writeFileSync(join(outDir, "hooks.json"), JSON.stringify(hooks, null, 2) + "\n", { mode: 0o600 });
  
    linkCodexReadOnly(sourceHome, outDir, "skills");
-@@ -8775,7 +8839,7 @@ function buildClaudeEphemeralPlugin(
+@@ -8754,7 +8818,7 @@ function buildClaudeEphemeralPlugin(
      version: cliVersion(),
      description: "Ephemeral Caveman local-engine pack",
    }, null, 2) + "\n", { mode: 0o600 });
@@ -181,7 +181,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    if (codemodeSpec || mcpBinary || delegateMcp) {
      const mcpServers: Record<string, { command: string; args: string[] }> = {};
      if (codemodeSpec) {
-@@ -9069,7 +9133,7 @@ function nativeMcpBinaryRequired(): string {
+@@ -9048,7 +9112,7 @@ function nativeMcpBinaryRequired(): string {
    const compatible = probeMcpBinary();
    if (!compatible) throw new Error("caveman-mcp not found; run `caveman setup --install`");
    if (!compatible.probe.current) throw new Error(`caveman-mcp ${compatible.probe.version} lacks current mcp_recovery capability; run \`caveman setup --install\``);
@@ -190,7 +190,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
  }
  
  function nativeProxyBinaryRequired(gw: string): void {
-@@ -10297,6 +10361,9 @@ function piNativeMutations(): NativeMutation[] {
+@@ -10259,6 +10323,9 @@ function piNativeMutations(): NativeMutation[] {
    const after = Buffer.concat([
      Buffer.from("// caveman:native-pi — GENERATED by `caveman enable pi`.\n"),
      Buffer.from(`process.env.CAVEMAN_PI_HOOK_CMD ??= ${JSON.stringify(JSON.stringify([cmd, ...pre]))};\n`),
@@ -200,7 +200,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
      readFileSync(resolvePiExtension()),
    ]);
    return [{
-@@ -11436,6 +11503,7 @@ function enableProfiles(argv: string[]): { detected: boolean; profiles: AgentPro
+@@ -11398,6 +11465,7 @@ function enableProfiles(argv: string[]): { detected: boolean; profiles: AgentPro
  // progress line per step itself; refusals still throw with their full message.
  function enableNative(argv: string[], { quiet = false }: { quiet?: boolean } = {}) {
    const { detected, profiles } = enableProfiles(argv);
@@ -208,7 +208,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    const gw = gatewayURL();
    for (const profile of profiles) {
      const agent = profile.id as NativeAgent;
-@@ -12129,6 +12197,7 @@ function disableNativeAgent(target: NativeAgent, { quiet = false, allClaudeProfi
+@@ -12091,6 +12159,7 @@ function disableNativeAgent(target: NativeAgent, { quiet = false, allClaudeProfi
  }
  
  function repairNativeAgent(target: NativeAgent, { quiet = false }: { quiet?: boolean } = {}): void {
@@ -216,7 +216,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    if (!readNativeJournal(target) && !readPendingNativeJournal(target)) {
      enableNative([target], { quiet });
      return;
-@@ -12266,6 +12335,12 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
+@@ -12228,6 +12297,12 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
          }
        } catch { owned = false; }
      }
@@ -229,7 +229,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
      return { file: operation.file, present: Boolean(current), exact: Boolean(current && bytesHash(current) === operation.after_sha256), owned };
    }) ?? [];
    const installed = Boolean(journal);
-@@ -12691,6 +12766,7 @@ export default definePluginEntry({
+@@ -12653,6 +12728,7 @@ export default definePluginEntry({
  }
  
  function ensureOpenClawShrinkPlugin(): string | undefined {
@@ -237,7 +237,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    const dir = openClawPluginDir();
    try {
      mkdirSync(dir, { recursive: true });
-@@ -14751,6 +14827,8 @@ function nativeMcpRegistered(agent: "claude" | "codex" | "hermes" | "gemini" | "
+@@ -14713,6 +14789,8 @@ function nativeMcpRegistered(agent: "claude" | "codex" | "hermes" | "gemini" | "
  // CAVEMAN_MCP_BIN, `caveman-mcp` on PATH or ~/.caveman/bin, else `npx -y
  // caveman-mcp`. The returned argv is what gets written into each agent's MCP config.
  function resolveMcpCommand(): { command: string; args: string[] } {
@@ -246,7 +246,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    const bin = cavemanBin("caveman-mcp", "CAVEMAN_MCP_BIN");
    if (bin !== "caveman-mcp" || which(bin)) return mcpServerLaunch(bin, []);
    const npx = which("npx");
-@@ -14777,6 +14855,8 @@ export function mcpServerLaunch(
+@@ -14739,6 +14817,8 @@ export function mcpServerLaunch(
  }
  
  function resolveCloudMcpCommand(): { command: string; args: string[] } {
@@ -255,7 +255,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    const entry = process.argv[1];
    if (!entry) {
      console.error("caveman mcp: cannot resolve CLI entrypoint for caveman-cloud server");
-@@ -14788,13 +14868,19 @@ function resolveCloudMcpCommand(): { command: string; args: string[] } {
+@@ -14750,13 +14830,19 @@ function resolveCloudMcpCommand(): { command: string; args: string[] } {
  // resolveDelegateMcpCommand locates the dependency-free caveman-delegate stdio
  // server (CAVEMAN_DELEGATE_MCP override, else the copy shipped alongside the
  // CLI). Null when the script is missing — callers must not register a dead entry.
@@ -277,7 +277,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
  }
  
  function resolvePiExtension(): string {
-@@ -14808,7 +14894,7 @@ function resolvePiExtension(): string {
+@@ -14770,7 +14856,7 @@ function resolvePiExtension(): string {
  
  function buildPiWrapArgs(cmdArgs: string[], env: NodeJS.ProcessEnv, gw: string): string[] {
    const extension = resolvePiExtension();
@@ -286,7 +286,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    env.CAVEMAN_PI_HOOK_CMD = JSON.stringify([cmd, ...pre]);
    env.CAVE_GATEWAY_URL = gw;
    // After `caveman enable pi`, Pi already auto-loads the owned copy. A second
-@@ -17531,7 +17617,7 @@ function mcpInstall(target?: string, serverName = "caveman"): number {
+@@ -17425,7 +17511,7 @@ function mcpInstall(target?: string, serverName = "caveman"): number {
        console.error("caveman-browse binary not found — run `caveman setup --install` first");
        process.exit(1);
      }
@@ -295,7 +295,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    } else if (serverName === "caveman-delegate") {
      const resolved = resolveDelegateMcpCommand();
      if (!resolved) {
-@@ -18109,7 +18195,9 @@ function shouldShrink(command: string): boolean {
+@@ -18003,7 +18089,9 @@ function shouldShrink(command: string): boolean {
  // to PATH: a resolved `caveman`/`cave`, else this very script's node. Rendering it
  // into a command string is the caller's job, because the two callers target
  // different shells (see hookExecutableInvocation vs hostShellInvocation).
@@ -306,7 +306,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    // Never a package runner's cached copy when a lasting one exists.
    const command = durableCaveman() ?? which("caveman") ?? which("cave");
    if (!command) return { executable: stableNodePath(), script: process.argv[1]! };
-@@ -18127,8 +18215,8 @@ function cavemanHookTarget(): { executable: string; script?: string } {
+@@ -18021,8 +18109,8 @@ function cavemanHookTarget(): { executable: string; script?: string } {
  
  // cavemanBinForHook is that invocation as the HOST will dispatch it — on native
  // Windows the hosts run command hooks through PowerShell, which needs `&`.
@@ -317,7 +317,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    return hookExecutableInvocation(target.executable, target.script, process.platform, powershell);
  }
  
-@@ -18136,7 +18224,7 @@ function cavemanBinForHook(powershell: boolean = process.platform === "win32"):
+@@ -18030,7 +18118,7 @@ function cavemanBinForHook(powershell: boolean = process.platform === "win32"):
  // not know. null = no portable form; the caller must decline rather than emit a
  // command one of the three Windows shells cannot parse (#1263).
  function cavemanBinForHostShell(): string | null {
@@ -326,7 +326,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    return hostShellInvocation(target.executable, target.script, process.platform);
  }
  
-@@ -19541,7 +19629,9 @@ export function generatedPluginInvocation(
+@@ -19435,7 +19523,9 @@ export function generatedPluginInvocation(
    return { cmd: stableNodePath(), pre: [currentScript] };
  }
  
@@ -337,7 +337,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    return generatedPluginInvocation(
      durableCaveman() ?? which("caveman") ?? which("cave") ?? undefined,
      process.argv[1] ?? "",
-@@ -19644,6 +19734,7 @@ function opencodeShrinkPluginSourceBoth(): string {
+@@ -19538,6 +19628,7 @@ function opencodeShrinkPluginSourceBoth(): string {
    return `${opencodeShrinkPluginPreamble()}${opencodeShrinkPluginHookMapV1()}${opencodeShrinkPluginDefinitionV2("  server: CavemanShrink,\n")}`;
  }
  function installShrinkPluginOpencode(): boolean {
@@ -345,7 +345,7 @@ diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
    const path = opencodePluginPath();
    try {
      mkdirSync(dirname(path), { recursive: true });
-@@ -20143,6 +20234,7 @@ function disableHermesPluginInConfig(): boolean {
+@@ -20030,6 +20121,7 @@ function disableHermesPluginInConfig(): boolean {
  }
  
  function installShrinkPluginHermes(): boolean {
