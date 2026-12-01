@@ -260,6 +260,7 @@ pkgs.runCommand "check-hermes-agent"
             "test_nous_ceiling_is_data_on_the_wire_and_in_the_clock",
             "test_a_configured_ceiling_applies_on_the_measured_provider_path_too",
             "test_the_cache_moves_with_the_full_route_and_dies_at_compaction",
+            "test_the_live_cold_indicator_ends_with_the_window_and_reads_cold_once_the_prefix_must_be_rewritten",
         ],
         "providers/test_google_cutover_surface.py": [
             "test_core_helpers_vertex_and_env_blocklist_work_without_google_plugin",
@@ -285,6 +286,8 @@ pkgs.runCommand "check-hermes-agent"
         "hermes_cli/test_secret_source_refresh_launch_scope.py": [
             "test_forced_rediscovery_keeps_launch_env_in_the_bound_launch_scope",
             "test_a_rotated_then_removed_sources_write_leaves_the_frozen_launch_env",
+            "test_the_launch_launchers_env_file_template_follows_the_frozen_env_through_a_rotation_and_removal",
+            "test_the_launch_launchers_env_file_template_keeps_a_sources_value_equal_to_what_the_env_file_published",
             "test_an_unstamped_scope_on_a_pinned_host_belongs_to_the_pinned_home",
         ],
         "tools/test_hermes_subprocess_env.py": [
@@ -297,7 +300,7 @@ pkgs.runCommand "check-hermes-agent"
         ]
     runner = """
     import sys
-    import hermes_cli.env_loader, agent.redact_secret_sources, tools.tts_command_provider
+    import hermes_cli.env_loader, agent.redact_secret_sources, speech.command_provider
     import utils, agent.prompt_caching, agent.prompt_cache_clock
     import tools.environments.local, tools.process_registry_wait
     sys.path.append(sys.argv.pop(1))

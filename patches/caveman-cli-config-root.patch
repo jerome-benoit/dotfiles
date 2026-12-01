@@ -1,10 +1,10 @@
-# base: JuliusBrussee/caveman 4df9715b97f1e7bfb2d5ca8a25a3a4526a8f977e
+# base: JuliusBrussee/caveman 41d4d9afb04a62a4ced3285326998b44895493b1
 # prerequisites: caveman-opencode-shrink-workdir.patch
 # intent: require a raw absolute OpenCode root with the managed installer precedence.
 # upstream: https://github.com/JuliusBrussee/caveman/pull/1507; absolute-root refusal is local policy.
 # removal: remove when the pinned CLI enforces the raw absolute-root contract.
 diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
-index e47cc25a..17510496 100644
+index e9883c43..8b637fd7 100644
 --- a/packages/cli/src/codemode.ts
 +++ b/packages/cli/src/codemode.ts
 @@ -12,6 +12,7 @@ import {
@@ -65,10 +65,10 @@ index eb572f4c..0f8f939f 100644
  
  // OpenCode prefers opencode.jsonc over opencode.json when both exist.
 diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
-index 26e5561b..52130f48 100644
+index 7fc9be3f..0ee8270e 100644
 --- a/packages/cli/src/index.ts
 +++ b/packages/cli/src/index.ts
-@@ -4491,7 +4491,7 @@ export function syncAutoEntries(): void {
+@@ -4495,7 +4495,7 @@ export function syncAutoEntries(): void {
  
  // After a native disable: a saved model choice of Auto would reach the
  // provider directly and fail, so it goes (only that exact value).
@@ -77,7 +77,7 @@ index 26e5561b..52130f48 100644
    try {
      if (agent === "claude") {
        for (const dir of claudeProfileRoots()) {
-@@ -4503,7 +4503,8 @@ function clearAutoModelChoice(agent: NativeAgent): void {
+@@ -4507,7 +4507,8 @@ function clearAutoModelChoice(agent: NativeAgent): void {
          } catch { /* this profile only; the others still lose the choice */ }
        }
      } else if (agent === "opencode") {
@@ -87,7 +87,7 @@ index 26e5561b..52130f48 100644
        const bytes = fileBytes(path);
        const root = parseJsonFileObject(path, bytes);
        if (bytes && typeof root.model === "string" && root.model.endsWith(`/${AUTO_MODEL}`)) { delete root.model; atomicWriteFile(path, jsonBytes(root, bytes)); }
-@@ -12075,7 +12076,7 @@ function disableNativeAgent(target: NativeAgent, { quiet = false, allClaudeProfi
+@@ -12644,7 +12645,7 @@ function disableNativeAgent(target: NativeAgent, { quiet = false, allClaudeProfi
      return false;
    }
    if (disabled.journal) cleanupNativeAgentFiles(target, disabled.journal);

@@ -10,13 +10,12 @@ let
   system = pkgs.stdenv.hostPlatform.system;
   upstreamOpencodePackage = inputs.opencode.packages.${system}.default or null;
   # Workaround: the pinned source ships stale node_modules hashes.
-  # Reuse native hashes from https://github.com/anomalyco/opencode/pull/66375.
-  # Its 9fdeaad4 revision has the same dependency inputs as this pin.
+  # Measured with Bun 1.4.4 on x86_64-linux, using --cpu/--os for the ARM targets.
   # Remove when the pinned source supplies valid hashes on all supported systems.
   dependencyHashes = {
-    x86_64-linux = "sha256-IQmeXlaBODwO8oIGeQuQYiSRRKqVwo2P8UpRsYfFhAg=";
-    aarch64-linux = "sha256-+LjhxY054MMEG3lmkCk6riPk+x/uGV+j0ZOGEBj9KIQ=";
-    aarch64-darwin = "sha256-a+wFH4GWGfZ5Cf41dgDfXUevze4j5KrLWBWDBWdPkpU=";
+    x86_64-linux = "sha256-rztXjv/279zCboXmo8yQNqLeUwXHYLVfvkEatKQHyBs=";
+    aarch64-linux = "sha256-ZxyPq1rXoENpq8hvR2TJXPd1rPxqAzxnl6qQRHYyfRg=";
+    aarch64-darwin = "sha256-WADJralT2xD5vlLNnUMVqWFPUya+amjH3uklEpEx5ME=";
   };
   baseOpencodePackage =
     if upstreamOpencodePackage == null then
@@ -25,7 +24,7 @@ let
       upstreamOpencodePackage.overrideAttrs (previousAttrs: {
         node_modules = previousAttrs.node_modules.overrideAttrs (dependencyAttrs: {
           outputHash =
-            if (inputs.opencode.rev or null) == "7e1e0293f95a07cf2451f7e0587ba7577e4a72b3" then
+            if (inputs.opencode.rev or null) == "cf64dc5da4d92bee909ebe8a4c98730a89706cad" then
               dependencyHashes.${system} or dependencyAttrs.outputHash
             else
               dependencyAttrs.outputHash;

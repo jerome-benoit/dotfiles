@@ -1,4 +1,4 @@
-# base: JuliusBrussee/caveman 4df9715b97f1e7bfb2d5ca8a25a3a4526a8f977e
+# base: JuliusBrussee/caveman 41d4d9afb04a62a4ced3285326998b44895493b1
 # prerequisites: caveman-nix-managed-install.patch, caveman-nix-registration-paths.patch, caveman-hermes-native-yaml.patch, caveman-hermes-codemode-scope.patch
 # intent: run the OpenCode Shrink subprocess in the served project for both plugin APIs.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1578
