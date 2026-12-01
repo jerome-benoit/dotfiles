@@ -9,6 +9,7 @@
   lxml = ps.lxml;
   numpy = ps.numpy;
   pandas = ps.pandas;
+  pillow = ps.pillow;
   pydantic = ps.pydantic;
   python-dotenv = ps.python-dotenv;
   pyyaml = ps.pyyaml;

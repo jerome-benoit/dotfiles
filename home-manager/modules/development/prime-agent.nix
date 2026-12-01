@@ -171,6 +171,10 @@ let
           importName = "attach_image";
           dependencies = [ py.pkgs.pillow ];
         };
+        attach-video = {
+          pname = "prime-agent-skill-attach-video";
+          importName = "attach_video";
+        };
         compact.importName = "compact";
         edit.importName = "edit";
         goal.importName = "goal";
@@ -339,7 +343,7 @@ let
           # Exercise read-only checks through the wrapper with isolated environments.
           ${kernelPython}/bin/python3 ${./prime-agent-update-readonly.py} "$out/bin/prime-agent"
           ${kernelPython}/bin/python3 ${./prime-agent-runtime-check.py} "$out/bin/prime-agent" "${kernelPython}/bin/python3" "${lib.getExe pkgs.git}"
-          for target in nightly rollback archive coordinator; do
+          for target in nightly rollback archive coordinator daemon-restart; do
             case "$target" in
               nightly) set -- update --nightly ;;
               rollback) set -- update --rollback ;;
@@ -349,18 +353,24 @@ let
                   --daemon-socket "$TMPDIR/coordinator.sock" \
                   --internal-update-restart-status "$TMPDIR/coordinator/status.json"
                 ;;
+              daemon-restart)
+                set -- update --internal-update-restart-daemon \
+                  --daemon-socket "$TMPDIR/daemon-restart.sock"
+                ;;
             esac
-            if $out/bin/prime-agent "$@"; then
+            if $out/bin/prime-agent "$@" > "$TMPDIR/self-update-refusal.log" 2>&1; then
               echo "Nix-managed self-update unexpectedly succeeded" >&2
               exit 1
             else
               test "$?" -eq 75
             fi
+            grep -Fq "managed by Nix" "$TMPDIR/self-update-refusal.log"
             cmp "$HOME/.prime/agent/settings.json" "$TMPDIR/settings-before.json"
             test ! -e "$HOME/.local"
           done
           test ! -e "$TMPDIR/coordinator"
           test ! -e "$TMPDIR/coordinator.sock"
+          test ! -e "$TMPDIR/daemon-restart.sock"
           $out/bin/prime-agent package update
           cmp "$HOME/.prime/agent/settings.json" "$TMPDIR/settings-before.json"
         '';

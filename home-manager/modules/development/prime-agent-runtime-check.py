@@ -1,6 +1,7 @@
 """Exercise kernel overrides, MCP and daemon generations in the installed Nix package."""
 
 import json
+import os
 import pathlib
 import shutil
 import socket
@@ -81,9 +82,12 @@ def check_selected_sources(root, env):
         "from .helper import VALUE\nasync def run(): return VALUE\n"
     )
     selected_module = selected / "src/edit/__init__.py"
+    selected_helper = selected_module.with_name("helper.py")
+    selected_helper.write_text("SOURCE = 'user-edit'\n")
     selected_code = (
+        "from .helper import SOURCE\n"
         "from nix_source_probe import run as other_run\n"
-        "async def run(): return {'source': 'user-edit', 'relative': await other_run()}\n"
+        "async def run(): return {'source': SOURCE, 'relative': await other_run()}\n"
     )
     selected_module.write_text(selected_code)
     project = root / ".prime/agent/skills/nix-project-probe"
@@ -106,7 +110,11 @@ def check_selected_sources(root, env):
     (root / "agent/settings.json").write_text(json.dumps({"skills": ["-edit"]}))
     result_file = root / "selected-source.json"
     code = (
-        "import json, pathlib\n"
+        "import importlib, json, pathlib\n"
+        "assert importlib.import_module('edit') is edit\n"
+        "helper = importlib.import_module('edit.helper')\n"
+        "assert helper.SOURCE == 'user-edit'\n"
+        f"assert pathlib.Path(helper.__file__) == pathlib.Path({str(selected_helper)!r})\n"
         "assert 'nix_project_probe' not in globals(), 'project-scoped Python skill admitted'\n"
         f"pathlib.Path({str(result_file)!r}).write_text(json.dumps("
         "{'value': await edit(), 'file': edit.__file__, 'unique': await nix_source_probe()}))"
@@ -132,10 +140,13 @@ def check_selected_sources(root, env):
     )
     failure_file = root / "selected-failure.txt"
     code = (
-        "import pathlib\n"
-        "try:\n    await edit()\n"
-        "except RuntimeError as error:\n"
-        f"    pathlib.Path({str(failure_file)!r}).write_text(str(error))"
+        "import importlib, json, pathlib\n"
+        "errors = []\n"
+        "for invoke in (lambda: edit(), lambda: importlib.import_module('edit').run(), "
+        "lambda: importlib.import_module('edit')()):\n"
+        "    try:\n        await invoke()\n"
+        "    except RuntimeError as error:\n        errors.append(str(error))\n"
+        f"pathlib.Path({str(failure_file)!r}).write_text(json.dumps(errors))"
     )
     script["responses"][0]["content"][0]["arguments"]["code"] = code
     try:
@@ -145,10 +156,12 @@ def check_selected_sources(root, env):
             root,
         )
         assert result.returncode == 0, (result.stdout, result.stderr)
-        assert "nix_missing_dependency_for_source_check" in failure_file.read_text()
+        errors = json.loads(failure_file.read_text())
+        assert len(errors) == 3, errors
+        assert all("nix_missing_dependency_for_source_check" in error for error in errors), errors
     finally:
         selected_module.write_text(selected_code)
-    print("Skills: selected user source wins; fresh and relative imports work; failed source never falls back")
+    print("Skills: selected user source and submodules win; fresh imports work; every failed-source entry refuses fallback")
 
 
 
@@ -304,6 +317,58 @@ def check_admission_race(root, env, hello, raw, other):
     print("Admission: replacement between probe and ACP connection receives no command")
 
 
+def check_print_admission(root, env, hello, other):
+    address = root / "print-admission.sock"
+    commands = []
+    errors = []
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(address))
+        listener.listen(2)
+        listener.settimeout(10)
+
+        def serve():
+            try:
+                for _ in range(2):
+                    connection, _ = listener.accept()
+                    with connection:
+                        connection.settimeout(10)
+                        greeting = {
+                            **hello,
+                            "runtime": {**hello["runtime"], "executablePath": str(other)},
+                        }
+                        connection.sendall((json.dumps(greeting) + "\n").encode())
+                        with connection.makefile("rb") as wire:
+                            for line in wire:
+                                if line.strip():
+                                    commands.append(json.loads(line))
+            except Exception as error:
+                errors.append(error)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        try:
+            fallback = json.dumps({"responses": ["Incorrect daemonless fallback"]})
+            for flag in ["-p", "--print"]:
+                result = run(
+                    [binary, flag, "Check generation admission", "--daemon-socket", address],
+                    {**env, "PRIME_AGENT_FAUX_SCRIPT": fallback},
+                    root,
+                )
+                assert result.returncode != 0, (flag, result.stdout, result.stderr)
+                assert "different Nix executable generation" in result.stdout + result.stderr, (
+                    flag, result.stdout, result.stderr,
+                )
+            thread.join(timeout=15)
+            assert not thread.is_alive(), "print admission fixture did not finish"
+            assert not errors, errors
+            assert not commands, commands
+        finally:
+            listener.close()
+            thread.join(timeout=11)
+            address.unlink(missing_ok=True)
+    print("Print admission: both flags refuse another executable before create/prompt or daemonless fallback")
+
+
 
 def check_daemon(root, env):
     address = root / "daemon.sock"
@@ -363,22 +428,50 @@ def check_daemon(root, env):
                     return response.get("data")
 
         script_file = root / "daemon-script.json"
-        script_file.write_text(json.dumps({"responses": ["Session preserved"]}))
+        background_file = root / "preserved-background.json"
+        background_code = (
+            "import json, pathlib, shlex\n"
+            f"nix_generation_background = bash('exec ' + shlex.quote({str(python)!r}) + "
+            "' -I -c ' + shlex.quote('import signal; signal.pause()'))\n"
+            f"pathlib.Path({str(background_file)!r}).write_text("
+            "json.dumps({'pid': nix_generation_background.pid}))"
+        )
+        script_file.write_text(json.dumps({"responses": [
+            {"content": [{"type": "toolCall", "name": "ipython", "arguments": {"code": background_code}}]},
+            "Session preserved",
+        ]}))
         created = request({"type": "create", "config": {
             "cwd": str(root), "sessionDir": str(root / "sessions"), "script": str(script_file),
         }})
         session = created.get("activeSessionId") or created["id"]
         request({"type": "attach", "activeSessionId": session, "clientId": "nix-install-check"})
+        request({"type": "prompt_and_wait", "activeSessionId": session, "message": "Start preserved background"})
+        background_pid = json.loads(background_file.read_text())["pid"]
+        os.kill(background_pid, 0)
         before = request({"type": "get_state", "activeSessionId": session})
         assert before["attachedClients"] == 1 and before["isSessionActive"] is False, before
 
         refused = run([other, "--mode", "acp", "--daemon-socket", address], client_env, root)
         assert refused.returncode != 0, (refused.stdout, refused.stderr)
+        for flag in ["-p", "--print"]:
+            refused_print = run(
+                [other, flag, "Check preserved daemon", "--daemon-socket", address],
+                {**client_env, "PRIME_AGENT_FAUX_SCRIPT": json.dumps({"responses": ["Incorrect fallback"]})},
+                root,
+            )
+            assert refused_print.returncode != 0, (flag, refused_print.stdout, refused_print.stderr)
+            assert "different Nix executable generation" in refused_print.stdout + refused_print.stderr, (
+                flag, refused_print.stdout, refused_print.stderr,
+            )
+            os.kill(background_pid, 0)
+        check_print_admission(root, client_env, hello, other)
+        os.kill(background_pid, 0)
         assert daemon.poll() is None, "generation check stopped the existing daemon"
         after = request({"type": "get_state", "activeSessionId": session})
         assert after["sessionId"] == before["sessionId"], (before, after)
         assert after["workerInstanceId"] == before["workerInstanceId"], (before, after)
         assert after["attachedClients"] == before["attachedClients"], (before, after)
+        assert after["isSessionActive"] == before["isSessionActive"], (before, after)
 
         accepted = run([alias, "--mode", "acp", "--daemon-socket", address], client_env, root)
         assert accepted.returncode == 0, (accepted.stdout, accepted.stderr)
@@ -386,9 +479,10 @@ def check_daemon(root, env):
         state = request({"type": "get_state", "activeSessionId": session})
         assert state["sessionId"] == before["sessionId"], state
         assert state["workerInstanceId"] == before["workerInstanceId"], state
+        os.kill(background_pid, 0)
         assert daemon.poll() is None
         check_admission_race(root, client_env, hello, raw, other)
-        print("Daemon: different executable refused; attached session preserved and usable; same executable alias accepted")
+        print("Daemon: different executable refused; attached session and background preserved; same executable alias accepted")
     finally:
         if wire is not None:
             wire.close()
