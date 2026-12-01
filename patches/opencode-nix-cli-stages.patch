@@ -1,7 +1,7 @@
-# base: anomalyco/opencode cf64dc5da4d92bee909ebe8a4c98730a89706cad
+# base: anomalyco/opencode b605335893b91a67bf84b8037e2fbfbffdcb2a23
 # prerequisites: none
 # intent: isolate Nix CLI builds and retain bundled and adopted stages for the current architecture.
-# upstream: https://github.com/anomalyco/opencode/pull/60683 proposes channel isolation and stage retention, not identity for Nix rebuilds with the same version, architecture, and channel.
+# upstream: https://github.com/anomalyco/opencode/pull/60683 (closed unmerged) proposed channel isolation and stage retention, not identity for Nix rebuilds with the same version, architecture, and channel.
 # removal: remove only when same-version/architecture/channel rebuilds are isolated and bundled/adopted stages retained.
 diff --git a/packages/desktop/src/main/service/cli-version.ts b/packages/desktop/src/main/service/cli-version.ts
 --- a/packages/desktop/src/main/service/cli-version.ts
