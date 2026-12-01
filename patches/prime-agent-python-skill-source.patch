@@ -1,12 +1,12 @@
-# base: v0.10.5 (033eea1705c5ae953fe7cd7a5e7e7c45317e0dfe)
+# base: v0.10.7 (e955fba0803be8450ade01644e3d8082052ae763)
 # prerequisites: none
 # intent: bind Nix kernel imports to selected non-project skill sources without installing dependencies.
-# upstream: https://github.com/PrimeIntellect-ai/prime-agent/discussions/3971 existing; PR3907 merged project isolation is partial, not selected-source priority.
+# upstream: https://github.com/PrimeIntellect-ai/prime-agent/discussions/3971; PR3907 covers project isolation, not selected-source priority; v0.10.7 import-failure placeholders do not bind sources.
 # removal: remove when selected non-project skills import their chosen package_path without weakening project exclusion or dependency checks.
 diff --git a/crates/pa-core/src/kernel/bootstrap/mod.rs b/crates/pa-core/src/kernel/bootstrap/mod.rs
 --- a/crates/pa-core/src/kernel/bootstrap/mod.rs
 +++ b/crates/pa-core/src/kernel/bootstrap/mod.rs
-@@ -210,7 +210,10 @@ async fn ensure_kernel_python_uncached(
+@@ -211,7 +211,10 @@
                      ));
                  }
              }
@@ -21,7 +21,7 @@ diff --git a/crates/pa-core/src/kernel/bootstrap/mod.rs b/crates/pa-core/src/ker
 diff --git a/crates/pa-core/src/kernel/bootstrap/runtime_code.rs b/crates/pa-core/src/kernel/bootstrap/runtime_code.rs
 --- a/crates/pa-core/src/kernel/bootstrap/runtime_code.rs
 +++ b/crates/pa-core/src/kernel/bootstrap/runtime_code.rs
-@@ -30,6 +30,51 @@ pub fn parse_unavailable_python_skills(stdout: &str) -> Option<UnavailablePython
+@@ -30,6 +30,58 @@
      (!errors.is_empty()).then_some(errors)
  }
  
@@ -40,6 +40,7 @@ diff --git a/crates/pa-core/src/kernel/bootstrap/runtime_code.rs b/crates/pa-cor
 +    let sources_json = serde_json::to_string(&sources).expect("skill paths serialize as strings");
 +    format!(
 +        r#"
++from importlib import invalidate_caches as _prime_agent_invalidate_skill_caches
 +import importlib.abc as _prime_agent_import_abc
 +import importlib.util as _prime_agent_import_util
 +import sys as _prime_agent_import_sys
@@ -56,52 +57,38 @@ diff --git a/crates/pa-core/src/kernel/bootstrap/runtime_code.rs b/crates/pa-cor
 +        )
 +
 +_prime_agent_selected_sources = {sources_json}
++_prime_agent_previous_sources = set()
++for _prime_agent_finder in _prime_agent_import_sys.meta_path:
++    if getattr(_prime_agent_finder, "_prime_agent_selected_skills", False):
++        _prime_agent_previous_sources.update(_prime_agent_finder.sources)
 +_prime_agent_import_sys.meta_path[:] = [
 +    finder for finder in _prime_agent_import_sys.meta_path
 +    if not getattr(finder, "_prime_agent_selected_skills", False)
 +]
 +for _prime_agent_cached_name in list(_prime_agent_import_sys.modules):
-+    if _prime_agent_cached_name.partition(".")[0] in _prime_agent_selected_sources:
++    if (_prime_agent_cached_name.partition(".")[0] in _prime_agent_selected_sources
++            or _prime_agent_cached_name.partition(".")[0] in _prime_agent_previous_sources):
 +        _prime_agent_import_sys.modules.pop(_prime_agent_cached_name, None)
-+_prime_agent_selected_finder = _PrimeAgentSelectedSkillFinder()
-+_prime_agent_selected_finder.sources = _prime_agent_selected_sources
-+_prime_agent_import_sys.meta_path.insert(0, _prime_agent_selected_finder)
++_prime_agent_invalidate_skill_caches()
++if _prime_agent_selected_sources:
++    _prime_agent_selected_finder = _PrimeAgentSelectedSkillFinder()
++    _prime_agent_selected_finder.sources = _prime_agent_selected_sources
++    _prime_agent_import_sys.meta_path.insert(0, _prime_agent_selected_finder)
 +"#
 +    )
 +}
-+
  const RLM_BOOTSTRAP_HEADER_CODE: &str =
      "import asyncio\nimport os as _prime_agent_os\n\n_prime_agent_os.environ[\"NO_COLOR\"] = \"1\"";
  
-@@ -110,15 +155,23 @@ pub fn build_rlm_bootstrap_code(
-         return base_code;
+@@ -96,7 +148,10 @@
+         runtime_code.push_str(RLM_BOOTSTRAP_BASH_NOTICES_LINE_CODE);
      }
-     let imports_json = serde_json::to_string(&import_names).unwrap_or_else(|_| "[]".to_string());
-+    let selected_sources = if option_env!("PRIME_AGENT_NIX_MANAGED").is_some() {
-+        selected_skill_import_code(python_skills)
-+    } else {
-+        String::new()
-+    };
-     format!(
-         r#"
- {base_code}
- 
- import importlib as _prime_agent_importlib
- import inspect as _prime_agent_inspect
-+import json as _prime_agent_json
- import sys as _prime_agent_sys
- import types as _prime_agent_types
- 
-+{selected_sources}
-+
- class _PrimeAgentCallableSkillModule(_prime_agent_types.ModuleType):
-     async def __call__(self, *args, **kwargs):
-         result = self.run(*args, **kwargs)
-@@ -182,7 +235,6 @@ for _prime_agent_skill_name in {imports_json}:
-         )
- 
- if _PRIME_AGENT_SKILL_IMPORT_ERRORS:
--    import json as _prime_agent_json
-     print(
-         "{PYTHON_SKILL_IMPORT_ERROR_REPORT_MARKER}"
-         + _prime_agent_json.dumps(_PRIME_AGENT_SKILL_IMPORT_ERRORS)
+     runtime_code.push_str(RLM_BOOTSTRAP_RUNTIME_TAIL_CODE);
+-    let base_code = format!("{RLM_BOOTSTRAP_HEADER_CODE}\n\n{runtime_code}");
++    let mut base_code = format!("{RLM_BOOTSTRAP_HEADER_CODE}\n\n{runtime_code}");
++    if option_env!("PRIME_AGENT_NIX_MANAGED").is_some() {
++        base_code.push_str(&selected_skill_import_code(python_skills));
++    }
+     // TS: `[...new Set(pythonSkills.map(...))]` — first-seen order, so the pre-import loop follows
+     // the session's skill discovery order.
+     let mut import_names: Vec<&str> = Vec::new();

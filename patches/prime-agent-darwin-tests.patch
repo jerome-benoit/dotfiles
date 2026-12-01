@@ -1,4 +1,4 @@
-# base: v0.10.5 (033eea1705c5ae953fe7cd7a5e7e7c45317e0dfe)
+# base: v0.10.7 (e955fba0803be8450ade01644e3d8082052ae763)
 # prerequisites: none
 # intent: skip the Darwin ps comparison when /bin/ps cannot read the live process.
 # upstream: https://github.com/PrimeIntellect-ai/prime-agent/discussions/3497
@@ -6,15 +6,15 @@
 diff --git a/crates/pa-types/src/platform/process.rs b/crates/pa-types/src/platform/process.rs
 --- a/crates/pa-types/src/platform/process.rs
 +++ b/crates/pa-types/src/platform/process.rs
-@@ -678,6 +678,11 @@ mod darwin_process_record_tests {
+@@ -711,6 +711,11 @@
+                 String::from_utf8_lossy(&output.stdout),
+                 String::from_utf8_lossy(&output.stderr)
              );
-             return;
-         }
++            return;
++        }
 +        // Skip the comparison when `/bin/ps` cannot read this live process.
 +        // Native process identity and liveness tests still run.
 +        if ps_lstart_identity(std::process::id()).is_none() {
-+            return;
-+        }
+             return;
+         }
          // Detached stdio: a sleep leaked by an assert failure cannot hold
-         // the parent's output pipes open.
-         let mut child = Command::new("/bin/sleep")
