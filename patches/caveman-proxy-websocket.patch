@@ -186,7 +186,7 @@ index 675ee188..189d7cc2 100644
  	for _, closeServer := range []bool{false, true} {
  		t.Run(fmt.Sprintf("server_close=%v", closeServer), func(t *testing.T) {
 diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gateway/websocket_transform.go
-index bbfceba2..59e93667 100644
+index bbfceba2..20477387 100644
 --- a/proxy/internal/gateway/websocket_transform.go
 +++ b/proxy/internal/gateway/websocket_transform.go
 @@ -5,6 +5,7 @@ import (
@@ -281,10 +281,14 @@ index bbfceba2..59e93667 100644
  }
  
  func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte, bool) {
-@@ -124,6 +148,13 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -124,6 +148,17 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  	if !ok || typ != "response.create" {
  		return nil, false
  	}
++	if previous, _ := jsonsplice.StringField(payload, root, "previous_response_id"); previous != "" && hasUnpairedWSOutput(payload, root) {
++		// The call may be in the stored turn; the delta cannot rule out CCR output.
++		return nil, false
++	}
 +	if w.authMode == AuthModeSubscription || w.authMode == AuthModeOAuth {
 +		if !w.srv.liveZoneCompressionAllowed(wsOpenAIAdapter, payload) {
 +			return nil, false
@@ -295,8 +299,42 @@ index bbfceba2..59e93667 100644
  	model, _ := jsonsplice.StringField(payload, root, "model")
  	meta := providers.RequestMetadata{
  		Provider: "openai",
+@@ -150,6 +185,33 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+ 	return transform.Body, true
+ }
+ 
++func hasUnpairedWSOutput(payload []byte, root jsonsplice.Span) bool {
++	input, ok := jsonsplice.Field(payload, root, "input")
++	if !ok {
++		return false
++	}
++	items, _ := jsonsplice.Elements(payload, input)
++	var calls map[string]string
++	for _, item := range items {
++		kind, _ := jsonsplice.StringField(payload, item, "type")
++		switch kind {
++		case "function_call", "custom_tool_call":
++			if id, _ := jsonsplice.StringField(payload, item, "call_id"); id != "" {
++				if calls == nil {
++					calls = make(map[string]string)
++				}
++				calls[id] = kind
++			}
++		case "function_call_output", "custom_tool_call_output":
++			id, _ := jsonsplice.StringField(payload, item, "call_id")
++			if calls[id] != strings.TrimSuffix(kind, "_output") {
++				return true
++			}
++		}
++	}
++	return false
++}
++
+ func parseWSFrameHeader(buf []byte) (frameLen int64, headerLen int, fin bool, rsv byte, opcode byte, masked bool, maskKey [4]byte, payloadLen int64, needMore bool) {
+ 	if len(buf) < 2 {
+ 		return 0, 0, false, 0, 0, false, maskKey, 0, true
 diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal/gateway/websocket_transform_test.go
-index ed282769..64063e86 100644
+index ed282769..0610e97c 100644
 --- a/proxy/internal/gateway/websocket_transform_test.go
 +++ b/proxy/internal/gateway/websocket_transform_test.go
 @@ -45,8 +45,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
@@ -320,10 +358,47 @@ index ed282769..64063e86 100644
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +97,90 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -96,10 +97,127 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
++	t.Run("continuation preserves results without their originating call", func(t *testing.T) {
++		for _, kind := range []string{"function_call", "custom_tool_call"} {
++			t.Run(kind, func(t *testing.T) {
++				sink := &memReadWriteCloser{}
++				rw := newWSClientFrameRewriter(sink, srv, "/v1/responses", "ws-continuation", false, AuthModePAYG)
++				result := map[string]any{"type": kind + "_output", "call_id": "call_1", "output": logLines.String()}
++				request := map[string]any{
++					"type": "response.create", "model": "gpt-5.4", "previous_response_id": "resp_prior",
++					"input": []any{result},
++				}
++				for _, paired := range []bool{false, true} {
++					if paired {
++						request["input"] = []any{
++							map[string]any{"type": kind, "call_id": "call_1", "name": "bash"},
++							result,
++						}
++					}
++					payload, err := json.Marshal(request)
++					if err != nil {
++						t.Fatal(err)
++					}
++					frame := encodeMaskedWSTextFrame(payload)
++					sink.written.Reset()
++					if _, err := rw.Write(frame); err != nil {
++						t.Fatal(err)
++					}
++					if !paired && !bytes.Equal(sink.written.Bytes(), frame) {
++						t.Fatal("continuation changed the unpaired tool output")
++					}
++					if paired && !strings.Contains(decodeMaskedWSTextFrame(t, sink.written.Bytes()), "<<ccr:") {
++						t.Fatal("paired non-recovery output did not compress")
++					}
++				}
++			})
++		}
++	})
++
 +	t.Run("direct frames require their own recovery proof", func(t *testing.T) {
 +		gateway := New(Config{Compressor: srv.compressor})
 +		defer gateway.Close()
@@ -412,7 +487,7 @@ index ed282769..64063e86 100644
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +191,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -110,7 +228,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}

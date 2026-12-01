@@ -126,6 +126,8 @@ let
     checkPhase = ''
       runHook preCheck
       node --test --test-name-pattern='OpenCode Code Mode keeps the literal config root' ./packages/cli/tests/codemode.runtime.mjs
+      CAVEMAN_TEST_SHELL=${lib.getExe bash} \
+        node --test --test-name-pattern='^disable opencode (restores relative XDG|clears Auto only)' ./packages/cli/tests/native-enable.runtime.mjs
       runHook postCheck
     '';
 

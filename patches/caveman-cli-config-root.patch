@@ -160,10 +160,57 @@ index 584322c6..41b86218 100644
  });
  
 diff --git a/packages/cli/tests/native-enable.runtime.mjs b/packages/cli/tests/native-enable.runtime.mjs
-index 2908b7a2..193b5a80 100644
+index 2908b7a2..6dee34f7 100644
 --- a/packages/cli/tests/native-enable.runtime.mjs
 +++ b/packages/cli/tests/native-enable.runtime.mjs
-@@ -4527,6 +4527,69 @@ test("enable opencode writes where OpenCode reads: XDG_CONFIG_HOME and opencode.
+@@ -12,6 +12,7 @@ import { isolatedCliEnv } from "./_cli.mjs";
+ import { assertHidesChildWindows, assertHidesChildWindowsPython } from "./harness/hidden-window.mjs";
+ 
+ const cli = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
++const shell = process.env.CAVEMAN_TEST_SHELL ?? "/bin/sh";
+ 
+ function fixture({ opencodeVersion = "opencode 1.0.0", opencode2Version = null } = {}) {
+   const home = mkdtempSync(join(tmpdir(), "cave-native-enable-"));
+@@ -24,16 +25,16 @@ function fixture({ opencodeVersion = "opencode 1.0.0", opencode2Version = null }
+   mkdirSync(runtimeBin);
+   symlinkSync(process.execPath, join(runtimeBin, "node"));
+   for (const agent of ["claude", "codex", "hermes", "gemini", "aider"]) {
+-    writeFileSync(join(bin, agent), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo '${agent} 1.0.0'; fi\n`, { mode: 0o755 });
++    writeFileSync(join(bin, agent), `#!${shell}\nif [ "$1" = "--version" ]; then echo '${agent} 1.0.0'; fi\n`, { mode: 0o755 });
+   }
+-  writeFileSync(join(bin, "opencode"), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo '${opencodeVersion}'; fi\n`, { mode: 0o755 });
++  writeFileSync(join(bin, "opencode"), `#!${shell}\nif [ "$1" = "--version" ]; then echo '${opencodeVersion}'; fi\n`, { mode: 0o755 });
+   // @opencode/cli publishes `opencode` and `opencode2` from one package, so a
+   // host can carry two majors at once — and both read the same plugins dir.
+   if (opencode2Version) {
+-    writeFileSync(join(bin, "opencode2"), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo '${opencode2Version}'; fi\n`, { mode: 0o755 });
++    writeFileSync(join(bin, "opencode2"), `#!${shell}\nif [ "$1" = "--version" ]; then echo '${opencode2Version}'; fi\n`, { mode: 0o755 });
+   }
+   const mcp = join(bin, "caveman-mcp");
+-  writeFileSync(mcp, `#!/bin/sh
++  writeFileSync(mcp, `#!${shell}
+ if [ "$1" = "version" ] && [ "$2" = "--json" ]; then
+   printf '%s\n' '{"version":"1.0.0","capabilities":["mcp_recovery"]}'
+ fi
+@@ -42,7 +43,7 @@ fi
+   // The bare-spawn branch (no "version --json" args — how enable/wrap actually
+   // launch the proxy) only records anything when CAVEMAN_PROXY_SPAWN_LOG is
+   // set, so it stays silent for the other tests in this file that never opt in.
+-  writeFileSync(proxy, `#!/bin/sh
++  writeFileSync(proxy, `#!${shell}
+ if [ "$1" = "version" ] && [ "$2" = "--json" ]; then
+   printf '%s\n' '{"version":"1.0.0","capabilities":["run_state","native_runtime_v1","native_hook_bridge_v1","typed_ccr"]}'
+ elif [ "$1" = "status" ]; then
+@@ -54,7 +55,7 @@ elif [ -n "$CAVEMAN_PROXY_SPAWN_LOG" ]; then
+   printf 'listen=%s recovery=%s owner=%s cwd=%s\n' "$CAVEMAN_LISTEN" "$CAVEMAN_RECOVERY" "$CAVEMAN_PROXY_OWNER" "$(pwd -P)" >> "$CAVEMAN_PROXY_SPAWN_LOG"
+ fi
+ `, { mode: 0o755 });
+-  writeFileSync(join(bin, "caveman"), `#!/usr/bin/env node
++  writeFileSync(join(bin, "caveman"), `#!${process.execPath}
+ const fs = require("node:fs");
+ const input = fs.readFileSync(0, "utf8");
+ if (process.env.CAVE_NATIVE_CAPTURE && input) fs.appendFileSync(process.env.CAVE_NATIVE_CAPTURE, Buffer.from(input).toString("base64") + "\\n");
+@@ -4527,6 +4528,69 @@ test("enable opencode writes where OpenCode reads: XDG_CONFIG_HOME and opencode.
    assert.equal(readFileSync(configPath, "utf8"), original);
  });
  
@@ -175,7 +222,7 @@ index 2908b7a2..193b5a80 100644
 +      const second = join(fx.home, "second");
 +      mkdirSync(first);
 +      mkdirSync(second);
-+      const env = { ...fx.env, OPENCODE_CONFIG_DIR: "", XDG_CONFIG_HOME: "xdg" };
++      const env = { ...fx.env, OPENCODE_CONFIG_DIR: "", XDG_CONFIG_HOME: "xdg", CAVE_GATEWAY_URL: "https://gateway.example.invalid" };
 +      const root = join(first, "xdg", "opencode");
 +      const config = join(root, original === null ? "opencode.json" : "opencode.jsonc");
 +      const plugin = join(root, "plugins", "caveman-native.js");
@@ -208,7 +255,7 @@ index 2908b7a2..193b5a80 100644
 +    const config = join(first, "xdg", "opencode", "opencode.json");
 +    const foreign = join(second, "xdg", "opencode", "opencode.json");
 +    const target = join(fx.home, "dotfiles.json");
-+    const env = { ...fx.env, OPENCODE_CONFIG_DIR: "", XDG_CONFIG_HOME: "xdg" };
++    const env = { ...fx.env, OPENCODE_CONFIG_DIR: "", XDG_CONFIG_HOME: "xdg", CAVE_GATEWAY_URL: "https://gateway.example.invalid" };
 +    const foreignBytes = '{"model":"openai/caveman-auto","theme":"foreign"}\n';
 +    mkdirSync(dirname(config), { recursive: true });
 +    mkdirSync(dirname(foreign), { recursive: true });
