@@ -1,6 +1,6 @@
 {
   "renovate": "datasource=github-releases depName=PrimeIntellect-ai/prime-agent",
-  "version": "0.10.5",
+  "version": "0.10.7",
   "src": {
     "urlTemplate": "https://github.com/PrimeIntellect-ai/prime-agent/archive/refs/tags/v{version}.tar.gz",
     "hash": "sha256-sqKB6eIKVdlnHvy2IEMOpuxJQXr4gVnQgKpY3kSA3d8="
