@@ -1,0 +1,47 @@
+# base: JuliusBrussee/caveman 41d4d9afb04a62a4ced3285326998b44895493b1
+# prerequisites: none
+# intent: preserve JSON HTTP 5xx log lines and count omitted failures.
+# removal: remove when upstream recognizes JSON HTTP 5xx statuses in pinning and summaries.
+diff --git a/engine/trim2/trim.go b/engine/trim2/trim.go
+--- a/engine/trim2/trim.go
++++ b/engine/trim2/trim.go
+@@ -608,7 +608,7 @@
+ 		`|exception:|traceback\b|panic:|fatal:` +
+ 		`|\b(?:assertionerror|typeerror|syntaxerror|referenceerror|keyerror|valueerror|runtimeerror|attributeerror|importerror|modulenotfounderror|nullpointerexception)\b` +
+ 		`|\b(?:oomkilled|econnrefused|etimedout|sigsegv|segfault)\b` +
+-		`|\bstatus[=:]\s*5\d\d\b` +
++		`|\bstatus[=:]\s*5\d\d\b|"status"\s*:\s*(?:5\d\d|"5\d\d")\s*(?:[,}]|$)` +
+ 		`|---\s+fail:|^\s*fail\t|^\s*failed\s+\S|(?-i:^\s*FAIL\s+\S)` +
+ 		`)`,
+ )
+diff --git a/engine/trim2/annotate_units_test.go b/engine/trim2/annotate_units_test.go
+--- a/engine/trim2/annotate_units_test.go
++++ b/engine/trim2/annotate_units_test.go
+@@ -6,6 +6,27 @@
+ 	"testing"
+ )
+ 
++func TestStructuredHTTPStatusAnnotation(t *testing.T) {
++	for _, status := range []string{`503`, `"503"`, `499`, `600`, `5030`, `503.5`, `"503 detail"`} {
++		t.Run(status, func(t *testing.T) {
++			line := fmt.Sprintf(`{"level":"info","response":{"status":%s},"svc":"api"}`, status)
++			summary := summarizeOmittedLog([]string{line})
++			if status == `503` || status == `"503"` {
++				if summary != "1 error/fail" {
++					t.Fatalf("omitted HTTP failure misclassified: %q", summary)
++				}
++				source := strings.Repeat("{\"level\":\"info\",\"response\":{\"status\":200},\"svc\":\"api\"}\n", 120) + line + "\n"
++				res := Compress(source, "Inspect api logs for problems", Options{Point: "smart_max", AnnotateOmitted: true})
++				if res.Unchanged || !strings.Contains(res.Output, line) {
++					t.Fatalf("expected a compressed log retaining the HTTP failure: %s", res.Output)
++				}
++			} else if !strings.HasPrefix(summary, "verified: 0 errors/warnings") {
++				t.Fatalf("non-5xx status misclassified: %q", summary)
++			}
++		})
++	}
++}
++
+ func TestAnnotateOmittedLogAndCode(t *testing.T) {
+ 	// 1. Log: verified 0 errors/warnings + constant level/status facts.
+ 	var logB strings.Builder

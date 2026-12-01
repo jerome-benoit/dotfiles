@@ -1,4 +1,4 @@
-# base: agent-of-empires/agent-of-empires 3cb011f0919b444c5aa47e6ae9659aa06442f221
+# base: agent-of-empires/agent-of-empires f80442eab881e1a9f323db951c54ea02a81121b8
 # prerequisites: none
 # intent: detect and launch the packaged cursor-agent executable instead of agent.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/issues/5993
@@ -6,10 +6,10 @@
 diff --git a/src/agents.rs b/src/agents.rs
 --- a/src/agents.rs
 +++ b/src/agents.rs
-@@ -773,7 +773,7 @@
+@@ -835,7 +835,7 @@
+             SessionCaptureContext::PaneScoped,
              SessionCaptureContext::PaneScoped,
          ),
-         display_name: "Cursor",
 -        ..agent("cursor", "agent", "see https://docs.cursor.com/cli")
 +        ..agent("cursor", "cursor-agent", "see https://docs.cursor.com/cli")
      },
@@ -18,7 +18,7 @@ diff --git a/src/agents.rs b/src/agents.rs
 diff --git a/src/tmux/mod.rs b/src/tmux/mod.rs
 --- a/src/tmux/mod.rs
 +++ b/src/tmux/mod.rs
-@@ -3627,6 +3627,36 @@
+@@ -3626,6 +3626,36 @@
  
  #[cfg(test)]
  mod tests {
