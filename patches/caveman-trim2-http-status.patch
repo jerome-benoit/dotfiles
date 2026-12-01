@@ -11,14 +11,14 @@ diff --git a/engine/trim2/trim.go b/engine/trim2/trim.go
  		`|\b(?:assertionerror|typeerror|syntaxerror|referenceerror|keyerror|valueerror|runtimeerror|attributeerror|importerror|modulenotfounderror|nullpointerexception)\b` +
  		`|\b(?:oomkilled|econnrefused|etimedout|sigsegv|segfault)\b` +
 -		`|\bstatus[=:]\s*5\d\d\b` +
-+		`|\bstatus[=:]\s*5\d\d\b|"status"\s*:\s*(?:5\d\d|"5\d\d")\s*(?:[,}]|$)` +
++		`|\bstatus[=:]\s*5\d\d\b|(?:^|[{,])\s*"status"\s*:\s*(?:5\d\d|"5\d\d")\s*(?:[,}]|$)` +
  		`|---\s+fail:|^\s*fail\t|^\s*failed\s+\S|(?-i:^\s*FAIL\s+\S)` +
  		`)`,
  )
 diff --git a/engine/trim2/annotate_units_test.go b/engine/trim2/annotate_units_test.go
 --- a/engine/trim2/annotate_units_test.go
 +++ b/engine/trim2/annotate_units_test.go
-@@ -6,6 +6,27 @@
+@@ -6,6 +6,39 @@
  	"testing"
  )
  
@@ -41,6 +41,18 @@ diff --git a/engine/trim2/annotate_units_test.go b/engine/trim2/annotate_units_t
 +			}
 +		})
 +	}
++	t.Run("escaped key suffix", func(t *testing.T) {
++		line := `{"level":"info","response":{"label\"status":503},"svc":"api"}`
++		if summary := summarizeOmittedLog([]string{line}); !strings.HasPrefix(summary, "verified: 0 errors/warnings") {
++			t.Fatalf("escaped key suffix misclassified: %q", summary)
++		}
++	})
++	t.Run("status after another member", func(t *testing.T) {
++		line := `{"level":"info","response":{"label":"api", "status" : 503},"svc":"api"}`
++		if summary := summarizeOmittedLog([]string{line}); summary != "1 error/fail" {
++			t.Fatalf("HTTP failure after another member misclassified: %q", summary)
++		}
++	})
 +}
 +
  func TestAnnotateOmittedLogAndCode(t *testing.T) {
