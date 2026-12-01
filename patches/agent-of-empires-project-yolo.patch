@@ -1,8 +1,8 @@
-# base: agent-of-empires/agent-of-empires 3cb011f0919b444c5aa47e6ae9659aa06442f221
+# base: agent-of-empires/agent-of-empires b2b69a5cdec19f3687d18910ae6553307e4d413b
 # prerequisites: none
-# intent: preserve the explicit Yolo choice during automatic agent selection.
+# intent: preserve the explicit TUI Yolo choice during automatic agent selection without bypassing Always-Yolo.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/issues/6358
-# removal: remove when upstream preserves an explicit Yolo choice on project changes.
+# removal: remove when the pinned AoE preserves explicit TUI Yolo choices across automatic project agent changes, including a return from Always-Yolo.
 diff --git a/src/tui/dialogs/new_session/mod.rs b/src/tui/dialogs/new_session/mod.rs
 --- a/src/tui/dialogs/new_session/mod.rs
 +++ b/src/tui/dialogs/new_session/mod.rs

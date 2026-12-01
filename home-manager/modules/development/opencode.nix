@@ -10,7 +10,8 @@ let
   system = pkgs.stdenv.hostPlatform.system;
   upstreamOpencodePackage = inputs.opencode.packages.${system}.default or null;
   # Workaround: the pinned source ships stale node_modules hashes.
-  # Measured with Bun 1.4.4 on x86_64-linux, using --cpu/--os for the ARM targets.
+  # Measured at cf64dc5 with Bun 1.4.4 on x86_64-linux, using --cpu/--os for ARM.
+  # b605335 keeps the same dependency inputs and Bun derivations.
   # Remove when the pinned source supplies valid hashes on all supported systems.
   dependencyHashes = {
     x86_64-linux = "sha256-rztXjv/279zCboXmo8yQNqLeUwXHYLVfvkEatKQHyBs=";
@@ -24,7 +25,7 @@ let
       upstreamOpencodePackage.overrideAttrs (previousAttrs: {
         node_modules = previousAttrs.node_modules.overrideAttrs (dependencyAttrs: {
           outputHash =
-            if (inputs.opencode.rev or null) == "cf64dc5da4d92bee909ebe8a4c98730a89706cad" then
+            if (inputs.opencode.rev or null) == "b605335893b91a67bf84b8037e2fbfbffdcb2a23" then
               dependencyHashes.${system} or dependencyAttrs.outputHash
             else
               dependencyAttrs.outputHash;

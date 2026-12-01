@@ -1,8 +1,9 @@
-# base: agent-of-empires/agent-of-empires 3cb011f0919b444c5aa47e6ae9659aa06442f221
+# base: agent-of-empires/agent-of-empires b2b69a5cdec19f3687d18910ae6553307e4d413b
 # prerequisites: none
-# intent: detect and launch the packaged cursor-agent executable instead of agent.
-# upstream: https://github.com/agent-of-empires/agent-of-empires/issues/5993
-# removal: remove when the selected package exports the upstream agent name or upstream supports cursor-agent directly.
+# intent: use Nixpkgs' cursor-agent for detection and launch; this replaces agent locally rather than supporting both names.
+# upstream: https://github.com/agent-of-empires/agent-of-empires/pull/6049 (open fallback proposal; not in the base)
+# issues: https://github.com/agent-of-empires/agent-of-empires/issues/5993
+# removal: remove when the selected Cursor package exports agent or the pinned AoE detects and launches cursor-agent.
 diff --git a/src/agents.rs b/src/agents.rs
 --- a/src/agents.rs
 +++ b/src/agents.rs
