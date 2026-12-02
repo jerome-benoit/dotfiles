@@ -302,7 +302,7 @@ pkgs.runCommand "check-hermes-agent"
     import sys
     import hermes_cli.env_loader, agent.redact_secret_sources, speech.command_provider
     import utils, agent.prompt_caching, agent.prompt_cache_clock
-    import tools.environments.local, tools.process_registry_wait
+    import terminal_backends.local, terminal_backends.process_registry_wait
     sys.path.append(sys.argv.pop(1))
     import pytest
     raise SystemExit(pytest.main(sys.argv[1:]))

@@ -1,4 +1,4 @@
-# base: agent-of-empires/agent-of-empires b2b69a5cdec19f3687d18910ae6553307e4d413b
+# base: agent-of-empires/agent-of-empires d258eaeae38e4e3c9a1476117ad49dc8f229eab8
 # prerequisites: none
 # intent: use Nixpkgs' cursor-agent for detection and launch; this replaces agent locally rather than supporting both names.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/6049 (open fallback proposal; not in the base)
@@ -19,7 +19,7 @@ diff --git a/src/agents.rs b/src/agents.rs
 diff --git a/src/tmux/mod.rs b/src/tmux/mod.rs
 --- a/src/tmux/mod.rs
 +++ b/src/tmux/mod.rs
-@@ -3627,6 +3627,36 @@
+@@ -3637,6 +3637,36 @@
  
  #[cfg(test)]
  mod tests {

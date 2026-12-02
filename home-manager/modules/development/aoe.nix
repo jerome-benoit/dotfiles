@@ -22,9 +22,6 @@ let
       baseAoePackage.overrideAttrs (previousAttrs: {
         patches = (previousAttrs.patches or [ ]) ++ [
           ../../../patches/agent-of-empires-cursor-executable.patch
-          # Workaround: automatic project agent selection resets Yolo.
-          # Remove when upstream preserves an explicit Yolo choice.
-          ../../../patches/agent-of-empires-project-yolo.patch
         ];
         env = (previousAttrs.env or { }) // {
           NIX_AOE_WHICH = "${pkgs.which}/bin/which";

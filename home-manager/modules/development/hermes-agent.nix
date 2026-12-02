@@ -70,7 +70,7 @@ let
       postPatch =
         (previousAttrs.postPatch or "")
         + lib.optionalString miseEnabled ''
-          substituteInPlace tools/environments/local.py \
+          substituteInPlace terminal_backends/local.py \
             --replace-fail '@HERMES_NIX_MISE_PATH@' '${misePath}'
         '';
     });

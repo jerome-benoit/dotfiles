@@ -24,8 +24,8 @@ def activation_count(home):
 
 
 def consumer(case):
-    import tools.environments.local as local
-    from tools.process_registry import ProcessRegistry
+    import terminal_backends.local as local
+    from terminal_backends.process_registry import ProcessRegistry
     from tools.file_operations import ShellFileOperations
 
     home = Path(os.environ["HOME"])
