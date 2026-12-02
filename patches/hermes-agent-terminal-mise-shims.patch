@@ -1,11 +1,11 @@
-# base: hermes-agent 231f45b0325be2a7aed91a69711ba6873cef64cd
+# base: hermes-agent d3fc37d081d254498a46226bdd2670f04fd082ad
 # prerequisites: none
 # intent: restore gateway mise shim priority after local login profiles, before snapshots and opted-in background commands.
 # upstream: local managed packaging contract; no exact upstream replacement established.
 # removal: remove when opted-in gateways restore mise shims after login profiles before snapshots/background commands without masking activation failures.
-diff --git a/tools/environments/local.py b/tools/environments/local.py
---- a/tools/environments/local.py
-+++ b/tools/environments/local.py
+diff --git a/terminal_backends/local.py b/terminal_backends/local.py
+--- a/terminal_backends/local.py
++++ b/terminal_backends/local.py
 @@ -1002,7 +1002,9 @@
      return "\n".join(prelude) + "\n" + cmd_string
  
@@ -57,12 +57,12 @@ diff --git a/tools/environments/local.py b/tools/environments/local.py
              cmd_string = _prepend_shell_init(cmd_string, _resolve_shell_init_files())
          command_file = None
          try:
-diff --git a/tools/process_registry.py b/tools/process_registry.py
---- a/tools/process_registry.py
-+++ b/tools/process_registry.py
-@@ -778,7 +778,11 @@
+diff --git a/terminal_backends/process_registry.py b/terminal_backends/process_registry.py
+--- a/terminal_backends/process_registry.py
++++ b/terminal_backends/process_registry.py
+@@ -779,7 +779,11 @@
          # the rewriter makes it ``A && { B & }`` (#68915). Lazy: terminal_tool imports this module.
-         from tools.terminal_tool_sudo import _rewrite_compound_background as _rewrite_bg
+         from terminal_backends.sudo import _rewrite_compound_background as _rewrite_bg
  
 -        safe_command = _append_dropped_path_entries(_rewrite_bg(command), self._spawn_env(env_vars).get("PATH", "") if restore_login_path else "")
 +        safe_command = _append_dropped_path_entries(
