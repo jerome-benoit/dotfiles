@@ -182,8 +182,17 @@ in
         [[ -f "$DVM_DIR/dvm.sh" ]] && source "$DVM_DIR/dvm.sh"
         [[ -f "$DVM_DIR/bash_completion" ]] && source "$DVM_DIR/bash_completion"
 
-        if [[ -f "${config.sops.secrets."shell-secrets".path}" ]]; then
-          source "${config.sops.secrets."shell-secrets".path}"
+        shell_secrets="${config.sops.secrets."shell-secrets".path}"
+        if [[ -f "$shell_secrets" ]]; then
+          secret_mode=$(stat -c '%a' "$shell_secrets" 2>/dev/null)
+          if [[ -z "$secret_mode" ]]; then
+            secret_mode=$(stat -f '%Lp' "$shell_secrets" 2>/dev/null)
+          fi
+          if [[ ! -O "$shell_secrets" || -z "$secret_mode" || "$secret_mode" != "600" ]]; then
+            echo "error: shell-secrets must be owned by the current user with mode 0600: $shell_secrets" >&2
+          else
+            source "$shell_secrets"
+          fi
         fi
       '';
 

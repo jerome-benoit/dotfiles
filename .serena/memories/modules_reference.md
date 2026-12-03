@@ -132,7 +132,7 @@ Shell configuration with oh-my-zsh:
 - Session variables: NH_FLAKE, WORKSPACE, EDITOR
 - Base plugins: colorize, screen, docker, python, poetry, rust, deno, volta, node, npm, etc.
 - Dynamic plugins based on: profile modules, distro, platform
-- Custom init: `_hm_switch`, editor/SSH setup, DVM support and .secrets loading
+- Custom init: `_hm_switch`, editor/SSH setup, DVM support and permission-checked secrets loading
 - envExtra: cargo env, gh auth token for NIX_CONFIG access-tokens
 - Profile: Volta setup, PATH configuration, .zprofile.d scripts sourcing
 
