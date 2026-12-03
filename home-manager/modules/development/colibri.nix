@@ -108,12 +108,13 @@ let
     else
       cpuBuild;
 
-  colibriEngines = pkgs.stdenv.mkDerivation {
+  colibriEngines = pkgs.stdenv.mkDerivation (finalAttrs: {
     pname = "colibri-engines";
     version = config.modules.core.lib.mkUnstableVersionWithBase colibriVersion inputs.colibri;
     inherit src;
 
-    patches = lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+    # Upstream honors CPU quotas; isolate the OpenMP sizing tests from the host quota.
+    patches = lib.optionals (pkgs.stdenv.hostPlatform.isLinux && finalAttrs.doCheck) [
       ../../../patches/colibri-openmp-cgroup-quota.patch
     ];
 
@@ -146,7 +147,7 @@ let
       license = lib.licenses.asl20;
       platforms = lib.platforms.linux ++ lib.platforms.darwin;
     };
-  };
+  });
 
   colibriPackage = pkgs.stdenvNoCC.mkDerivation {
     pname = "colibri";

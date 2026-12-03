@@ -1,45 +1,8 @@
-# base: JustVugg/colibri e479104ae01bdc40ce81e675299b1d230891b321
+# base: JustVugg/colibri 2a89b1db88c2dac71d365c11385522da45e2e3b3
 # prerequisites: none
-# intent: honor cgroup CPU quotas when the physical CPU topology is unavailable.
-# upstream: https://github.com/JustVugg/colibri/issues/3038
-# removal: remove when upstream honors quotas without sysfs CPU topology and isolates the default sizing test from ambient quotas.
-diff --git a/c/omp_tune.h b/c/omp_tune.h
---- a/c/omp_tune.h
-+++ b/c/omp_tune.h
-@@ -242,5 +242,4 @@
--/* Dimensiona la squadra OpenMP sui core fisici. Rispetta OMP_NUM_THREADS se
-- * l'utente l'ha impostata, e non fa nulla se il conteggio non e' affidabile.
-- * `engine` finisce solo nella riga di log. */
-+/* Size the OpenMP team from CPU topology when available, then cap it at the
-+ * cgroup quota. Respect explicit thread settings; engine only labels the log. */
- static inline void coli_omp_tune_threads(const char *engine)
- {
-@@ -250,10 +249,10 @@ static inline void coli_omp_tune_threads(const char *engine)
-     if (getenv("OMP_NUM_THREADS")) return; /* l'utente comanda */
- 
-     int phys = coli_physical_cores();
--    if (phys <= 0) return;                 /* sconosciuto -> default di OpenMP */
--    int perf = coli_performance_cores();   /* a hybrid CPU: its P-cores pace the team */
--    int team = perf > 0 && perf < phys ? perf : phys;
-     int logical = omp_get_max_threads();
-+    /* Keep the OpenMP default without topology, but still apply the quota. */
-+    int perf = phys > 0 ? coli_performance_cores() : 0;
-+    int team = perf > 0 && perf < phys ? perf : (phys > 0 ? phys : logical);
- 
-     double cg_quota = 0.0;
-     int cg_threads = compat_cgroup_cpu_limit(&cg_quota);
-@@ -270,9 +269,9 @@ static inline void coli_omp_tune_threads(const char *engine)
-     omp_set_num_threads(team);
-     if (bounded_by_cgroup)
-         fprintf(stderr, "[OMP] %s: %d threads bounded by container CPU quota "
--                        "(cgroup: %.2f cores, %d physical cores on host); "
-+                        "(cgroup: %.2f cores); "
-                         "set OMP_NUM_THREADS=<n> to override\n",
--                engine, team, cg_quota, phys);
-+                engine, team, cg_quota);
-     else if (team < phys)
-         fprintf(stderr, "[OMP] %s: %d performance-core threads instead of %d logical CPUs "
-                         "(%d physical cores, the efficiency cores left out: the slowest thread "
+# intent: test OpenMP sizing with explicit finite and unlimited cgroup fixtures.
+# upstream: https://github.com/JustVugg/colibri/issues/3038 (runtime fix in the base)
+# removal: remove when upstream tests default sizing independently of ambient quotas and fails on fixture setup errors.
 diff --git a/c/tests/test_omp_tune.c b/c/tests/test_omp_tune.c
 --- a/c/tests/test_omp_tune.c
 +++ b/c/tests/test_omp_tune.c
@@ -106,15 +69,18 @@ diff --git a/c/tests/test_omp_tune.c b/c/tests/test_omp_tune.c
 -static int test_cgroup_cpu_quota_bound(void) { return 0; }
  #endif
  
- int main(void)
- {
-@@ -130,23 +127,13 @@ int main(void)
+ /* Apple Silicon's tiers (coli_apple_team): every tier but the efficiency ones by name, the
+  * last one taken for efficiency when a name is missing. A pure function, checked on any OS. */
+@@ -227,25 +224,16 @@ int main(void)
      fail |= test_windows_variable_records();
      fail |= test_windows_hybrid_records();
  #endif
  
 -    fail |= test_cgroup_cpu_quota_bound();
--
++    fail |= test_team_size("100000 100000\n", "test_cg", 1);
+     fail |= test_probe_pick();
+     fail |= test_team_from();
+ 
 -    unsetenv("OMP_NUM_THREADS");
 -    unsetenv("COLI_NO_OMP_TUNE");
 -    omp_set_num_threads(logical);
@@ -128,7 +94,6 @@ diff --git a/c/tests/test_omp_tune.c b/c/tests/test_omp_tune.c
 -                got, want, physical, perf, logical);
 -        fail = 1;
 -    }
-+    fail |= test_team_size("100000 100000\n", "test_cg", 1);
 +    fail |= test_team_size("max 100000\n", "default sizing", want);
  
      int sentinel = logical > 1 ? logical - 1 : 1;

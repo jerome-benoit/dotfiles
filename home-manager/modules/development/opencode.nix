@@ -10,13 +10,13 @@ let
   system = pkgs.stdenv.hostPlatform.system;
   upstreamOpencodePackage = inputs.opencode.packages.${system}.default or null;
   # Workaround: the pinned source ships stale node_modules hashes.
-  # OpenCode PR #66375 measured these hashes on native runners at 6eae2e7.
-  # a092283 keeps the same dependency inputs and Bun 1.4.4 binary sources.
+  # OpenCode PR #66375 and run 47217977123 measured these hashes natively at
+  # 35184ece. The d6d93df pin keeps the same dependency inputs and Bun 1.4.4 archives.
   # Remove when the pinned source supplies valid hashes on all supported systems.
   dependencyHashes = {
-    x86_64-linux = "sha256-aNv4uOHLnM2rPewQmWltyFI0DFkZywmSKCxU+lrFYG0=";
-    aarch64-linux = "sha256-tT1N550i7AeIhmcNV84AcQ+yTugc6bq2+KhPXHnkW0o=";
-    aarch64-darwin = "sha256-jde0vumQVxFqXphBxE2mSjC6zfU3ANXqCCkZzOrpMEE=";
+    x86_64-linux = "sha256-MLcCWW6ppqNUZSe/queUIDF1+sY25Cly4qffgw4udCU=";
+    aarch64-linux = "sha256-Kg7qQfoQNvq+G6r4VOUx+0CcVWe7Blx1JKMA5kdbXbE=";
+    aarch64-darwin = "sha256-fiXbnN83KMqe29Wn4IbOmT9eiNHmFUsFGM4k9DaHUBY=";
   };
   baseOpencodePackage =
     if upstreamOpencodePackage == null then
@@ -25,7 +25,7 @@ let
       upstreamOpencodePackage.overrideAttrs (previousAttrs: {
         node_modules = previousAttrs.node_modules.overrideAttrs (dependencyAttrs: {
           outputHash =
-            if (inputs.opencode.rev or null) == "a09228373ac52b44f54332e8f24555aaec31595b" then
+            if (inputs.opencode.rev or null) == "d6d93df422081c7fe3c47a0ca67a2d85c2e89d7d" then
               dependencyHashes.${system} or dependencyAttrs.outputHash
             else
               dependencyAttrs.outputHash;

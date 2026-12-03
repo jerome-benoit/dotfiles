@@ -14,7 +14,7 @@ let
   baseAoePackage =
     if cfg.enableWeb then aoePackages.aoe-with-web or null else aoePackages.default or null;
   # Workaround: Nixpkgs installs Cursor as cursor-agent, not the generic agent.
-  # Remove when upstream's registry detects and launches cursor-agent.
+  # Remove when Nixpkgs exports an agent alias or upstream detects and launches cursor-agent.
   aoePackage =
     if baseAoePackage == null then
       null

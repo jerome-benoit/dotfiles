@@ -1,4 +1,4 @@
-# base: agent-of-empires/agent-of-empires d258eaeae38e4e3c9a1476117ad49dc8f229eab8
+# base: agent-of-empires/agent-of-empires 5ad6c0ba83e8e538b90fc5dbc2a6d8526b0191c0
 # prerequisites: none
 # intent: use Nixpkgs' cursor-agent for detection and launch; this replaces agent locally rather than supporting both names.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/6049 (open fallback proposal; not in the base)

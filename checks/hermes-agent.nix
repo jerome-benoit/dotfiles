@@ -262,6 +262,9 @@ pkgs.runCommand "check-hermes-agent"
             "test_the_cache_moves_with_the_full_route_and_dies_at_compaction",
             "test_the_live_cold_indicator_ends_with_the_window_and_reads_cold_once_the_prefix_must_be_rewritten",
         ],
+        "agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py": [
+            "test_a_401_gets_the_loops_one_refresh_and_exactly_one_resend",
+        ],
         "providers/test_google_cutover_surface.py": [
             "test_core_helpers_vertex_and_env_blocklist_work_without_google_plugin",
         ],
@@ -282,6 +285,9 @@ pkgs.runCommand "check-hermes-agent"
         ],
         "hermes_cli/test_program_resume.py": [
             "test_the_env_load_claims_the_token_before_any_child_can_start",
+        ],
+        "hermes_cli/test_env_loader.py": [
+            "test_launch_home_secrets_config_ignores_a_routed_home_override",
         ],
         "hermes_cli/test_secret_source_refresh_launch_scope.py": [
             "test_forced_rediscovery_keeps_launch_env_in_the_bound_launch_scope",
