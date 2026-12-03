@@ -143,27 +143,6 @@ in
             )
         }
 
-        ${lib.optionalString (profileModules.development.opencode.enable && profileModules.programs.tmux) ''
-          oc() {
-              local base_name=$(basename "$PWD")
-              local path_hash=$(echo "$PWD" | shasum | cut -c1-4)
-              local session_name="''${base_name}-''${path_hash}"
-
-              # tmux sessions are project-scoped; the OpenCode daemon is shared.
-              if [ -n "$TMUX" ]; then
-                  opencode "$@"
-              else
-                  local oc_cmd="opencode ''${(j: :)''${(qq)@}}; exec ''${(qq)SHELL}"
-                  if tmux has-session -t "$session_name" 2>/dev/null; then
-                      tmux new-window -t "$session_name" -c "$PWD" "$oc_cmd"
-                      tmux attach-session -t "$session_name"
-                  else
-                      tmux new-session -s "$session_name" -c "$PWD" "$oc_cmd"
-                  fi
-              fi
-          }
-        ''}
-
         if [[ -z "$EDITOR" || "$EDITOR" == "vi" ]]; then
           if command -v nvim >/dev/null 2>&1; then
             export EDITOR="nvim"

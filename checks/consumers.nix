@@ -100,7 +100,7 @@ pkgs.runCommand "check-consumer-contracts"
     mkdir -p "$XDG_DATA_HOME/nvim/site/pack"
     ln -s ${config.xdg.dataFile."nvim/site/pack/hm".source} "$XDG_DATA_HOME/nvim/site/pack/hm"
     ${pkgs.python3}/bin/python ${./consumer-shells.py} ${../.} ${pkgs.lazygit.src} \
-      ${pkgs.go}/bin/go ${pkgs.zsh}/bin/zsh ${pkgs.bash}/bin/bash ${pkgs.git}/bin/git
+      ${pkgs.go}/bin/go ${pkgs.bash}/bin/bash ${pkgs.git}/bin/git
     ${pkgs.python3}/bin/python ${./consumer-terminals.py} ${terminalFixtures} \
       ${pkgs.tmux}/bin/tmux ${pkgs.zellij}/bin/zellij
     export CONSUMER_SELECTOR=${../home-manager/modules/editors/treesitter-selection.lua}
