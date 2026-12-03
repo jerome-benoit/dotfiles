@@ -1,4 +1,4 @@
-"""Exercise owned command text through the real Go template and Zsh/sh boundaries."""
+"""Exercise owned command text through the real Go template and Bash boundaries."""
 import json
 import os
 from pathlib import Path
@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-repo, lazygit_source, go, zsh, shell, git = sys.argv[1:]
+repo, lazygit_source, go, shell, git = sys.argv[1:]
 repo = Path(repo)
 
 def run(argv, **kwargs):
@@ -49,23 +49,3 @@ with tempfile.TemporaryDirectory() as directory:
         actual = run([git, '-C', str(work), 'log', '-1', '--format=%B']).stdout.decode().rstrip('\n')
         assert actual == expected, (actual, expected)
         assert not (work / 'marker').exists()
-
-    source_text = (repo / 'home-manager/modules/shell/zsh.nix').read_text()
-    helper = re.search(r'          oc\(\) \{.*?^          \}', source_text, re.S | re.M).group(0).replace("''${", '${')
-    bin_dir = root / 'bin'
-    bin_dir.mkdir()
-    # Inert argv sinks stand in only for terminal attachment and the model client.
-    # They execute the actual helper's shell command through the configured shell, like tmux.
-    (bin_dir / 'opencode').write_text('#!' + sys.executable + '\nimport json,os,sys\nfrom pathlib import Path\nPath(os.environ["ARGS"]).write_text(json.dumps(sys.argv[1:]))\n')
-    (bin_dir / 'tmux').write_text('#!' + sys.executable + '\nimport os,subprocess,sys\nif sys.argv[1]=="has-session":sys.exit(int(os.environ["EXISTING"]))\nif sys.argv[1] in ("new-window","new-session"):sys.exit(subprocess.call([os.environ["REPARSE_SHELL"],"-c",sys.argv[-1]]))\n')
-    idle_shell = root / "shell path ' literal"
-    idle_shell.write_text('#!' + shell + '\nexit 0\n')
-    for path in (*bin_dir.iterdir(), idle_shell):
-        path.chmod(0o755)
-    args = ['', 'two words', "single'quote", 'double"quote', '`touch marker`', '$(touch marker); $HOME', 'line\nnext']
-    env = {**os.environ, 'PATH': str(bin_dir) + os.pathsep + os.environ['PATH'], 'SHELL': str(idle_shell), 'ARGS': str(root / 'args.json'), 'REPARSE_SHELL': shell}
-    for inside in ('', 'inside'):
-        for existing in ('0', '1'):
-            run([zsh, '-f', '-c', helper + '\noc "$@"', 'fixture', *args], cwd=root, env={**env, 'TMUX': inside, 'EXISTING': existing})
-            assert json.loads((root / 'args.json').read_text()) == args
-            assert not (root / 'marker').exists()

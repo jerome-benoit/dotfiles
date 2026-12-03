@@ -132,8 +132,8 @@ Shell configuration with oh-my-zsh:
 - Session variables: NH_FLAKE, WORKSPACE, EDITOR
 - Base plugins: colorize, screen, docker, python, poetry, rust, deno, volta, node, npm, etc.
 - Dynamic plugins based on: profile modules, distro, platform
-- Custom init: `oc()` preserves literal OpenCode arguments across its project-scoped tmux launch, EDITOR setup (code --wait), DVM support, .secrets loading with permission check
-- envExtra: cargo env, gh auth token for NIX_CONFIG access-tokens and HOMEBREW_GITHUB_API_TOKEN
+- Custom init: `_hm_switch`, editor/SSH setup, DVM support and permission-checked secrets loading
+- envExtra: cargo env, gh auth token for NIX_CONFIG access-tokens
 - Profile: Volta setup, PATH configuration, .zprofile.d scripts sourcing
 
 ### fzf.nix
