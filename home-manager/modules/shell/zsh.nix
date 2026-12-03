@@ -187,8 +187,11 @@ in
           secret_mode=$(stat -c '%a' "$shell_secrets" 2>/dev/null)
           if [[ -z "$secret_mode" ]]; then
             secret_mode=$(stat -f '%Lp' "$shell_secrets" 2>/dev/null)
+            secret_special=$(stat -f '%Mp' "$shell_secrets" 2>/dev/null)
+          else
+            secret_special=0
           fi
-          if [[ ! -O "$shell_secrets" || -z "$secret_mode" || "$secret_mode" != "600" ]]; then
+          if [[ ! -O "$shell_secrets" || -z "$secret_mode" || "$secret_mode" != "600" || "$secret_special" != "0" ]]; then
             echo "error: shell-secrets must be owned by the current user with mode 0600: $shell_secrets" >&2
           else
             source "$shell_secrets"
