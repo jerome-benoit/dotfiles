@@ -1,4 +1,4 @@
-"""Exercise owned command text through the real Go template and sh boundaries."""
+"""Exercise owned command text through the real Go template and Bash boundaries."""
 import json
 import os
 from pathlib import Path

@@ -84,7 +84,6 @@ pkgs.runCommand "check-consumer-contracts"
     nativeBuildInputs = [
       pkgs.python3
       pkgs.go
-      pkgs.zsh
       pkgs.git
       pkgs.coreutils
     ]
