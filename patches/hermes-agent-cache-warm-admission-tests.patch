@@ -1,0 +1,79 @@
+# base: NousResearch/hermes-agent 1fb9176bb651a80ff13e74a1ff6943db2350b70c
+# prerequisites: none (applied to the check source, not the wheel)
+# intent: exercise prompt-cache admission around credential renewal and the 401 retry lock.
+# issues: https://github.com/NousResearch/hermes-agent/issues/163794
+# removal: remove when upstream covers both admission boundaries in its installed regression tests.
+diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py b/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
+--- a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
++++ b/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
+@@ -11,6 +11,7 @@
+ import os
+ import time
+ from pathlib import Path
++from types import SimpleNamespace
+ 
+ import httpx
+ import pytest
+@@ -116,6 +117,7 @@
+     accepted.clear()
+     accepted.add(RENEWED)
+ 
++    warmer._refresh_credentials()
+     reply = warmer._send(run)
+ 
+     assert reply.usage.cache_read_input_tokens == 5000
+@@ -127,6 +129,54 @@
+     assert agent._anthropic_api_key == run.billing["api_key"] == RENEWED and run.client is agent._anthropic_client
+ 
+ 
++@pytest.mark.parametrize("stop", ["cancel", "expiry"])
++def test_refresh_does_not_send_after_losing_admission(wire, monkeypatch, stop):
++    sent, accepted = wire
++    accepted.add(ARMED)
++    agent = _agent()
++    warmer, run = _armed(agent)
++    decision = SimpleNamespace(action="warm", warm_cost=0.01, miss_cost=0.10)
++    monkeypatch.setattr(warmer, "_evaluate", lambda _: decision)
++
++    def refresh():
++        if stop == "cancel":
++            warmer.cancel("turn started")
++        else:
++            run.refresh_deadline_at = 0
++
++    monkeypatch.setattr(agent, "_refresh_request_credentials", refresh)
++    warmer._refresh(run)
++
++    assert not sent
++    assert run.budget.used == 0 and run.budget.spent_usd == 0
++    assert warmer.last_sent_at is None
++
++
++def test_401_does_not_renew_after_losing_admission_under_credential_lock(wire, monkeypatch):
++    from contextlib import contextmanager
++    from agent import client_lifecycle, credential_auth_recovery
++
++    sent, _ = wire
++    agent = _agent()
++    warmer, run = _armed(agent)
++    lock_entered = []
++    monkeypatch.setattr(agent, "_refresh_request_credentials", lambda: None)
++
++    @contextmanager
++    def lock(_agent):
++        lock_entered.append(True)
++        warmer.cancel("turn started")
++        yield
++
++    monkeypatch.setattr(client_lifecycle, "credential_refresh_lock", lock)
++    monkeypatch.setattr(credential_auth_recovery, "refresh_after_401",
++                        lambda *args: pytest.fail("renewed a cancelled keep-alive"))
++    with pytest.raises(Exception, match="revoked"):
++        warmer._send(run)
++    assert len(sent) == 1
++    assert lock_entered == [True]
++
++
+ @pytest.mark.parametrize("renewed_works", [True, False])
+ def test_a_401_gets_the_loops_one_refresh_and_exactly_one_resend(wire, monkeypatch, renewed_works):
+     """A token revoked before its local expiry: the pre-request step finds nothing newer, the 401 gets the
