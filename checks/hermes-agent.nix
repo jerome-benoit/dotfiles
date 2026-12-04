@@ -272,6 +272,9 @@ pkgs.runCommand "check-hermes-agent"
             "test_keepalive_after_a_pool_row_renewal_sends_the_renewed_token_and_the_same_bytes",
             "test_401_does_not_renew_after_losing_admission_under_credential_lock",
             "test_401_does_not_resend_after_losing_admission_during_renewal",
+            "test_env_rotation_does_not_publish_a_mismatched_client_and_key",
+            "test_401_retry_uses_its_own_in_flight_timestamp",
+            "test_nous_401_does_not_renew_a_replacement_bearer",
         ],
         "providers/test_google_cutover_surface.py": [
             "test_core_helpers_vertex_and_env_blocklist_work_without_google_plugin",

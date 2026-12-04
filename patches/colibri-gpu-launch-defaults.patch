@@ -62,7 +62,7 @@ diff --git a/c/coli b/c/coli
      if getattr(a, "auto_tier", False) and family.modality in ("image", "decision"):
          # The tier plan places experts and KV state; an image or decision model
          # has neither, and build_plan would stop on "no safetensors shards".
-@@ -840,12 +801,48 @@
+@@ -840,12 +801,49 @@
          if not getattr(a, "no_tune_profile", False):
              from autotune import load_profile
              profile=load_profile(plan,a.model,engine_for(a.model))
@@ -98,6 +98,7 @@ diff --git a/c/coli b/c/coli
 +        env.setdefault("COLI_VK_HYBRID_SPLIT", "512")
 +        if (env.get("COLI_OMP_TEAM_AUTO") and not env.get("COLI_NO_OMP_TUNE")
 +                and not env.get("COLI_VK_TIER_HOST", "").startswith("0")
++                and not env.get("COLI_VK_TIER_EXCLUSIVE", "").startswith("0")
 +                and not env.get("COLI_VK_HYBRID", "").startswith("0")):
 +            from resource_plan import (performance_core_count, physical_cpu_count, bound_team,
 +                                       cgroup_cpu_quota, allowed_cpu_count)
@@ -120,7 +121,7 @@ diff --git a/c/coli b/c/coli
 diff --git a/c/tests/test_v4_cli.py b/c/tests/test_v4_cli.py
 --- a/c/tests/test_v4_cli.py
 +++ b/c/tests/test_v4_cli.py
-@@ -35,6 +35,92 @@
+@@ -35,6 +35,94 @@
          (root / "tokenizer.json").write_text("{}", encoding="utf-8")
          return directory, root
  
@@ -184,6 +185,8 @@ diff --git a/c/tests/test_v4_cli.py b/c/tests/test_v4_cli.py
 +                (True, {"COLI_VK_TIER": "0off"}, False, "3", None, None),
 +                (True, {"COLI_VK_TIER_HOST": "0"}, True, "4", None, "1"),
 +                (True, {"COLI_VK_TIER_HOST": "0off"}, False, "3", None, None),
++                (True, {"COLI_VK_TIER_EXCLUSIVE": "0"}, True, "4", None, "1"),
++                (True, {"COLI_VK_TIER_EXCLUSIVE": "0off"}, False, "3", None, None),
 +                (True, {"COLI_VK_HYBRID": "0"}, True, "4", None, "1"),
 +                (True, {"COLI_VK_HYBRID": "0off"}, False, "3", None, None),
 +                (True, {"OMP_NUM_THREADS": "2", "COLI_VK_HYBRID_SCHED": "static"}, False, "2", "static", None),

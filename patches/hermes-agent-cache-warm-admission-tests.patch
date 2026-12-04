@@ -1,8 +1,8 @@
 # base: NousResearch/hermes-agent 1fb9176bb651a80ff13e74a1ff6943db2350b70c
 # prerequisites: none (applied to the check source, not the wheel)
-# intent: exercise keep-alive admission, budget and credential attribution across renewal and retry.
+# intent: exercise keep-alive admission, credential attribution and per-attempt timing.
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794
-# removal: remove when upstream covers the admission, budget and credential attribution regressions.
+# removal: remove when upstream covers the admission, attribution and retry timing regressions.
 diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py b/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
 --- a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
 +++ b/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
@@ -14,19 +14,20 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
  
  import httpx
  import pytest
-@@ -100,6 +101,11 @@
+@@ -100,6 +101,12 @@
      return home, load_pool("anthropic")
  
  
 +def _send_admitted(warmer, run):
 +    # These direct retry tests own the agent until the fake wire receives the request.
-+    return warmer._send(run, warmer._follow_credential(run), warmer._credential_identity())
++    reply, _ = warmer._send(run, warmer._follow_credential(run), warmer._credential_identity())
++    return reply
 +
 +
  def test_keepalive_after_a_pool_row_renewal_sends_the_renewed_token_and_the_same_bytes(wire, bound_pool):
      """The reporter's case: another process renewed the bound OAuth row while the chat idled, which
      revoked the armed token. The keep-alive must carry the renewed token, change nothing else on the
-@@ -109,14 +115,15 @@
+@@ -109,14 +116,15 @@
      agent = _agent(pool=pool)
      warmer, run = _armed(agent)
      accepted.add(ARMED)
@@ -40,11 +41,11 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
  
 -    reply = warmer._send(run)
 +    decision = SimpleNamespace(warm_cost=0.01, miss_cost=0.10)
-+    reply = warmer._send(run, *warmer._prepare_send(run, decision))
++    reply, _ = warmer._send(run, *warmer._prepare_send(run, decision))
  
      assert reply.usage.cache_read_input_tokens == 5000
      before, after = sent
-@@ -127,6 +134,181 @@
+@@ -127,6 +135,283 @@
      assert agent._anthropic_api_key == run.billing["api_key"] == RENEWED and run.client is agent._anthropic_client
  
  
@@ -178,6 +179,107 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
 +    assert run.budget.used == 1
 +
 +
++def test_env_rotation_does_not_publish_a_mismatched_client_and_key(monkeypatch):
++    from concurrent.futures import ThreadPoolExecutor
++    from agent.client_lifecycle import credential_refresh_lock
++
++    agent = _agent()
++    agent.api_mode = "chat_completions"
++    agent._client_kwargs = {}
++    agent.client = SimpleNamespace(api_key=ARMED)
++    monkeypatch.setattr(agent, "_resolve_env_credentials", lambda: (RENEWED, _BASE, _BASE))
++    monkeypatch.setattr(agent, "_reapply_route_client_config", lambda **kwargs: None)
++    lock = credential_refresh_lock(agent)
++    observed = []
++
++    def observe():
++        if lock.acquire(blocking=False):
++            try:
++                observed.append((agent.client.api_key, agent.api_key))
++            finally:
++                lock.release()
++
++    with ThreadPoolExecutor(max_workers=1) as reader:
++        def replace(**kwargs):
++            reader.submit(observe).result(timeout=5)
++            agent.client = SimpleNamespace(api_key=agent.api_key)
++            return True
++
++        monkeypatch.setattr(agent, "_replace_primary_openai_client", replace)
++        assert agent._try_refresh_env_client_credentials()
++        reader.submit(observe).result(timeout=5)
++
++    assert observed == [(RENEWED, RENEWED)]
++
++
++@pytest.mark.parametrize("retry_works", [True, False])
++def test_401_retry_uses_its_own_in_flight_timestamp(wire, monkeypatch, retry_works):
++    from agent import credential_auth_recovery
++
++    sent, accepted = wire
++    if retry_works:
++        accepted.add(RENEWED)
++    agent = _agent()
++    warmer, run = _armed(agent)
++    first = time.time()
++    now = first
++    monkeypatch.setattr(time, "time", lambda: now)
++    decision = SimpleNamespace(action="warm", warm_cost=0.01, miss_cost=0.10)
++    monkeypatch.setattr(warmer, "_evaluate", lambda _: decision)
++    monkeypatch.setattr(agent, "_refresh_request_credentials", lambda: None)
++    folded = []
++
++    def record(run, message, decision, sent_at, reserved):
++        folded.append(sent_at)
++        return "test complete"
++
++    def renew(*args):
++        nonlocal now
++        assert warmer.last_sent_at is None
++        now = first + 10
++        agent.api_key = agent._anthropic_api_key = RENEWED
++        agent._anthropic_client = anthropic_adapter.build_anthropic_client(RENEWED, _BASE)
++        return SimpleNamespace(refreshed=True)
++
++    def first_send():
++        assert warmer.last_sent_at == first
++        sent.on_send = retry_send
++
++    def retry_send():
++        assert warmer.last_sent_at == first + 10
++
++    sent.on_send = first_send
++    monkeypatch.setattr(warmer, "_record", record)
++    monkeypatch.setattr(credential_auth_recovery, "refresh_after_401", renew)
++    warmer._refresh(run)
++
++    assert len(sent) == 2 and run.budget.used == 1
++    assert folded == ([first + 10] if retry_works else [])
++    assert warmer.last_sent_at is None
++
++
++@pytest.mark.parametrize("mode", ["chat_completions", "anthropic_messages"])
++@pytest.mark.parametrize("already_rotated", [False, True])
++def test_nous_401_does_not_renew_a_replacement_bearer(monkeypatch, mode, already_rotated):
++    from agent.credential_auth_recovery import refresh_after_401
++    from agent.turn_retry_state import TurnRetryState
++
++    agent = _agent()
++    agent.provider = "nous"
++    agent.api_mode = mode
++    agent.api_key = agent._anthropic_api_key = RENEWED if already_rotated else ARMED
++    request = httpx.Request("POST", "https://inference-api.nousresearch.com/v1/messages",
++                            headers={"Authorization": f"Bearer {ARMED}"})
++    error = httpx.HTTPStatusError("rejected", request=request,
++                                  response=httpx.Response(401, request=request))
++    renewals = []
++    monkeypatch.setattr(agent, "_try_refresh_nous_client_credentials",
++                        lambda *, force: renewals.append(force) or True)
++
++    assert refresh_after_401(agent, error, TurnRetryState(), 401).refreshed
++    assert renewals == ([] if already_rotated else [True])
++
++
 +@pytest.mark.parametrize("stop", ["cancel", "expiry"])
 +def test_401_does_not_resend_after_losing_admission_during_renewal(wire, monkeypatch, stop):
 +    from agent import credential_auth_recovery
@@ -196,6 +298,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
 +    with pytest.raises(Exception, match="revoked"):
 +        _send_admitted(warmer, run)
 +    assert len(sent) == 1
++    assert warmer.last_sent_at is None
 +
 +
 +def test_401_does_not_renew_after_losing_admission_under_credential_lock(wire, monkeypatch):
@@ -226,7 +329,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
  @pytest.mark.parametrize("renewed_works", [True, False])
  def test_a_401_gets_the_loops_one_refresh_and_exactly_one_resend(wire, monkeypatch, renewed_works):
      """A token revoked before its local expiry: the pre-request step finds nothing newer, the 401 gets the
-@@ -142,10 +324,10 @@
+@@ -142,10 +427,10 @@
      warmer, run = _armed(agent)
  
      if renewed_works:
@@ -239,7 +342,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
      assert [r.headers["Authorization"] for r in sent] == [f"Bearer {ARMED}", f"Bearer {RENEWED}"]
      assert refreshed == [ARMED] and sent[0].content == sent[1].content
      assert agent._anthropic_api_key == RENEWED
-@@ -175,11 +357,11 @@
+@@ -175,11 +460,11 @@
      sent.on_send = turn_acts
  
      if meanwhile == "turn rotated the key":
@@ -253,7 +356,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
          assert len(sent) == 1
  
  
-@@ -211,12 +393,12 @@
+@@ -211,12 +496,12 @@
      warmer, run = _armed(agent)
  
      if post_works:
@@ -268,7 +371,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
          assert len(sent) == 1 and agent._anthropic_api_key == ARMED
      assert posts == ["fake-refresh"] and agent._credential_pool_entry_id == "bound"
  
-@@ -236,5 +418,5 @@
+@@ -236,5 +521,5 @@
      warmer, run = _armed(agent)
  
      with pytest.raises(Exception, match="connection attempts failed"):

@@ -58,8 +58,8 @@ let
           # Workaround: Hermes cannot stage provider directories copied from the read-only store.
           # Remove when upstream can publish and clean read-only provider snapshots.
           ../../../patches/hermes-agent-nix-provider-snapshot.patch
-          # Workaround: keep-alive renewal can outlast admission or split client and token reads.
-          # Remove when upstream preserves admission and captures credentials under the renewal lock.
+          # Workaround: keep-alive renewal can outlast admission or misattribute a 401.
+          # Remove when upstream preserves admission, request credential attribution and retry timing.
           ../../../patches/hermes-agent-cache-warm-admission.patch
         ]
         ++ lib.optionals miseEnabled [
