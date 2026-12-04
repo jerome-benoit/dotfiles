@@ -136,6 +136,60 @@ diff --git a/c/coli_env.h b/c/coli_env.h
      {"COLI_VK_HYBRID_THREADS", CE_INT, CE_COLIBRI | CE_KIMI | CE_INKLING | CE_OLMOE | CE_DSV4 | CE_QWEN | CE_GLM53 | CE_QWEN38 | CE_DSV41 | CE_QWENIMAGE | CE_MIMO | CE_LAYA | CE_GLINER, 0, NULL},
      {"COLI_VK_HYB_CHECK", CE_STR, CE_OLMOE | CE_INKLING | CE_QWEN | CE_QWEN38, 0, NULL},
      {"COLI_VK_HYB_GATE_DEBUG", CE_STR, CE_OLMOE | CE_QWEN | CE_QWEN38, 0, NULL},
+@@ -827,8 +827,8 @@
+     {"NUCLEUS",                          CE_FLOAT , CE_COLIBRI | CE_OLMOE                           , 0             , NULL},
+     {"N_NEW",                            CE_STR   , CE_QWEN | CE_QWEN38                             , 0             , NULL},
+     {"OMP_NUM_THREADS", CE_STR, CE_COLIBRI | CE_DSV4 | CE_DSV41 | CE_GLM53 | CE_INKLING | CE_KIMI | CE_OLMOE | CE_QWEN | CE_QWEN38 | CE_MIMO | CE_LAYA | CE_GLINER, 0, NULL},
+-    {"OMP_PLACES", CE_STR, CE_GLM53 | CE_DSV41, 0, NULL},
+-    {"OMP_PROC_BIND", CE_STR, CE_GLM53 | CE_DSV41, 0, NULL},
++    {"OMP_PLACES", CE_STR, CE_DSV4 | CE_GLM53 | CE_DSV41, 0, NULL},
++    {"OMP_PROC_BIND", CE_STR, CE_DSV4 | CE_GLM53 | CE_DSV41, 0, NULL},
+     {"OPENAI",                           CE_STR   , CE_QWEN | CE_QWEN38                             , 0             , NULL},
+     {"ORACLE_STRICT", CE_BOOL, CE_COLIBRI, 0, NULL},
+     {"ORACLE_TF_MAX_MISMATCHES",          CE_INT   , CE_COLIBRI | CE_QWEN, 0             , NULL},
+@@ -1069,10 +1069,13 @@
+     {"V4_MOE_BATCH_PROF", CE_INT, CE_DSV4, 0, NULL},
+     {"V4_MOE_REFILL_GROUP",              CE_STR   , CE_DSV4                                         , 0             , NULL},
+     {"V4_MTP",                           CE_BOOL  , CE_DSV4                                         , 0             , NULL},
++    {"V4_MTP_CONF",                      CE_FLOAT , CE_DSV4                                         , 0             , NULL},
+     {"V4_MTP_DRAFT",                     CE_INT   , CE_DSV4                                         , 0             , NULL},
+     {"V4_MTP_GB",                        CE_FLOAT , CE_DSV4                                         , 0             , NULL},
++    {"V4_MTP_GPU",                       CE_BOOL  , CE_DSV4                                         , 0             , NULL},
+     {"V4_MTP_GPU_MIRRORS",               CE_STR   , CE_DSV4                                         , 0             , NULL},
+     {"V4_MTP_MIN",                       CE_INT   , CE_DSV4                                         , 0             , NULL},
++    {"V4_MTP_MISS",                      CE_INT   , CE_DSV4                                         , 0             , NULL},
+     {"V4_MTP_PARTIAL_KEEP",              CE_BOOL  , CE_DSV4                                         , 0             , NULL},
+     {"V4_NGRAM",                         CE_BOOL  , CE_DSV4                                         , 0             , NULL},
+     {"V4_NGRAM_PARTIAL_KEEP",            CE_BOOL  , CE_DSV4                                         , 0             , NULL},
+diff --git a/c/tests/test_env_registry.c b/c/tests/test_env_registry.c
+--- a/c/tests/test_env_registry.c
++++ b/c/tests/test_env_registry.c
+@@ -47,6 +47,25 @@
+     assert(!(coli_env_find("NGEN")->engines & CE_QWEN) && !(coli_env_find("SERVE_BATCH")->engines & CE_QWEN));
+     assert(!coli_env_find("COLI_SERVE_PORT") && coli_env_launcher_only("COLI_SERVE_PORT"));
+     unsetenv("COLI_ENV_STRICT");
++    /* The V4 launcher sets these before the engine validates its environment. */
++    const char *const v4_keys[] = {
++        "COLI_VK_HYBRID_SPLIT", "OMP_PLACES", "OMP_PROC_BIND",
++        "V4_MTP_CONF", "V4_MTP_GPU", "V4_MTP_MISS",
++    };
++    const char *const v4_values[] = {"512", "cores", "close", "0.55", "0", "96"};
++    for (unsigned i = 0; i < sizeof(v4_keys) / sizeof(v4_keys[0]); ++i)
++        unsetenv(v4_keys[i]);
++    const int v4_base = coli_env_check(CE_DSV4, "deepseek-v4");
++    for (unsigned i = 0; i < sizeof(v4_keys) / sizeof(v4_keys[0]); ++i) {
++        if (setenv(v4_keys[i], v4_values[i], 1) != 0) {
++            perror("setenv");
++            return 1;
++        }
++    }
++    assert(coli_env_check(CE_DSV4, "deepseek-v4") == v4_base);
++    for (unsigned i = 0; i < sizeof(v4_keys) / sizeof(v4_keys[0]); ++i)
++        unsetenv(v4_keys[i]);
++
+     const int base = coli_env_check(CE_QWEN, "qwen36");   /* whatever the runner's environment holds */
+     setenv("NGEN", "512", 1); setenv("SERVE_BATCH", "1", 1); setenv("COLI_SERVE_PORT", "8000", 1);
+     assert(coli_env_check(CE_QWEN, "qwen36") == base);
 diff --git a/c/tests/test_v4_cli.py b/c/tests/test_v4_cli.py
 --- a/c/tests/test_v4_cli.py
 +++ b/c/tests/test_v4_cli.py
