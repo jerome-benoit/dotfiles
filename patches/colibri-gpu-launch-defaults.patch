@@ -2,7 +2,7 @@
 # prerequisites: none
 # intent: choose backend-specific launcher defaults after resolving the effective backend.
 # upstream: https://github.com/JustVugg/colibri/pull/3204 (introduced the CUDA cache recipe)
-# issues: https://github.com/JustVugg/colibri/issues/3235 (backend order); https://github.com/JustVugg/colibri/pull/3238#issuecomment-7414268359 (tier opt-outs and profile precedence); https://github.com/JustVugg/colibri/issues/3244 (V4 cache sizing).
+# issues: https://github.com/JustVugg/colibri/issues/3235 (backend order); https://github.com/JustVugg/colibri/pull/3238#issuecomment-7414268359 (tier opt-outs and profile precedence); https://github.com/JustVugg/colibri/issues/3244 (V4 cache sizing); https://github.com/JustVugg/colibri/issues/3246 (strict V4 environment validation).
 # removal: remove when upstream resolves the backend before defaults, preserves measured profile precedence, honors tier opt-outs and validates V4 CUDA settings. Keep launcher regressions wired into the package check.
 diff --git a/c/coli b/c/coli
 --- a/c/coli

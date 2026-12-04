@@ -114,8 +114,9 @@ let
     inherit src;
 
     patches = [
-      # Workaround: the launcher applies tier defaults before resolving the backend.
-      # Remove when upstream selects the backend first and leaves V4 cache sizing to the engine.
+      # Workaround: tier defaults precede backend selection and strict V4 validation rejects launcher settings.
+      # Remove when upstream selects the backend first, preserves profile precedence and tier opt-outs,
+      # owns V4 cache sizing, and accepts the V4 launcher environment in strict mode.
       ../../../patches/colibri-gpu-launch-defaults.patch
     ]
     ++ lib.optionals (pkgs.stdenv.hostPlatform.isLinux && finalAttrs.doCheck) [

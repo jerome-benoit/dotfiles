@@ -273,8 +273,13 @@ pkgs.runCommand "check-hermes-agent"
             "test_401_does_not_renew_after_losing_admission_under_credential_lock",
             "test_401_does_not_resend_after_losing_admission_during_renewal",
             "test_env_rotation_does_not_publish_a_mismatched_client_and_key",
+            "test_refresh_does_not_expose_the_client_before_admission",
+            "test_nous_oauth_turn_does_not_wait_for_dotenv_adoption",
             "test_401_retry_uses_its_own_in_flight_timestamp",
             "test_nous_401_does_not_renew_a_replacement_bearer",
+        ],
+        "agent/prompt_cache_lifecycle/test_review_round_two.py": [
+            "test_a_late_miss_after_its_run_ended_with_no_successor_still_decides_step_two",
         ],
         "providers/test_google_cutover_surface.py": [
             "test_core_helpers_vertex_and_env_blocklist_work_without_google_plugin",
@@ -321,22 +326,30 @@ pkgs.runCommand "check-hermes-agent"
     import utils, agent.prompt_caching, agent.prompt_cache_clock
     import terminal_backends.local, terminal_backends.process_registry_wait
     sys.path.append(sys.argv.pop(1))
+    sys.path.insert(0, sys.argv.pop(1))
     import pytest
     raise SystemExit(pytest.main(sys.argv[1:]))
     """
     with tempfile.TemporaryDirectory(prefix="hermes-installed-delta-") as temporary:
         root = Path(temporary)
-        for relative, selectors in cases.items():
+        helpers = (
+            "__init__.py",
+            "agent/__init__.py",
+            "agent/prompt_cache_lifecycle/__init__.py",
+            "agent/prompt_cache_lifecycle/test_backtest_rulings.py",
+        )
+        for relative in (*cases, *helpers):
             test = root / "tests" / relative
             test.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(Path(source_tests) / relative, test)
-            if relative == warmer_test:
-                # The wheel source excludes tests. Patch only this isolated test copy.
-                subprocess.run(
-                    ["${pkgs.patch}/bin/patch", "--batch", "--forward", "--fuzz=0", "-p1",
-                     "-i", "${../patches/hermes-agent-cache-warm-admission-tests.patch}"],
-                    cwd=root, check=True,
-                )
+        # The wheel source excludes tests. Patch only this isolated test copy.
+        subprocess.run(
+            ["${pkgs.patch}/bin/patch", "--batch", "--forward", "--fuzz=0", "-p1",
+             "-i", "${../patches/hermes-agent-cache-warm-admission-tests.patch}"],
+            cwd=root, check=True,
+        )
+        for relative, selectors in cases.items():
+            test = root / "tests" / relative
             environment = {
                 "HOME": str(root), "HERMES_HOME": str(root / "hermes"), "TMPDIR": str(root),
                 "PATH": "${
@@ -351,7 +364,7 @@ pkgs.runCommand "check-hermes-agent"
             # Upstream conftest resets process-global state; isolate each selector instead.
             for selector in selectors:
                 subprocess.run(
-                    [interpreter, "-I", "-B", "-c", runner, pytest_path,
+                    [interpreter, "-I", "-B", "-c", runner, pytest_path, str(root),
                      "-c", os.devnull, "--noconftest", "--import-mode=importlib", "-p", "no:cacheprovider",
                      "-o", "markers=platforms(*ids): supported platforms\nrequire_symlinks: requires POSIX symlinks",
                      "-q", str(test) + "::" + selector],

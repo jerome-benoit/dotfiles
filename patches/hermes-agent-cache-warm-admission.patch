@@ -84,31 +84,31 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
              run.refreshing = True
              return decision.warm_cost
  
-@@ -629,22 +645,30 @@
+@@ -629,22 +645,28 @@
                  return
              self._stop_if_current(run, decision.stop_reason)
              return
+-        reserved = self._admit(run, decision)
+-        if reserved is None:
 +        # Renewal can block: do not reserve or publish an in-flight send until it returns.
 +        if not self._may_prepare(run, decision):
-+            return
-+        try:
-+            credentials = self._prepare_send(run, decision)
-+        except Exception as exc:  # health: allow BLE001 -- warming must never disturb the live turn; logged
-+            logger.info("%sprompt cache credential refresh failed: %s", self._prefix(), exc, exc_info=True)
-+            self._stop_if_current(run, f"credential refresh failed: {type(exc).__name__}")
-+            return
-+        if credentials is None:
-+            return
-         reserved = self._admit(run, decision)
-         if reserved is None:
              return
 -        sent_at = time.time()
 -        self._set_in_flight(sent_at)
          try:
 -            message = self._send(run)
-+            message, sent_at = self._send(run, *credentials)
++            prepared = self._prepare_send(run, decision)
          except Exception as exc:  # health: allow BLE001 -- warming must never disturb the live turn; logged
 -            self._set_in_flight(None)  # it renewed nothing
++            logger.info("%sprompt cache credential refresh failed: %s", self._prefix(), exc, exc_info=True)
++            self._stop_if_current(run, f"credential refresh failed: {type(exc).__name__}")
++            return
++        if prepared is None:
++            return
++        reserved, client, issued = prepared
++        try:
++            message, sent_at = self._send(run, client, issued)
++        except Exception as exc:  # health: allow BLE001 -- warming must never disturb the live turn; logged
              logger.info("%sprompt cache warm failed: %s", self._prefix(), exc, exc_info=True)
              self._stop_if_current(run, f"warm request failed: {type(exc).__name__}")
              return
@@ -120,7 +120,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          self._announce()
          if miss is not None and not miss.startswith("cache refresh missed"):
              self._stop_if_current(run, miss)
-@@ -743,27 +767,38 @@
+@@ -743,27 +765,43 @@
              _remember_missed_route(b["session_id"], self._missed_route)
          logger.info("%sprompt cache warming disabled for session: keep-alive missed", self._prefix())
  
@@ -136,7 +136,9 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 -            refresh()
 -        client = self._follow_credential(run)
 -        issued = self._credential_identity()
-+    def _prepare_send(self, run: _Run, decision: CacheWarmingDecision) -> Optional[tuple[Any, tuple[Any, Any, Any]]]:
++    def _prepare_send(
++        self, run: _Run, decision: CacheWarmingDecision,
++    ) -> Optional[tuple[float, Any, tuple[Any, Any, Any]]]:
 +        from agent.client_lifecycle import credential_refresh_lock
 +
 +        with credential_refresh_lock(self.agent):
@@ -145,7 +147,10 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 +            refresh = getattr(self.agent, "_refresh_request_credentials", None)
 +            if callable(refresh):
 +                refresh()
-+            return self._follow_credential(run), self._credential_identity()
++            # Keep the captured client and identity stable until admission commits.
++            client, issued = self._follow_credential(run), self._credential_identity()
++            reserved = self._admit(run, decision)
++            return (reserved, client, issued) if reserved is not None else None
 +
 +    def _send(self, run: _Run, client: Any, issued: tuple[Any, Any, Any]) -> tuple[Any, float]:
 +        """Send an admitted keep-alive and retry a judged credential at most once."""
@@ -174,7 +179,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
      def _still_admitted(self, run: _Run) -> bool:
          with self._lock:
              return self._may_send(run)
-@@ -776,7 +811,10 @@
+@@ -776,7 +814,10 @@
          agent, b = self.agent, run.billing
          if _route_key(agent.provider, agent.base_url, b["model"]) != _route_key(b["provider"], b["base_url"], b["model"]):
              raise RuntimeError("credential renewal moved the route off the cached prefix")
@@ -186,7 +191,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          b["api_key"] = getattr(agent, "api_key", b["api_key"])
          return run.client
  
-@@ -786,8 +824,8 @@
+@@ -786,8 +827,8 @@
          return (getattr(agent, "api_key", None), getattr(agent, "_anthropic_api_key", None),
                  getattr(agent, "_credential_pool_entry_id", None))
  
@@ -197,7 +202,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          classifier (a relayed connect failure never judged the key) and acted on only for the
          credential that sent it (``issued``): a late 401 for a key the turn rotated away meanwhile
          resends on the current key without renewing it again. Otherwise the turn loop's renewals of
-@@ -800,17 +838,19 @@
+@@ -800,17 +841,19 @@
  
          agent = self.agent
          if getattr(exc, "status_code", None) != 401 or not key_was_judged(classify_api_error(
@@ -227,14 +232,52 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 diff --git a/agent/client_lifecycle.py b/agent/client_lifecycle.py
 --- a/agent/client_lifecycle.py
 +++ b/agent/client_lifecycle.py
-@@ -864,6 +864,7 @@
-         # Adopt only while the session still runs on the registry default or the previously-seen env value.
-         return (base_url, api_key) != prev and current_base in {default_base, prev[0]} and not unchanged
+@@ -794,6 +794,16 @@
+         if self.api_mode == "anthropic_messages":
+             self._try_refresh_anthropic_client_credentials()
  
++    def _env_api_key_provider(self) -> Any:
++        try:
++            from hermes_cli.auth import PROVIDER_REGISTRY
++        except ImportError:
++            return None
++        profile = PROVIDER_REGISTRY.get(self.provider)
++        if profile and profile.auth_type == "api_key" and profile.api_key_env_vars:
++            return profile
++        return None
++
+     def _resolve_env_credentials(self) -> Optional[tuple]:
+         """Current ``.env``-sourced ``(api_key, base_url, default_base)`` for this provider, or ``None``.
+ 
+@@ -801,11 +811,10 @@
+         """
+         try:
+             from agent.credential_pool import get_env_prefer_dotenv
+-            from hermes_cli.auth import PROVIDER_REGISTRY
+         except ImportError:
+             return None
+-        pconfig = PROVIDER_REGISTRY.get(self.provider)
+-        if pconfig and getattr(pconfig, "auth_type", "") == "api_key" and getattr(pconfig, "api_key_env_vars", ()):
++        pconfig = self._env_api_key_provider()
++        if pconfig is not None:
+             # First non-empty env var wins (lazy: later vars are not read).
+             api_key = next((k for k in (get_env_prefer_dotenv(v).strip() for v in pconfig.api_key_env_vars) if k), "")
+             if not api_key:
+@@ -874,6 +883,14 @@
+         """
+         if self.api_mode != "chat_completions" or getattr(self, "_fallback_activated", False):
+             return False
++        if self.provider != "custom" and self._env_api_key_provider() is None:
++            return False
++        return self._refresh_eligible_env_client_credentials()
++
 +    @_credential_locked
-     def _try_refresh_env_client_credentials(self) -> bool:
-         """Adopt ``~/.hermes/.env`` credential/base-url edits at the turn boundary (a Settings save updates ``.env``
-         but a live worker keeps init-time values). Adoption rule: ``_should_adopt_env_credentials``.
++    def _refresh_eligible_env_client_credentials(self) -> bool:
++        if self.api_mode != "chat_completions" or getattr(self, "_fallback_activated", False):
++            return False
+         resolved = self._resolve_env_credentials()
+         if resolved is None:
+             return False
 diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.py
 --- a/agent/credential_auth_recovery.py
 +++ b/agent/credential_auth_recovery.py
