@@ -251,10 +251,10 @@ diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.
      from agent.conversation_loop import _credential_refresh_profile
  
      notes: list[tuple[str, str]] = []
-@@ -80,6 +80,15 @@
+@@ -79,6 +79,18 @@
+             return AuthRefresh(True, (("status", "🔐 Vertex AI token refreshed after 401. Retrying request..."),))
      if (agent.api_mode in ("chat_completions", "anthropic_messages") and agent.provider == "nous"
              and not retry.nous_auth_retry_attempted):
-         retry.nous_auth_retry_attempted = True
 +        from agent.anthropic_endpoints import _is_nous_portal_endpoint
 +
 +        request = getattr(api_error, "request", None)
@@ -263,7 +263,21 @@ diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.
 +            live = (agent._anthropic_api_key if agent.api_mode == "anthropic_messages"
 +                    else agent.api_key)
 +            if scheme.lower() == "bearer" and rejected and live and rejected != live:
++                if retry.nous_stale_bearer_replay_attempted:
++                    return AuthRefresh(False)
++                retry.nous_stale_bearer_replay_attempted = True
 +                return AuthRefresh(True)  # retry on the bearer adopted since dispatch
+         retry.nous_auth_retry_attempted = True
          # The pool already spent this episode's one forced refresh (and its backoff retries):
          # a second force here would redeem the rotating grant again for a server-side 401.
-         if not nous_pool_refreshed_this_turn(agent) and agent._try_refresh_nous_client_credentials(force=True):
+diff --git a/agent/turn_retry_state.py b/agent/turn_retry_state.py
+--- a/agent/turn_retry_state.py
++++ b/agent/turn_retry_state.py
+@@ -18,6 +18,7 @@
+     codex_auth_retry_attempted: bool = False
+     anthropic_auth_retry_attempted: bool = False
+     nous_auth_retry_attempted: bool = False
++    nous_stale_bearer_replay_attempted: bool = False
+     nous_paid_entitlement_refresh_attempted: bool = False
+     # Nous free tier: one model move onto the tier's own model after a ``model_not_free``
+     # refusal, and one route re-read after a wrong-host refusal (``anon_on_paid_host``).

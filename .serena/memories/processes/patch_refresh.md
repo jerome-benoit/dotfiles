@@ -8,8 +8,8 @@ Prime Agent source pins come from
 `home-manager/modules/development/pins/prime-agent.json`. Caveman CLI and
 installer follow the `caveman` input in `flake.lock`; Blocks, release assets
 and source dependency hashes use `pins/caveman.json`.
-OpenCode Desktop patches follow the selected CLI source, which defaults to the
-`opencode` input in `flake.lock`.
+OpenCode Desktop patches follow the `opencode` input in `flake.lock`.
+The selected CLI package supplies the bundled executable and its staging identity.
 Agent of Empires patches follow the `agent-of-empires` input in `flake.lock`.
 Colibri's CUDA and UI integration follows the `colibri` input in `flake.lock`.
 Herdr Desktop patches follow the locked nixpkgs `herdr-desktop` source.

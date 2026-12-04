@@ -3,7 +3,7 @@
 # intent: test OpenMP sizing with explicit finite and unlimited cgroup fixtures.
 # upstream: https://github.com/JustVugg/colibri/issues/3038 (runtime fix in the base)
 # issues: https://github.com/JustVugg/colibri/issues/3243 (test isolation)
-# removal: remove when upstream tests default sizing independently of ambient quotas and fails on fixture setup errors.
+# removal: remove when upstream tests finite and unlimited quotas independently of the host and fails on fixture setup errors.
 diff --git a/c/tests/test_omp_tune.c b/c/tests/test_omp_tune.c
 --- a/c/tests/test_omp_tune.c
 +++ b/c/tests/test_omp_tune.c
