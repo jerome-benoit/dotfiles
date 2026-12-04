@@ -59,7 +59,7 @@ let
           # Remove when upstream can publish and clean read-only provider snapshots.
           ../../../patches/hermes-agent-nix-provider-snapshot.patch
           # Workaround: credential work can outlast a prompt-cache keep-alive's admission.
-          # Remove when upstream rechecks admission after renewal and under the 401 retry lock.
+          # Remove when upstream rechecks admission under both renewal locks and before sending.
           ../../../patches/hermes-agent-cache-warm-admission.patch
         ]
         ++ lib.optionals miseEnabled [

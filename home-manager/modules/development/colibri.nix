@@ -114,12 +114,13 @@ let
     inherit src;
 
     patches = [
-      # Workaround: backend-specific defaults read COLI_CUDA before GPU selection.
-      # Remove when upstream applies these defaults after resolving the backend.
+      # Workaround: the launcher applies tier defaults before resolving the backend.
+      # Remove when upstream selects the backend first and leaves V4 cache sizing to the engine.
       ../../../patches/colibri-gpu-launch-defaults.patch
     ]
     ++ lib.optionals (pkgs.stdenv.hostPlatform.isLinux && finalAttrs.doCheck) [
-      # Isolate the OpenMP sizing tests from the host quota.
+      # Workaround: upstream OpenMP sizing tests depend on the host CPU quota.
+      # Remove when upstream isolates the quota and fails on fixture setup errors.
       ../../../patches/colibri-openmp-cgroup-quota.patch
     ];
 

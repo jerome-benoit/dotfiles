@@ -1,8 +1,8 @@
 # base: NousResearch/hermes-agent 1fb9176bb651a80ff13e74a1ff6943db2350b70c
 # prerequisites: none (applied to the check source, not the wheel)
-# intent: exercise prompt-cache admission around credential renewal and the 401 retry lock.
+# intent: exercise prompt-cache admission during credential renewal and after waiting for either renewal lock.
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794
-# removal: remove when upstream covers both admission boundaries in its installed regression tests.
+# removal: remove when upstream regression tests cover renewal and both lock waits.
 diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py b/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
 --- a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
 +++ b/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
@@ -18,11 +18,11 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
      accepted.clear()
      accepted.add(RENEWED)
  
-+    warmer._refresh_credentials()
++    warmer._refresh_credentials(run)
      reply = warmer._send(run)
  
      assert reply.usage.cache_read_input_tokens == 5000
-@@ -127,6 +129,54 @@
+@@ -127,6 +129,84 @@
      assert agent._anthropic_api_key == run.billing["api_key"] == RENEWED and run.client is agent._anthropic_client
  
  
@@ -42,6 +42,36 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
 +            run.refresh_deadline_at = 0
 +
 +    monkeypatch.setattr(agent, "_refresh_request_credentials", refresh)
++    warmer._refresh(run)
++
++    assert not sent
++    assert run.budget.used == 0 and run.budget.spent_usd == 0
++    assert warmer.last_sent_at is None
++
++
++@pytest.mark.parametrize("stop", ["cancel", "expiry"])
++def test_refresh_does_not_renew_after_losing_admission_under_credential_lock(wire, monkeypatch, stop):
++    from contextlib import contextmanager
++    from agent import client_lifecycle
++
++    sent, accepted = wire
++    accepted.add(ARMED)
++    agent = _agent()
++    warmer, run = _armed(agent)
++    decision = SimpleNamespace(action="warm", warm_cost=0.01, miss_cost=0.10)
++    monkeypatch.setattr(warmer, "_evaluate", lambda _: decision)
++
++    @contextmanager
++    def lock(_agent):
++        if stop == "cancel":
++            warmer.cancel("turn started")
++        else:
++            run.refresh_deadline_at = 0
++        yield
++
++    monkeypatch.setattr(client_lifecycle, "credential_refresh_lock", lock)
++    monkeypatch.setattr(agent, "_refresh_request_credentials",
++                        lambda: pytest.fail("renewed a stale keep-alive"))
 +    warmer._refresh(run)
 +
 +    assert not sent

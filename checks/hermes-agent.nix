@@ -266,6 +266,8 @@ pkgs.runCommand "check-hermes-agent"
         warmer_test: [
             "test_a_401_gets_the_loops_one_refresh_and_exactly_one_resend",
             "test_refresh_does_not_send_after_losing_admission",
+            "test_refresh_does_not_renew_after_losing_admission_under_credential_lock",
+            "test_keepalive_after_a_pool_row_renewal_sends_the_renewed_token_and_the_same_bytes",
             "test_401_does_not_renew_after_losing_admission_under_credential_lock",
         ],
         "providers/test_google_cutover_surface.py": [

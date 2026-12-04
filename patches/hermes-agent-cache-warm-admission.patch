@@ -3,7 +3,7 @@
 # intent: recheck prompt-cache send admission after credential renewal.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/159768 (introduced credential renewal)
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794
-# removal: remove when keep-alives recheck admission after credential renewal and after waiting for the renewal lock.
+# removal: remove when upstream rechecks admission under both renewal locks and before sending.
 diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecycle/warmer.py
 --- a/agent/prompt_cache_lifecycle/warmer.py
 +++ b/agent/prompt_cache_lifecycle/warmer.py
@@ -15,7 +15,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 +        if not self._still_admitted(run):
 +            return
 +        try:
-+            self._refresh_credentials()
++            self._refresh_credentials(run)
 +        except Exception as exc:  # health: allow BLE001 -- warming must never disturb the live turn; logged
 +            logger.info("%sprompt cache credential refresh failed: %s", self._prefix(), exc, exc_info=True)
 +            self._stop_if_current(run, f"credential refresh failed: {type(exc).__name__}")
@@ -23,7 +23,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          reserved = self._admit(run, decision)
          if reserved is None:
              return
-@@ -743,16 +752,13 @@
+@@ -743,16 +752,17 @@
              _remember_missed_route(b["session_id"], self._missed_route)
          logger.info("%sprompt cache warming disabled for session: keep-alive missed", self._prefix())
  
@@ -34,17 +34,22 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 -        step (``_refresh_request_credentials``), then the agent's live client. A 401 that judged the key
 -        gets the loop's renewal of the credential that sent it, then at most one resend, admitted again
 -        like the first send. Only the client changes; the replayed request is the same bytes."""
-+    def _refresh_credentials(self) -> None:
++    def _refresh_credentials(self, run: _Run) -> None:
++        from agent.client_lifecycle import credential_refresh_lock
++
          refresh = getattr(self.agent, "_refresh_request_credentials", None)
          if callable(refresh):
-             refresh()
+-            refresh()
++            with credential_refresh_lock(self.agent):
++                if self._still_admitted(run):
++                    refresh()
 +
 +    def _send(self, run: _Run) -> Any:
 +        """Send an admitted keep-alive and retry a judged credential at most once."""
          client = self._follow_credential(run)
          issued = self._credential_identity()
          try:
-@@ -760,7 +766,7 @@
+@@ -760,7 +770,7 @@
          except Exception as exc:
              # A late 401 (the turn cancelled or replaced this run, or its deadline passed) is the turn's
              # to answer: the keep-alive neither renews the credential nor resends.
@@ -53,7 +58,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
                  raise
          return self._send_with(run, self._follow_credential(run))
  
-@@ -786,7 +792,7 @@
+@@ -786,7 +796,7 @@
          return (getattr(agent, "api_key", None), getattr(agent, "_anthropic_api_key", None),
                  getattr(agent, "_credential_pool_entry_id", None))
  
@@ -62,7 +67,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          """Whether a 401 left a newer credential to resend on. Classified by the turn loop's own
          classifier (a relayed connect failure never judged the key) and acted on only for the
          credential that sent it (``issued``): a late 401 for a key the turn rotated away meanwhile
-@@ -804,6 +810,8 @@
+@@ -804,6 +814,8 @@
                  base_url=str(getattr(agent, "base_url", "") or ""), api_key=getattr(agent, "api_key", None))):
              return False
          with credential_refresh_lock(agent):
