@@ -113,8 +113,13 @@ let
     version = config.modules.core.lib.mkUnstableVersionWithBase colibriVersion inputs.colibri;
     inherit src;
 
-    # Upstream honors CPU quotas; isolate the OpenMP sizing tests from the host quota.
-    patches = lib.optionals (pkgs.stdenv.hostPlatform.isLinux && finalAttrs.doCheck) [
+    patches = [
+      # Workaround: launcher defaults use CUDA before GPU options and plans are resolved.
+      # Remove when upstream applies these defaults to the effective backend.
+      ../../../patches/colibri-gpu-launch-defaults.patch
+    ]
+    ++ lib.optionals (pkgs.stdenv.hostPlatform.isLinux && finalAttrs.doCheck) [
+      # Isolate the OpenMP sizing tests from the host quota.
       ../../../patches/colibri-openmp-cgroup-quota.patch
     ];
 
@@ -136,6 +141,7 @@ let
     checkPhase = ''
       runHook preCheck
       make -C c test-c ARCH=${archBaseline}
+      python3 -m unittest discover -s c/tests -p test_v4_cli.py -k cuda_defaults_follow
       runHook postCheck
     '';
 

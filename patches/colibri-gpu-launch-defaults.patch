@@ -1,0 +1,151 @@
+# base: JustVugg/colibri 2a89b1db88c2dac71d365c11385522da45e2e3b3
+# prerequisites: none
+# intent: choose backend-specific launcher defaults after resolving the effective backend.
+# upstream: https://github.com/JustVugg/colibri/pull/3204 (introduced the CUDA cache recipe)
+# removal: remove when GPU flags and auto-tier determine the backend before launcher defaults are applied.
+diff --git a/c/coli b/c/coli
+--- a/c/coli
++++ b/c/coli
+@@ -649,46 +649,6 @@
+             if sys.platform != "win32":
+                 env.setdefault("OMP_PROC_BIND", "close")
+                 env.setdefault("OMP_PLACES", "cores")
+-    # DeepSeek V4.1 and GLM-5.3 streaming on the CUDA tier: the CPU computes the host pool's expert
+-    # pairs while the card computes its own, so on a hybrid CPU every physical core helps once the pairs
+-    # are handed out as they come (COLI_VK_HYBRID_SCHED=dynamic), and a few promotions a forward move a
+-    # partial host pool's hot experts onto the card (COLI_VK_TIER_PROMOTE_PARTIAL=4), with a decode
+-    # row's pool pairs split with the card (COLI_VK_HYBRID_SPLIT=512). Measured on an i5-13500 (6 P + 8
+-    # E cores), an RTX PRO 4000 24 GB and 64 GB, six 256-token turns (t116): V4.1 4.6-5.4 -> 12.4-13.5
+-    # tok/s, GLM-5.3 Flash 5.6-6.4 -> 9.2-9.6. Qwen3.8, mostly on the card, lost 10-40% with the whole
+-    # team, so the others keep theirs. Each is a default: a variable the user set wins.
+-    # The partial promotions on Vulkan too: its tier copies a victim down by the copy engine where uploads
+-    # are staged (a card without Resizable BAR; with it the tier keeps them off by itself). GLM-5.3 Flash
+-    # on that RTX PRO 4000, four 300-token answers a serve, two serves a side alternated (t326): decode
+-    # 4.47 -> 5.23 and 5.50 -> 5.95 tok/s on average, 10-12% from the second answer, the prompt the same.
+-    if arch in ("deepseek_v41", "glm53") and env.get("COLI_CUDA") != "1" and env.get("COLI_VULKAN") != "0":
+-        env.setdefault("COLI_VK_TIER_PROMOTE_PARTIAL", "4")
+-    # DeepSeek V4 Flash on the CUDA tier, the same recipe: its engine sizes its RAM cache before the tier
+-    # starts and gives none of it back, so the tier's host pool held 40-92 experts in 0.5-0.8 GiB and the
+-    # promotions had nothing to move. The cache at its least (COLI_V4_EXPERT_SLOTS=22: the 16 pins and the 6
+-    # routed) leaves the pool the RAM (6015 experts in 38.75 GiB). UD-IQ1_S on that RTX PRO 4000 with 62 GB,
+-    # four 300-token answers a serve, two serves a side alternated (t331): prompt 16.0-22.9 -> 19.2-28.0
+-    # tok/s; decode the first answer 5.90-6.08 -> 5.12-5.14, the fourth 6.38-6.69 -> 7.07-7.08 (the
+-    # promotions place the hot experts as a conversation goes; on average over the four 6.26-6.59 against
+-    # 6.27-6.29). On Vulkan the same lost (prompt 15.4-19.3 -> 13.8-16.1, decode 6.14-6.31 -> 5.27-5.79), so
+-    # the cache keeps its size there.
+-    if arch == "deepseek_v4" and env.get("COLI_CUDA") == "1":
+-        env.setdefault("COLI_V4_EXPERT_SLOTS", "22")
+-        env.setdefault("COLI_VK_TIER_PROMOTE_PARTIAL", "4")
+-        env.setdefault("COLI_VK_HYBRID_SPLIT", "512")
+-    if arch in ("deepseek_v41", "glm53") and env.get("COLI_CUDA") == "1":
+-        env.setdefault("COLI_VK_TIER_PROMOTE_PARTIAL", "4")
+-        env.setdefault("COLI_VK_HYBRID_SPLIT", "512")
+-        if env.get("COLI_OMP_TEAM_AUTO") and not env.get("COLI_NO_OMP_TUNE"):
+-            from resource_plan import (performance_core_count, physical_cpu_count, bound_team,
+-                                       cgroup_cpu_quota, allowed_cpu_count)
+-            perf, phys = performance_core_count(), physical_cpu_count()
+-            if perf and phys and perf < phys:
+-                env["OMP_NUM_THREADS"] = str(bound_team(phys, cgroup_cpu_quota(), allowed_cpu_count()))
+-                env.setdefault("COLI_VK_HYBRID_SCHED", "dynamic")
+-                # the team as measured: omp_tune.h's probe would see the E-cores' slower region
+-                # and take them out again
+-                env.pop("COLI_OMP_TEAM_AUTO", None)
+     env["NGEN"] = str(ngen_for(a, family=arch))
+     if a.temp is not None: env["COLI_TEMP"] = str(a.temp)
+     # SNAP is how every engine but GLM learns its model directory. env_for()
+@@ -846,6 +806,46 @@
+                 gain=100.0*profile["gain"]
+                 print(f"  {C.dim}[TUNE] applied measured profile · +{gain:.1f}% "
+                       f"calibration throughput{C.r}",file=sys.stderr)
++    # DeepSeek V4.1 and GLM-5.3 streaming on the CUDA tier: the CPU computes the host pool's expert
++    # pairs while the card computes its own, so on a hybrid CPU every physical core helps once the pairs
++    # are handed out as they come (COLI_VK_HYBRID_SCHED=dynamic), and a few promotions a forward move a
++    # partial host pool's hot experts onto the card (COLI_VK_TIER_PROMOTE_PARTIAL=4), with a decode
++    # row's pool pairs split with the card (COLI_VK_HYBRID_SPLIT=512). Measured on an i5-13500 (6 P + 8
++    # E cores), an RTX PRO 4000 24 GB and 64 GB, six 256-token turns (t116): V4.1 4.6-5.4 -> 12.4-13.5
++    # tok/s, GLM-5.3 Flash 5.6-6.4 -> 9.2-9.6. Qwen3.8, mostly on the card, lost 10-40% with the whole
++    # team, so the others keep theirs. Each is a default: a variable the user set wins.
++    # The partial promotions on Vulkan too: its tier copies a victim down by the copy engine where uploads
++    # are staged (a card without Resizable BAR; with it the tier keeps them off by itself). GLM-5.3 Flash
++    # on that RTX PRO 4000, four 300-token answers a serve, two serves a side alternated (t326): decode
++    # 4.47 -> 5.23 and 5.50 -> 5.95 tok/s on average, 10-12% from the second answer, the prompt the same.
++    if arch in ("deepseek_v41", "glm53") and env.get("COLI_CUDA") != "1" and env.get("COLI_VULKAN") != "0":
++        env.setdefault("COLI_VK_TIER_PROMOTE_PARTIAL", "4")
++    # DeepSeek V4 Flash on the CUDA tier, the same recipe: its engine sizes its RAM cache before the tier
++    # starts and gives none of it back, so the tier's host pool held 40-92 experts in 0.5-0.8 GiB and the
++    # promotions had nothing to move. The cache at its least (COLI_V4_EXPERT_SLOTS=22: the 16 pins and the 6
++    # routed) leaves the pool the RAM (6015 experts in 38.75 GiB). UD-IQ1_S on that RTX PRO 4000 with 62 GB,
++    # four 300-token answers a serve, two serves a side alternated (t331): prompt 16.0-22.9 -> 19.2-28.0
++    # tok/s; decode the first answer 5.90-6.08 -> 5.12-5.14, the fourth 6.38-6.69 -> 7.07-7.08 (the
++    # promotions place the hot experts as a conversation goes; on average over the four 6.26-6.59 against
++    # 6.27-6.29). On Vulkan the same lost (prompt 15.4-19.3 -> 13.8-16.1, decode 6.14-6.31 -> 5.27-5.79), so
++    # the cache keeps its size there.
++    if arch == "deepseek_v4" and env.get("COLI_CUDA") == "1":
++        env.setdefault("COLI_V4_EXPERT_SLOTS", "22")
++        env.setdefault("COLI_VK_TIER_PROMOTE_PARTIAL", "4")
++        env.setdefault("COLI_VK_HYBRID_SPLIT", "512")
++    if arch in ("deepseek_v41", "glm53") and env.get("COLI_CUDA") == "1":
++        env.setdefault("COLI_VK_TIER_PROMOTE_PARTIAL", "4")
++        env.setdefault("COLI_VK_HYBRID_SPLIT", "512")
++        if env.get("COLI_OMP_TEAM_AUTO") and not env.get("COLI_NO_OMP_TUNE"):
++            from resource_plan import (performance_core_count, physical_cpu_count, bound_team,
++                                       cgroup_cpu_quota, allowed_cpu_count)
++            perf, phys = performance_core_count(), physical_cpu_count()
++            if perf and phys and perf < phys:
++                env["OMP_NUM_THREADS"] = str(bound_team(phys, cgroup_cpu_quota(), allowed_cpu_count()))
++                env.setdefault("COLI_VK_HYBRID_SCHED", "dynamic")
++                # the team as measured: omp_tune.h's probe would see the E-cores' slower region
++                # and take them out again
++                env.pop("COLI_OMP_TEAM_AUTO", None)
+     # Kimi's CUDA path is gated on K3_CUDA, not COLI_CUDA. --gpu / --vram /
+     # auto-tier write COLI_CUDA=1 after proving the build; without this copy
+     # the flag was accepted and the experts still stayed on the CPU.
+diff --git a/c/tests/test_v4_cli.py b/c/tests/test_v4_cli.py
+--- a/c/tests/test_v4_cli.py
++++ b/c/tests/test_v4_cli.py
+@@ -35,6 +35,45 @@
+         (root / "tokenizer.json").write_text("{}", encoding="utf-8")
+         return directory, root
+ 
++    def test_v4_cuda_defaults_follow_the_effective_backend(self):
++        cases = [
++            ("auto", None, {}, "1", "22"),
++            (None, 4, {}, "1", "22"),
++            ("none", None, {"COLI_CUDA": "1"}, "0", None),
++            ("auto", None, {"COLI_V4_EXPERT_SLOTS": "32"}, "1", "32"),
++        ]
++        for gpu, vram, environ, cuda, slots in cases:
++            with self.subTest(gpu=gpu, vram=vram, environ=environ), \
++                 mock.patch.dict(os.environ, environ, clear=True), \
++                 mock.patch.object(self.cli, "vulkan_gpu", return_value=False), \
++                 mock.patch.object(self.cli, "dsv4_cuda_available", return_value=True):
++                args = argparse.Namespace(model="/model", gpu=gpu, vram=vram,
++                                          ngen=32, temp=None, ram=None, ctx=None)
++                env = self.cli.env_for_engine(args, "deepseek_v4")
++                self.assertEqual(env["COLI_CUDA"], cuda)
++                self.assertEqual(env.get("COLI_V4_EXPERT_SLOTS"), slots)
++
++    def test_v4_cuda_defaults_follow_the_auto_tier_plan(self):
++        args = argparse.Namespace(model="/model", gpu=None, vram=None,
++                                  ngen=32, temp=None, ram=None, ctx=None,
++                                  auto_tier=True, no_tune_profile=True)
++        for budget in (0, 4_000_000_000):
++            with self.subTest(budget=budget), \
++                 mock.patch.dict(os.environ, {}, clear=True), \
++                 mock.patch.object(self.cli, "dsv4_cuda_available", return_value=True):
++                plan = {
++                    "policy": {"name": "balanced"},
++                    "cpu": {"physical_cores": 4},
++                    "tiers": {
++                        "ram": {"budget_bytes": 8_000_000_000},
++                        "vram": {"budget_bytes": budget,
++                                 "devices": [{"index": 0, "free_bytes": budget}]},
++                    },
++                }
++                env = self.cli.env_for_engine(args, "deepseek_v4", plan=plan)
++                self.assertEqual(env.get("COLI_CUDA"), "1" if budget else None)
++                self.assertEqual(env.get("COLI_V4_EXPERT_SLOTS"), "22" if budget else None)
++
+     def test_model_arch_detects_deepseek_v4(self):
+         directory, root = self.make_model()
+         try:

@@ -1,0 +1,142 @@
+# base: NousResearch/hermes-agent 1fb9176bb651a80ff13e74a1ff6943db2350b70c
+# prerequisites: none
+# intent: recheck prompt-cache send admission after credential renewal.
+# upstream: https://github.com/NousResearch/hermes-agent/pull/159768 (introduced credential renewal)
+# removal: remove when keep-alives recheck admission after credential renewal and after waiting for the renewal lock.
+diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecycle/warmer.py
+--- a/agent/prompt_cache_lifecycle/warmer.py
++++ b/agent/prompt_cache_lifecycle/warmer.py
+@@ -629,6 +629,15 @@
+                 return
+             self._stop_if_current(run, decision.stop_reason)
+             return
++        # Renewal can block: do not reserve or publish an in-flight send until it returns.
++        if not self._still_admitted(run):
++            return
++        try:
++            self._refresh_credentials()
++        except Exception as exc:  # health: allow BLE001 -- warming must never disturb the live turn; logged
++            logger.info("%sprompt cache credential refresh failed: %s", self._prefix(), exc, exc_info=True)
++            self._stop_if_current(run, f"credential refresh failed: {type(exc).__name__}")
++            return
+         reserved = self._admit(run, decision)
+         if reserved is None:
+             return
+@@ -743,16 +752,13 @@
+             _remember_missed_route(b["session_id"], self._missed_route)
+         logger.info("%sprompt cache warming disabled for session: keep-alive missed", self._prefix())
+ 
+-    def _send(self, run: _Run) -> Any:
+-        """One keep-alive on the credential a request sent now would carry. Credentials rotate while the
+-        chat idles (Nous agent keys hourly, Anthropic OAuth tokens about every 8 h, pool rows renewed by a
+-        sibling process), so the client is not the one armed with: first the turn loop's own pre-request
+-        step (``_refresh_request_credentials``), then the agent's live client. A 401 that judged the key
+-        gets the loop's renewal of the credential that sent it, then at most one resend, admitted again
+-        like the first send. Only the client changes; the replayed request is the same bytes."""
++    def _refresh_credentials(self) -> None:
+         refresh = getattr(self.agent, "_refresh_request_credentials", None)
+         if callable(refresh):
+             refresh()
++
++    def _send(self, run: _Run) -> Any:
++        """Send an admitted keep-alive and retry a judged credential at most once."""
+         client = self._follow_credential(run)
+         issued = self._credential_identity()
+         try:
+@@ -760,7 +766,7 @@
+         except Exception as exc:
+             # A late 401 (the turn cancelled or replaced this run, or its deadline passed) is the turn's
+             # to answer: the keep-alive neither renews the credential nor resends.
+-            if not (self._still_admitted(run) and self._renewed_after_401(exc, issued) and self._still_admitted(run)):
++            if not (self._still_admitted(run) and self._renewed_after_401(run, exc, issued) and self._still_admitted(run)):
+                 raise
+         return self._send_with(run, self._follow_credential(run))
+ 
+@@ -786,7 +792,7 @@
+         return (getattr(agent, "api_key", None), getattr(agent, "_anthropic_api_key", None),
+                 getattr(agent, "_credential_pool_entry_id", None))
+ 
+-    def _renewed_after_401(self, exc: Exception, issued: tuple[Any, Any, Any]) -> bool:
++    def _renewed_after_401(self, run: _Run, exc: Exception, issued: tuple[Any, Any, Any]) -> bool:
+         """Whether a 401 left a newer credential to resend on. Classified by the turn loop's own
+         classifier (a relayed connect failure never judged the key) and acted on only for the
+         credential that sent it (``issued``): a late 401 for a key the turn rotated away meanwhile
+@@ -804,6 +810,8 @@
+                 base_url=str(getattr(agent, "base_url", "") or ""), api_key=getattr(agent, "api_key", None))):
+             return False
+         with credential_refresh_lock(agent):
++            if not self._still_admitted(run):
++                return False
+             rotated = self._credential_identity() != issued
+             renewed = rotated or self._renew_pool_row() or refresh_after_401(
+                 agent, exc, TurnRetryState(), 401).refreshed
+diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py b/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
+--- a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
++++ b/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
+@@ -11,6 +11,7 @@
+ import os
+ import time
+ from pathlib import Path
++from types import SimpleNamespace
+ 
+ import httpx
+ import pytest
+@@ -116,6 +117,7 @@
+     accepted.clear()
+     accepted.add(RENEWED)
+ 
++    warmer._refresh_credentials()
+     reply = warmer._send(run)
+ 
+     assert reply.usage.cache_read_input_tokens == 5000
+@@ -127,6 +129,50 @@
+     assert agent._anthropic_api_key == run.billing["api_key"] == RENEWED and run.client is agent._anthropic_client
+ 
+ 
++@pytest.mark.parametrize("stop", ["cancel", "expiry"])
++def test_refresh_does_not_send_after_losing_admission(wire, monkeypatch, stop):
++    sent, accepted = wire
++    accepted.add(ARMED)
++    agent = _agent()
++    warmer, run = _armed(agent)
++    decision = SimpleNamespace(action="warm", warm_cost=0.01, miss_cost=0.10)
++    monkeypatch.setattr(warmer, "_evaluate", lambda _: decision)
++
++    def refresh():
++        if stop == "cancel":
++            warmer.cancel("turn started")
++        else:
++            run.refresh_deadline_at = 0
++
++    monkeypatch.setattr(agent, "_refresh_request_credentials", refresh)
++    warmer._refresh(run)
++
++    assert not sent
++    assert run.budget.used == 0 and run.budget.spent_usd == 0
++    assert warmer.last_sent_at is None
++
++
++def test_401_does_not_renew_after_losing_admission_under_credential_lock(wire, monkeypatch):
++    from contextlib import contextmanager
++    from agent import client_lifecycle
++
++    sent, _ = wire
++    agent = _agent()
++    warmer, run = _armed(agent)
++
++    @contextmanager
++    def lock(_agent):
++        warmer.cancel("turn started")
++        yield
++
++    monkeypatch.setattr(client_lifecycle, "credential_refresh_lock", lock)
++    monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_token_for_failed_key",
++                        lambda _: pytest.fail("renewed a cancelled keep-alive"))
++    with pytest.raises(Exception, match="revoked"):
++        warmer._send(run)
++    assert len(sent) == 1
++
++
+ @pytest.mark.parametrize("renewed_works", [True, False])
+ def test_a_401_gets_the_loops_one_refresh_and_exactly_one_resend(wire, monkeypatch, renewed_works):
+     """A token revoked before its local expiry: the pre-request step finds nothing newer, the 401 gets the

@@ -58,6 +58,9 @@ let
           # Workaround: Hermes cannot stage provider directories copied from the read-only store.
           # Remove when upstream can publish and clean read-only provider snapshots.
           ../../../patches/hermes-agent-nix-provider-snapshot.patch
+          # Workaround: credential renewal can outlast a prompt-cache keep-alive's admission.
+          # Remove when upstream rechecks admission after renewal and before sending.
+          ../../../patches/hermes-agent-cache-warm-admission.patch
         ]
         ++ lib.optionals miseEnabled [
           # Workaround: local login profiles can put their tools ahead of inherited shims.
