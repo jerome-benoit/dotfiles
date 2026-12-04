@@ -1,7 +1,7 @@
 # base: NousResearch/hermes-agent 1fb9176bb651a80ff13e74a1ff6943db2350b70c
 # prerequisites: none (applied to the check source, not the wheel)
 # intent: exercise keep-alive admission, credential attribution and per-attempt timing.
-# issues: https://github.com/NousResearch/hermes-agent/issues/163794
+# issues: https://github.com/NousResearch/hermes-agent/issues/163794 https://github.com/NousResearch/hermes-agent/issues/164087 https://github.com/NousResearch/hermes-agent/issues/164088 https://github.com/NousResearch/hermes-agent/issues/164089 https://github.com/NousResearch/hermes-agent/issues/164090
 # removal: remove when upstream covers the admission, attribution and retry timing regressions.
 diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py b/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
 --- a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py

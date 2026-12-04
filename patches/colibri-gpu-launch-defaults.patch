@@ -2,8 +2,8 @@
 # prerequisites: none
 # intent: choose backend-specific launcher defaults after resolving the effective backend.
 # upstream: https://github.com/JustVugg/colibri/pull/3204 (introduced the CUDA cache recipe)
-# issues: https://github.com/JustVugg/colibri/issues/3235
-# removal: remove when upstream resolves the backend before tier defaults and does not cap the V4 RAM cache in the launcher.
+# issues: https://github.com/JustVugg/colibri/issues/3235 (backend order); https://github.com/JustVugg/colibri/pull/3238#issuecomment-7414268359 (tier opt-outs and profile precedence); https://github.com/JustVugg/colibri/issues/3244 (V4 cache sizing).
+# removal: remove when upstream resolves the backend before tier defaults, honors opt-outs and keeps V4 cache sizing in the engine.
 diff --git a/c/coli b/c/coli
 --- a/c/coli
 +++ b/c/coli

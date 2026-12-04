@@ -29,6 +29,21 @@ provenance and tracked issues; omit empty issue fields. Document a concrete
 replacement condition when applicable, not a circular condition for local policy.
 Proposals are not fixes in the pin, and partial coverage stays explicit.
 
+Use [Patch and Workaround Tracking](../../../patches/README.md) for all patches,
+inline workarounds, and confirmed upstream follow-ups without a local patch.
+At each input refresh:
+
+1. Reconcile the register against `git ls-files '*.patch'` and
+   `git grep -n -E '^[[:space:]]*#[[:space:]]*Workaround:'`.
+   Include new or removed exceptions and coalesce comments that point to a patch.
+2. Read every tracked issue, proposal, and discussion, including those for
+   unchanged inputs. Check what each one covers and what remains unreported.
+3. Check any upstream fix against the selected commit or release and run the
+   targeted check without the workaround before removing it.
+4. Record the observed upstream status, fix reference, presence in the pin,
+   verification and keep/rebase/remove decision in the refresh PR. A merged PR
+   or closed issue is not proof the selected source contains a fix.
+
 ### Partition and source equivalence
 
 Caveman Hermes parser, membership, ownership and restore remain one unit.
