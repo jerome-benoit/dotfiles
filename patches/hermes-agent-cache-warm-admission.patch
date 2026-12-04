@@ -156,7 +156,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          self._announce()
          if miss is not None and not miss.startswith("cache refresh missed"):
              self._stop_if_current(run, miss)
-@@ -743,27 +788,53 @@
+@@ -743,27 +788,59 @@
              _remember_missed_route(b["session_id"], self._missed_route)
          logger.info("%sprompt cache warming disabled for session: keep-alive missed", self._prefix())
  
@@ -190,16 +190,22 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 +            return client
 +        # A concurrent rotation may close the turn's shared client.
 +        local = self.agent._build_anthropic_client_for_key(self.agent._request_anthropic_client_key())
-+        clients.callback(local.close)
++        clients.callback(self._close_warm_client, local)
 +        return local
++
++    def _close_warm_client(self, client: Any) -> None:
+         try:
+-            return self._send_with(run, client)
++            client.close()
++        except Exception:  # health: allow BLE001 -- cleanup must not discard a completed keep-alive
++            logger.debug("%sprompt cache client close failed", self._prefix(), exc_info=True)
 +
 +    def _send(
 +        self, run: _Run, client: Any, issued: tuple[Any, Any, Any], decision: CacheWarmingDecision,
 +        clients: contextlib.ExitStack,
 +    ) -> tuple[Any, float]:
 +        """Send an admitted keep-alive and retry a judged credential at most once."""
-         try:
--            return self._send_with(run, client)
++        try:
 +            return self._send_attempt(run, client)
          except Exception as exc:
              # A late 401 (the turn cancelled or replaced this run, or its deadline passed) is the turn's
@@ -224,7 +230,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
      def _still_admitted(self, run: _Run) -> bool:
          with self._lock:
              return self._may_send(run)
-@@ -776,7 +847,10 @@
+@@ -776,7 +853,10 @@
          agent, b = self.agent, run.billing
          if _route_key(agent.provider, agent.base_url, b["model"]) != _route_key(b["provider"], b["base_url"], b["model"]):
              raise RuntimeError("credential renewal moved the route off the cached prefix")
@@ -236,7 +242,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          b["api_key"] = getattr(agent, "api_key", b["api_key"])
          return run.client
  
-@@ -786,8 +860,11 @@
+@@ -786,8 +866,11 @@
          return (getattr(agent, "api_key", None), getattr(agent, "_anthropic_api_key", None),
                  getattr(agent, "_credential_pool_entry_id", None))
  
@@ -250,7 +256,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          classifier (a relayed connect failure never judged the key) and acted on only for the
          credential that sent it (``issued``): a late 401 for a key the turn rotated away meanwhile
          resends on the current key without renewing it again. Otherwise the turn loop's renewals of
-@@ -800,17 +877,21 @@
+@@ -800,17 +883,21 @@
  
          agent = self.agent
          if getattr(exc, "status_code", None) != 401 or not key_was_judged(classify_api_error(
@@ -399,7 +405,7 @@ diff --git a/agent/client_lifecycle.py b/agent/client_lifecycle.py
 diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.py
 --- a/agent/credential_auth_recovery.py
 +++ b/agent/credential_auth_recovery.py
-@@ -49,6 +49,39 @@
+@@ -49,6 +49,43 @@
      return classified.reason is not FailoverReason.timeout
  
  
@@ -418,6 +424,10 @@ diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.
 +        return None
 +    if agent.api_mode == "anthropic_messages":
 +        active_url, live = agent._anthropic_base_url or agent.base_url, agent._anthropic_api_key
++        headers = getattr(agent._anthropic_client, "default_headers", {})
++        authorization = [value for name, value in headers.items() if name.lower() == "authorization"]
++        if authorization != [f"Bearer {live}"]:
++            live = None
 +    else:
 +        active_url = agent.base_url
 +        client = getattr(agent, "client", None)
@@ -439,7 +449,7 @@ diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.
  def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code: Optional[int]) -> AuthRefresh:
      """Per-provider one-shot credential refresh on a 401 (codex/xai, vertex, nous, a profile's
      ``refresh_runtime_credentials``, anthropic) and xAI's stale-token 403. ``retry`` is the attempt's
-@@ -60,6 +93,10 @@
+@@ -60,6 +97,10 @@
      if status_code != 401 and not _is_xai_bad_credentials_403(agent.provider, status_code, api_error):
          return AuthRefresh(False)
      with credential_refresh_lock(agent):

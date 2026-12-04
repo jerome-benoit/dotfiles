@@ -288,6 +288,10 @@ pkgs.runCommand "check-hermes-agent"
         "agent/prompt_cache_lifecycle/test_backtest_rulings.py": [
             "test_2_a_human_auto_chat_sends_5m_until_its_first_long_pause_then_1h_for_good",
         ],
+        "agent/prompt_cache_lifecycle/test_budget_and_caps.py": [
+            "test_a_keep_alive_on_the_wire_when_its_run_is_replaced_still_counts_against_the_user_turn",
+            "test_a_miss_that_lands_after_its_run_was_replaced_still_ends_the_budget_and_decides_step_two",
+        ],
         "agent/prompt_cache_lifecycle/test_review_round_two.py": [
             "test_a_late_miss_after_its_run_ended_with_no_successor_still_decides_step_two",
         ],

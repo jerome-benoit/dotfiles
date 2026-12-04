@@ -3,6 +3,43 @@
 # intent: exercise keep-alive admission, credential attribution and per-attempt timing.
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794 https://github.com/NousResearch/hermes-agent/issues/164087 https://github.com/NousResearch/hermes-agent/issues/164088 https://github.com/NousResearch/hermes-agent/issues/164089 https://github.com/NousResearch/hermes-agent/issues/164090
 # removal: keep these regressions active when retiring the runtime patch; remove the test patch only with equivalent upstream tests and updated check selectors.
+diff --git a/tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py b/tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py
+--- a/tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py
++++ b/tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py
+@@ -13,6 +13,7 @@
+ on a barrier, so nothing sleeps."""
+ 
+ import threading
++from copy import copy
+ from decimal import Decimal
+ from types import SimpleNamespace
+ 
+@@ -45,6 +46,9 @@
+     def with_options(self, **kw):
+         return self
+ 
++    def close(self):
++        self.messages = None
++
+     def _create(self, **kw):
+         self.calls.append(kw)
+         if self.hold:
+@@ -80,6 +84,7 @@
+     agent = SimpleNamespace(
+         api_mode="anthropic_messages", _use_prompt_caching=True, _cache_disabled=False, _cache_ttl="1h",
+         _interrupt_requested=False, _anthropic_client=client or _Client(), model="claude-opus-4-7",
++        _build_anthropic_client_for_key=copy,
+         provider="anthropic", base_url="https://api.anthropic.com", api_key="", session_api_calls=7,
+         session_prompt_tokens=0, session_completion_tokens=0, session_total_tokens=0, session_input_tokens=0,
+         session_output_tokens=0, session_cache_read_tokens=0, session_cache_write_tokens=0, session_reasoning_tokens=0,
+@@ -90,6 +95,7 @@
+             last_compression_rough_tokens=0, awaiting_real_usage_after_compression=False,
+             get_active_compression_failure_cooldown=lambda: None),
+     )
++    agent._request_anthropic_client_key = lambda: agent._anthropic_client
+     for key, value in over.items():
+         setattr(agent, key, value)
+     return agent
 diff --git a/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py b/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py
 --- a/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py
 +++ b/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py
@@ -170,7 +207,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
  
      assert reply.usage.cache_read_input_tokens == 5000
      before, after = sent
-@@ -127,6 +179,503 @@
+@@ -127,6 +179,532 @@
      assert agent._anthropic_api_key == run.billing["api_key"] == RENEWED and run.client is agent._anthropic_client
  
  
@@ -425,6 +462,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
 +
 +@pytest.mark.parametrize("mode,already_rotated,override", [
 +    ("anthropic_messages", False, False), ("anthropic_messages", True, False),
++    ("anthropic_messages", True, True),
 +    ("chat_completions", False, False), ("chat_completions", True, False),
 +    ("chat_completions", True, True),
 +])
@@ -437,12 +475,19 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
 +    agent.api_mode = mode
 +    agent.api_key = agent._anthropic_api_key = RENEWED if already_rotated else ARMED
 +    agent.base_url = agent._anthropic_base_url = "https://inference-api.nousresearch.com/v1"
++    headers = {"Authorization": f"Bearer {ARMED}"} if override else None
 +    if mode == "chat_completions":
 +        from openai import OpenAI
 +
 +        headers = {"authorization": f"Bearer {ARMED}"} if override else None
 +        client = OpenAI(api_key=agent.api_key, base_url=agent.base_url, default_headers=headers)
 +        monkeypatch.setattr(agent, "client", client, raising=False)
++    else:
++        from anthropic import Anthropic
++
++        agent._anthropic_client = Anthropic(
++            auth_token=agent._anthropic_api_key, base_url=agent.base_url, default_headers=headers,
++        )
 +    request = httpx.Request("POST", "https://inference-api.nousresearch.com/v1/messages",
 +                            headers={"Authorization": f"Bearer {ARMED}"})
 +    error = httpx.HTTPStatusError("rejected", request=request,
@@ -547,6 +592,10 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
 +        from openai import OpenAI
 +
 +        monkeypatch.setattr(agent, "client", OpenAI(api_key=RENEWED, base_url=origin), raising=False)
++    else:
++        from anthropic import Anthropic
++
++        agent._anthropic_client = Anthropic(auth_token=RENEWED, base_url=origin)
 +    pool_calls = []
 +
 +    def recover_with_pool(**kwargs):
@@ -614,7 +663,8 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
 +    assert cancelled_on_unlock == ([True] if stop == "unlock" else [])
 +
 +
-+def test_401_retry_owns_its_client_when_the_shared_transport_closes(wire, monkeypatch):
++@pytest.mark.parametrize("close_raises", [False, True])
++def test_401_retry_owns_its_client_when_the_shared_transport_closes(wire, monkeypatch, close_raises):
 +    from contextlib import contextmanager
 +    from agent import client_lifecycle, credential_auth_recovery
 +
@@ -625,6 +675,21 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
 +    monkeypatch.setattr(agent, "_refresh_request_credentials", lambda: None)
 +    lock = client_lifecycle.credential_refresh_lock(agent)
 +    renewed = []
++    if close_raises:
++        build = agent._build_anthropic_client_for_key
++
++        def build_with_failing_close(key):
++            client = build(key)
++            close = client.close
++
++            def close_transport():
++                close()
++                raise OSError("close failed")
++
++            monkeypatch.setattr(client, "close", close_transport)
++            return client
++
++        monkeypatch.setattr(agent, "_build_anthropic_client_for_key", build_with_failing_close)
 +
 +    @contextmanager
 +    def credential_lock(_agent):
@@ -644,6 +709,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
 +    assert [request.headers["Authorization"] for request in sent] == [
 +        f"Bearer {ARMED}", f"Bearer {RENEWED}",
 +    ]
++    assert warmer.last_sent_at is None
 +
 +
 +def test_401_does_not_renew_after_losing_admission_under_credential_lock(wire, monkeypatch):
@@ -674,7 +740,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
  @pytest.mark.parametrize("renewed_works", [True, False])
  def test_a_401_gets_the_loops_one_refresh_and_exactly_one_resend(wire, monkeypatch, renewed_works):
      """A token revoked before its local expiry: the pre-request step finds nothing newer, the 401 gets the
-@@ -141,11 +690,11 @@
+@@ -141,11 +719,11 @@
      agent = _agent()
      warmer, run = _armed(agent)
  
@@ -689,7 +755,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
      assert [r.headers["Authorization"] for r in sent] == [f"Bearer {ARMED}", f"Bearer {RENEWED}"]
      assert refreshed == [ARMED] and sent[0].content == sent[1].content
      assert agent._anthropic_api_key == RENEWED
-@@ -174,12 +723,13 @@
+@@ -174,12 +752,13 @@
          agent._anthropic_client = anthropic_adapter.build_anthropic_client(RENEWED, _BASE)
      sent.on_send = turn_acts
  
@@ -706,7 +772,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
          assert len(sent) == 1
  
  
-@@ -209,14 +759,14 @@
+@@ -209,14 +788,14 @@
      monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_oauth_pure", post)
      agent = _agent(pool=load_pool("anthropic"))
      warmer, run = _armed(agent)
@@ -724,7 +790,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
          assert len(sent) == 1 and agent._anthropic_api_key == ARMED
      assert posts == ["fake-refresh"] and agent._credential_pool_entry_id == "bound"
  
-@@ -235,6 +785,5 @@
+@@ -235,6 +814,5 @@
      agent = _agent()
      warmer, run = _armed(agent)
  
