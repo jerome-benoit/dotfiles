@@ -274,6 +274,7 @@ pkgs.runCommand "check-hermes-agent"
             "test_401_does_not_resend_after_losing_admission_during_renewal",
             "test_401_retry_uses_the_current_budget_after_tool_completion",
             "test_env_rotation_does_not_publish_a_mismatched_client_and_key",
+            "test_anthropic_pool_swap_does_not_expose_a_partially_published_client",
             "test_refresh_does_not_expose_the_client_before_admission",
             "test_nous_oauth_turn_does_not_wait_for_dotenv_adoption",
             "test_401_retry_uses_its_own_in_flight_timestamp",

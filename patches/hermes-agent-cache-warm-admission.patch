@@ -60,7 +60,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
      def _admit(self, run: _Run, decision: CacheWarmingDecision) -> Optional[float]:
          """The one send admission: ownership, cancellation, currency, deadline and the spend it draws on
          checked, the keep-alive reserved (count and estimated cost), and the run marked in flight, in one
-@@ -590,28 +624,28 @@
+@@ -590,28 +624,29 @@
          with self._lock:
              if not self._may_send(run):
                  return None
@@ -91,8 +91,8 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
              run.refreshing = True
              return decision.warm_cost
  
-+    def _admit_retry(self, run: _Run, decision: CacheWarmingDecision) -> bool:
-+        """A rejected send reserves one warm; move it only if the retry draws on another budget."""
++    def _admit_retry(self, run: _Run, decision: CacheWarmingDecision, *, reserve: bool = True) -> bool:
++        """Check the current budget; transfer the existing reservation only when resending."""
 +        with self._lock:
 +            if not self._may_send(run):
 +                return False
@@ -100,15 +100,16 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 +            if tool != run.inflight_tool:
 +                if not self._check_send_budget(run, decision, tool):
 +                    return False
-+                self._adjust_send_budget(run, decision, run.inflight_tool, -1)
-+                self._adjust_send_budget(run, decision, tool, 1)
-+                run.inflight_tool = tool
++                if reserve:
++                    self._adjust_send_budget(run, decision, run.inflight_tool, -1)
++                    self._adjust_send_budget(run, decision, tool, 1)
++                    run.inflight_tool = tool
 +            return True
 +
      def _refresh(self, run: _Run) -> None:
          from hermes_logging import set_session_context
  
-@@ -629,22 +663,28 @@
+@@ -629,22 +664,28 @@
                  return
              self._stop_if_current(run, decision.stop_reason)
              return
@@ -144,7 +145,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          self._announce()
          if miss is not None and not miss.startswith("cache refresh missed"):
              self._stop_if_current(run, miss)
-@@ -743,27 +783,45 @@
+@@ -743,27 +784,46 @@
              _remember_missed_route(b["session_id"], self._missed_route)
          logger.info("%sprompt cache warming disabled for session: keep-alive missed", self._prefix())
  
@@ -187,8 +188,9 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
              # A late 401 (the turn cancelled or replaced this run, or its deadline passed) is the turn's
              # to answer: the keep-alive neither renews the credential nor resends.
 -            if not (self._still_admitted(run) and self._renewed_after_401(exc, issued) and self._still_admitted(run)):
-+            retry_client = self._client_after_401(run, exc, issued) if self._still_admitted(run) else None
-+            if retry_client is None or not self._admit_retry(run, decision):
++            retry_client = (self._client_after_401(run, exc, issued, decision)
++                            if self._still_admitted(run) else None)
++            if retry_client is None:
                  raise
 -        return self._send_with(run, self._follow_credential(run))
 +        return self._send_attempt(run, retry_client)
@@ -205,7 +207,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
      def _still_admitted(self, run: _Run) -> bool:
          with self._lock:
              return self._may_send(run)
-@@ -776,7 +834,10 @@
+@@ -776,7 +836,10 @@
          agent, b = self.agent, run.billing
          if _route_key(agent.provider, agent.base_url, b["model"]) != _route_key(b["provider"], b["base_url"], b["model"]):
              raise RuntimeError("credential renewal moved the route off the cached prefix")
@@ -217,18 +219,20 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          b["api_key"] = getattr(agent, "api_key", b["api_key"])
          return run.client
  
-@@ -786,8 +847,8 @@
+@@ -786,8 +849,10 @@
          return (getattr(agent, "api_key", None), getattr(agent, "_anthropic_api_key", None),
                  getattr(agent, "_credential_pool_entry_id", None))
  
 -    def _renewed_after_401(self, exc: Exception, issued: tuple[Any, Any, Any]) -> bool:
 -        """Whether a 401 left a newer credential to resend on. Classified by the turn loop's own
-+    def _client_after_401(self, run: _Run, exc: Exception, issued: tuple[Any, Any, Any]) -> Any:
++    def _client_after_401(
++        self, run: _Run, exc: Exception, issued: tuple[Any, Any, Any], decision: CacheWarmingDecision,
++    ) -> Any:
 +        """A newer live client to resend on, or None. Classify the 401 by the turn loop's own
          classifier (a relayed connect failure never judged the key) and acted on only for the
          credential that sent it (``issued``): a late 401 for a key the turn rotated away meanwhile
          resends on the current key without renewing it again. Otherwise the turn loop's renewals of
-@@ -800,17 +861,19 @@
+@@ -800,17 +865,22 @@
  
          agent = self.agent
          if getattr(exc, "status_code", None) != 401 or not key_was_judged(classify_api_error(
@@ -239,7 +243,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 +                base_url=run.billing["base_url"], api_key=issued[0])):
 +            return None
          with credential_refresh_lock(agent):
-+            if not self._still_admitted(run):
++            if not self._admit_retry(run, decision, reserve=False):
 +                return None
              rotated = self._credential_identity() != issued
              renewed = rotated or self._renew_pool_row() or refresh_after_401(
@@ -251,7 +255,10 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 +            logger.info("%sprompt cache keep-alive got 401: %s", self._prefix(),
 +                        "credential already renewed, resending once" if rotated
 +                        else "credential renewed, resending once" if renewed else "credential not renewed")
-+            return self._follow_credential(run) if renewed and self._still_admitted(run) else None
++            if not renewed:
++                return None
++            client = self._follow_credential(run)
++            return client if self._admit_retry(run, decision) else None
  
      def _renew_pool_row(self) -> bool:
          """A pool-bound Anthropic agent's 401: force-refresh the row that sent it, as the turn's pool
@@ -304,6 +311,74 @@ diff --git a/agent/client_lifecycle.py b/agent/client_lifecycle.py
          resolved = self._resolve_env_credentials()
          if resolved is None:
              return False
+@@ -1203,37 +1220,39 @@
+             if not anthropic_foundry_entry_ok(entry, stripped_base):  # an OAuth/unbound row never reaches Foundry (#154242)
+                 logger.info("Credential %s skipped: not a key bound to this Foundry endpoint", getattr(entry, "id", "?"))
+                 return False
+-        if actual_route:
+-            self.api_mode = "chat_completions"
+-            if hasattr(self, "_transport_cache"):
+-                self._transport_cache.clear()
+-        self._credential_pool_entry_id = getattr(entry, "id", None)
+-        from hermes_cli.route_identity import normalize_route_base_url
+-        route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(runtime_base)
+-        old_key = getattr(self, "api_key", None)
+-        if self.api_mode == "anthropic_messages":
+-            with suppress(Exception):
+-                self._anthropic_client.close()
+-            self._anthropic_api_key, self._anthropic_base_url = runtime_key, stripped_base
+-            self._anthropic_client = self._build_direct_anthropic_client(runtime_key, self._anthropic_base_url)
+-            self._is_anthropic_oauth = self._anthropic_oauth_flag(runtime_key)
++        # Publish the pool identity and client together for concurrent keep-alives.
++        with credential_refresh_lock(self):
++            if actual_route:
++                self.api_mode = "chat_completions"
++                if hasattr(self, "_transport_cache"):
++                    self._transport_cache.clear()
++            self._credential_pool_entry_id = getattr(entry, "id", None)
++            from hermes_cli.route_identity import normalize_route_base_url
++            route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(runtime_base)
++            old_key = getattr(self, "api_key", None)
++            if self.api_mode == "anthropic_messages":
++                with suppress(Exception):
++                    self._anthropic_client.close()
++                self._anthropic_api_key, self._anthropic_base_url = runtime_key, stripped_base
++                self._anthropic_client = self._build_direct_anthropic_client(runtime_key, self._anthropic_base_url)
++                self._is_anthropic_oauth = self._anthropic_oauth_flag(runtime_key)
++                self.api_key, self.base_url = runtime_key, stripped_base
++                # A moved route's copies belong to the old endpoint; adopt_main_credential re-checks them.
++                if route_changed:
++                    from agent.route_verdicts import reset_route_verdicts
++                    reset_route_verdicts(self)
++                else:
++                    _follow_swap(self, old_key, runtime_key)
++                return True
+             self.api_key, self.base_url = runtime_key, stripped_base
+-            # A moved route's copies belong to the old endpoint; adopt_main_credential re-checks them.
+-            if route_changed:
+-                from agent.route_verdicts import reset_route_verdicts
+-                reset_route_verdicts(self)
+-            else:
++            if not route_changed:
+                 _follow_swap(self, old_key, runtime_key)
++            # Tests also call this unbound on a SimpleNamespace agent.
++            self._client_kwargs["api_key"] = self.api_key
++            self._client_kwargs["base_url"] = self.base_url
++            self._reapply_route_client_config(route_changed=route_changed)
++            self._replace_primary_openai_client(reason="credential_rotation")
+             return True
+-        self.api_key, self.base_url = runtime_key, stripped_base
+-        if not route_changed:
+-            _follow_swap(self, old_key, runtime_key)
+-        # Inlined (not _sync_client_kwargs_credentials): tests call this unbound on a SimpleNamespace agent.
+-        self._client_kwargs["api_key"] = self.api_key
+-        self._client_kwargs["base_url"] = self.base_url
+-        self._reapply_route_client_config(route_changed=route_changed)
+-        self._replace_primary_openai_client(reason="credential_rotation")
+-        return True
+ 
+     def _reapply_route_client_config(self, *, route_changed: bool) -> None:
+         """Recompute route-derived client kwargs (TLS material, default headers) for ``self.base_url``.
 diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.py
 --- a/agent/credential_auth_recovery.py
 +++ b/agent/credential_auth_recovery.py
