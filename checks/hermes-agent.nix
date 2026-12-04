@@ -272,11 +272,13 @@ pkgs.runCommand "check-hermes-agent"
             "test_keepalive_after_a_pool_row_renewal_sends_the_renewed_token_and_the_same_bytes",
             "test_401_does_not_renew_after_losing_admission_under_credential_lock",
             "test_401_does_not_resend_after_losing_admission_during_renewal",
+            "test_401_retry_uses_the_current_budget_after_tool_completion",
             "test_env_rotation_does_not_publish_a_mismatched_client_and_key",
             "test_refresh_does_not_expose_the_client_before_admission",
             "test_nous_oauth_turn_does_not_wait_for_dotenv_adoption",
             "test_401_retry_uses_its_own_in_flight_timestamp",
             "test_nous_401_does_not_renew_a_replacement_bearer",
+            "test_nous_stale_401_is_handled_before_the_turn_pool",
         ],
         "agent/prompt_cache_lifecycle/test_review_round_two.py": [
             "test_a_late_miss_after_its_run_ended_with_no_successor_still_decides_step_two",

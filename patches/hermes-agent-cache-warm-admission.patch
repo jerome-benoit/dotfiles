@@ -3,7 +3,7 @@
 # intent: preserve keep-alive admission, credential attribution and cache timing across retries.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/159768 (introduced credential renewal)
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794 (admission); https://github.com/NousResearch/hermes-agent/issues/164087 (401 attribution); https://github.com/NousResearch/hermes-agent/issues/164088 (.env adoption); https://github.com/NousResearch/hermes-agent/issues/164089 (retry timing); https://github.com/NousResearch/hermes-agent/issues/164090 (Nous bearer recovery).
-# removal: remove when upstream preserves admission, request credential attribution and retry timing.
+# removal: remove when upstream preserves admission and budgets across retries, attributes 401s before pool recovery, and uses per-attempt cache timing.
 diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecycle/warmer.py
 --- a/agent/prompt_cache_lifecycle/warmer.py
 +++ b/agent/prompt_cache_lifecycle/warmer.py
@@ -24,7 +24,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
      def _clear_run(self) -> Optional[_Run]:
          with self._lock:
              run, self._run = self._run, None
-@@ -580,6 +585,26 @@
+@@ -580,6 +585,35 @@
              self._stop(reason)
          return reason is None
  
@@ -44,6 +44,15 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 +            return True
 +        return False
 +
++    @staticmethod
++    def _adjust_send_budget(run: _Run, decision: CacheWarmingDecision, tool: bool, delta: int) -> None:
++        if tool:
++            run.tool_warms += delta
++            run.tool_spent_usd += delta * decision.warm_cost
++        else:
++            run.budget.used += delta
++            run.budget.spent_usd += delta * decision.warm_cost
++
 +    def _may_prepare(self, run: _Run, decision: CacheWarmingDecision) -> bool:
 +        with self._lock:
 +            return self._may_send(run) and self._check_send_budget(run, decision, self._booked_on_run(run))
@@ -51,7 +60,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
      def _admit(self, run: _Run, decision: CacheWarmingDecision) -> Optional[float]:
          """The one send admission: ownership, cancellation, currency, deadline and the spend it draws on
          checked, the keep-alive reserved (count and estimated cost), and the run marked in flight, in one
-@@ -590,25 +615,16 @@
+@@ -590,28 +624,28 @@
          with self._lock:
              if not self._may_send(run):
                  return None
@@ -61,14 +70,9 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 -                if run.tool_spent_usd + decision.warm_cost > decision.miss_cost:
 -                    self._stop("tool-wait refreshes would cost more than the cache write they prevent")
 -                    return None
-+            tool = self._booked_on_run(run)
-+            if not self._check_send_budget(run, decision, tool):
-+                return None
-+            run.inflight_tool = tool
-+            if tool:
-                 run.tool_warms += 1
-                 run.tool_spent_usd += decision.warm_cost
-             else:
+-                run.tool_warms += 1
+-                run.tool_spent_usd += decision.warm_cost
+-            else:
 -                if budget.ended or budget.used >= WARM_BUDGET:
 -                    self._end_budget(run, "warm budget spent", due_at=run.next_warm_at)
 -                    return None
@@ -79,12 +83,32 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 -                    return None
 -                budget.used += 1
 -                budget.spent_usd += decision.warm_cost
-+                run.budget.used += 1
-+                run.budget.spent_usd += decision.warm_cost
++            tool = self._booked_on_run(run)
++            if not self._check_send_budget(run, decision, tool):
++                return None
++            run.inflight_tool = tool
++            self._adjust_send_budget(run, decision, tool, 1)
              run.refreshing = True
              return decision.warm_cost
  
-@@ -629,22 +645,28 @@
++    def _admit_retry(self, run: _Run, decision: CacheWarmingDecision) -> bool:
++        """A rejected send reserves one warm; move it only if the retry draws on another budget."""
++        with self._lock:
++            if not self._may_send(run):
++                return False
++            tool = self._booked_on_run(run)
++            if tool != run.inflight_tool:
++                if not self._check_send_budget(run, decision, tool):
++                    return False
++                self._adjust_send_budget(run, decision, run.inflight_tool, -1)
++                self._adjust_send_budget(run, decision, tool, 1)
++                run.inflight_tool = tool
++            return True
++
+     def _refresh(self, run: _Run) -> None:
+         from hermes_logging import set_session_context
+ 
+@@ -629,22 +663,28 @@
                  return
              self._stop_if_current(run, decision.stop_reason)
              return
@@ -107,7 +131,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 +            return
 +        reserved, client, issued = prepared
 +        try:
-+            message, sent_at = self._send(run, client, issued)
++            message, sent_at = self._send(run, client, issued, decision)
 +        except Exception as exc:  # health: allow BLE001 -- warming must never disturb the live turn; logged
              logger.info("%sprompt cache warm failed: %s", self._prefix(), exc, exc_info=True)
              self._stop_if_current(run, f"warm request failed: {type(exc).__name__}")
@@ -120,7 +144,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          self._announce()
          if miss is not None and not miss.startswith("cache refresh missed"):
              self._stop_if_current(run, miss)
-@@ -743,27 +765,43 @@
+@@ -743,27 +783,45 @@
              _remember_missed_route(b["session_id"], self._missed_route)
          logger.info("%sprompt cache warming disabled for session: keep-alive missed", self._prefix())
  
@@ -152,7 +176,9 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 +            reserved = self._admit(run, decision)
 +            return (reserved, client, issued) if reserved is not None else None
 +
-+    def _send(self, run: _Run, client: Any, issued: tuple[Any, Any, Any]) -> tuple[Any, float]:
++    def _send(
++        self, run: _Run, client: Any, issued: tuple[Any, Any, Any], decision: CacheWarmingDecision,
++    ) -> tuple[Any, float]:
 +        """Send an admitted keep-alive and retry a judged credential at most once."""
          try:
 -            return self._send_with(run, client)
@@ -162,7 +188,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
              # to answer: the keep-alive neither renews the credential nor resends.
 -            if not (self._still_admitted(run) and self._renewed_after_401(exc, issued) and self._still_admitted(run)):
 +            retry_client = self._client_after_401(run, exc, issued) if self._still_admitted(run) else None
-+            if retry_client is None or not self._still_admitted(run):
++            if retry_client is None or not self._admit_retry(run, decision):
                  raise
 -        return self._send_with(run, self._follow_credential(run))
 +        return self._send_attempt(run, retry_client)
@@ -179,7 +205,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
      def _still_admitted(self, run: _Run) -> bool:
          with self._lock:
              return self._may_send(run)
-@@ -776,7 +814,10 @@
+@@ -776,7 +834,10 @@
          agent, b = self.agent, run.billing
          if _route_key(agent.provider, agent.base_url, b["model"]) != _route_key(b["provider"], b["base_url"], b["model"]):
              raise RuntimeError("credential renewal moved the route off the cached prefix")
@@ -191,7 +217,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          b["api_key"] = getattr(agent, "api_key", b["api_key"])
          return run.client
  
-@@ -786,8 +827,8 @@
+@@ -786,8 +847,8 @@
          return (getattr(agent, "api_key", None), getattr(agent, "_anthropic_api_key", None),
                  getattr(agent, "_credential_pool_entry_id", None))
  
@@ -202,7 +228,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          classifier (a relayed connect failure never judged the key) and acted on only for the
          credential that sent it (``issued``): a late 401 for a key the turn rotated away meanwhile
          resends on the current key without renewing it again. Otherwise the turn loop's renewals of
-@@ -800,17 +841,19 @@
+@@ -800,17 +861,19 @@
  
          agent = self.agent
          if getattr(exc, "status_code", None) != 401 or not key_was_judged(classify_api_error(
@@ -281,38 +307,102 @@ diff --git a/agent/client_lifecycle.py b/agent/client_lifecycle.py
 diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.py
 --- a/agent/credential_auth_recovery.py
 +++ b/agent/credential_auth_recovery.py
-@@ -60,10 +60,10 @@
+@@ -49,6 +49,33 @@
+     return classified.reason is not FailoverReason.timeout
+ 
+ 
++def replay_replaced_nous_bearer(agent: Any, api_error: Exception, retry: Any) -> Optional[bool]:
++    """Under the credential lock, decide whether to replay a 401 for a replaced Nous bearer."""
++    if agent.api_mode not in ("chat_completions", "anthropic_messages") or agent.provider != "nous":
++        return None
++    from agent.anthropic_endpoints import _is_nous_portal_endpoint
++    from utils import same_base_url_origin
++
++    request = getattr(api_error, "request", None)
++    if request is None or not _is_nous_portal_endpoint(str(request.url)):
++        return None
++    scheme, _, rejected = request.headers.get("Authorization", "").partition(" ")
++    if scheme.lower() != "bearer" or not rejected:
++        return None
++    active_url, live = (
++        (agent._anthropic_base_url or agent.base_url, agent._anthropic_api_key)
++        if agent.api_mode == "anthropic_messages" else (agent.base_url, agent.api_key)
++    )
++    if not same_base_url_origin(str(request.url), active_url):
++        return False  # The old route's 401 must not mutate credentials for the active route.
++    if not live or rejected == live:
++        return None
++    if retry.nous_stale_bearer_replay_attempted:
++        return False
++    retry.nous_stale_bearer_replay_attempted = True
++    return True
++
++
+ def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code: Optional[int]) -> AuthRefresh:
+     """Per-provider one-shot credential refresh on a 401 (codex/xai, vertex, nous, a profile's
+     ``refresh_runtime_credentials``, anthropic) and xAI's stale-token 403. ``retry`` is the attempt's
+@@ -60,6 +87,10 @@
      if status_code != 401 and not _is_xai_bad_credentials_403(agent.provider, status_code, api_error):
          return AuthRefresh(False)
      with credential_refresh_lock(agent):
--        return _refresh_after_401(agent, retry, status_code)
-+        return _refresh_after_401(agent, api_error, retry, status_code)
++        if status_code == 401:
++            replay = replay_replaced_nous_bearer(agent, api_error, retry)
++            if replay is not None:
++                return AuthRefresh(replay)
+         return _refresh_after_401(agent, retry, status_code)
  
  
--def _refresh_after_401(agent: Any, retry: Any, status_code: Optional[int]) -> AuthRefresh:
-+def _refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code: Optional[int]) -> AuthRefresh:
-     from agent.conversation_loop import _credential_refresh_profile
+diff --git a/agent/turn_recovery.py b/agent/turn_recovery.py
+--- a/agent/turn_recovery.py
++++ b/agent/turn_recovery.py
+@@ -14,11 +14,12 @@
+ import math
+ import re
+ import time
++from contextlib import nullcontext
+ from dataclasses import dataclass
+ from typing import Any, Dict, List, Optional, Tuple
  
-     notes: list[tuple[str, str]] = []
-@@ -79,6 +79,18 @@
-             return AuthRefresh(True, (("status", "🔐 Vertex AI token refreshed after 401. Retrying request..."),))
-     if (agent.api_mode in ("chat_completions", "anthropic_messages") and agent.provider == "nous"
-             and not retry.nous_auth_retry_attempted):
-+        from agent.anthropic_endpoints import _is_nous_portal_endpoint
+ from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
+-from agent.credential_auth_recovery import key_was_judged, refresh_after_401
++from agent.credential_auth_recovery import key_was_judged, refresh_after_401, replay_replaced_nous_bearer
+ from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
+ from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
+ from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
+@@ -623,8 +624,9 @@
+     """One-shot recovery chain that runs AFTER ``classify_api_error`` and before the
+     generic retry path. Order is load-bearing (each branch may ``return`` early):
+     welcome-tier repair → credit-limited 402 output-cap clamp → ``reasoning.context`` opt-out → Nous paid-entitlement refresh →
+-    Codex stale-reasoning strip on 401 ``token_expired`` → credential-pool rotation → image shrink → multimodal-tool-content strip → corrupt-image
+-    strip → Anthropic OAuth 1M-beta disable → per-provider 401 credential refresh →
++    Codex stale-reasoning strip → Nous stale-bearer replay → credential-pool rotation →
++    image shrink → multimodal-tool-content strip → corrupt-image strip →
++    Anthropic OAuth 1M-beta disable → per-provider 401 credential refresh →
+     format-recovery strips.
+     Returns ``(retry_now, recovered_with_pool)``; the latter feeds the Nous rate-limit guard."""
+     from agent.conversation_loop import _is_nous_inference_route
+@@ -660,10 +662,18 @@
+             _vlines(agent, "🔐 Nous paid access verified — refreshed runtime credentials and retrying request...")
+             return True, False
+ 
++    from agent.client_lifecycle import credential_refresh_lock
+     from agent.turn_api_error import recover_with_pool_unless_declined
+-    recovered_with_pool, _retry.has_retried_429 = recover_with_pool_unless_declined(
+-        agent, classified, _retry.has_retried_429, status_code=status_code,
+-        error_context=_pool_error_context(agent, classified, error_context))
 +
-+        request = getattr(api_error, "request", None)
-+        if request is not None and _is_nous_portal_endpoint(str(request.url)):
-+            scheme, _, rejected = request.headers.get("Authorization", "").partition(" ")
-+            live = (agent._anthropic_api_key if agent.api_mode == "anthropic_messages"
-+                    else agent.api_key)
-+            if scheme.lower() == "bearer" and rejected and live and rejected != live:
-+                if retry.nous_stale_bearer_replay_attempted:
-+                    return AuthRefresh(False)
-+                retry.nous_stale_bearer_replay_attempted = True
-+                return AuthRefresh(True)  # retry on the bearer adopted since dispatch
-         retry.nous_auth_retry_attempted = True
-         # The pool already spent this episode's one forced refresh (and its backoff retries):
-         # a second force here would redeem the rotating grant again for a server-side 401.
++    nous_401 = status_code == 401 and agent.provider == "nous" and classified.reason == FailoverReason.auth
++    with credential_refresh_lock(agent) if nous_401 else nullcontext():
++        if nous_401:
++            replay = replay_replaced_nous_bearer(agent, api_error, _retry)
++            if replay is not None:
++                return replay, False
++        recovered_with_pool, _retry.has_retried_429 = recover_with_pool_unless_declined(
++            agent, classified, _retry.has_retried_429, status_code=status_code,
++            error_context=_pool_error_context(agent, classified, error_context))
+     if recovered_with_pool:
+         return True, recovered_with_pool
+ 
 diff --git a/agent/turn_retry_state.py b/agent/turn_retry_state.py
 --- a/agent/turn_retry_state.py
 +++ b/agent/turn_retry_state.py
