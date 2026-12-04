@@ -10,8 +10,8 @@ let
   system = pkgs.stdenv.hostPlatform.system;
   upstreamOpencodePackage = inputs.opencode.packages.${system}.default or null;
   # Workaround: the pinned source ships stale node_modules hashes.
-  # OpenCode PR #66375 and run 47217977123 measured these hashes natively at
-  # 35184ece. The d6d93df pin keeps the same dependency inputs and Bun 1.4.4 archives.
+  # OpenCode commit 085c94e966 records the hashes from native run 47217977123 at 35184ece.
+  # The d6d93df pin keeps the same dependency inputs and Bun 1.4.4 archives.
   # Remove when the pinned source supplies valid hashes on all supported systems.
   dependencyHashes = {
     x86_64-linux = "sha256-MLcCWW6ppqNUZSe/queUIDF1+sY25Cly4qffgw4udCU=";

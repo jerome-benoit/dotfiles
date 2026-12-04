@@ -133,7 +133,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 ### [`home-manager/modules/development/opencode.nix`](../home-manager/modules/development/opencode.nix)
 
-- **the pinned source ships stale node_modules hashes.** Tracked — [opencode PR #66375](https://github.com/anomalyco/opencode/pull/66375) (open). Remove when the pinned source supplies valid hashes on all supported systems.
+- **the pinned source ships stale node_modules hashes.** Tracked — [opencode PR #66375](https://github.com/anomalyco/opencode/pull/66375) (open). The selected hashes come from [commit `085c94e966`](https://github.com/anomalyco/opencode/commit/085c94e9662b5e445cddd9b1b6a2f4e8f20dbef0). Remove when the pinned source supplies valid hashes on all supported systems.
 - **recursive copies already include nested node_modules.** Tracked — [opencode #65583](https://github.com/anomalyco/opencode/issues/65583) (open), [opencode PR #67110](https://github.com/anomalyco/opencode/pull/67110) (open). Remove when upstream prunes those descendants during installation.
 - **Desktop discovers service.json, not service-prod.json.** Tracked — [opencode #60676](https://github.com/anomalyco/opencode/issues/60676) (open), [opencode PR #60683](https://github.com/anomalyco/opencode/pull/60683) (closed). Remove when upstream CLI and clients use the same service registry.
 - **native Node modules need libstdc++ at runtime on Linux.** Tracked — [opencode #53210](https://github.com/anomalyco/opencode/issues/53210) (open), [opencode PR #53213](https://github.com/anomalyco/opencode/pull/53213) (closed). Remove when upstream wraps the executable with its compiler runtime.

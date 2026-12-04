@@ -798,3 +798,49 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
 -        warmer._send(run)
 +    assert _refresh_once(warmer, run, monkeypatch) is None
      assert len(sent) == 1 and agent._anthropic_api_key == ARMED
+diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer.py b/tests/agent/prompt_cache_lifecycle/test_warmer.py
+--- a/tests/agent/prompt_cache_lifecycle/test_warmer.py
++++ b/tests/agent/prompt_cache_lifecycle/test_warmer.py
+@@ -7,6 +7,7 @@
+ import logging
+ import threading
+ from contextlib import contextmanager
++from copy import copy
+ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ from types import SimpleNamespace
+ 
+@@ -29,7 +30,7 @@
+ class _Client:
+     def __init__(self):
+         self.calls = []
+-        self.options = None
++        self.options = {}
+         self.messages = SimpleNamespace(create=self._create)
+         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+ 
+@@ -38,9 +39,12 @@
+         return max_completion_tokens or max_tokens  # an SDK-shaped double: sends the cap it is given
+ 
+     def with_options(self, **kw):
+-        self.options = kw
++        self.options.update(kw)
+         return self
+ 
++    def close(self):
++        self.messages = None
++
+     def _create(self, **kw):
+         self.calls.append(kw)
+         return SimpleNamespace(usage=_Usage(3, 1, 119_997, 0), content=[], stop_reason="max_tokens")
+@@ -57,7 +61,10 @@
+         log_prefix="",
+     )
+     base.update(over)
+-    return SimpleNamespace(**base)
++    agent = SimpleNamespace(**base)
++    agent._request_anthropic_client_key = lambda: agent._anthropic_client
++    agent._build_anthropic_client_for_key = copy
++    return agent
+ 
+ 
+ def _request():

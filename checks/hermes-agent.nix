@@ -295,6 +295,9 @@ pkgs.runCommand "check-hermes-agent"
         "agent/prompt_cache_lifecycle/test_review_round_two.py": [
             "test_a_late_miss_after_its_run_ended_with_no_successor_still_decides_step_two",
         ],
+        "agent/prompt_cache_lifecycle/test_warmer.py": [
+            "test_replay_is_the_original_request_capped_at_one_token",
+        ],
         "providers/test_google_cutover_surface.py": [
             "test_core_helpers_vertex_and_env_blocklist_work_without_google_plugin",
         ],
