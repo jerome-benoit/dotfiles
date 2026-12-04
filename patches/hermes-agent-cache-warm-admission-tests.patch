@@ -143,7 +143,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
  
      assert reply.usage.cache_read_input_tokens == 5000
      before, after = sent
-@@ -127,6 +179,411 @@
+@@ -127,6 +179,430 @@
      assert agent._anthropic_api_key == run.billing["api_key"] == RENEWED and run.client is agent._anthropic_client
  
  
@@ -507,24 +507,43 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
 +    assert pool_calls == [RENEWED]
 +
 +
-+@pytest.mark.parametrize("stop", ["cancel", "expiry"])
++@pytest.mark.parametrize("stop", ["cancel", "expiry", "unlock"])
 +def test_401_does_not_resend_after_losing_admission_during_renewal(wire, monkeypatch, stop):
-+    from agent import credential_auth_recovery
++    from contextlib import contextmanager
++    from agent import client_lifecycle, credential_auth_recovery
 +
-+    sent, _ = wire
-+    warmer, run = _armed(_agent())
++    sent, accepted = wire
++    accepted.add(RENEWED)
++    agent = _agent()
++    warmer, run = _armed(agent)
++    monkeypatch.setattr(agent, "_refresh_request_credentials", lambda: None)
++    cancelled_on_unlock = []
++    lock = client_lifecycle.credential_refresh_lock(agent)
++
++    @contextmanager
++    def credential_lock(_agent):
++        with lock:
++            yield
++        if stop == "unlock" and agent._anthropic_api_key == RENEWED:
++            warmer.cancel("turn started")
++            cancelled_on_unlock.append(True)
++
++    monkeypatch.setattr(client_lifecycle, "credential_refresh_lock", credential_lock)
 +
 +    def renew(*args):
 +        if stop == "cancel":
 +            warmer.cancel("turn started")
-+        else:
++        elif stop == "expiry":
 +            run.refresh_deadline_at = 0
++        else:
++            assert agent._adopt_anthropic_token(RENEWED)
 +        return SimpleNamespace(refreshed=True)
 +
 +    monkeypatch.setattr(credential_auth_recovery, "refresh_after_401", renew)
 +    assert _refresh_once(warmer, run, monkeypatch) is None
 +    assert len(sent) == 1
 +    assert warmer.last_sent_at is None
++    assert cancelled_on_unlock == ([True] if stop == "unlock" else [])
 +
 +
 +def test_401_does_not_renew_after_losing_admission_under_credential_lock(wire, monkeypatch):
@@ -555,7 +574,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
  @pytest.mark.parametrize("renewed_works", [True, False])
  def test_a_401_gets_the_loops_one_refresh_and_exactly_one_resend(wire, monkeypatch, renewed_works):
      """A token revoked before its local expiry: the pre-request step finds nothing newer, the 401 gets the
-@@ -141,11 +598,11 @@
+@@ -141,11 +617,11 @@
      agent = _agent()
      warmer, run = _armed(agent)
  
@@ -570,7 +589,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
      assert [r.headers["Authorization"] for r in sent] == [f"Bearer {ARMED}", f"Bearer {RENEWED}"]
      assert refreshed == [ARMED] and sent[0].content == sent[1].content
      assert agent._anthropic_api_key == RENEWED
-@@ -174,12 +631,13 @@
+@@ -174,12 +650,13 @@
          agent._anthropic_client = anthropic_adapter.build_anthropic_client(RENEWED, _BASE)
      sent.on_send = turn_acts
  
@@ -587,7 +606,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
          assert len(sent) == 1
  
  
-@@ -209,14 +667,14 @@
+@@ -209,14 +686,14 @@
      monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_oauth_pure", post)
      agent = _agent(pool=load_pool("anthropic"))
      warmer, run = _armed(agent)
@@ -605,7 +624,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
          assert len(sent) == 1 and agent._anthropic_api_key == ARMED
      assert posts == ["fake-refresh"] and agent._credential_pool_entry_id == "bound"
  
-@@ -235,6 +693,5 @@
+@@ -235,6 +712,5 @@
      agent = _agent()
      warmer, run = _armed(agent)
  

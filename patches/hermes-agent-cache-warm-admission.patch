@@ -190,7 +190,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 -            if not (self._still_admitted(run) and self._renewed_after_401(exc, issued) and self._still_admitted(run)):
 +            retry_client = (self._client_after_401(run, exc, issued, decision)
 +                            if self._still_admitted(run) else None)
-+            if retry_client is None:
++            if retry_client is None or not self._still_admitted(run):
                  raise
 -        return self._send_with(run, self._follow_credential(run))
 +        return self._send_attempt(run, retry_client)
