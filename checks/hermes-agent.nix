@@ -272,6 +272,7 @@ pkgs.runCommand "check-hermes-agent"
             "test_keepalive_after_a_pool_row_renewal_sends_the_renewed_token_and_the_same_bytes",
             "test_401_does_not_renew_after_losing_admission_under_credential_lock",
             "test_401_does_not_resend_after_losing_admission_during_renewal",
+            "test_401_retry_owns_its_client_when_the_shared_transport_closes",
             "test_a_late_401_never_renews_or_resends_past_the_turn",
             "test_a_pool_row_revoked_before_expiry_is_renewed_and_never_rotated",
             "test_a_relayed_connect_failure_401_is_not_a_rejected_key",

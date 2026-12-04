@@ -109,7 +109,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
      def _refresh(self, run: _Run) -> None:
          from hermes_logging import set_session_context
  
-@@ -629,22 +664,28 @@
+@@ -629,22 +664,32 @@
                  return
              self._stop_if_current(run, decision.stop_reason)
              return
@@ -120,32 +120,43 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
              return
 -        sent_at = time.time()
 -        self._set_in_flight(sent_at)
-         try:
+-        try:
 -            message = self._send(run)
-+            prepared = self._prepare_send(run, decision)
-         except Exception as exc:  # health: allow BLE001 -- warming must never disturb the live turn; logged
+-        except Exception as exc:  # health: allow BLE001 -- warming must never disturb the live turn; logged
 -            self._set_in_flight(None)  # it renewed nothing
-+            logger.info("%sprompt cache credential refresh failed: %s", self._prefix(), exc, exc_info=True)
-+            self._stop_if_current(run, f"credential refresh failed: {type(exc).__name__}")
-+            return
-+        if prepared is None:
-+            return
-+        reserved, client, issued = prepared
-+        try:
-+            message, sent_at = self._send(run, client, issued, decision)
-+        except Exception as exc:  # health: allow BLE001 -- warming must never disturb the live turn; logged
-             logger.info("%sprompt cache warm failed: %s", self._prefix(), exc, exc_info=True)
-             self._stop_if_current(run, f"warm request failed: {type(exc).__name__}")
-             return
-         finally:
-             run.refreshing = False
+-            logger.info("%sprompt cache warm failed: %s", self._prefix(), exc, exc_info=True)
+-            self._stop_if_current(run, f"warm request failed: {type(exc).__name__}")
+-            return
+-        finally:
+-            run.refreshing = False
++        with contextlib.ExitStack() as clients:
++            try:
++                prepared = self._prepare_send(run, decision, clients)
++            except Exception as exc:  # health: allow BLE001 -- warming must never disturb the live turn; logged
++                logger.info("%sprompt cache credential refresh failed: %s", self._prefix(), exc, exc_info=True)
++                self._stop_if_current(run, f"credential refresh failed: {type(exc).__name__}")
++                return
++            if prepared is None:
++                return
++            client, issued = prepared
++            reserved = self._admit(run, decision)
++            if reserved is None:
++                return
++            try:
++                message, sent_at = self._send(run, client, issued, decision, clients)
++            except Exception as exc:  # health: allow BLE001 -- warming must never disturb the live turn; logged
++                logger.info("%sprompt cache warm failed: %s", self._prefix(), exc, exc_info=True)
++                self._stop_if_current(run, f"warm request failed: {type(exc).__name__}")
++                return
++            finally:
++                run.refreshing = False
          miss = self._record(run, message, decision, sent_at, reserved)
 -        self._set_in_flight(None)  # the reply is folded: the clock is the touch again (a miss renewed nothing)
 +        self._clear_in_flight(sent_at)  # the reply is folded: the clock is the touch again
          self._announce()
          if miss is not None and not miss.startswith("cache refresh missed"):
              self._stop_if_current(run, miss)
-@@ -743,27 +784,46 @@
+@@ -743,27 +788,53 @@
              _remember_missed_route(b["session_id"], self._missed_route)
          logger.info("%sprompt cache warming disabled for session: keep-alive missed", self._prefix())
  
@@ -159,11 +170,9 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 -        refresh = getattr(self.agent, "_refresh_request_credentials", None)
 -        if callable(refresh):
 -            refresh()
--        client = self._follow_credential(run)
--        issued = self._credential_identity()
 +    def _prepare_send(
-+        self, run: _Run, decision: CacheWarmingDecision,
-+    ) -> Optional[tuple[float, Any, tuple[Any, Any, Any]]]:
++        self, run: _Run, decision: CacheWarmingDecision, clients: contextlib.ExitStack,
++    ) -> Optional[tuple[Any, tuple[Any, Any, Any]]]:
 +        from agent.client_lifecycle import credential_refresh_lock
 +
 +        with credential_refresh_lock(self.agent):
@@ -172,13 +181,21 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 +            refresh = getattr(self.agent, "_refresh_request_credentials", None)
 +            if callable(refresh):
 +                refresh()
-+            # Keep the captured client and identity stable until admission commits.
-+            client, issued = self._follow_credential(run), self._credential_identity()
-+            reserved = self._admit(run, decision)
-+            return (reserved, client, issued) if reserved is not None else None
++            return self._warm_client(run, clients), self._credential_identity()
++
++    def _warm_client(self, run: _Run, clients: contextlib.ExitStack) -> Any:
+         client = self._follow_credential(run)
+-        issued = self._credential_identity()
++        if run.api_mode != "anthropic_messages":
++            return client
++        # A concurrent rotation may close the turn's shared client.
++        local = self.agent._build_anthropic_client_for_key(self.agent._request_anthropic_client_key())
++        clients.callback(local.close)
++        return local
 +
 +    def _send(
 +        self, run: _Run, client: Any, issued: tuple[Any, Any, Any], decision: CacheWarmingDecision,
++        clients: contextlib.ExitStack,
 +    ) -> tuple[Any, float]:
 +        """Send an admitted keep-alive and retry a judged credential at most once."""
          try:
@@ -188,7 +205,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
              # A late 401 (the turn cancelled or replaced this run, or its deadline passed) is the turn's
              # to answer: the keep-alive neither renews the credential nor resends.
 -            if not (self._still_admitted(run) and self._renewed_after_401(exc, issued) and self._still_admitted(run)):
-+            retry_client = (self._client_after_401(run, exc, issued, decision)
++            retry_client = (self._client_after_401(run, exc, issued, decision, clients)
 +                            if self._still_admitted(run) else None)
 +            if retry_client is None or not self._admit_retry(run, decision):
                  raise
@@ -207,7 +224,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
      def _still_admitted(self, run: _Run) -> bool:
          with self._lock:
              return self._may_send(run)
-@@ -776,7 +836,10 @@
+@@ -776,7 +847,10 @@
          agent, b = self.agent, run.billing
          if _route_key(agent.provider, agent.base_url, b["model"]) != _route_key(b["provider"], b["base_url"], b["model"]):
              raise RuntimeError("credential renewal moved the route off the cached prefix")
@@ -219,7 +236,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          b["api_key"] = getattr(agent, "api_key", b["api_key"])
          return run.client
  
-@@ -786,8 +849,10 @@
+@@ -786,8 +860,11 @@
          return (getattr(agent, "api_key", None), getattr(agent, "_anthropic_api_key", None),
                  getattr(agent, "_credential_pool_entry_id", None))
  
@@ -227,12 +244,13 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 -        """Whether a 401 left a newer credential to resend on. Classified by the turn loop's own
 +    def _client_after_401(
 +        self, run: _Run, exc: Exception, issued: tuple[Any, Any, Any], decision: CacheWarmingDecision,
++        clients: contextlib.ExitStack,
 +    ) -> Any:
 +        """A newer live client to resend on, or None. Classify the 401 by the turn loop's own
          classifier (a relayed connect failure never judged the key) and acted on only for the
          credential that sent it (``issued``): a late 401 for a key the turn rotated away meanwhile
          resends on the current key without renewing it again. Otherwise the turn loop's renewals of
-@@ -800,17 +865,21 @@
+@@ -800,17 +877,21 @@
  
          agent = self.agent
          if getattr(exc, "status_code", None) != 401 or not key_was_judged(classify_api_error(
@@ -257,7 +275,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 +                        else "credential renewed, resending once" if renewed else "credential not renewed")
 +            if not renewed:
 +                return None
-+            return self._follow_credential(run)
++            return self._warm_client(run, clients)
  
      def _renew_pool_row(self) -> bool:
          """A pool-bound Anthropic agent's 401: force-refresh the row that sent it, as the turn's pool
@@ -381,7 +399,7 @@ diff --git a/agent/client_lifecycle.py b/agent/client_lifecycle.py
 diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.py
 --- a/agent/credential_auth_recovery.py
 +++ b/agent/credential_auth_recovery.py
-@@ -49,6 +49,33 @@
+@@ -49,6 +49,39 @@
      return classified.reason is not FailoverReason.timeout
  
  
@@ -398,10 +416,16 @@ diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.
 +    scheme, _, rejected = request.headers.get("Authorization", "").partition(" ")
 +    if scheme.lower() != "bearer" or not rejected:
 +        return None
-+    active_url, live = (
-+        (agent._anthropic_base_url or agent.base_url, agent._anthropic_api_key)
-+        if agent.api_mode == "anthropic_messages" else (agent.base_url, agent.api_key)
-+    )
++    if agent.api_mode == "anthropic_messages":
++        active_url, live = agent._anthropic_base_url or agent.base_url, agent._anthropic_api_key
++    else:
++        active_url = agent.base_url
++        client = getattr(agent, "client", None)
++        headers = getattr(client, "default_headers", {})
++        live = getattr(client, "api_key", None)
++        if any(name.lower() == "authorization" for name in headers):
++            # Do not infer rotation when custom authorization can override SDK auth.
++            live = None
 +    if not same_base_url_origin(str(request.url), active_url):
 +        return False  # The old route's 401 must not mutate credentials for the active route.
 +    if not live or rejected == live:
@@ -415,7 +439,7 @@ diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.
  def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code: Optional[int]) -> AuthRefresh:
      """Per-provider one-shot credential refresh on a 401 (codex/xai, vertex, nous, a profile's
      ``refresh_runtime_credentials``, anthropic) and xAI's stale-token 403. ``retry`` is the attempt's
-@@ -60,6 +87,10 @@
+@@ -60,6 +93,10 @@
      if status_code != 401 and not _is_xai_bad_credentials_403(agent.provider, status_code, api_error):
          return AuthRefresh(False)
      with credential_refresh_lock(agent):
