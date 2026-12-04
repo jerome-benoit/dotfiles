@@ -207,7 +207,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
  
      assert reply.usage.cache_read_input_tokens == 5000
      before, after = sent
-@@ -127,6 +179,532 @@
+@@ -127,6 +179,552 @@
      assert agent._anthropic_api_key == run.billing["api_key"] == RENEWED and run.client is agent._anthropic_client
  
  
@@ -603,16 +603,20 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
 +        return True, False
 +
 +    monkeypatch.setattr(agent, "_recover_with_credential_pool", recover_with_pool)
++    renewals = []
++    monkeypatch.setattr(agent, "_try_refresh_nous_client_credentials",
++                        lambda *, force: renewals.append(force) or True)
 +    classified = SimpleNamespace(reason=FailoverReason.auth, error_context={}, billing_unverified=False)
 +    retry = TurnRetryState()
 +
-+    def recover(bearer):
++    def recover(bearer, request_headers=None):
 +        request = httpx.Request("POST", f"{origin}/messages",
 +                                headers={"Authorization": f"Bearer {bearer}"})
 +        error = httpx.HTTPStatusError("rejected", request=request,
 +                                      response=httpx.Response(401, request=request))
 +        return recover_after_classification(agent, error, classified, retry,
-+                                            status_code=401, error_context={}, messages=[], api_messages=[])
++                                            status_code=401, error_context={}, messages=[], api_messages=[],
++                                            request_headers=request_headers)
 +
 +    assert recover(ARMED) == (True, False)
 +    assert recover(ARMED) == (False, False)
@@ -622,6 +626,22 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
 +    agent.base_url = agent._anthropic_base_url = "https://welcome.nousresearch.com/v1"
 +    assert recover(RENEWED) == (False, False)
 +    assert pool_calls == [RENEWED]
++
++    agent.base_url = agent._anthropic_base_url = origin
++    pool_calls.clear()
++    retry = TurnRetryState()
++    request_headers = {"aUtHoRiZaTiOn": f"Bearer {ARMED}"}
++    assert recover(ARMED, request_headers) == (True, True)
++    assert pool_calls == [RENEWED]
++    assert not retry.nous_stale_bearer_replay_attempted
++
++    monkeypatch.setattr(agent, "_recover_with_credential_pool", lambda **kwargs: (False, False))
++    notes = []
++    monkeypatch.setattr(agent, "_buffer_vprint", notes.append)
++    assert recover(ARMED, request_headers) == (True, False)
++    assert renewals == [True]
++    assert notes
++    assert not retry.nous_stale_bearer_replay_attempted
 +
 +
 +@pytest.mark.parametrize("stop", ["cancel", "expiry", "unlock"])
@@ -740,7 +760,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
  @pytest.mark.parametrize("renewed_works", [True, False])
  def test_a_401_gets_the_loops_one_refresh_and_exactly_one_resend(wire, monkeypatch, renewed_works):
      """A token revoked before its local expiry: the pre-request step finds nothing newer, the 401 gets the
-@@ -141,11 +719,11 @@
+@@ -141,11 +739,11 @@
      agent = _agent()
      warmer, run = _armed(agent)
  
@@ -755,7 +775,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
      assert [r.headers["Authorization"] for r in sent] == [f"Bearer {ARMED}", f"Bearer {RENEWED}"]
      assert refreshed == [ARMED] and sent[0].content == sent[1].content
      assert agent._anthropic_api_key == RENEWED
-@@ -174,12 +752,13 @@
+@@ -174,12 +772,13 @@
          agent._anthropic_client = anthropic_adapter.build_anthropic_client(RENEWED, _BASE)
      sent.on_send = turn_acts
  
@@ -772,7 +792,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
          assert len(sent) == 1
  
  
-@@ -209,14 +788,14 @@
+@@ -209,14 +808,14 @@
      monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_oauth_pure", post)
      agent = _agent(pool=load_pool("anthropic"))
      warmer, run = _armed(agent)
@@ -790,7 +810,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
          assert len(sent) == 1 and agent._anthropic_api_key == ARMED
      assert posts == ["fake-refresh"] and agent._credential_pool_entry_id == "bound"
  
-@@ -235,6 +814,5 @@
+@@ -235,6 +834,5 @@
      agent = _agent()
      warmer, run = _armed(agent)
  

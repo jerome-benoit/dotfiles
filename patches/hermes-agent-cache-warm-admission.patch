@@ -271,11 +271,12 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 +                return None
              rotated = self._credential_identity() != issued
              renewed = rotated or self._renew_pool_row() or refresh_after_401(
-                 agent, exc, TurnRetryState(), 401).refreshed
+-                agent, exc, TurnRetryState(), 401).refreshed
 -        logger.info("%sprompt cache keep-alive got 401: %s", self._prefix(),
 -                    "credential already renewed, resending once" if rotated
 -                    else "credential renewed, resending once" if renewed else "credential not renewed")
 -        return renewed
++                agent, exc, TurnRetryState(), 401, run.api_kwargs.get("extra_headers")).refreshed
 +            logger.info("%sprompt cache keep-alive got 401: %s", self._prefix(),
 +                        "credential already renewed, resending once" if rotated
 +                        else "credential renewed, resending once" if renewed else "credential not renewed")
@@ -405,11 +406,14 @@ diff --git a/agent/client_lifecycle.py b/agent/client_lifecycle.py
 diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.py
 --- a/agent/credential_auth_recovery.py
 +++ b/agent/credential_auth_recovery.py
-@@ -49,6 +49,43 @@
+@@ -49,7 +49,51 @@
      return classified.reason is not FailoverReason.timeout
  
  
-+def replay_replaced_nous_bearer(agent: Any, api_error: Exception, retry: Any) -> Optional[bool]:
+-def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code: Optional[int]) -> AuthRefresh:
++def replay_replaced_nous_bearer(
++    agent: Any, api_error: Exception, retry: Any, request_headers: Optional[dict[str, Any]] = None,
++) -> Optional[bool]:
 +    """Under the credential lock, decide whether to replay a 401 for a replaced Nous bearer."""
 +    if agent.api_mode not in ("chat_completions", "anthropic_messages") or agent.provider != "nous":
 +        return None
@@ -438,6 +442,8 @@ diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.
 +            live = None
 +    if not same_base_url_origin(str(request.url), active_url):
 +        return False  # The old route's 401 must not mutate credentials for the active route.
++    if request_headers and any(name.lower() == "authorization" for name in request_headers):
++        return None  # The request selected its own Authorization, not the SDK bearer.
 +    if not live or rejected == live:
 +        return None
 +    if retry.nous_stale_bearer_replay_attempted:
@@ -446,20 +452,35 @@ diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.
 +    return True
 +
 +
- def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code: Optional[int]) -> AuthRefresh:
++def refresh_after_401(
++    agent: Any, api_error: Exception, retry: Any, status_code: Optional[int],
++    request_headers: Optional[dict[str, Any]] = None,
++) -> AuthRefresh:
      """Per-provider one-shot credential refresh on a 401 (codex/xai, vertex, nous, a profile's
      ``refresh_runtime_credentials``, anthropic) and xAI's stale-token 403. ``retry`` is the attempt's
-@@ -60,6 +97,10 @@
+     ``TurnRetryState``: each provider's guard fires once per attempt. Runs under the agent's
+@@ -60,6 +104,10 @@
      if status_code != 401 and not _is_xai_bad_credentials_403(agent.provider, status_code, api_error):
          return AuthRefresh(False)
      with credential_refresh_lock(agent):
 +        if status_code == 401:
-+            replay = replay_replaced_nous_bearer(agent, api_error, retry)
++            replay = replay_replaced_nous_bearer(agent, api_error, retry, request_headers)
 +            if replay is not None:
 +                return AuthRefresh(replay)
          return _refresh_after_401(agent, retry, status_code)
  
  
+diff --git a/agent/turn_api_error.py b/agent/turn_api_error.py
+--- a/agent/turn_api_error.py
++++ b/agent/turn_api_error.py
+@@ -151,6 +151,7 @@
+     _recovered, recovered_with_pool = recover_after_classification(
+         agent, api_error, classified, _retry, status_code=status_code, error_context=error_context,
+         messages=messages, api_messages=api_messages,
++        request_headers=(api_kwargs or {}).get("extra_headers"),
+     )
+     if _recovered:
+         return _verdict("continue")
 diff --git a/agent/turn_recovery.py b/agent/turn_recovery.py
 --- a/agent/turn_recovery.py
 +++ b/agent/turn_recovery.py
@@ -477,7 +498,28 @@ diff --git a/agent/turn_recovery.py b/agent/turn_recovery.py
  from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
  from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
  from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
-@@ -623,8 +624,9 @@
+@@ -407,11 +408,12 @@
+ 
+ 
+ def _refresh_credentials_after_401(
+-    agent: Any, api_error: Exception, _retry: TurnRetryState, status_code: Optional[int]
++    agent: Any, api_error: Exception, _retry: TurnRetryState, status_code: Optional[int],
++    request_headers: Optional[dict[str, Any]] = None,
+ ) -> bool:
+     """The one-shot credential refresh on a 401 (``credential_auth_recovery.refresh_after_401``), with its
+     status lines and the nous/anthropic diagnostics shown to the user. True: retry the call."""
+-    outcome = refresh_after_401(agent, api_error, _retry, status_code)
++    outcome = refresh_after_401(agent, api_error, _retry, status_code, request_headers)
+     for kind, text in outcome.notes:
+         _AUTH_REFRESH_NOTES[kind](agent, api_error, text)
+     return outcome.refreshed
+@@ -618,13 +620,14 @@
+ def recover_after_classification(
+     agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *,
+     status_code: Optional[int], error_context: Any, messages: list[dict[str, Any]],
+-    api_messages: Any,
++    api_messages: Any, request_headers: Optional[dict[str, Any]] = None,
+ ) -> tuple[bool, bool]:
      """One-shot recovery chain that runs AFTER ``classify_api_error`` and before the
      generic retry path. Order is load-bearing (each branch may ``return`` early):
      welcome-tier repair → credit-limited 402 output-cap clamp → ``reasoning.context`` opt-out → Nous paid-entitlement refresh →
@@ -489,7 +531,7 @@ diff --git a/agent/turn_recovery.py b/agent/turn_recovery.py
      format-recovery strips.
      Returns ``(retry_now, recovered_with_pool)``; the latter feeds the Nous rate-limit guard."""
      from agent.conversation_loop import _is_nous_inference_route
-@@ -660,10 +662,18 @@
+@@ -660,10 +663,18 @@
              _vlines(agent, "🔐 Nous paid access verified — refreshed runtime credentials and retrying request...")
              return True, False
  
@@ -502,7 +544,7 @@ diff --git a/agent/turn_recovery.py b/agent/turn_recovery.py
 +    nous_401 = status_code == 401 and agent.provider == "nous" and classified.reason == FailoverReason.auth
 +    with credential_refresh_lock(agent) if nous_401 else nullcontext():
 +        if nous_401:
-+            replay = replay_replaced_nous_bearer(agent, api_error, _retry)
++            replay = replay_replaced_nous_bearer(agent, api_error, _retry, request_headers)
 +            if replay is not None:
 +                return replay, False
 +        recovered_with_pool, _retry.has_retried_429 = recover_with_pool_unless_declined(
@@ -511,6 +553,17 @@ diff --git a/agent/turn_recovery.py b/agent/turn_recovery.py
      if recovered_with_pool:
          return True, recovered_with_pool
  
+@@ -767,7 +778,9 @@
+             _vlines(agent, "🔕 OAuth subscription doesn't support the 1M-context beta — disabled for this session and retrying...")
+             return True, recovered_with_pool
+ 
+-    if key_was_judged(classified) and _refresh_credentials_after_401(agent, api_error, _retry, status_code):
++    if key_was_judged(classified) and _refresh_credentials_after_401(
++        agent, api_error, _retry, status_code, request_headers,
++    ):
+         return True, recovered_with_pool
+ 
+     if _recover_format_errors(agent, api_error, classified, _retry, messages, api_messages):
 diff --git a/agent/turn_retry_state.py b/agent/turn_retry_state.py
 --- a/agent/turn_retry_state.py
 +++ b/agent/turn_retry_state.py
