@@ -114,8 +114,8 @@ let
     inherit src;
 
     patches = [
-      # Workaround: launcher defaults use CUDA before GPU options and plans are resolved.
-      # Remove when upstream applies these defaults to the effective backend.
+      # Workaround: backend-specific defaults read COLI_CUDA before GPU selection.
+      # Remove when upstream applies these defaults after resolving the backend.
       ../../../patches/colibri-gpu-launch-defaults.patch
     ]
     ++ lib.optionals (pkgs.stdenv.hostPlatform.isLinux && finalAttrs.doCheck) [
