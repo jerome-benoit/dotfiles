@@ -59,7 +59,8 @@ let
           # Remove when upstream can publish and clean read-only provider snapshots.
           ../../../patches/hermes-agent-nix-provider-snapshot.patch
           # Workaround: keep-alive renewal can outlast admission or misattribute a 401.
-          # Remove when upstream preserves retry admission, budgets, credential attribution, and timing.
+          # Remove when upstream preserves retry admission and budgets, adopts .env credentials
+          # atomically, attributes 401s before pool recovery, and uses per-attempt cache timing.
           ../../../patches/hermes-agent-cache-warm-admission.patch
         ]
         ++ lib.optionals miseEnabled [

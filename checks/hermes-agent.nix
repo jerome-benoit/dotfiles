@@ -281,6 +281,9 @@ pkgs.runCommand "check-hermes-agent"
             "test_nous_401_does_not_renew_a_replacement_bearer",
             "test_nous_stale_401_is_handled_before_the_turn_pool",
         ],
+        "agent/prompt_cache_lifecycle/test_backtest_rulings.py": [
+            "test_2_a_human_auto_chat_sends_5m_until_its_first_long_pause_then_1h_for_good",
+        ],
         "agent/prompt_cache_lifecycle/test_review_round_two.py": [
             "test_a_late_miss_after_its_run_ended_with_no_successor_still_decides_step_two",
         ],
@@ -339,7 +342,6 @@ pkgs.runCommand "check-hermes-agent"
             "__init__.py",
             "agent/__init__.py",
             "agent/prompt_cache_lifecycle/__init__.py",
-            "agent/prompt_cache_lifecycle/test_backtest_rulings.py",
         )
         for relative in (*cases, *helpers):
             test = root / "tests" / relative

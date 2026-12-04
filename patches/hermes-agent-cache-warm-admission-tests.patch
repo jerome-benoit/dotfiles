@@ -3,6 +3,29 @@
 # intent: exercise keep-alive admission, credential attribution and per-attempt timing.
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794 https://github.com/NousResearch/hermes-agent/issues/164087 https://github.com/NousResearch/hermes-agent/issues/164088 https://github.com/NousResearch/hermes-agent/issues/164089 https://github.com/NousResearch/hermes-agent/issues/164090
 # removal: keep these regressions active when retiring the runtime patch; remove the test patch only with equivalent upstream tests and updated check selectors.
+diff --git a/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py b/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py
+--- a/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py
++++ b/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py
+@@ -195,13 +195,17 @@
+     warmer.last_sent_at = t0 + 240 + 250  # a keep-alive whose reply is still due
+     assert not maybe_upgrade_cache_tier(agent, now=t0 + 240 + 301), "the TTL changed under an in-flight refresh"
+ 
+-    def _unreachable(_run):
++    attempts = []
++
++    def _unreachable(**request):
++        attempts.append(request)
+         raise ConnectionError("refresh never reached the provider")
+-    monkeypatch.setattr(warmer, "_send", _unreachable)
+     with monkeypatch.context() as at_send:
++        at_send.setattr(agent._anthropic_client.messages, "create", _unreachable)
+         at_send.setattr(time, "time", lambda: t0 + 240 + 250)
+         _fire(warmer)  # that keep-alive fails: it renewed nothing, so it stops counting as a touch
+ 
++    assert len(attempts) == 1
+     assert maybe_upgrade_cache_tier(agent, now=t0 + 240 + 301)  # the first pause past five minutes
+     assert _markers(agent) == {"1h"}
+     assert _respond(agent, _request("1h"), at=t0 + 600) is None
 diff --git a/tests/agent/prompt_cache_lifecycle/test_review_round_two.py b/tests/agent/prompt_cache_lifecycle/test_review_round_two.py
 --- a/tests/agent/prompt_cache_lifecycle/test_review_round_two.py
 +++ b/tests/agent/prompt_cache_lifecycle/test_review_round_two.py
