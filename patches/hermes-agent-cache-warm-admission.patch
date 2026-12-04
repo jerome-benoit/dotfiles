@@ -2,6 +2,7 @@
 # prerequisites: none
 # intent: recheck prompt-cache send admission after credential renewal.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/159768 (introduced credential renewal)
+# issues: https://github.com/NousResearch/hermes-agent/issues/163794
 # removal: remove when keep-alives recheck admission after credential renewal and after waiting for the renewal lock.
 diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecycle/warmer.py
 --- a/agent/prompt_cache_lifecycle/warmer.py
@@ -89,7 +90,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
      reply = warmer._send(run)
  
      assert reply.usage.cache_read_input_tokens == 5000
-@@ -127,6 +129,50 @@
+@@ -127,6 +129,54 @@
      assert agent._anthropic_api_key == run.billing["api_key"] == RENEWED and run.client is agent._anthropic_client
  
  
@@ -118,23 +119,27 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
 +
 +def test_401_does_not_renew_after_losing_admission_under_credential_lock(wire, monkeypatch):
 +    from contextlib import contextmanager
-+    from agent import client_lifecycle
++    from agent import client_lifecycle, credential_auth_recovery
 +
 +    sent, _ = wire
 +    agent = _agent()
 +    warmer, run = _armed(agent)
++    lock_entered = []
++    monkeypatch.setattr(agent, "_refresh_request_credentials", lambda: None)
 +
 +    @contextmanager
 +    def lock(_agent):
++        lock_entered.append(True)
 +        warmer.cancel("turn started")
 +        yield
 +
 +    monkeypatch.setattr(client_lifecycle, "credential_refresh_lock", lock)
-+    monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_token_for_failed_key",
-+                        lambda _: pytest.fail("renewed a cancelled keep-alive"))
++    monkeypatch.setattr(credential_auth_recovery, "refresh_after_401",
++                        lambda *args: pytest.fail("renewed a cancelled keep-alive"))
 +    with pytest.raises(Exception, match="revoked"):
 +        warmer._send(run)
 +    assert len(sent) == 1
++    assert lock_entered == [True]
 +
 +
  @pytest.mark.parametrize("renewed_works", [True, False])

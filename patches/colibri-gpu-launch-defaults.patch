@@ -2,6 +2,7 @@
 # prerequisites: none
 # intent: choose backend-specific launcher defaults after resolving the effective backend.
 # upstream: https://github.com/JustVugg/colibri/pull/3204 (introduced the CUDA cache recipe)
+# issues: https://github.com/JustVugg/colibri/issues/3235
 # removal: remove when GPU flags and auto-tier determine the backend before launcher defaults are applied.
 diff --git a/c/coli b/c/coli
 --- a/c/coli
