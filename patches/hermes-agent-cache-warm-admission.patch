@@ -190,7 +190,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 -            if not (self._still_admitted(run) and self._renewed_after_401(exc, issued) and self._still_admitted(run)):
 +            retry_client = (self._client_after_401(run, exc, issued, decision)
 +                            if self._still_admitted(run) else None)
-+            if retry_client is None or not self._still_admitted(run):
++            if retry_client is None or not self._admit_retry(run, decision):
                  raise
 -        return self._send_with(run, self._follow_credential(run))
 +        return self._send_attempt(run, retry_client)
@@ -232,7 +232,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          classifier (a relayed connect failure never judged the key) and acted on only for the
          credential that sent it (``issued``): a late 401 for a key the turn rotated away meanwhile
          resends on the current key without renewing it again. Otherwise the turn loop's renewals of
-@@ -800,17 +865,22 @@
+@@ -800,17 +865,21 @@
  
          agent = self.agent
          if getattr(exc, "status_code", None) != 401 or not key_was_judged(classify_api_error(
@@ -257,8 +257,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 +                        else "credential renewed, resending once" if renewed else "credential not renewed")
 +            if not renewed:
 +                return None
-+            client = self._follow_credential(run)
-+            return client if self._admit_retry(run, decision) else None
++            return self._follow_credential(run)
  
      def _renew_pool_row(self) -> bool:
          """A pool-bound Anthropic agent's 401: force-refresh the row that sent it, as the turn's pool
