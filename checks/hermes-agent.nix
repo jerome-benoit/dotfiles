@@ -273,6 +273,7 @@ pkgs.runCommand "check-hermes-agent"
             "test_401_does_not_renew_after_losing_admission_under_credential_lock",
             "test_401_does_not_resend_after_losing_admission_during_renewal",
             "test_401_retry_owns_its_client_when_the_shared_transport_closes",
+            "test_warmer_preserves_active_anthropic_authorization_after_config_change",
             "test_a_late_401_never_renews_or_resends_past_the_turn",
             "test_a_pool_row_revoked_before_expiry_is_renewed_and_never_rotated",
             "test_a_relayed_connect_failure_401_is_not_a_rejected_key",
@@ -284,6 +285,7 @@ pkgs.runCommand "check-hermes-agent"
             "test_401_retry_uses_its_own_in_flight_timestamp",
             "test_nous_401_does_not_renew_a_replacement_bearer",
             "test_nous_stale_401_is_handled_before_the_turn_pool",
+            "test_nous_execution_middleware_authorization_reaches_pool_recovery",
         ],
         "agent/prompt_cache_lifecycle/test_backtest_rulings.py": [
             "test_2_a_human_auto_chat_sends_5m_until_its_first_long_pause_then_1h_for_good",

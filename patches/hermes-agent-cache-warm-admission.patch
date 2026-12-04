@@ -156,7 +156,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          self._announce()
          if miss is not None and not miss.startswith("cache refresh missed"):
              self._stop_if_current(run, miss)
-@@ -743,27 +788,59 @@
+@@ -743,27 +788,64 @@
              _remember_missed_route(b["session_id"], self._missed_route)
          logger.info("%sprompt cache warming disabled for session: keep-alive missed", self._prefix())
  
@@ -188,9 +188,14 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 -        issued = self._credential_identity()
 +        if run.api_mode != "anthropic_messages":
 +            return client
++        headers = getattr(client, "default_headers", {})
 +        # A concurrent rotation may close the turn's shared client.
 +        local = self.agent._build_anthropic_client_for_key(self.agent._request_anthropic_client_key())
 +        clients.callback(self._close_warm_client, local)
++        # Building the private transport can reread provider config. Replay with
++        # the active client's headers rather than adopting those changes here.
++        if headers != getattr(local, "default_headers", {}):
++            return local.with_options(set_default_headers=headers)
 +        return local
 +
 +    def _close_warm_client(self, client: Any) -> None:
@@ -230,7 +235,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
      def _still_admitted(self, run: _Run) -> bool:
          with self._lock:
              return self._may_send(run)
-@@ -776,7 +853,10 @@
+@@ -776,7 +858,10 @@
          agent, b = self.agent, run.billing
          if _route_key(agent.provider, agent.base_url, b["model"]) != _route_key(b["provider"], b["base_url"], b["model"]):
              raise RuntimeError("credential renewal moved the route off the cached prefix")
@@ -242,7 +247,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          b["api_key"] = getattr(agent, "api_key", b["api_key"])
          return run.client
  
-@@ -786,8 +866,11 @@
+@@ -786,8 +871,11 @@
          return (getattr(agent, "api_key", None), getattr(agent, "_anthropic_api_key", None),
                  getattr(agent, "_credential_pool_entry_id", None))
  
@@ -256,7 +261,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          classifier (a relayed connect failure never judged the key) and acted on only for the
          credential that sent it (``issued``): a late 401 for a key the turn rotated away meanwhile
          resends on the current key without renewing it again. Otherwise the turn loop's renewals of
-@@ -800,17 +883,21 @@
+@@ -800,17 +888,21 @@
  
          agent = self.agent
          if getattr(exc, "status_code", None) != 401 or not key_was_judged(classify_api_error(
@@ -406,7 +411,15 @@ diff --git a/agent/client_lifecycle.py b/agent/client_lifecycle.py
 diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.py
 --- a/agent/credential_auth_recovery.py
 +++ b/agent/credential_auth_recovery.py
-@@ -49,7 +49,51 @@
+@@ -27,6 +27,7 @@
+ # Cap same-entry OAuth refreshes on a persistent auth failure, else a single-entry pool re-mints forever.
+ _MAX_AUTH_REFRESH_ATTEMPTS = 2
+ _ACTIVITY_TOUCH_S = 30.0
++_REQUEST_AUTH_OVERRIDE = "hermes.request_authorization_override"
+ # A 401 this long after the episode's last one starts a new episode (one more refresh allowed):
+ # hour-long turns must still recover from a key revoked later in the same turn.
+ _EPISODE_IDLE_S = 120.0
+@@ -49,7 +50,54 @@
      return classified.reason is not FailoverReason.timeout
  
  
@@ -442,7 +455,10 @@ diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.
 +            live = None
 +    if not same_base_url_origin(str(request.url), active_url):
 +        return False  # The old route's 401 must not mutate credentials for the active route.
-+    if request_headers and any(name.lower() == "authorization" for name in request_headers):
++    override = getattr(request, "extensions", {}).get(_REQUEST_AUTH_OVERRIDE)
++    if override is None:
++        override = request_headers and any(name.lower() == "authorization" for name in request_headers)
++    if override:
 +        return None  # The request selected its own Authorization, not the SDK bearer.
 +    if not live or rejected == live:
 +        return None
@@ -459,7 +475,7 @@ diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.
      """Per-provider one-shot credential refresh on a 401 (codex/xai, vertex, nous, a profile's
      ``refresh_runtime_credentials``, anthropic) and xAI's stale-token 403. ``retry`` is the attempt's
      ``TurnRetryState``: each provider's guard fires once per attempt. Runs under the agent's
-@@ -60,6 +104,10 @@
+@@ -60,6 +108,10 @@
      if status_code != 401 and not _is_xai_bad_credentials_403(agent.provider, status_code, api_error):
          return AuthRefresh(False)
      with credential_refresh_lock(agent):
@@ -470,6 +486,60 @@ diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.
          return _refresh_after_401(agent, retry, status_code)
  
  
+diff --git a/agent/turn_api_call.py b/agent/turn_api_call.py
+--- a/agent/turn_api_call.py
++++ b/agent/turn_api_call.py
+@@ -89,7 +89,17 @@
+         thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
+ 
+     _use_streaming = _should_stream(agent)
++    request_auth_override = None
+ 
++    def _capture_request_auth(next_api_kwargs):
++        nonlocal request_auth_override
++        headers = next_api_kwargs.get("extra_headers") or {}
++        request_auth_override = any(name.lower() == "authorization" for name in headers)
++
++    def _perform_buffered_call(next_api_kwargs):
++        _capture_request_auth(next_api_kwargs)
++        return agent._interruptible_api_call(next_api_kwargs)
++
+     def _perform_api_call(next_api_kwargs):
+         if agent.api_mode == "codex_responses":
+             from agent.codex_responses_adapter import drops_replay_item_ids
+@@ -99,6 +109,8 @@
+                 sanitize_harmony_tokens=agent._is_codex_backend(),
+             )
+         if _use_streaming:
++            if agent.provider == "nous":
++                _capture_request_auth(next_api_kwargs)
+             return agent._interruptible_streaming_api_call(
+                 next_api_kwargs, on_first_delta=_stop_spinner
+             )
+@@ -106,7 +118,7 @@
+ 
+         return relay_llm.execute(
+             next_api_kwargs,
+-            agent._interruptible_api_call,
++            _perform_buffered_call if agent.provider == "nous" else agent._interruptible_api_call,
+             session_id=str(agent.session_id or ""),
+             name=str(agent.provider or "provider"),
+             model_name=str(agent.model or ""),
+@@ -143,6 +155,14 @@
+             provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
+             api_call_count=api_call_count, middleware_trace=list(_llm_middleware_trace),
+         )
++    except Exception as exc:
++        if request_auth_override is not None and getattr(exc, "status_code", None) == 401:
++            extensions = getattr(getattr(exc, "request", None), "extensions", None)
++            if extensions is not None:
++                from agent.credential_auth_recovery import _REQUEST_AUTH_OVERRIDE
++
++                extensions[_REQUEST_AUTH_OVERRIDE] = request_auth_override
++        raise
+     finally:
+         with _bracket:
+             if _model_request_active is not None:
 diff --git a/agent/turn_api_error.py b/agent/turn_api_error.py
 --- a/agent/turn_api_error.py
 +++ b/agent/turn_api_error.py
