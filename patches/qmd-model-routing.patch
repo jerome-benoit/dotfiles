@@ -1,6 +1,6 @@
 # base: tobi/qmd 335195b753096a232a6a0171ec9c1e11f0d51719
 # prerequisites: none
-# intent: preserve HTTP(S) model downloads and validate remote models by role during pull.
+# intent: preserve HTTP(S) downloads by making Decisions selection explicit and validate remote models by role during pull.
 # upstream: https://github.com/tobi/qmd/pull/1169 introduced HTTP(S) Decisions endpoints.
 # removal: remove when upstream separates download URLs from Decisions endpoints and validates configured pull models by role.
 diff --git a/src/jev.ts b/src/jev.ts
@@ -11,11 +11,19 @@ diff --git a/src/jev.ts b/src/jev.ts
  
  export function isJevModel(uri: string): boolean {
 -  return uri.startsWith("typesafe:") || /^https?:/i.test(uri);
-+  // Decisions uses endpoint#model without a query; signed downloads may include a fragment.
-+  return uri.startsWith("typesafe:") || /^https?:[^?#]*#/i.test(uri);
++  // Plain HTTP(S) model URLs can contain ordinary download fragments.
++  return uri.startsWith("typesafe:") || /^decisions\+https?:/i.test(uri);
  }
  
  /** Alias for readability when handling external http[s] decision-model rerank URIs. */
+@@ -53,6 +54,7 @@
+     }
+     return Object.freeze({ endpoint: JEV_ENDPOINT, modelId, isTypeSafe: true });
+   }
++  uri = uri.replace(/^decisions\+(?=https?:)/i, "");
+   try {
+     if (!/^https?:\/\//i.test(uri) || uri.length > 4096 || /[\s\x00-\x1f\x7f-\x9f\\]/.test(uri) || /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i.test(uri)) {
+       throw new Error();
 diff --git a/src/llm.ts b/src/llm.ts
 --- a/src/llm.ts
 +++ b/src/llm.ts
@@ -28,7 +36,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    options: { refresh?: boolean; cacheDir?: string; cli?: boolean } = {}
  ): Promise<PullResult[]> {
    const cacheDir = options.cacheDir || MODEL_CACHE_DIR;
-@@ -541,16 +541,20 @@
+@@ -541,16 +541,23 @@
    }
  
    const results: PullResult[] = [];
@@ -43,7 +51,10 @@ diff --git a/src/llm.ts b/src/llm.ts
 +    : Object.entries(models);
 +  for (const [role, model] of entries) {
 +    const reranker = (role === "rerank" || role === undefined) && isJevModel(model);
-+    if ((role === "embed" || (role === undefined && reranker)) && isRemoteEmbedModel(model)) {
++    const remoteEmbed = role === "embed"
++      ? isRemoteEmbedModel(model)
++      : role === undefined && /^https?:[^?#]*#/i.test(model);
++    if (remoteEmbed) {
        // Validate, but never probe or download a configured HTTP embedding model.
        new RemoteEmbedder(model);
        continue;
@@ -55,9 +66,27 @@ diff --git a/src/llm.ts b/src/llm.ts
      let refreshed = false;
      const hfRef = parseHfUri(model);
      const filename = model.split("/").pop();
+@@ -1112,7 +1119,7 @@
+     if (isJevModel(this.rerankModelUri)) {
+       this.jevReranker = new JevReranker(this.rerankModelUri, config.rerankOptions);
+     } else if (config.rerankOptions !== undefined) {
+-      throw new Error("rerankOptions requires a remote rerank model (typesafe:model or http[s]://endpoint#model)");
++      throw new Error("rerankOptions requires typesafe:model or decisions+http[s]://endpoint#model");
+     }
+     this.modelCacheDir = config.modelCacheDir || MODEL_CACHE_DIR;
+     this.expandContextSize = resolveExpandContextSize(config.expandContextSize);
 diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
 --- a/src/cli/qmd.ts
 +++ b/src/cli/qmd.ts
+@@ -2453,7 +2453,7 @@
+   if (isRemoteEmbedModel(models.embed)) new RemoteEmbedder(models.embed, current.embedOptions);
+   else if (current.embedOptions !== undefined) throw new Error("embedOptions requires a remote embedding URI");
+   if (isJevModel(models.rerank)) new JevReranker(models.rerank, current.rerankOptions);
+-  else if (current.rerankOptions !== undefined) throw new Error("rerankOptions requires a remote rerank model (typesafe:model or http[s]://endpoint#model)");
++  else if (current.rerankOptions !== undefined) throw new Error("rerankOptions requires typesafe:model or decisions+http[s]://endpoint#model");
+   return models;
+ }
+ 
 @@ -5111,15 +5111,10 @@
        await resolveLocalConfigTrust();
        const refresh = cli.values.refresh === undefined ? false : Boolean(cli.values.refresh);

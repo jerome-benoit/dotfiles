@@ -165,6 +165,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 - **Batch and choice reranking reuse scores from different candidate sets.** See [`qmd-rerank-candidate-cache.patch`](qmd-rerank-candidate-cache.patch).
 - **Decisions endpoints shadow GGUF URLs and embedding models during pull.** See [`qmd-model-routing.patch`](qmd-model-routing.patch).
+  Configure an HTTP(S) Decisions reranker as `decisions+https://endpoint#model` or `decisions+http://endpoint#model`. Plain HTTP(S) URLs remain downloads; `typesafe:model` is unchanged.
 
 ### [`home-manager/modules/programs/himalaya.nix`](../home-manager/modules/programs/himalaya.nix)
 
@@ -177,6 +178,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 - **OpenCode queued attachment mentions** — Needs evidence; [opencode PR #68157](https://github.com/anomalyco/opencode/pull/68157) added media mentions. Restoring a queued prompt can merge two same-name mentions without renaming them. Verify that distinct images reach the model with ambiguous labels before reporting. No local patch.
 - **OpenCode Blocks recommendations in Code Mode** — [Blocks](caveman-blocks-opencode2.patch) appends hints to text `output`, falling back to `content` for other result shapes. Scripts that prefer structured `output` may not see that hint. A durable call resumed in another process cannot reuse its process-local hint. Blocks does not rewrite the command or its original output; it annotates the delivered result.
 - **Hermes Labs Copilot lock eviction** — Tracked; [hermes-labs-plugins #107](https://github.com/NousResearch/hermes-labs-plugins/issues/107) (open), [hermes-labs-plugins PR #113](https://github.com/NousResearch/hermes-labs-plugins/pull/113) (open). Remove the flake pin only when live holders and waiters share one lock and the locked integration still passes.
+- **Hermes reconnect replay after refused attach** — Tracked; [hermes-agent PR #164674](https://github.com/NousResearch/hermes-agent/pull/164674) (merged `081854ff`, not in the pin). An attach refusal can consume the replay cursor before a same-connection retry. Verify replay after the first refused attach when the fix reaches the pin. No local patch.
 - **sops-nix Darwin launchd ordering** — Partial; [sops-nix #997](https://github.com/Mic92/sops-nix/issues/997) (open). Confirm safe unload/reload on the supported macOS versions and retain fail-fast decryption.
 - **OMP packaged addon library lookup** — Local; [oh-my-pi PR #9127](https://github.com/can1357/oh-my-pi/pull/9127) (merged `f15bb35d`), [oh-my-pi PR #12946](https://github.com/can1357/oh-my-pi/pull/12946) (merged `b25c141b`). On Linux, remove the main executable's `DT_NEEDED` addition and the worker's `OMP_NATIVE_LIBRARY_PATH` default only when both paths resolve their compiler runtime dependencies without them.
 - **Prime Agent packaged Python wheels and offline kernel** — Local; —. Keep the lock-matched wheels until the upstream package supplies an equivalent hermetic kernel dependency set.
