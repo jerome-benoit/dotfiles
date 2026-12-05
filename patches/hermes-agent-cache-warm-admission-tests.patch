@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 1fb9176bb651a80ff13e74a1ff6943db2350b70c
+# base: NousResearch/hermes-agent 28829d1f330cd2488114ee51405f0194fbc32682
 # prerequisites: none (applied to the check source, not the wheel)
 # intent: exercise keep-alive admission, credential attribution and per-attempt timing.
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794 https://github.com/NousResearch/hermes-agent/issues/164087 https://github.com/NousResearch/hermes-agent/issues/164088 https://github.com/NousResearch/hermes-agent/issues/164089 https://github.com/NousResearch/hermes-agent/issues/164090

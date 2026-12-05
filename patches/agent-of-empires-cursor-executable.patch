@@ -1,4 +1,4 @@
-# base: agent-of-empires/agent-of-empires 5ad6c0ba83e8e538b90fc5dbc2a6d8526b0191c0
+# base: agent-of-empires/agent-of-empires fe55d8f62b14a7ac78670a0712cafa739cec1be5
 # prerequisites: none
 # intent: use Nixpkgs' cursor-agent for detection and launch; this replaces agent locally rather than supporting both names.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/6049 (open fallback proposal; not in the base)
@@ -7,7 +7,7 @@
 diff --git a/src/agents.rs b/src/agents.rs
 --- a/src/agents.rs
 +++ b/src/agents.rs
-@@ -773,7 +773,7 @@
+@@ -778,7 +778,7 @@
              SessionCaptureContext::PaneScoped,
          ),
          display_name: "Cursor",
@@ -19,11 +19,10 @@ diff --git a/src/agents.rs b/src/agents.rs
 diff --git a/src/tmux/mod.rs b/src/tmux/mod.rs
 --- a/src/tmux/mod.rs
 +++ b/src/tmux/mod.rs
-@@ -3637,6 +3637,36 @@
+@@ -3647,6 +3647,35 @@
  
  #[cfg(test)]
  mod tests {
-+
 +    #[test]
 +    #[cfg(unix)]
 +    #[serial_test::serial]
