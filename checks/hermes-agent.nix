@@ -274,6 +274,7 @@ pkgs.runCommand "check-hermes-agent"
             "test_401_does_not_resend_after_losing_admission_during_renewal",
             "test_401_retry_owns_its_client_when_the_shared_transport_closes",
             "test_warmer_preserves_active_anthropic_authorization_after_config_change",
+            "test_bedrock_warmer_owns_transport_and_preserves_active_bearer",
             "test_a_late_401_never_renews_or_resends_past_the_turn",
             "test_a_pool_row_revoked_before_expiry_is_renewed_and_never_rotated",
             "test_a_relayed_connect_failure_401_is_not_a_rejected_key",

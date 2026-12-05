@@ -156,7 +156,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          self._announce()
          if miss is not None and not miss.startswith("cache refresh missed"):
              self._stop_if_current(run, miss)
-@@ -743,27 +788,64 @@
+@@ -743,27 +788,69 @@
              _remember_missed_route(b["session_id"], self._missed_route)
          logger.info("%sprompt cache warming disabled for session: keep-alive missed", self._prefix())
  
@@ -188,6 +188,11 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
 -        issued = self._credential_identity()
 +        if run.api_mode != "anthropic_messages":
 +            return client
++        if run.billing["provider"] == "bedrock":
++            # Bedrock's pinned copy preserves signing credentials and creates its own transport.
++            local = client.with_options(max_retries=0, timeout=WARM_REQUEST_TIMEOUT_S)
++            clients.callback(self._close_warm_client, local)
++            return local
 +        headers = getattr(client, "default_headers", {})
 +        # A concurrent rotation may close the turn's shared client.
 +        local = self.agent._build_anthropic_client_for_key(self.agent._request_anthropic_client_key())
@@ -235,7 +240,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
      def _still_admitted(self, run: _Run) -> bool:
          with self._lock:
              return self._may_send(run)
-@@ -776,7 +858,10 @@
+@@ -776,7 +863,10 @@
          agent, b = self.agent, run.billing
          if _route_key(agent.provider, agent.base_url, b["model"]) != _route_key(b["provider"], b["base_url"], b["model"]):
              raise RuntimeError("credential renewal moved the route off the cached prefix")
@@ -247,7 +252,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          b["api_key"] = getattr(agent, "api_key", b["api_key"])
          return run.client
  
-@@ -786,8 +871,11 @@
+@@ -786,8 +876,11 @@
          return (getattr(agent, "api_key", None), getattr(agent, "_anthropic_api_key", None),
                  getattr(agent, "_credential_pool_entry_id", None))
  
@@ -261,7 +266,7 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
          classifier (a relayed connect failure never judged the key) and acted on only for the
          credential that sent it (``issued``): a late 401 for a key the turn rotated away meanwhile
          resends on the current key without renewing it again. Otherwise the turn loop's renewals of
-@@ -800,17 +888,21 @@
+@@ -800,17 +893,21 @@
  
          agent = self.agent
          if getattr(exc, "status_code", None) != 401 or not key_was_judged(classify_api_error(
@@ -291,6 +296,16 @@ diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecyc
  
      def _renew_pool_row(self) -> bool:
          """A pool-bound Anthropic agent's 401: force-refresh the row that sent it, as the turn's pool
+@@ -821,7 +918,8 @@
+ 
+     def _send_with(self, run: _Run, client: Any) -> Any:
+         with_options = getattr(client, "with_options", None)
+-        if callable(with_options):
++        if callable(with_options) and not (run.api_mode == "anthropic_messages"
++                                           and run.billing["provider"] == "bedrock"):
+             client = with_options(max_retries=0, timeout=WARM_REQUEST_TIMEOUT_S)
+         kwargs = dict(run.api_kwargs)
+         kwargs.pop("stream", None)
 diff --git a/agent/client_lifecycle.py b/agent/client_lifecycle.py
 --- a/agent/client_lifecycle.py
 +++ b/agent/client_lifecycle.py
