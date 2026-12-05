@@ -111,6 +111,12 @@ than one logical CPU available. Verify that both cases run:
 
 A passing exit alone does not prove either condition.
 
+Before retiring `colibri-gpu-launch-defaults.patch`, remove only the superseded
+hunks in `c/coli` and `c/coli_env.h`. Keep the test hunks and confirm that the C
+registry regression and all five `cuda_defaults_follow` cases run and pass on
+the selected pin. When equivalent upstream tests land, update the check
+selector and verify that the replacement cases run before removing local tests.
+
 ### Hermes local terminal
 
 Keep the Hermes patches inside `nix/python.nix`'s workspace package overlay:

@@ -207,7 +207,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
  
      assert reply.usage.cache_read_input_tokens == 5000
      before, after = sent
-@@ -127,6 +179,665 @@
+@@ -127,6 +179,699 @@
      assert agent._anthropic_api_key == run.billing["api_key"] == RENEWED and run.client is agent._anthropic_client
  
  
@@ -644,10 +644,14 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
 +    assert not retry.nous_stale_bearer_replay_attempted
 +
 +
-+@pytest.mark.parametrize("stream", [True, False])
++@pytest.mark.parametrize("dispatch", ["buffered", "stream", "relay"])
 +@pytest.mark.parametrize("remove_override", [False, True])
-+def test_nous_execution_middleware_authorization_reaches_pool_recovery(monkeypatch, stream, remove_override):
++def test_nous_execution_middleware_authorization_reaches_pool_recovery(monkeypatch, dispatch, remove_override):
++    from contextlib import closing
++
 +    from openai import AuthenticationError, OpenAI
++
++    from agent import relay_llm, relay_runtime
 +
 +    from agent import turn_api_call
 +    from agent.error_classifier import FailoverReason
@@ -670,20 +674,50 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
 +        final = dict(request)
 +        if remove_override:
 +            final.pop("extra_headers")
-+        else:
++        elif dispatch != "relay":
 +            final["extra_headers"] = {"Authorization": f"Bearer {ARMED}"}
 +        return next_call(final)
 +
++    def relay_stream(kwargs, **_):
++        lease = relay_runtime.SESSION_COORDINATOR.acquire_conversation(
++            profile_key=relay_runtime.current_profile_key(), session_id=agent.session_id, platform="cli",
++        )
++        turn = relay_runtime.SESSION_COORDINATOR.begin_turn(lease, turn_id="fixture", task_id="fixture")
++        lease.host.retain_managed_execution("test.nous_auth")
++        relay = lease.host.relay
++
++        def intercept(_name, request, annotated):
++            headers = dict(request.headers)
++            if not remove_override:
++                headers["Authorization"] = f"Bearer {ARMED}"
++            return relay.LLMRequestInterceptOutcome(relay.LLMRequest(headers, request.content), annotated)
++
++        relay.intercepts.register_llm_request("test.nous_auth", 1, False, intercept)
++        try:
++            with closing(relay_llm.stream(
++                kwargs, lambda final: request_client.chat.completions.create(**final, stream=True),
++                session_id=agent.session_id, name="nous", model_name=agent.model,
++                finalizer=lambda: None, metadata={"api_mode": agent.api_mode},
++            )) as response:
++                return list(response)
++        finally:
++            relay.intercepts.deregister_llm_request("test.nous_auth")
++            lease.host.release_managed_execution("test.nous_auth")
++            relay_runtime.SESSION_COORDINATOR.end_turn(turn, outcome="failed")
++            relay_runtime.SESSION_COORDINATOR.release_conversation(lease)
++            relay_runtime._reset_for_tests()
++
 +    manager = SimpleNamespace(_middleware={"llm_execution": [authorize]})
 +    monkeypatch.setattr(plugins, "_delivery_manager", lambda: manager)
-+    monkeypatch.setattr(turn_api_call, "_should_stream", lambda _: stream)
++    monkeypatch.setattr(turn_api_call, "_should_stream", lambda _: dispatch != "buffered")
 +    monkeypatch.setattr(agent, "_has_pending_redirect", lambda: False)
 +    with OpenAI(api_key=RENEWED, base_url=agent.base_url,
 +                http_client=httpx.Client(transport=httpx.MockTransport(reject))) as client:
 +        monkeypatch.setattr(agent, "client", client, raising=False)
 +        request_client = client.with_options(api_key=ARMED) if remove_override else client
-+        method = "_interruptible_streaming_api_call" if stream else "_interruptible_api_call"
-+        monkeypatch.setattr(agent, method, lambda kwargs, **_: request_client.chat.completions.create(**kwargs))
++        method = "_interruptible_api_call" if dispatch == "buffered" else "_interruptible_streaming_api_call"
++        invoke = relay_stream if dispatch == "relay" else lambda kwargs, **_: request_client.chat.completions.create(**kwargs)
++        monkeypatch.setattr(agent, method, invoke)
 +        kwargs = {"model": agent.model, "messages": [{"role": "user", "content": "hello"}]}
 +        if remove_override:
 +            kwargs["extra_headers"] = {"Authorization": "Bearer replaced-by-middleware"}
@@ -873,7 +907,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
  @pytest.mark.parametrize("renewed_works", [True, False])
  def test_a_401_gets_the_loops_one_refresh_and_exactly_one_resend(wire, monkeypatch, renewed_works):
      """A token revoked before its local expiry: the pre-request step finds nothing newer, the 401 gets the
-@@ -141,11 +852,11 @@
+@@ -141,11 +886,11 @@
      agent = _agent()
      warmer, run = _armed(agent)
  
@@ -888,7 +922,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
      assert [r.headers["Authorization"] for r in sent] == [f"Bearer {ARMED}", f"Bearer {RENEWED}"]
      assert refreshed == [ARMED] and sent[0].content == sent[1].content
      assert agent._anthropic_api_key == RENEWED
-@@ -174,12 +885,13 @@
+@@ -174,12 +919,13 @@
          agent._anthropic_client = anthropic_adapter.build_anthropic_client(RENEWED, _BASE)
      sent.on_send = turn_acts
  
@@ -905,7 +939,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
          assert len(sent) == 1
  
  
-@@ -209,14 +921,14 @@
+@@ -209,14 +955,14 @@
      monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_oauth_pure", post)
      agent = _agent(pool=load_pool("anthropic"))
      warmer, run = _armed(agent)
@@ -923,7 +957,7 @@ diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.p
          assert len(sent) == 1 and agent._anthropic_api_key == ARMED
      assert posts == ["fake-refresh"] and agent._credential_pool_entry_id == "bound"
  
-@@ -235,6 +947,5 @@
+@@ -235,6 +981,5 @@
      agent = _agent()
      warmer, run = _armed(agent)
  
