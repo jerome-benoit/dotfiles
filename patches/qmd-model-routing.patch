@@ -11,8 +11,8 @@ diff --git a/src/jev.ts b/src/jev.ts
  
  export function isJevModel(uri: string): boolean {
 -  return uri.startsWith("typesafe:") || /^https?:/i.test(uri);
-+  // Decisions explicitly names a model in the fragment; download URLs need no filename suffix.
-+  return uri.startsWith("typesafe:") || (uri.includes("#") && /^https?:/i.test(uri));
++  // Decisions uses endpoint#model without a query; signed downloads may include a fragment.
++  return uri.startsWith("typesafe:") || /^https?:[^?#]*#/i.test(uri);
  }
  
  /** Alias for readability when handling external http[s] decision-model rerank URIs. */

@@ -16,9 +16,9 @@ let
     else
       upstreamQmd.overrideAttrs (previousAttrs: {
         patches = (previousAttrs.patches or [ ]) ++ [
-          # Workaround: choice reranking reuses scores from different candidate sets.
-          # Remove when upstream preserves the full candidate set on warm calls.
-          ../../../patches/qmd-choice-rerank-cache.patch
+          # Workaround: batch and choice reranking reuse scores from different candidate sets.
+          # Remove when upstream preserves ordered candidates on warm batch and choice calls.
+          ../../../patches/qmd-rerank-candidate-cache.patch
           # Workaround: Decisions endpoints shadow GGUF URLs and embedding models during pull.
           # Remove when upstream preserves GGUF downloads and routes pulls by model role.
           ../../../patches/qmd-model-routing.patch
