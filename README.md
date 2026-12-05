@@ -11,10 +11,11 @@ by default on Linux, or `~/Library/Application Support/sops/age/keys.txt` on
 macOS. If SOPS in the shell looks elsewhere, set `SOPS_AGE_KEY_FILE` to that
 same file. The shell's `$XDG_CONFIG_HOME` does not set the activation path.
 
-On macOS desktop, activation with Homebrew installed removes dependencies absent
-from the Brewfile selected by `brew bundle --global`, without confirmation.
-Verify that file before activation. The configuration generates `~/.Brewfile`,
-but Homebrew can select a different file.
+On macOS desktop, activation links the incoming `~/.Brewfile` before running
+`brew bundle cleanup --global --force` if Homebrew is installed. Before
+activating, review the file `--global` will select after linking, including
+its trust declarations. Cleanup removes unlisted dependencies without
+confirmation and can revoke trust not declared in that file.
 
 ```bash
 git clone <repository-url> ~/.nix
@@ -138,9 +139,9 @@ Verify that the selected key's full primary fingerprint matches the configured
 key selector or use the `user.signingkey` fallback.
 
 The Home Manager generation retains the encrypted bundle if it is present, GPG bootstrap is enabled, and the fingerprint is not a placeholder.
-After committing an added or replaced bundle, use `hm` if the commit is in the
-`~/.nix` checkout. In any other checkout, run `make switch` from its root and
-pass `SPEC` explicitly if using a specialisation.
+After committing an added or replaced bundle, run `make switch` from the
+checkout containing the commit. If you use a specialisation, select it
+explicitly with `SPEC=work` or `SPEC=personal`.
 
 Recovery requires the repository and identities that can decrypt the SOPS secrets and the GPG bundle. The GPG primary key is not in the bundle; back it up separately offline.
 

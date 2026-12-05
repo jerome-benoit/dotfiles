@@ -115,6 +115,6 @@ For the impure examples, first prepare the private configuration as
 
 | Command                                                                           | Description                 |
 | --------------------------------------------------------------------------------- | --------------------------- |
-| `nix repl .` | Explore resolved flake outputs |
+| `nix repl --option pure-eval true .` | Explore flake outputs without private configuration |
 | `nix eval --impure ".#homeConfigurations.$(whoami).config.home.packages"`         | Evaluate expression         |
 | `nix build --impure ".#homeConfigurations.$(whoami).activationPackage" --dry-run` | Dry-run build               |

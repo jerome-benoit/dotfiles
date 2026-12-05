@@ -235,7 +235,7 @@ Agent of Empires session manager:
 - Prefer the declared future XDG session environment during activation. Without a declared export, follow the native environment and existing-directory precedence, including Darwin's legacy fallback.
 
 - The selected packaged AoE registry detects and launches Nixpkgs' `cursor-agent`; no generic `agent` alias is installed.
-- The upstream web frontend offers `Recreate container` when an editable session loses its container.
+- When a sandbox container is missing, the web frontend offers `Recreate container` only for eligible sessions; otherwise it shows the recovery action for that session's state.
 
 ### pi.nix
 
