@@ -1,4 +1,4 @@
-# base: JuliusBrussee/caveman 41d4d9afb04a62a4ced3285326998b44895493b1
+# base: JuliusBrussee/caveman c1b12c1771c2314a7f2ea0ec7d503f50e323f6c4
 # prerequisites: caveman-nix-installer-paths.patch
 # intent: require raw absolute override in installer and copied plugin; preserve XDG fallback.
 # upstream: https://github.com/JuliusBrussee/caveman/pull/1507 open; raw trailing spaces already preserved in pin.

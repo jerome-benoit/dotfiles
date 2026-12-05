@@ -1,4 +1,4 @@
-# base: JuliusBrussee/caveman 41d4d9afb04a62a4ced3285326998b44895493b1
+# base: JuliusBrussee/caveman c1b12c1771c2314a7f2ea0ec7d503f50e323f6c4
 # prerequisites: none
 # intent: refuse executable installation and self-update in the CLI, durable npm installer and module downloader.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/863 managed capability context, not an exact generic bug fix.

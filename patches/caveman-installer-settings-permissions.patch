@@ -1,4 +1,4 @@
-# base: JuliusBrussee/caveman 41d4d9afb04a62a4ced3285326998b44895493b1
+# base: JuliusBrussee/caveman c1b12c1771c2314a7f2ea0ec7d503f50e323f6c4
 # prerequisites: none
 # intent: preserve existing settings modes during atomic replacement; new files remain 0600.
 # upstream: upstream intentionally forces 0600; this is local permissions policy, not an upstream bug.

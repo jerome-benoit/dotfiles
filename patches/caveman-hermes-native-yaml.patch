@@ -1,4 +1,4 @@
-# base: JuliusBrussee/caveman 41d4d9afb04a62a4ced3285326998b44895493b1
+# base: JuliusBrussee/caveman c1b12c1771c2314a7f2ea0ec7d503f50e323f6c4
 # prerequisites: caveman-nix-managed-install.patch, caveman-nix-registration-paths.patch
 # intent: use one strict Hermes span/scalar/list parser for native and shrink membership, ownership and restoration.
 # upstream: https://github.com/JuliusBrussee/caveman/pull/1565 fixes #1486–#1492 but does not share strict parsing across native and Shrink readers and writers.
