@@ -12,6 +12,7 @@ let
   # Workaround: the pinned source ships stale node_modules hashes.
   # Measured x86_64-linux at 67e59247. Reuse the two ARM hashes from native run
   # 47454334963 at 612bedeb: the dependency inputs and selected Bun archives match.
+  # The ARM outputs were not remeasured with the local pruned copy.
   # Remove when the pinned source supplies valid hashes on all supported systems.
   dependencyHashes = {
     x86_64-linux = "sha256-mdDpx06d+ua9sjCe5WP1Y+e2CiO0ucWsORkNVeZ/+3g=";

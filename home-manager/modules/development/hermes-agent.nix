@@ -217,6 +217,7 @@ let
   '';
   # Workaround: upstream service launchers omit the account's login environment.
   # Remove when the gateway loads the login environment and retains profile and inherited PATH entries.
+  # Preserve the gateway's mise opt-in while the local patch consumes it.
   gatewayLogin = pkgs.writeShellScript "hermes-gateway-login" ''
     set -euo pipefail
     loginShell=$(

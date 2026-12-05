@@ -124,8 +124,8 @@ The outer package does not unpack the Python code, and pre-patching `pythonSrc`
 would make workspace lock reads depend on a derivation. Preserve the Darwin
 `fetchPnpmDeps` scope and upstream build authorization overlay.
 
-Apply the mise patch when `programs.mise` is enabled and has a package. The
-gateway marker enables shim restoration at runtime.
+Apply the mise patch when `programs.mise` is enabled and has a package. Keep
+the gateway's `HERMES_NIX_MISE_SHIMS=1` opt-in while the patch consumes it.
 Keep declarative plugin directory links unchanged. Hermes issue #156560 tracks
 cleanup failures; the local patch makes only owned copies writable before
 publication and cleanup. Before retiring it, verify provider discovery from a

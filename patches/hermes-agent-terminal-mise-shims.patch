@@ -2,7 +2,7 @@
 # prerequisites: no prior patches; substitute @HERMES_NIX_MISE_PATH@ with the Nix resolver.
 # intent: restore gateway mise shim priority after local login profiles, before snapshots and opted-in background commands.
 # upstream: local managed packaging contract; no exact upstream replacement established.
-# removal: remove with the resolver substitution when opted-in gateways restore shims after login and inherited PATH recovery, preserve unmarked sessions, and fail without a non-login fallback.
+# removal: remove with the resolver substitution when shim priority is restored after login and inherited PATH repair, before local login snapshots and background commands with restore_login_path. Preserve unmarked sessions and non-opted-in background commands; marked bootstrap failures must not fall back to a non-login shell.
 diff --git a/terminal_backends/local.py b/terminal_backends/local.py
 --- a/terminal_backends/local.py
 +++ b/terminal_backends/local.py

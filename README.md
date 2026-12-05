@@ -6,13 +6,15 @@ Nix flakes configuration for Generic Linux and macOS.
 
 Install Git, Make, and Nix with `nix-command` and `flakes` enabled. Bootstrap
 from a login configured for the current platform. Install the SOPS age identity
-with permissions `0600` at `~/.config/sops/age/keys.txt` on Linux (under
-`$XDG_CONFIG_HOME` if configured), or at
-`~/Library/Application Support/sops/age/keys.txt` on macOS.
+with permissions `0600` at the activation path: `~/.config/sops/age/keys.txt`
+by default on Linux, or `~/Library/Application Support/sops/age/keys.txt` on
+macOS. If SOPS in the shell looks elsewhere, set `SOPS_AGE_KEY_FILE` to that
+same file. The shell's `$XDG_CONFIG_HOME` does not set the activation path.
 
 On macOS desktop, activation with Homebrew installed removes dependencies absent
-from the managed global Brewfile without confirmation. Review the Brewfile
-declared by the configuration before bootstrapping or switching.
+from the Brewfile selected by `brew bundle --global`, without confirmation.
+Verify that file before activation. The configuration generates `~/.Brewfile`,
+but Homebrew can select a different file.
 
 ```bash
 git clone <repository-url> ~/.nix
@@ -50,7 +52,7 @@ make decrypt          # Decrypt both files for a manual edit or inspection
 make encrypt          # Re-encrypt; requires both decrypted JSON files
 make edit-private     # Edit private configuration interactively via SOPS
 make edit-credentials # Edit runtime credentials interactively via SOPS
-make clean            # Recover interrupted encryption, then remove local plaintext and temporary files
+make clean            # Remove local plaintext and temporary files; see recovery warning below
 ```
 
 Prefer `make edit-private` or `make edit-credentials` for changes. Interactive
@@ -91,7 +93,8 @@ after confirming it is the stale, empty lock directory.
   The cleanup target does not inspect the editor workspace.
 
 Run `make clean` only after preserving the edits or deciding to discard them.
-It can restore the previous ciphertext pair before removing the plaintext.
+It attempts to restore the previous ciphertext pair if a transaction is
+pending, but can still delete plaintext and staged files if recovery fails.
 
 ### Email
 
@@ -135,19 +138,21 @@ Verify that the selected key's full primary fingerprint matches the configured
 key selector or use the `user.signingkey` fallback.
 
 The Home Manager generation retains the encrypted bundle if it is present, GPG bootstrap is enabled, and the fingerprint is not a placeholder.
-After committing an added or replaced bundle, apply the current specialisation
-with `hm`, or pass that specialisation explicitly to `make switch`.
+After committing an added or replaced bundle, use `hm` if the commit is in the
+`~/.nix` checkout. In any other checkout, run `make switch` from its root and
+pass `SPEC` explicitly if using a specialisation.
 
 Recovery requires the repository and identities that can decrypt the SOPS secrets and the GPG bundle. The GPG primary key is not in the bundle; back it up separately offline.
 
 GPG bundle exports replace the previous bundle only after successful encryption and verification.
 Bundle passphrases preserve leading and trailing whitespace.
 
-After an abrupt stop during export or import, wait for the processes to stop,
-then remove only that operation's identified temporary directory. It can contain
-the subkeys, passphrase and unencrypted archive. An export can also leave an
-unpublished encrypted stage under `secrets/gpg/`. `make clean` reaches neither
-location.
+After an abrupt stop during export or import, wait for the processes to stop.
+Identify the operation's temporary directory by its owner, creation time and
+files such as `gpg-secret.asc`, `gpg-passphrase.txt` or `bundle.tar.gz`; there is
+no fixed directory name. Remove only confirmed leftovers. An export can also
+leave an encrypted stage at `secrets/gpg/.keypair.tar.gz.age.tmp.*`.
+`make clean` does not remove these files.
 
 ### Formatting
 
