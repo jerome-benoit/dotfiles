@@ -62,6 +62,9 @@ let
           # Remove when upstream preserves retry admission and budgets, adopts .env credentials
           # atomically, attributes 401s before pool recovery, and uses per-attempt cache timing.
           ../../../patches/hermes-agent-cache-warm-admission.patch
+          # Workaround: the wheel omits the storage I/O guard allowlist.
+          # Remove when upstream ships the allowlist beside its loader.
+          ../../../patches/hermes-agent-io-guard-allowlist.patch
         ]
         ++ lib.optionals miseEnabled [
           # Workaround: local login profiles can put their tools ahead of inherited shims.
