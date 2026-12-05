@@ -66,7 +66,7 @@ let
           # Remove when upstream ships the allowlist beside its loader.
           ../../../patches/hermes-agent-io-guard-allowlist.patch
           # Workaround: batched pruning can split conversations, stall discovery, or lose cleanup.
-          # Remove when upstream preserves whole conversations, bounds discovery, and completes or retries cleanup.
+          # Remove when upstream preserves whole conversations, bounds discovery, and resumes incomplete prunes.
           ../../../patches/hermes-agent-prune-consistency.patch
         ]
         ++ lib.optionals miseEnabled [

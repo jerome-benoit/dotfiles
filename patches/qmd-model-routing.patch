@@ -1,8 +1,8 @@
 # base: tobi/qmd 335195b753096a232a6a0171ec9c1e11f0d51719
-# prerequisites: none
-# intent: distinguish download URLs from Decisions endpoints, validate models by role, and refresh only the selected HTTP(S) download.
+# prerequisites: qmd-rerank-candidate-cache.patch
+# intent: route models by role, publish complete HTTP model generations per URL, and redact signed URLs in diagnostics.
 # upstream: https://github.com/tobi/qmd/pull/1169 introduced HTTP(S) Decisions endpoints.
-# removal: remove when the pin routes models by role and refreshes HTTP(S) downloads without evicting other cache entries.
+# removal: remove when the pin routes models by role, isolates and atomically refreshes HTTP downloads, and redacts signed URLs.
 diff --git a/src/jev.ts b/src/jev.ts
 --- a/src/jev.ts
 +++ b/src/jev.ts
@@ -45,56 +45,121 @@ diff --git a/src/jev.ts b/src/jev.ts
 diff --git a/src/llm.ts b/src/llm.ts
 --- a/src/llm.ts
 +++ b/src/llm.ts
-@@ -75,8 +75,8 @@
+@@ -75,9 +75,10 @@
  }
  
  import { homedir } from "os";
 -import { dirname, join } from "path";
 -import { accessSync, constants, existsSync, mkdirSync, statSync, unlinkSync, readdirSync, readFileSync, writeFileSync, openSync, readSync, closeSync } from "fs";
 +import { basename, dirname, join } from "path";
-+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, unlinkSync, readdirSync, readFileSync, writeFileSync, openSync, readSync, closeSync } from "fs";
++import { accessSync, constants, existsSync, lstatSync, linkSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, unlinkSync, readdirSync, readFileSync, writeFileSync, openSync, readSync, closeSync } from "fs";
  import { createRequire } from "node:module";
++import { createHash } from "node:crypto";
  import { RemoteEmbedder, isRemoteEmbedModel, type RemoteEmbedOptions } from "./remote-embed.js";
  import { JevReranker, isJevModel, type JevRerankOptions } from "./jev.js";
-@@ -531,8 +531,46 @@
+ 
+@@ -531,8 +532,109 @@
    return { directory: cacheDir, cli };
  }
  
-+async function refreshHttpModel(model: string, cacheDir: string, cli: boolean): Promise<PullResult> {
-+  // Keep the platform-native SDK behind the same lazy boundary as ordinary model loading.
-+  const { createModelDownloader, resolveModelFile } =
-+    await withNativeStdoutRedirectedToStderr(() => import("node-llama-cpp"));
-+  let fileName: string | undefined;
++export function displayModelUri(model: string): string {
++  const prefix = /^decisions\+(?=https?:\/\/)/i.exec(model)?.[0] ?? "";
++  const uri = model.slice(prefix.length);
++  if (!/^https?:\/\//i.test(uri)) return model;
 +  try {
-+    // Keep an existing SDK alias (for example an hf_ filename) selected by normal model loads.
-+    fileName = basename(await resolveModelFile(model, { directory: cacheDir, download: false }));
-+  } catch (error) {
-+    if (!(error instanceof Error) ||
-+        !/^(?:No model file found .+ and download is disabled|Not all split parts of the model file .+ are present in the same directory)$/.test(error.message)) {
-+      throw error;
-+    }
++    const url = new URL(uri);
++    return prefix + url.origin + url.pathname;
++  } catch {
++    return "HTTP model URL";
 +  }
-+  const staging = mkdtempSync(join(cacheDir, ".refresh-"));
++}
++
++function httpModelCacheDir(cacheDir: string, model: string): string {
++  return join(cacheDir, "http-v1", createHash("sha256").update(model).digest("hex"));
++}
++
++type HttpModelGeneration = { directory: string; entrypoint: string; files: string[] };
++
++export function cachedHttpModelPath(cacheDir: string, model: string): string | undefined {
++  const root = httpModelCacheDir(cacheDir, model);
++  let generation: HttpModelGeneration;
 +  try {
++    generation = JSON.parse(readFileSync(join(root, "current.json"), "utf8"));
++  } catch (error) {
++    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
++    throw error;
++  }
++  const directory = join(root, generation.directory);
++  if (!generation.files.every(file => existsSync(join(directory, file)))) return undefined;
++  return join(directory, generation.entrypoint);
++}
++
++function cachedHttpPull(model: string, path: string, label: string): PullResult {
++  validateGgufFile(path, label);
++  return { model, path, refreshed: false, sizeBytes: statSync(path).size };
++}
++
++function publishHttpModel(manifest: string, current: string, refresh: boolean): boolean {
++  if (refresh) {
++    renameSync(manifest, current);
++    return true;
++  }
++  try {
++    linkSync(manifest, current);
++    return true;
++  } catch (error) {
++    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
++    throw error;
++  }
++}
++
++async function resolveHttpModel(model: string, cacheDir: string, refresh = false, cli = false): Promise<PullResult> {
++  const label = displayModelUri(model);
++  const cached = cachedHttpModelPath(cacheDir, model);
++  if (cached && !refresh) return cachedHttpPull(model, cached, label);
++
++  const root = httpModelCacheDir(cacheDir, model);
++  mkdirSync(root, { recursive: true });
++  const staging = mkdtempSync(join(root, "model-"));
++  try {
++    // Keep the platform-native SDK behind the same lazy boundary as ordinary model loading.
++    const { createModelDownloader } =
++      await withNativeStdoutRedirectedToStderr(() => import("node-llama-cpp"));
 +    const downloader = await createModelDownloader({
-+      modelUri: model, dirPath: staging, fileName, showCliProgress: cli, skipExisting: false,
++      modelUri: model, dirPath: staging, showCliProgress: cli, skipExisting: false,
 +    });
 +    const entrypoint = await downloader.download().catch(async error => {
 +      await downloader.cancel().catch(() => undefined);
 +      throw error;
 +    });
 +    const files = downloader.filesInfo;
-+    for (const { filePath } of files) validateGgufFile(filePath, model);
-+    const sizeBytes = statSync(entrypoint).size;
-+    const path = join(cacheDir, basename(entrypoint));
-+    const refreshed = files.some(({ fileName }) => existsSync(join(cacheDir, fileName)));
-+    for (const { fileName, filePath } of files) {
-+      if (filePath !== entrypoint) renameSync(filePath, join(cacheDir, fileName));
++    for (const { filePath } of files) {
++      if (!lstatSync(filePath).isFile()) throw new Error("Downloaded model part is not a regular file");
++      validateGgufFile(filePath, label);
 +    }
-+    renameSync(entrypoint, path);
-+    return { model, path, sizeBytes, refreshed };
-+  } finally {
++    const result = { model, path: entrypoint, sizeBytes: statSync(entrypoint).size, refreshed: !!cached };
++    const generation: HttpModelGeneration = {
++      directory: basename(staging), entrypoint: basename(entrypoint),
++      files: files.map(({ filePath }) => basename(filePath)),
++    };
++    const manifest = join(staging, ".publication.json");
++    writeFileSync(manifest, JSON.stringify(generation));
++    // Readers resolve this pointer once; older generations stay valid for readers already using them.
++    const current = join(root, "current.json");
++    if (!publishHttpModel(manifest, current, refresh)) {
++      const winner = cachedHttpModelPath(cacheDir, model);
++      if (winner) {
++        rmSync(staging, { recursive: true, force: true });
++        return cachedHttpPull(model, winner, label);
++      }
++      // The old manifest refers to missing files; replace it with a complete generation.
++      renameSync(manifest, current);
++    }
++    return result;
++  } catch (error) {
 +    rmSync(staging, { recursive: true, force: true });
++    const message = error instanceof Error ? error.message : String(error);
++    throw new Error(message.replace(/https?:\/\/[^\s"'<>]+/gi, displayModelUri));
 +  }
 +}
 +
@@ -104,7 +169,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    options: { refresh?: boolean; cacheDir?: string; cli?: boolean } = {}
  ): Promise<PullResult[]> {
    const cacheDir = options.cacheDir || MODEL_CACHE_DIR;
-@@ -541,14 +579,25 @@
+@@ -541,14 +643,25 @@
    }
  
    const results: PullResult[] = [];
@@ -130,12 +195,12 @@ diff --git a/src/llm.ts b/src/llm.ts
 -    if (isRemoteEmbedModel(model)) {
 -      // Validate, but never probe or download a configured HTTP embedding model.
 -      new RemoteEmbedder(model);
-+    if (options.refresh && /^https?:\/\//i.test(model)) {
-+      results.push(await refreshHttpModel(model, cacheDir, options.cli === true));
++    if (/^https?:\/\//i.test(model)) {
++      results.push(await resolveHttpModel(model, cacheDir, options.refresh, options.cli === true));
        continue;
      }
      let refreshed = false;
-@@ -1112,7 +1161,7 @@
+@@ -1112,7 +1225,7 @@
      if (isJevModel(this.rerankModelUri)) {
        this.jevReranker = new JevReranker(this.rerankModelUri, config.rerankOptions);
      } else if (config.rerankOptions !== undefined) {
@@ -144,10 +209,46 @@ diff --git a/src/llm.ts b/src/llm.ts
      }
      this.modelCacheDir = config.modelCacheDir || MODEL_CACHE_DIR;
      this.expandContextSize = resolveExpandContextSize(config.expandContextSize);
+@@ -1445,6 +1558,7 @@
+    */
+   private async resolveModel(modelUri: string): Promise<string> {
+     this.ensureModelCacheDir();
++    if (/^https?:\/\//i.test(modelUri)) return (await resolveHttpModel(modelUri, this.modelCacheDir)).path;
+     // resolveModelFile handles HF URIs and downloads to the cache dir
+     const { resolveModelFile } = await loadNodeLlamaCpp();
+     const modelPath = await resolveModelFile(modelUri, resolveModelFileArgs(this.modelCacheDir));
 diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
 --- a/src/cli/qmd.ts
 +++ b/src/cli/qmd.ts
-@@ -2453,7 +2453,7 @@
+@@ -128,7 +128,7 @@
+ import { hasVectorIndex, storedEmbedding } from "../vec-layout.js";
+ import { RemoteEmbedder, isRemoteEmbedModel } from "../remote-embed.js";
+ import { JevReranker, isJevModel } from "../jev.js";
+-import { disposeDefaultLlamaCpp, getDefaultLlamaCpp, setDefaultLlamaCpp, LlamaCpp, withLLMSession, pullModels, DEFAULT_MODEL_CACHE_DIR, resolveEmbedModel, resolveGenerateModel, resolveRerankModel, resolveModels, inspectGgufFile, isDarwinMetalMitigationActive } from "../llm.js";
++import { disposeDefaultLlamaCpp, getDefaultLlamaCpp, setDefaultLlamaCpp, LlamaCpp, withLLMSession, pullModels, DEFAULT_MODEL_CACHE_DIR, resolveEmbedModel, resolveGenerateModel, resolveRerankModel, resolveModels, inspectGgufFile, isDarwinMetalMitigationActive, cachedHttpModelPath, displayModelUri } from "../llm.js";
+ import {
+   formatSearchResults,
+   formatDocuments,
+@@ -714,12 +714,16 @@
+     // hf:org/repo/file.gguf → https://huggingface.co/org/repo
+     const hfLink = (uri: string) => {
+       const match = uri.match(/^hf:([^/]+\/[^/]+)\//);
+-      return match ? `https://huggingface.co/${match[1]}` : uri;
++      return match ? `https://huggingface.co/${match[1]}` : displayModelUri(uri);
+     };
+     const activeModels = resolveModelsForCli();
+     console.log(`\n${c.bold}Models${c.reset}`);
+     console.log(`  Embedding:   ${isRemoteEmbedModel(activeModels.embed) ? "configured remote (not probed; no local download)" : hfLink(activeModels.embed)}`);
+-    console.log(`  Reranking:   ${isJevModel(activeModels.rerank) ? "configured remote TypeSafe (not probed; no local download)" : hfLink(activeModels.rerank)}`);
++    const rerank = activeModels.rerank;
++    const rerankLabel = isJevModel(rerank)
++      ? `configured remote ${rerank.startsWith("typesafe:") ? "TypeSafe" : "decision model"} (not probed; no local download)`
++      : hfLink(rerank);
++    console.log(`  Reranking:   ${rerankLabel}`);
+     console.log(`  Generation:  ${hfLink(activeModels.generate)}`);
+   }
+ 
+@@ -2453,7 +2457,7 @@
    if (isRemoteEmbedModel(models.embed)) new RemoteEmbedder(models.embed, current.embedOptions);
    else if (current.embedOptions !== undefined) throw new Error("embedOptions requires a remote embedding URI");
    if (isJevModel(models.rerank)) new JevReranker(models.rerank, current.rerankOptions);
@@ -156,7 +257,61 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
    return models;
  }
  
-@@ -5111,15 +5111,10 @@
+@@ -4177,9 +4181,11 @@
+     return { path: null, invalid };
+   }
+ 
+-  const inspection = inspectGgufFile(model);
+-  if (inspection.valid) return { path: model, invalid };
+-  if (inspection.exists) invalid.push(`${formatModelDiagnosticPath(model)}: ${inspection.details}`);
++  const path = /^https?:\/\//i.test(model) ? cachedHttpModelPath(DEFAULT_MODEL_CACHE_DIR, model) : model;
++  if (!path) return { path: null, invalid };
++  const inspection = inspectGgufFile(path);
++  if (inspection.valid) return { path, invalid };
++  if (inspection.exists) invalid.push(`${formatModelDiagnosticPath(path)}: ${inspection.details}`);
+   return { path: null, invalid };
+ }
+ 
+@@ -4206,9 +4212,9 @@
+     if (!raw) return;
+     const configured = configModels[key];
+     const consequence = configured && configured !== raw
+-      ? `set but ignored because index models.${key} is configured as ${configured}`
+-      : `sets the active ${key} model to ${active}; changes embedding/search semantics and may require \`qmd pull\` plus \`qmd embed\``;
+-    overrides.push({ name, value: (key === "embed" && isRemoteEmbedModel(raw)) || (key === "rerank" && /^https?:/i.test(raw)) ? "<remote URI>" : envValueForDisplay(raw), consequence });
++      ? `set but ignored because index models.${key} is configured as ${displayModelUri(configured)}`
++      : `sets the active ${key} model to ${displayModelUri(active)}; changes embedding/search semantics and may require \`qmd pull\` plus \`qmd embed\``;
++    overrides.push({ name, value: (key === "embed" && isRemoteEmbedModel(raw)) || (key === "rerank" && /^https?:/i.test(raw)) ? "<remote URI>" : envValueForDisplay(displayModelUri(raw)), consequence });
+   };
+ 
+   add("INDEX_PATH", "overrides the SQLite index path; QMD reads/writes a different database");
+@@ -4287,12 +4293,12 @@
+   for (const check of checks) {
+     const envValue = check.envValue?.trim();
+     if (envValue && check.active === envValue) {
+-      notes.push(`${check.role}: env ${check.envName}=${check.active} (default ${check.defaultModel}; might be ok)`);
++      notes.push(`${check.role}: env ${check.envName}=${displayModelUri(check.active)} (default ${check.defaultModel}; might be ok)`);
+     } else if (check.configured && check.configured !== check.defaultModel) {
+-      notes.push(`${check.role}: index ${check.configured} (default ${check.defaultModel}; might be ok)`);
++      notes.push(`${check.role}: index ${displayModelUri(check.configured)} (default ${check.defaultModel}; might be ok)`);
+     } else if (envValue && check.active !== envValue) {
+-      const display = (check.key === "embed" && isRemoteEmbedModel(envValue)) || (check.key === "rerank" && /^https?:/i.test(envValue)) ? "<remote URI>" : envValue;
+-      notes.push(`${check.role}: ${check.envName} is set to ${display} but index config uses ${check.active}`);
++      const display = (check.key === "embed" && isRemoteEmbedModel(envValue)) || (check.key === "rerank" && /^https?:/i.test(envValue)) ? "<remote URI>" : displayModelUri(envValue);
++      notes.push(`${check.role}: ${check.envName} is set to ${display} but index config uses ${displayModelUri(check.active)}`);
+     }
+   }
+ 
+@@ -4330,7 +4336,7 @@
+   const cached: string[] = [];
+   const invalid: string[] = [];
+   for (const [model, roles] of unique) {
+-    const label = `${roles.join("+")}: ${model}`;
++    const label = `${roles.join("+")}: ${displayModelUri(model)}`;
+     const inspection = findCachedModelInspection(model);
+     invalid.push(...inspection.invalid.map(detail => `${label} (${detail})`));
+     if (inspection.path) {
+@@ -5111,15 +5117,10 @@
        await resolveLocalConfigTrust();
        const refresh = cli.values.refresh === undefined ? false : Boolean(cli.values.refresh);
        const activeModels = resolveModelsForRuntime();
@@ -173,3 +328,12 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
          refresh,
          cacheDir: DEFAULT_MODEL_CACHE_DIR,
          cli: Boolean(cli.values.progress),
+@@ -5127,7 +5128,7 @@
+       for (const result of results) {
+         const size = formatBytes(result.sizeBytes);
+         const note = result.refreshed ? "refreshed" : "cached/checked";
+-        console.log(`- ${result.model} -> ${result.path} (${size}, ${note})`);
++        console.log(`- ${displayModelUri(result.model)} -> ${result.path} (${size}, ${note})`);
+       }
+       break;
+     }

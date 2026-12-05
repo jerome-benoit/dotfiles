@@ -1,8 +1,8 @@
 # base: NousResearch/hermes-agent 081854ff2bb658b366834aa245550d8841b097bd
 # prerequisites: none
-# intent: preserve whole conversations, bound candidate discovery, and finish cleanup of committed prunes.
+# intent: preserve whole conversations, bound discovery, and make interrupted or incomplete prunes resumable.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/164679 (whole-conversation filter only).
-# removal: remove when the pinned prune preserves whole conversations, bounds discovery, and completes or retries post-commit cleanup.
+# removal: remove when the pinned prune preserves conversations, bounds discovery, and resumes incomplete cleanup and deletion.
 diff --git a/persistence/sqlite/conversation/_store/retirement.py b/persistence/sqlite/conversation/_store/retirement.py
 --- a/persistence/sqlite/conversation/_store/retirement.py
 +++ b/persistence/sqlite/conversation/_store/retirement.py
@@ -127,11 +127,12 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
  
  
  def _group_lineage_batches(
-@@ -376,16 +409,13 @@
+@@ -376,16 +409,14 @@
              raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
          where, where_params = _prune_where(older_than_days, source, filters, whole_lineages=True)
          removed_ids: list[str] = []
 -        try:
++        incomplete = False
 +        with _report_committed_deletions(removed_ids):
              with translated():
                  holder = self._store.holder()
@@ -149,7 +150,7 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
                  # Phase 2: commit each batch in its own short write transaction so concurrent writers
                  # (turn-lease refreshes, heartbeats, active turns) interleave between batches.
                  try:
-@@ -413,6 +443,7 @@
+@@ -413,42 +444,40 @@
                                  conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({ph})", chunk)
                                  conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
                                  conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
@@ -157,7 +158,10 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
                              return retired
                          removed_ids.extend(holder._execute_write(_do_batch))
                  except sqlite3.OperationalError as exc:
-@@ -422,33 +453,23 @@
+                     if not removed_ids or not is_sqlite_lock_error(exc):
+                         raise
++                    incomplete = True
+                     logger.warning("prune_sessions stopped early after %d committed deletes due to lock contention", len(removed_ids))
                  # Phase 3: reclaim expired tombstones and any newly unreferenced system prompts.
                  def _do_cleanup(conn):
                      prune_retired_tombstones(conn)
@@ -169,12 +173,19 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
                  except sqlite3.OperationalError as exc:
                      if not removed_ids or not is_sqlite_lock_error(exc):
                          raise
++                    incomplete = True
                      logger.warning("prune_sessions deferred post-delete cleanup after %d committed deletes", len(removed_ids))
 -        except BaseException as exc:
 -            if removed_ids:
 -                exc.__dict__["committed_ids"] = tuple(SessionId(sid) for sid in removed_ids)
 -            raise
-         return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids))
+-        return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids))
++        return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids),
++                           incomplete=incomplete)
++
++    def retry_prune_prompt_cleanup(self) -> None:
++        with translated():
++            self._store.holder()._execute_write(_cleanup_pruned_prompts)
  
      def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
          cutoff = time.time() - 86400
@@ -195,7 +206,7 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
                      def _do_batch(conn, _batch=batch):
                          still_empty = _select_matching_ids(
                              conn, _batch,
-@@ -467,6 +488,7 @@
+@@ -467,6 +496,7 @@
                              cph = _placeholders(chunk)
                              conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({cph})", chunk)
                              conn.execute(f"DELETE FROM sessions WHERE id IN ({cph})", chunk)
@@ -203,7 +214,7 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
                          return retired
                      removed_ids.extend(holder._execute_write(_do_batch))
              except sqlite3.OperationalError as exc:
-@@ -475,7 +497,7 @@
+@@ -475,7 +505,7 @@
                  logger.warning("prune_empty_ghost_sessions stopped early after %d committed deletes", len(removed_ids))
              if removed_ids:
                  try:
@@ -212,7 +223,7 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
                  except sqlite3.OperationalError as exc:
                      if not is_sqlite_lock_error(exc):
                          raise
-@@ -486,7 +508,7 @@
+@@ -486,7 +516,7 @@
          cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
          srcs = STALE_OPEN_EMPTY_SOURCES
          removed_ids: list[str] = []
@@ -221,7 +232,7 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
              holder = self._store.holder()
              stale_predicate = (
                  f"ended_at IS NULL AND {_not_pinned_sql('sessions')} AND title IS NULL "
-@@ -495,14 +517,9 @@
+@@ -495,46 +525,32 @@
                  "AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
              )
              stale_params = (*srcs, cutoff, cutoff)
@@ -231,30 +242,95 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
 -                ).fetchall()]
 -                parents = _continuation_parents(rconn, candidate_ids)
 -                conversations = _local_conversations(rconn)[0] if candidate_ids else {}
-+            batches = _discover_prune_batches(holder, f"SELECT id FROM sessions WHERE {stale_predicate}", stale_params)
-             try:
+-            try:
 -                for batch in _group_lineage_batches(candidate_ids, conversations, parents=parents):
-+                for batch in batches:
-                     def _do_batch(conn, _batch=batch):
-                         still_stale = _select_matching_ids(
-                             conn, _batch,
-@@ -522,6 +539,7 @@
-                             cph = _placeholders(chunk)
-                             conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({cph})", chunk)
-                             conn.execute(f"DELETE FROM sessions WHERE id IN ({cph})", chunk)
-+                        _mark_prompt_cleanup(conn)
-                         return retired
-                     removed_ids.extend(holder._execute_write(_do_batch))
-             except sqlite3.OperationalError as exc:
-@@ -530,7 +548,7 @@
-                 logger.warning("prune_stale_open_empty_sessions stopped early after %d committed deletes", len(removed_ids))
+-                    def _do_batch(conn, _batch=batch):
+-                        still_stale = _select_matching_ids(
+-                            conn, _batch,
+-                            f"SELECT id FROM sessions WHERE id IN ({{ph}}) AND {stale_predicate}",
+-                            stale_params,
+-                        )
+-                        if not still_stale:
+-                            return []
+-                        # A live turn lease or compression lock means a process is acting in the row right
+-                        # now; retire_prunable then skips any row whose ledger holds work (one busy row
+-                        # cannot abort the sweep) and fences reset/compression conversations whole.
+-                        ids = [sid for sid in still_stale if not _write_guards_reject(holder, conn, sid)]
+-                        retired = retire_prunable(conn, ids, media_root=media_root)
+-                        if not retired:
+-                            return []
+-                        for chunk in _id_chunks(retired):
+-                            cph = _placeholders(chunk)
+-                            conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({cph})", chunk)
+-                            conn.execute(f"DELETE FROM sessions WHERE id IN ({cph})", chunk)
+-                        return retired
+-                    removed_ids.extend(holder._execute_write(_do_batch))
+-            except sqlite3.OperationalError as exc:
+-                if not removed_ids or not is_sqlite_lock_error(exc):
+-                    raise
+-                logger.warning("prune_stale_open_empty_sessions stopped early after %d committed deletes", len(removed_ids))
++            batches = _discover_prune_batches(holder, f"SELECT id FROM sessions WHERE {stale_predicate}", stale_params)
++
++            def _do_batch(conn, batch):
++                still_stale = _select_matching_ids(
++                    conn, batch,
++                    f"SELECT id FROM sessions WHERE id IN ({{ph}}) AND {stale_predicate}",
++                    stale_params,
++                )
++                if not still_stale:
++                    return []
++                # The write guards and ledger keep live work and its local conversation intact.
++                ids = [sid for sid in still_stale if not _write_guards_reject(holder, conn, sid)]
++                retired = retire_prunable(conn, ids, media_root=media_root)
++                if not retired:
++                    return []
++                for chunk in _id_chunks(retired):
++                    cph = _placeholders(chunk)
++                    conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({cph})", chunk)
++                    conn.execute(f"DELETE FROM sessions WHERE id IN ({cph})", chunk)
++                _mark_prompt_cleanup(conn)
++                return retired
++
++            for batch in batches:
++                removed_ids.extend(holder._execute_write(lambda conn: _do_batch(conn, batch)))
              if removed_ids:
-                 try:
+-                try:
 -                    holder._execute_write(_delete_unreferenced_system_prompts)
-+                    holder._execute_write(_cleanup_pruned_prompts)
-                 except sqlite3.OperationalError as exc:
-                     if not is_sqlite_lock_error(exc):
-                         raise
+-                except sqlite3.OperationalError as exc:
+-                    if not is_sqlite_lock_error(exc):
+-                        raise
+-                    logger.warning("prune_stale_open_empty_sessions deferred prompt cleanup after %d deletes", len(removed_ids))
++                holder._execute_write(_cleanup_pruned_prompts)
+         return tuple(SessionId(sid) for sid in removed_ids)
+ 
+     def sweep_orphaned_sessions(
+diff --git a/persistence/housekeeping/maintenance.py b/persistence/housekeeping/maintenance.py
+--- a/persistence/housekeeping/maintenance.py
++++ b/persistence/housekeeping/maintenance.py
+@@ -140,10 +140,11 @@
+ 
+ @dataclass(frozen=True, slots=True)
+ class PruneResult:
+-    """Outcome of ``prune_sessions``: the count and the deleted ids."""
++    """Committed deletions and whether the pass stopped early or deferred cleanup."""
+ 
+     count: int
+     deleted_ids: tuple[SessionId, ...] = ()
++    incomplete: bool = False
+ 
+ 
+ @dataclass(frozen=True, slots=True)
+@@ -325,6 +326,10 @@
+         """Delete the ended rows the whole-lineage selection matches, in one write: a compression ancestor is kept while any continuation after it is not selected; with ``exclude_active_write_guards`` a row under a live turn lease or compression lock is skipped (expired guards are reclaimed); a row whose ledger holds work is skipped; deleted ids are retired. Children of deleted rows are detached, never cascaded. ``criteria.include_open`` raises ``ValueError``. ``media_root`` as for ``SessionRepository.delete``."""
+         ...
+ 
++    def retry_prune_prompt_cleanup(self) -> None:
++        """Retry deferred prompt reclamation without deleting any sessions."""
++        ...
++
+     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
+         """Delete every ended, untitled ``GHOST_SESSION_SOURCE`` row that started more than ``GHOST_SESSION_MIN_AGE`` ago and holds no message row, skipping rows whose ledger holds work, in one write; return the deleted ids. ``media_root`` as for ``SessionRepository.delete``."""
+         ...
 diff --git a/session_retention.py b/session_retention.py
 --- a/session_retention.py
 +++ b/session_retention.py
@@ -271,7 +347,7 @@ diff --git a/session_retention.py b/session_retention.py
          remove_session_files(sessions_dir, removed_ids)
  
  
-+def _cleanup_failed_prune(store, store_home, exc: Exception, *, sessions_dir: Optional[Path] = None) -> tuple[SessionId, ...]:
++def _cleanup_failed_prune(store, store_home, exc: Exception | KeyboardInterrupt, *, sessions_dir: Optional[Path] = None) -> tuple[SessionId, ...]:
 +    """Run post-commit cleanup for partial deletes without masking the prune failure."""
 +    committed = getattr(exc, "committed_ids", ())
 +    if committed:
@@ -291,7 +367,7 @@ diff --git a/session_retention.py b/session_retention.py
 +        outcome = store.maintenance.prune_sessions(
 +            older_than_days=older_than_days, source=source, criteria=criteria,
 +            exclude_active_write_guards=exclude_active_write_guards, media_root=media_root)
-+    except Exception as exc:  # health: allow BLE001 -- preserve post-commit work before reporting the failure
++    except (Exception, KeyboardInterrupt) as exc:  # health: allow BLE001 -- preserve post-commit work before reporting the failure
 +        _cleanup_failed_prune(store, store_home, exc, sessions_dir=sessions_dir)
 +        raise
 +    after_sessions_removed(store, store_home, outcome.deleted_ids, reason="prune", sessions_dir=sessions_dir)
@@ -318,19 +394,70 @@ diff --git a/session_retention.py b/session_retention.py
          result["pruned"] = pruned = outcome.count
          # Stale open-empty reconciliation before the orphan sweep: an empty row of a fire-driven
          # source holds nothing to resume, so it is deleted outright (past STALE_OPEN_EMPTY_MIN_AGE,
-@@ -220,6 +251,8 @@
+@@ -214,12 +245,18 @@
+         # ``reaped`` is bound before it runs: a failure there keeps the freed rows in the count
+         # (and in the VACUUM consideration) and still lets the sweep and the throttle stamp run.
+         reaped: tuple = ()
++        reap_incomplete = False
+         try:
+             reaped = store.maintenance.prune_stale_open_empty_sessions(media_root=media_root)
+             if reaped:
                  logger.info("state.db auto-maintenance: deleted %d stale open empty session(s)", len(reaped))
                  after_sessions_removed(store, store_home, reaped, reason="prune", sessions_dir=sessions_dir)
-         except Exception as exc:  # health: allow BLE001 -- a failing reap never blocks the sweep
+-        except Exception as exc:  # health: allow BLE001 -- a failing reap never blocks the sweep
++        except (Exception, KeyboardInterrupt) as exc:  # health: allow BLE001 -- a failing reap never blocks the sweep
 +            if not reaped:
++                reap_incomplete = True
 +                reaped = _cleanup_failed_prune(store, store_home, exc, sessions_dir=sessions_dir)
++            if isinstance(exc, KeyboardInterrupt):
++                raise
              logger.warning("state.db stale open-empty reap failed: %s", exc)
          result["reaped_open_empty"] = reaped_count = len(reaped)
          report_startup_progress(900.0, phase="state_db_auto_sweep")
+@@ -258,8 +295,11 @@
+                 logger.debug("state.db auto-maintenance: skipping VACUUM, only "
+                              "%.1f%% of pages reclaimable (threshold %.0f%%)",
+                              ratio * 100.0, min_vacuum_freelist_ratio * 100.0)
+-        # Record even when pruned == 0 so the throttle holds.
+-        store.state_meta.set("last_auto_prune", str(now))
++        # A partial prune must be retried on the next maintenance pass.
++        if not (outcome.incomplete or reap_incomplete):
++            store.state_meta.set("last_auto_prune", str(now))
++        else:
++            result["incomplete"] = True
+         if closed or pruned > 0 or reaped_count > 0:
+             logger.info("state.db auto-maintenance: closed %d stale open session(s), "
+                         "pruned %d session(s) inactive for %d days%s",
 diff --git a/hermes_cli/sessions_cmd.py b/hermes_cli/sessions_cmd.py
 --- a/hermes_cli/sessions_cmd.py
 +++ b/hermes_cli/sessions_cmd.py
-@@ -910,11 +910,10 @@
+@@ -877,6 +877,17 @@
+               "skipped because archive defaults to ended sessions. Use --include-open to archive "
+               "them too.")
+     if not candidates:
++        if prune and not args.dry_run:
++            owner = getattr(args, "owner_endpoint", None)
++            if owner is None:
++                persistence.maintenance.retry_prune_prompt_cleanup()
++            else:
++                from hermes_cli.gateway_client import GatewayClientError
++                from hermes_cli.sessions_owner import owner_prune, report_owner_failure
++                try:
++                    owner_prune(owner, cleanup_only=True)
++                except (GatewayClientError, OSError, TimeoutError) as exc:
++                    return report_owner_failure(exc)
+         print(f"No sessions match ({describe_filters(filters)}).")
+         return
+     # Candidates are oldest-activity-first; show the span so a long-lived but recently used
+@@ -906,16 +917,20 @@
+         from hermes_cli.gateway_client import GatewayClientError
+         from hermes_cli.sessions_owner import owner_prune, report_owner_failure
+         try:
+-            print(f"Pruned {owner_prune(args.owner_endpoint, filters=filters)['deleted']} session(s).")
++            outcome = owner_prune(args.owner_endpoint, filters=filters)
++            print(f"Pruned {outcome['deleted']} session(s).")
++            if outcome.get("incomplete"):
++                print("Prune incomplete; run it again to finish.")
          except (GatewayClientError, OSError, TimeoutError) as exc:
              return report_owner_failure(exc)
      elif prune:
@@ -344,8 +471,11 @@ diff --git a/hermes_cli/sessions_cmd.py b/hermes_cli/sessions_cmd.py
 +            persistence, persistence.scope.profile_dir, **bounds, criteria=criteria,
 +            exclude_active_write_guards=True, media_root=_media_root(), sessions_dir=_sessions_dir())
          print(f"Pruned {outcome.count} session(s).")
++        if outcome.incomplete:
++            print("Prune incomplete; run it again to finish.")
      else:
          from session_retention import archive_sessions
+         archived = archive_sessions(persistence, persistence.scope.profile_dir, **bounds, criteria=criteria)
 diff --git a/hermes_cli/web_routers/sessions.py b/hermes_cli/web_routers/sessions.py
 --- a/hermes_cli/web_routers/sessions.py
 +++ b/hermes_cli/web_routers/sessions.py
@@ -391,3 +521,83 @@ diff --git a/hermes_state.py b/hermes_state.py
          if deleted_ids is not None:
              deleted_ids.extend(outcome.deleted_ids)
          return outcome.count
+diff --git a/gateway/session_prune.py b/gateway/session_prune.py
+--- a/gateway/session_prune.py
++++ b/gateway/session_prune.py
+@@ -33,7 +33,8 @@
+     if actor.profile_id != authority.profile_id:
+         raise AuthorityRefusal('profile_mismatch')
+     never_active, ids = params.get('never_active_days'), params.get('ids')
+-    modes = ('filters' in params, never_active is not None, ids is not None, params.get('empty') is True)
++    modes = ('filters' in params, never_active is not None, ids is not None,
++             params.get('empty') is True, params.get('cleanup_only') is True)
+     if sum(modes) != 1 or (
+             never_active is not None and (isinstance(never_active, bool) or not isinstance(never_active, (int, float))
+                                           or never_active < 0)) or (
+@@ -43,11 +44,11 @@
+     filters = _filters(params['filters']) if 'filters' in params else None
+     authority._require_admission_open()
+     from gateway.session_runtime_workers import track_mutation
+-    task = track_mutation(authority, _apply(authority, filters, never_active, ids, modes[3]))
++    task = track_mutation(authority, _apply(authority, filters, never_active, ids, modes[3], modes[4]))
+     return await asyncio.shield(task)
+ 
+ 
+-async def _apply(authority, filters, never_active, ids=None, empty=False):
++async def _apply(authority, filters, never_active, ids=None, empty=False, cleanup_only=False):
+     from hermes_constants import get_hermes_home
+     from gateway.session_ingress_media import native_inputs_root
+     from gateway.session_mutations import retire_live_sessions
+@@ -55,6 +56,9 @@
+     from persistence.housekeeping.maintenance import PruneCriteria
+     from session_retention import after_sessions_removed
+     store = authority_persistence(authority)
++    if cleanup_only:
++        await asyncio.to_thread(store.maintenance.retry_prune_prompt_cleanup)
++        return {'deleted': 0}
+     # Same transcript dir the CLI's local prune unlinks under (dispatch runs in the owner's scope).
+     sessions_dir = Path(get_hermes_home()) / 'sessions'
+     media_root = str(native_inputs_root())
+@@ -123,5 +127,7 @@
+                 retire_live_sessions(authority, list(committed))
+             raise
+         result = {'deleted': outcome.count}
++        if outcome.incomplete:
++            result['incomplete'] = True
+     retire_live_sessions(authority, list(outcome.deleted_ids))
+     return result
+diff --git a/tui_gateway/contracts/canonical.py b/tui_gateway/contracts/canonical.py
+--- a/tui_gateway/contracts/canonical.py
++++ b/tui_gateway/contracts/canonical.py
+@@ -116,13 +116,14 @@
+ class SessionPruneParams(Params):
+     """Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as
+     ``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the
+-    dashboard's bulk delete: hand-picked rows, compression chains whole) or ``empty`` (the dashboard's
+-    delete-empty sweep)."""
++    dashboard's bulk delete: hand-picked rows, compression chains whole), ``empty`` (the dashboard's
++    delete-empty sweep), or ``cleanup_only`` (retry deferred prompt cleanup without deleting sessions)."""
+ 
+     filters: dict[str, JsonValue] | None = None
+     never_active_days: float | None = None
+     ids: list[str] | None = None
+     empty: bool | None = None
++    cleanup_only: bool | None = None
+ 
+ 
+ class SessionPruneResult(Result):
+@@ -131,12 +132,13 @@
+     skipped: int | None = None
+     #: ``ids`` only: the selected rows a live turn or compression still owns, kept.
+     skipped_ids: list[str] | None = None
++    incomplete: bool | None = None
+ 
+ 
+ canonical_method("session.prune", params=SessionPruneParams, result=SessionPruneResult,
+                  doc="Local operator only: the owner deletes the ended sessions `hermes sessions prune` "
+                      "selected, skipping busy sessions and retained reset owners; or the dashboard's "
+-                     "bulk delete of named sessions, or its sweep of empty ones.")
++                     "bulk delete of named sessions, its sweep of empty ones, or deferred prompt cleanup.")
+ 
+ 
+ class CommandObserveParams(Params):

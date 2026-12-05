@@ -19,8 +19,8 @@ let
           # Workaround: batch and choice reranking reuse scores from different candidate sets.
           # Remove when upstream preserves ordered candidates on warm batch and choice calls.
           ../../../patches/qmd-rerank-candidate-cache.patch
-          # Workaround: Decisions routing intercepts downloads, and HTTP refresh can evict unrelated files.
-          # Remove when upstream routes pulls by role and refreshes only the selected download.
+          # Workaround: Decisions routing intercepts downloads, and HTTP models share cache filenames.
+          # Remove when upstream routes by role, isolates and atomically refreshes downloads, and redacts signed URLs.
           ../../../patches/qmd-model-routing.patch
         ];
       });
