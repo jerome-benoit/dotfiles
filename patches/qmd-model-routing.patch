@@ -1,19 +1,18 @@
 # base: tobi/qmd 335195b753096a232a6a0171ec9c1e11f0d51719
 # prerequisites: none
-# intent: preserve direct GGUF downloads and validate remote models by role during pull.
+# intent: preserve HTTP(S) model downloads and validate remote models by role during pull.
 # upstream: https://github.com/tobi/qmd/pull/1169 introduced HTTP(S) Decisions endpoints.
-# removal: remove when upstream preserves direct and multipart GGUF URLs and validates configured pull models by role.
+# removal: remove when upstream separates download URLs from Decisions endpoints and validates configured pull models by role.
 diff --git a/src/jev.ts b/src/jev.ts
 --- a/src/jev.ts
 +++ b/src/jev.ts
-@@ -25,7 +25,9 @@
+@@ -25,7 +25,8 @@
  };
  
  export function isJevModel(uri: string): boolean {
 -  return uri.startsWith("typesafe:") || /^https?:/i.test(uri);
-+  // A direct GGUF download is not a Decisions endpoint; a fragment still selects a model.
-+  const directGguf = /^https?:\/\/[^/?#]+\/[^?#]*\.gguf(?:\.part\d+of\d+)?(?:\?[^#]*)?$/i.test(uri);
-+  return uri.startsWith("typesafe:") || (/^https?:/i.test(uri) && !directGguf);
++  // Decisions explicitly names a model in the fragment; download URLs need no filename suffix.
++  return uri.startsWith("typesafe:") || (uri.includes("#") && /^https?:/i.test(uri));
  }
  
  /** Alias for readability when handling external http[s] decision-model rerank URIs. */
