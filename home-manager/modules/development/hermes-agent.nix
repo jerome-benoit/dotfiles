@@ -65,8 +65,8 @@ let
           # Workaround: the wheel omits the storage I/O guard allowlist.
           # Remove when upstream ships the allowlist beside its loader.
           ../../../patches/hermes-agent-io-guard-allowlist.patch
-          # Workaround: pruning can split local conversations or skip cleanup of committed deletions.
-          # Remove when upstream preserves whole conversations and cleans up partial automatic prunes.
+          # Workaround: batched pruning can split conversations, stall discovery, or lose cleanup.
+          # Remove when upstream preserves whole conversations, bounds discovery, and completes or retries cleanup.
           ../../../patches/hermes-agent-prune-consistency.patch
         ]
         ++ lib.optionals miseEnabled [

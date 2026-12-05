@@ -19,8 +19,8 @@ let
           # Workaround: batch and choice reranking reuse scores from different candidate sets.
           # Remove when upstream preserves ordered candidates on warm batch and choice calls.
           ../../../patches/qmd-rerank-candidate-cache.patch
-          # Workaround: Decisions endpoints shadow GGUF URLs and embedding models during pull.
-          # Remove when upstream preserves GGUF downloads and routes pulls by model role.
+          # Workaround: Decisions routing intercepts downloads, and HTTP refresh can evict unrelated files.
+          # Remove when upstream routes pulls by role and refreshes only the selected download.
           ../../../patches/qmd-model-routing.patch
         ];
       });

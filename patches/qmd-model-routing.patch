@@ -1,8 +1,8 @@
 # base: tobi/qmd 335195b753096a232a6a0171ec9c1e11f0d51719
 # prerequisites: none
-# intent: preserve HTTP(S) downloads by making Decisions selection explicit and validate remote models by role during pull.
+# intent: distinguish download URLs from Decisions endpoints, validate models by role, and refresh only the selected HTTP(S) download.
 # upstream: https://github.com/tobi/qmd/pull/1169 introduced HTTP(S) Decisions endpoints.
-# removal: remove when upstream separates download URLs from Decisions endpoints and validates configured pull models by role.
+# removal: remove when the pin routes models by role and refreshes HTTP(S) downloads without evicting other cache entries.
 diff --git a/src/jev.ts b/src/jev.ts
 --- a/src/jev.ts
 +++ b/src/jev.ts
@@ -16,6 +16,15 @@ diff --git a/src/jev.ts b/src/jev.ts
  }
  
  /** Alias for readability when handling external http[s] decision-model rerank URIs. */
+@@ -44,7 +45,7 @@
+ 
+ export function parseDecisionModelUri(uri: string): ParsedDecisionModel {
+   if (typeof uri !== "string") {
+-    throw new Error("Invalid TypeSafe rerank model (expected typesafe:model or http[s]://endpoint#model)");
++    throw new Error("Invalid remote rerank URI (expected typesafe:model or decisions+http[s]://endpoint#model)");
+   }
+   if (uri.startsWith("typesafe:")) {
+     const modelId = uri.slice(9);
 @@ -53,6 +54,7 @@
      }
      return Object.freeze({ endpoint: JEV_ENDPOINT, modelId, isTypeSafe: true });
@@ -24,28 +33,83 @@ diff --git a/src/jev.ts b/src/jev.ts
    try {
      if (!/^https?:\/\//i.test(uri) || uri.length > 4096 || /[\s\x00-\x1f\x7f-\x9f\\]/.test(uri) || /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i.test(uri)) {
        throw new Error();
+@@ -70,7 +72,7 @@
+       : `${rawHref}/decisions`;
+     return Object.freeze({ endpoint, modelId, isTypeSafe: false });
+   } catch {
+-    throw new Error("Invalid remote rerank URI (expected typesafe:model or http[s]://endpoint#model without credentials or query)");
++    throw new Error("Invalid remote rerank URI (expected typesafe:model or decisions+http[s]://endpoint#model without credentials or query)");
+   }
+ }
+ 
 diff --git a/src/llm.ts b/src/llm.ts
 --- a/src/llm.ts
 +++ b/src/llm.ts
-@@ -532,7 +532,7 @@
+@@ -75,8 +75,8 @@
  }
  
+ import { homedir } from "os";
+-import { dirname, join } from "path";
+-import { accessSync, constants, existsSync, mkdirSync, statSync, unlinkSync, readdirSync, readFileSync, writeFileSync, openSync, readSync, closeSync } from "fs";
++import { basename, dirname, join } from "path";
++import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, unlinkSync, readdirSync, readFileSync, writeFileSync, openSync, readSync, closeSync } from "fs";
+ import { createRequire } from "node:module";
+ import { RemoteEmbedder, isRemoteEmbedModel, type RemoteEmbedOptions } from "./remote-embed.js";
+ import { JevReranker, isJevModel, type JevRerankOptions } from "./jev.js";
+@@ -531,8 +531,46 @@
+   return { directory: cacheDir, cli };
+ }
+ 
++async function refreshHttpModel(model: string, cacheDir: string, cli: boolean): Promise<PullResult> {
++  // Keep the platform-native SDK behind the same lazy boundary as ordinary model loading.
++  const { createModelDownloader, resolveModelFile } =
++    await withNativeStdoutRedirectedToStderr(() => import("node-llama-cpp"));
++  let fileName: string | undefined;
++  try {
++    // Keep an existing SDK alias (for example an hf_ filename) selected by normal model loads.
++    fileName = basename(await resolveModelFile(model, { directory: cacheDir, download: false }));
++  } catch (error) {
++    if (!(error instanceof Error) ||
++        !/^(?:No model file found .+ and download is disabled|Not all split parts of the model file .+ are present in the same directory)$/.test(error.message)) {
++      throw error;
++    }
++  }
++  const staging = mkdtempSync(join(cacheDir, ".refresh-"));
++  try {
++    const downloader = await createModelDownloader({
++      modelUri: model, dirPath: staging, fileName, showCliProgress: cli, skipExisting: false,
++    });
++    const entrypoint = await downloader.download().catch(async error => {
++      await downloader.cancel().catch(() => undefined);
++      throw error;
++    });
++    const files = downloader.filesInfo;
++    for (const { filePath } of files) validateGgufFile(filePath, model);
++    const sizeBytes = statSync(entrypoint).size;
++    const path = join(cacheDir, basename(entrypoint));
++    const refreshed = files.some(({ fileName }) => existsSync(join(cacheDir, fileName)));
++    for (const { fileName, filePath } of files) {
++      if (filePath !== entrypoint) renameSync(filePath, join(cacheDir, fileName));
++    }
++    renameSync(entrypoint, path);
++    return { model, path, sizeBytes, refreshed };
++  } finally {
++    rmSync(staging, { recursive: true, force: true });
++  }
++}
++
  export async function pullModels(
 -  models: string[],
 +  models: string[] | Required<ModelResolutionConfig>,
    options: { refresh?: boolean; cacheDir?: string; cli?: boolean } = {}
  ): Promise<PullResult[]> {
    const cacheDir = options.cacheDir || MODEL_CACHE_DIR;
-@@ -541,16 +541,23 @@
+@@ -541,14 +579,25 @@
    }
  
    const results: PullResult[] = [];
 -  for (const model of models) {
 -    if (isJevModel(model)) {
--      new JevReranker(model); // Configuration only: no HTTP or local download.
--      continue;
--    }
--    if (isRemoteEmbedModel(model)) {
 +  const entries = Array.isArray(models)
 +    ? models.map(model => [undefined, model] as const)
 +    : Object.entries(models);
@@ -55,18 +119,23 @@ diff --git a/src/llm.ts b/src/llm.ts
 +      ? isRemoteEmbedModel(model)
 +      : role === undefined && /^https?:[^?#]*#/i.test(model);
 +    if (remoteEmbed) {
-       // Validate, but never probe or download a configured HTTP embedding model.
-       new RemoteEmbedder(model);
-       continue;
-     }
-+    if (reranker) {
-+      new JevReranker(model); // Configuration only: no HTTP or local download.
++      // Validate, but never probe or download a configured HTTP embedding model.
++      new RemoteEmbedder(model);
 +      continue;
 +    }
++    if (reranker) {
+       new JevReranker(model); // Configuration only: no HTTP or local download.
+       continue;
+     }
+-    if (isRemoteEmbedModel(model)) {
+-      // Validate, but never probe or download a configured HTTP embedding model.
+-      new RemoteEmbedder(model);
++    if (options.refresh && /^https?:\/\//i.test(model)) {
++      results.push(await refreshHttpModel(model, cacheDir, options.cli === true));
+       continue;
+     }
      let refreshed = false;
-     const hfRef = parseHfUri(model);
-     const filename = model.split("/").pop();
-@@ -1112,7 +1119,7 @@
+@@ -1112,7 +1161,7 @@
      if (isJevModel(this.rerankModelUri)) {
        this.jevReranker = new JevReranker(this.rerankModelUri, config.rerankOptions);
      } else if (config.rerankOptions !== undefined) {
