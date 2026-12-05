@@ -62,15 +62,18 @@ in
 
     theme = lib.mkOption {
       type = lib.types.enum [
+        "zinc"
+        "light"
         "phosphor"
         "tokyo-night-storm"
         "catppuccin-latte"
         "dracula"
         "empire"
         "rose-pine"
+        "deep-ocean"
       ];
       default = "tokyo-night-storm";
-      description = "Initial TUI theme written only when creating config.toml and defaultTool is non-null.";
+      description = "Built-in TUI theme written only when creating config.toml and defaultTool is non-null.";
     };
 
     defaultTool = lib.mkOption {
@@ -89,10 +92,14 @@ in
           "hermes"
           "kiro"
           "qwen"
+          "antigravity"
+          "kimi"
+          "prime-agent"
+          "omp"
         ]
       );
       default = "opencode";
-      description = "Agent used to seed a missing config.toml; null leaves configuration untouched.";
+      description = "Built-in or bundled agent used to seed a missing config.toml; null leaves configuration untouched.";
     };
   };
 
