@@ -4,9 +4,10 @@ Nix flakes configuration for Generic Linux and macOS.
 
 ## Installation
 
-Install Git, Make, and Nix with `nix-command` and `flakes` enabled. Bootstrap
-from a login configured for the current platform. Install the SOPS age identity
-with permissions `0600` at the activation path: `~/.config/sops/age/keys.txt`
+Install Git, Make, and Nix with `nix-command` and `flakes` enabled. Ensure Bash
+is on `PATH`. Bootstrap from a login configured for the current platform.
+Install the SOPS age identity with permissions `0600` at the activation path:
+`~/.config/sops/age/keys.txt`
 by default on Linux, or `~/Library/Application Support/sops/age/keys.txt` on
 macOS. If SOPS in the shell looks elsewhere, set `SOPS_AGE_KEY_FILE` to that
 same file. The shell's `$XDG_CONFIG_HOME` does not set the activation path.
@@ -85,8 +86,11 @@ after confirming it is the stale, empty lock directory.
 
 - If `make encrypt` was interrupted and both edited JSON files remain, retry
   `make encrypt`. It restores the previous ciphertext pair if needed before
-  encrypting the edits again. If only one edited file remains, merge its changes
-  through the matching interactive edit target.
+  encrypting the edits again. If one JSON is missing, keep the remaining JSON
+  and securely preserve the installed and staged ciphertext before running any
+  recovery target. Leave the journal and its backups in place. Either
+  interactive edit target can restore the old ciphertext pair before opening
+  SOPS. Merge the preserved edits through the matching interactive target.
 - After an interrupted interactive edit, check that edit's `sops-editor-*`
   workspace and staged ciphertext under `secrets/` for unpublished changes.
   Merge any recovered changes through `make edit-private` or

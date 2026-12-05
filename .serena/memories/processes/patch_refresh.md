@@ -580,7 +580,7 @@ These examples require `filterdiff` from `patchutils` in `PATH`. If needed, ente
 
 ```bash
 # Choose one pattern after checking the diff paths. '*' also matches '/'.
-# For OpenCode Desktop CLI staging:
+# For the runtime hunks of the carried OpenCode CLI stages patch only:
 pattern='packages/desktop/src/main/service/*'
 # For qmd instead, use: pattern='src/llm.ts'
 filterdiff -p1 -i "$pattern" "$PATCH_TMP/fresh.patch" > "$PATCH_TMP/filtered.patch"
@@ -591,6 +591,12 @@ if [ ! -s "$PATCH_TMP/filtered.patch" ]; then
   exit 1
 fi
 ```
+
+Do not use the single-path filter for [OpenCode #68445](https://github.com/anomalyco/opencode/pull/68445).
+Keep the service changes, test, Vite injection and `env.d.ts` declaration
+together. The `nix/desktop.nix` change supplies the build ID when Nix evaluates
+the Desktop derivation. For a backport, set that input in the Desktop derivation
+override, not in `patchPhase`; a patch to the fetched source runs too late.
 
 If `filterdiff` is unavailable, remove only sections unrelated to the selected
 build, runtime and checks.

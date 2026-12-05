@@ -94,27 +94,27 @@ For raw `--impure` evaluation, follow the README's
 
 ## Dependency Management
 
-| Command                  | Description                |
-| ------------------------ | -------------------------- |
-| `nix flake update`        | Update all flake inputs    |
-| `nix flake update <input>` | Update the named input     |
+| Command                    | Description             |
+| -------------------------- | ----------------------- |
+| `nix flake update`         | Update all flake inputs |
+| `nix flake update <input>` | Update the named input  |
 
 ## Maintenance
 
-| Command                  | Description                              |
-| ------------------------ | ---------------------------------------- |
+| Command                  | Description                                                         |
+| ------------------------ | ------------------------------------------------------------------- |
 | `nh clean all --keep 3`  | Keep at least three generations per profile, then collect the store |
 | `nix-collect-garbage -d` | Delete old generations of affected profiles, then collect the store |
-| `nix store gc`           | Garbage collect unreferenced store paths |
-| `nix store optimise`     | Deduplicate store paths                  |
+| `nix store gc`           | Garbage collect unreferenced store paths                            |
+| `nix store optimise`     | Deduplicate store paths                                             |
 
 ## Debugging
 
 For the impure examples, first prepare the private configuration as
 [described in the README](../../README.md#private-configuration-and-credentials).
 
-| Command                                                                           | Description                 |
-| --------------------------------------------------------------------------------- | --------------------------- |
-| `nix repl --option pure-eval true .` | Explore flake outputs without private configuration |
-| `nix eval --impure ".#homeConfigurations.$(whoami).config.home.packages"`         | Evaluate expression         |
-| `nix build --impure ".#homeConfigurations.$(whoami).activationPackage" --dry-run` | Dry-run build               |
+| Command                                                                           | Description                                         |
+| --------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `nix repl --option pure-eval true .`                                              | Explore flake outputs without private configuration |
+| `nix eval --impure ".#homeConfigurations.$(whoami).config.home.packages"`         | Evaluate expression                                 |
+| `nix build --impure ".#homeConfigurations.$(whoami).activationPackage" --dry-run` | Dry-run build                                       |
