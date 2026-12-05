@@ -108,12 +108,20 @@ let
     else
       cpuBuild;
 
-  colibriEngines = pkgs.stdenv.mkDerivation {
+  colibriEngines = pkgs.stdenv.mkDerivation (finalAttrs: {
     pname = "colibri-engines";
     version = config.modules.core.lib.mkUnstableVersionWithBase colibriVersion inputs.colibri;
     inherit src;
 
-    patches = lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+    patches = [
+      # Workaround: tier defaults precede backend selection and strict V4 validation rejects launcher settings.
+      # Remove when upstream selects the backend first, preserves profile precedence and tier opt-outs,
+      # owns V4 cache sizing, and accepts the V4 launcher environment in strict mode.
+      ../../../patches/colibri-gpu-launch-defaults.patch
+    ]
+    ++ lib.optionals (pkgs.stdenv.hostPlatform.isLinux && finalAttrs.doCheck) [
+      # Workaround: upstream OpenMP sizing tests depend on the host CPU quota.
+      # Remove when upstream isolates the quota and fails on fixture setup errors.
       ../../../patches/colibri-openmp-cgroup-quota.patch
     ];
 
@@ -135,6 +143,7 @@ let
     checkPhase = ''
       runHook preCheck
       make -C c test-c ARCH=${archBaseline}
+      python3 -m unittest discover -s c/tests -p test_v4_cli.py -k cuda_defaults_follow
       runHook postCheck
     '';
 
@@ -146,7 +155,7 @@ let
       license = lib.licenses.asl20;
       platforms = lib.platforms.linux ++ lib.platforms.darwin;
     };
-  };
+  });
 
   colibriPackage = pkgs.stdenvNoCC.mkDerivation {
     pname = "colibri";

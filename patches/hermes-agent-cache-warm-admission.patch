@@ -1,0 +1,693 @@
+# base: NousResearch/hermes-agent 1fb9176bb651a80ff13e74a1ff6943db2350b70c
+# prerequisites: none
+# intent: preserve keep-alive admission, credential attribution and cache timing across retries.
+# upstream: https://github.com/NousResearch/hermes-agent/pull/159768 (introduced credential renewal)
+# issues: https://github.com/NousResearch/hermes-agent/issues/163794 (admission); https://github.com/NousResearch/hermes-agent/issues/164087 (401 attribution); https://github.com/NousResearch/hermes-agent/issues/164088 (.env adoption); https://github.com/NousResearch/hermes-agent/issues/164089 (retry timing); https://github.com/NousResearch/hermes-agent/issues/164090 (Nous bearer recovery).
+# removal: remove when upstream preserves retry admission and budgets, adopts .env credentials atomically, attributes 401s before pool recovery, and uses per-attempt cache timing.
+diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecycle/warmer.py
+--- a/agent/prompt_cache_lifecycle/warmer.py
++++ b/agent/prompt_cache_lifecycle/warmer.py
+@@ -465,10 +465,15 @@
+             return cache_window(self.agent), self.last_sent_at
+ 
+     # -- internals ------------------------------------------------------------------------------
+-    def _set_in_flight(self, sent_at: Optional[float]) -> None:
++    def _set_in_flight(self, sent_at: float) -> None:
+         with self._lock:
+             self.last_sent_at = sent_at
+ 
++    def _clear_in_flight(self, sent_at: float) -> None:
++        with self._lock:
++            if self.last_sent_at == sent_at:
++                self.last_sent_at = None
++
+     def _clear_run(self) -> Optional[_Run]:
+         with self._lock:
+             run, self._run = self._run, None
+@@ -580,6 +585,35 @@
+             self._stop(reason)
+         return reason is None
+ 
++    def _check_send_budget(self, run: _Run, decision: CacheWarmingDecision, tool: bool) -> bool:
++        """Check the current budget without reserving spend. Caller holds ``self._lock``."""
++        budget = run.budget
++        if tool:
++            if run.tool_spent_usd + decision.warm_cost <= decision.miss_cost:
++                return True
++            self._stop("tool-wait refreshes would cost more than the cache write they prevent")
++        elif budget.ended or budget.used >= WARM_BUDGET:
++            self._end_budget(run, "warm budget spent", due_at=run.next_warm_at)
++        elif budget.spent_usd + decision.warm_cost > decision.miss_cost:
++            self._end_budget(run, "refreshes would cost more than the cache write they prevent",
++                             due_at=run.next_warm_at)
++        else:
++            return True
++        return False
++
++    @staticmethod
++    def _adjust_send_budget(run: _Run, decision: CacheWarmingDecision, tool: bool, delta: int) -> None:
++        if tool:
++            run.tool_warms += delta
++            run.tool_spent_usd += delta * decision.warm_cost
++        else:
++            run.budget.used += delta
++            run.budget.spent_usd += delta * decision.warm_cost
++
++    def _may_prepare(self, run: _Run, decision: CacheWarmingDecision) -> bool:
++        with self._lock:
++            return self._may_send(run) and self._check_send_budget(run, decision, self._booked_on_run(run))
++
+     def _admit(self, run: _Run, decision: CacheWarmingDecision) -> Optional[float]:
+         """The one send admission: ownership, cancellation, currency, deadline and the spend it draws on
+         checked, the keep-alive reserved (count and estimated cost), and the run marked in flight, in one
+@@ -590,28 +624,29 @@
+         with self._lock:
+             if not self._may_send(run):
+                 return None
+-            budget = run.budget
+-            run.inflight_tool = self._booked_on_run(run)
+-            if run.inflight_tool:
+-                if run.tool_spent_usd + decision.warm_cost > decision.miss_cost:
+-                    self._stop("tool-wait refreshes would cost more than the cache write they prevent")
+-                    return None
+-                run.tool_warms += 1
+-                run.tool_spent_usd += decision.warm_cost
+-            else:
+-                if budget.ended or budget.used >= WARM_BUDGET:
+-                    self._end_budget(run, "warm budget spent", due_at=run.next_warm_at)
+-                    return None
+-                if budget.spent_usd + decision.warm_cost > decision.miss_cost:
+-                    # The budget's money is spent: the same end as its count, so step 2/3 still decides.
+-                    self._end_budget(run, "refreshes would cost more than the cache write they prevent",
+-                                     due_at=run.next_warm_at)
+-                    return None
+-                budget.used += 1
+-                budget.spent_usd += decision.warm_cost
++            tool = self._booked_on_run(run)
++            if not self._check_send_budget(run, decision, tool):
++                return None
++            run.inflight_tool = tool
++            self._adjust_send_budget(run, decision, tool, 1)
+             run.refreshing = True
+             return decision.warm_cost
+ 
++    def _admit_retry(self, run: _Run, decision: CacheWarmingDecision, *, reserve: bool = True) -> bool:
++        """Check the current budget; transfer the existing reservation only when resending."""
++        with self._lock:
++            if not self._may_send(run):
++                return False
++            tool = self._booked_on_run(run)
++            if tool != run.inflight_tool:
++                if not self._check_send_budget(run, decision, tool):
++                    return False
++                if reserve:
++                    self._adjust_send_budget(run, decision, run.inflight_tool, -1)
++                    self._adjust_send_budget(run, decision, tool, 1)
++                    run.inflight_tool = tool
++            return True
++
+     def _refresh(self, run: _Run) -> None:
+         from hermes_logging import set_session_context
+ 
+@@ -629,22 +664,32 @@
+                 return
+             self._stop_if_current(run, decision.stop_reason)
+             return
+-        reserved = self._admit(run, decision)
+-        if reserved is None:
++        # Renewal can block: do not reserve or publish an in-flight send until it returns.
++        if not self._may_prepare(run, decision):
+             return
+-        sent_at = time.time()
+-        self._set_in_flight(sent_at)
+-        try:
+-            message = self._send(run)
+-        except Exception as exc:  # health: allow BLE001 -- warming must never disturb the live turn; logged
+-            self._set_in_flight(None)  # it renewed nothing
+-            logger.info("%sprompt cache warm failed: %s", self._prefix(), exc, exc_info=True)
+-            self._stop_if_current(run, f"warm request failed: {type(exc).__name__}")
+-            return
+-        finally:
+-            run.refreshing = False
++        with contextlib.ExitStack() as clients:
++            try:
++                prepared = self._prepare_send(run, decision, clients)
++            except Exception as exc:  # health: allow BLE001 -- warming must never disturb the live turn; logged
++                logger.info("%sprompt cache credential refresh failed: %s", self._prefix(), exc, exc_info=True)
++                self._stop_if_current(run, f"credential refresh failed: {type(exc).__name__}")
++                return
++            if prepared is None:
++                return
++            client, issued = prepared
++            reserved = self._admit(run, decision)
++            if reserved is None:
++                return
++            try:
++                message, sent_at = self._send(run, client, issued, decision, clients)
++            except Exception as exc:  # health: allow BLE001 -- warming must never disturb the live turn; logged
++                logger.info("%sprompt cache warm failed: %s", self._prefix(), exc, exc_info=True)
++                self._stop_if_current(run, f"warm request failed: {type(exc).__name__}")
++                return
++            finally:
++                run.refreshing = False
+         miss = self._record(run, message, decision, sent_at, reserved)
+-        self._set_in_flight(None)  # the reply is folded: the clock is the touch again (a miss renewed nothing)
++        self._clear_in_flight(sent_at)  # the reply is folded: the clock is the touch again
+         self._announce()
+         if miss is not None and not miss.startswith("cache refresh missed"):
+             self._stop_if_current(run, miss)
+@@ -743,27 +788,69 @@
+             _remember_missed_route(b["session_id"], self._missed_route)
+         logger.info("%sprompt cache warming disabled for session: keep-alive missed", self._prefix())
+ 
+-    def _send(self, run: _Run) -> Any:
+-        """One keep-alive on the credential a request sent now would carry. Credentials rotate while the
+-        chat idles (Nous agent keys hourly, Anthropic OAuth tokens about every 8 h, pool rows renewed by a
+-        sibling process), so the client is not the one armed with: first the turn loop's own pre-request
+-        step (``_refresh_request_credentials``), then the agent's live client. A 401 that judged the key
+-        gets the loop's renewal of the credential that sent it, then at most one resend, admitted again
+-        like the first send. Only the client changes; the replayed request is the same bytes."""
+-        refresh = getattr(self.agent, "_refresh_request_credentials", None)
+-        if callable(refresh):
+-            refresh()
++    def _prepare_send(
++        self, run: _Run, decision: CacheWarmingDecision, clients: contextlib.ExitStack,
++    ) -> Optional[tuple[Any, tuple[Any, Any, Any]]]:
++        from agent.client_lifecycle import credential_refresh_lock
++
++        with credential_refresh_lock(self.agent):
++            if not self._may_prepare(run, decision):
++                return None
++            refresh = getattr(self.agent, "_refresh_request_credentials", None)
++            if callable(refresh):
++                refresh()
++            return self._warm_client(run, clients), self._credential_identity()
++
++    def _warm_client(self, run: _Run, clients: contextlib.ExitStack) -> Any:
+         client = self._follow_credential(run)
+-        issued = self._credential_identity()
++        if run.api_mode != "anthropic_messages":
++            return client
++        if run.billing["provider"] == "bedrock":
++            # Bedrock's pinned copy preserves signing credentials and creates its own transport.
++            local = client.with_options(max_retries=0, timeout=WARM_REQUEST_TIMEOUT_S)
++            clients.callback(self._close_warm_client, local)
++            return local
++        headers = getattr(client, "default_headers", {})
++        # A concurrent rotation may close the turn's shared client.
++        local = self.agent._build_anthropic_client_for_key(self.agent._request_anthropic_client_key())
++        clients.callback(self._close_warm_client, local)
++        # Building the private transport can reread provider config. Replay with
++        # the active client's headers rather than adopting those changes here.
++        if headers != getattr(local, "default_headers", {}):
++            return local.with_options(set_default_headers=headers)
++        return local
++
++    def _close_warm_client(self, client: Any) -> None:
+         try:
+-            return self._send_with(run, client)
++            client.close()
++        except Exception:  # health: allow BLE001 -- cleanup must not discard a completed keep-alive
++            logger.debug("%sprompt cache client close failed", self._prefix(), exc_info=True)
++
++    def _send(
++        self, run: _Run, client: Any, issued: tuple[Any, Any, Any], decision: CacheWarmingDecision,
++        clients: contextlib.ExitStack,
++    ) -> tuple[Any, float]:
++        """Send an admitted keep-alive and retry a judged credential at most once."""
++        try:
++            return self._send_attempt(run, client)
+         except Exception as exc:
+             # A late 401 (the turn cancelled or replaced this run, or its deadline passed) is the turn's
+             # to answer: the keep-alive neither renews the credential nor resends.
+-            if not (self._still_admitted(run) and self._renewed_after_401(exc, issued) and self._still_admitted(run)):
++            retry_client = (self._client_after_401(run, exc, issued, decision, clients)
++                            if self._still_admitted(run) else None)
++            if retry_client is None or not self._admit_retry(run, decision):
+                 raise
+-        return self._send_with(run, self._follow_credential(run))
++        return self._send_attempt(run, retry_client)
+ 
++    def _send_attempt(self, run: _Run, client: Any) -> tuple[Any, float]:
++        sent_at = time.time()
++        self._set_in_flight(sent_at)
++        try:
++            return self._send_with(run, client), sent_at
++        except Exception:
++            self._clear_in_flight(sent_at)  # a rejected attempt did not touch the cache
++            raise
++
+     def _still_admitted(self, run: _Run) -> bool:
+         with self._lock:
+             return self._may_send(run)
+@@ -776,7 +863,10 @@
+         agent, b = self.agent, run.billing
+         if _route_key(agent.provider, agent.base_url, b["model"]) != _route_key(b["provider"], b["base_url"], b["model"]):
+             raise RuntimeError("credential renewal moved the route off the cached prefix")
+-        run.client = self._agent_client() or run.client
++        client = self._agent_client()
++        if client is None:
++            raise RuntimeError("no live client for the cached prefix")
++        run.client = client
+         b["api_key"] = getattr(agent, "api_key", b["api_key"])
+         return run.client
+ 
+@@ -786,8 +876,11 @@
+         return (getattr(agent, "api_key", None), getattr(agent, "_anthropic_api_key", None),
+                 getattr(agent, "_credential_pool_entry_id", None))
+ 
+-    def _renewed_after_401(self, exc: Exception, issued: tuple[Any, Any, Any]) -> bool:
+-        """Whether a 401 left a newer credential to resend on. Classified by the turn loop's own
++    def _client_after_401(
++        self, run: _Run, exc: Exception, issued: tuple[Any, Any, Any], decision: CacheWarmingDecision,
++        clients: contextlib.ExitStack,
++    ) -> Any:
++        """A newer live client to resend on, or None. Classify the 401 by the turn loop's own
+         classifier (a relayed connect failure never judged the key) and acted on only for the
+         credential that sent it (``issued``): a late 401 for a key the turn rotated away meanwhile
+         resends on the current key without renewing it again. Otherwise the turn loop's renewals of
+@@ -800,17 +893,21 @@
+ 
+         agent = self.agent
+         if getattr(exc, "status_code", None) != 401 or not key_was_judged(classify_api_error(
+-                exc, provider=getattr(agent, "provider", "") or "", model=getattr(agent, "model", "") or "",
+-                base_url=str(getattr(agent, "base_url", "") or ""), api_key=getattr(agent, "api_key", None))):
+-            return False
++                exc, provider=run.billing["provider"], model=run.model,
++                base_url=run.billing["base_url"], api_key=issued[0])):
++            return None
+         with credential_refresh_lock(agent):
++            if not self._admit_retry(run, decision, reserve=False):
++                return None
+             rotated = self._credential_identity() != issued
+             renewed = rotated or self._renew_pool_row() or refresh_after_401(
+-                agent, exc, TurnRetryState(), 401).refreshed
+-        logger.info("%sprompt cache keep-alive got 401: %s", self._prefix(),
+-                    "credential already renewed, resending once" if rotated
+-                    else "credential renewed, resending once" if renewed else "credential not renewed")
+-        return renewed
++                agent, exc, TurnRetryState(), 401, run.api_kwargs.get("extra_headers")).refreshed
++            logger.info("%sprompt cache keep-alive got 401: %s", self._prefix(),
++                        "credential already renewed, resending once" if rotated
++                        else "credential renewed, resending once" if renewed else "credential not renewed")
++            if not renewed:
++                return None
++            return self._warm_client(run, clients)
+ 
+     def _renew_pool_row(self) -> bool:
+         """A pool-bound Anthropic agent's 401: force-refresh the row that sent it, as the turn's pool
+@@ -821,7 +918,8 @@
+ 
+     def _send_with(self, run: _Run, client: Any) -> Any:
+         with_options = getattr(client, "with_options", None)
+-        if callable(with_options):
++        if callable(with_options) and not (run.api_mode == "anthropic_messages"
++                                           and run.billing["provider"] == "bedrock"):
+             client = with_options(max_retries=0, timeout=WARM_REQUEST_TIMEOUT_S)
+         kwargs = dict(run.api_kwargs)
+         kwargs.pop("stream", None)
+diff --git a/agent/client_lifecycle.py b/agent/client_lifecycle.py
+--- a/agent/client_lifecycle.py
++++ b/agent/client_lifecycle.py
+@@ -794,6 +794,16 @@
+         if self.api_mode == "anthropic_messages":
+             self._try_refresh_anthropic_client_credentials()
+ 
++    def _env_api_key_provider(self) -> Any:
++        try:
++            from hermes_cli.auth import PROVIDER_REGISTRY
++        except ImportError:
++            return None
++        profile = PROVIDER_REGISTRY.get(self.provider)
++        if profile and profile.auth_type == "api_key" and profile.api_key_env_vars:
++            return profile
++        return None
++
+     def _resolve_env_credentials(self) -> Optional[tuple]:
+         """Current ``.env``-sourced ``(api_key, base_url, default_base)`` for this provider, or ``None``.
+ 
+@@ -801,11 +811,10 @@
+         """
+         try:
+             from agent.credential_pool import get_env_prefer_dotenv
+-            from hermes_cli.auth import PROVIDER_REGISTRY
+         except ImportError:
+             return None
+-        pconfig = PROVIDER_REGISTRY.get(self.provider)
+-        if pconfig and getattr(pconfig, "auth_type", "") == "api_key" and getattr(pconfig, "api_key_env_vars", ()):
++        pconfig = self._env_api_key_provider()
++        if pconfig is not None:
+             # First non-empty env var wins (lazy: later vars are not read).
+             api_key = next((k for k in (get_env_prefer_dotenv(v).strip() for v in pconfig.api_key_env_vars) if k), "")
+             if not api_key:
+@@ -874,6 +883,14 @@
+         """
+         if self.api_mode != "chat_completions" or getattr(self, "_fallback_activated", False):
+             return False
++        if self.provider != "custom" and self._env_api_key_provider() is None:
++            return False
++        return self._refresh_eligible_env_client_credentials()
++
++    @_credential_locked
++    def _refresh_eligible_env_client_credentials(self) -> bool:
++        if self.api_mode != "chat_completions" or getattr(self, "_fallback_activated", False):
++            return False
+         resolved = self._resolve_env_credentials()
+         if resolved is None:
+             return False
+@@ -1203,37 +1220,39 @@
+             if not anthropic_foundry_entry_ok(entry, stripped_base):  # an OAuth/unbound row never reaches Foundry (#154242)
+                 logger.info("Credential %s skipped: not a key bound to this Foundry endpoint", getattr(entry, "id", "?"))
+                 return False
+-        if actual_route:
+-            self.api_mode = "chat_completions"
+-            if hasattr(self, "_transport_cache"):
+-                self._transport_cache.clear()
+-        self._credential_pool_entry_id = getattr(entry, "id", None)
+-        from hermes_cli.route_identity import normalize_route_base_url
+-        route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(runtime_base)
+-        old_key = getattr(self, "api_key", None)
+-        if self.api_mode == "anthropic_messages":
+-            with suppress(Exception):
+-                self._anthropic_client.close()
+-            self._anthropic_api_key, self._anthropic_base_url = runtime_key, stripped_base
+-            self._anthropic_client = self._build_direct_anthropic_client(runtime_key, self._anthropic_base_url)
+-            self._is_anthropic_oauth = self._anthropic_oauth_flag(runtime_key)
++        # Publish the pool identity and client together for concurrent keep-alives.
++        with credential_refresh_lock(self):
++            if actual_route:
++                self.api_mode = "chat_completions"
++                if hasattr(self, "_transport_cache"):
++                    self._transport_cache.clear()
++            self._credential_pool_entry_id = getattr(entry, "id", None)
++            from hermes_cli.route_identity import normalize_route_base_url
++            route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(runtime_base)
++            old_key = getattr(self, "api_key", None)
++            if self.api_mode == "anthropic_messages":
++                with suppress(Exception):
++                    self._anthropic_client.close()
++                self._anthropic_api_key, self._anthropic_base_url = runtime_key, stripped_base
++                self._anthropic_client = self._build_direct_anthropic_client(runtime_key, self._anthropic_base_url)
++                self._is_anthropic_oauth = self._anthropic_oauth_flag(runtime_key)
++                self.api_key, self.base_url = runtime_key, stripped_base
++                # A moved route's copies belong to the old endpoint; adopt_main_credential re-checks them.
++                if route_changed:
++                    from agent.route_verdicts import reset_route_verdicts
++                    reset_route_verdicts(self)
++                else:
++                    _follow_swap(self, old_key, runtime_key)
++                return True
+             self.api_key, self.base_url = runtime_key, stripped_base
+-            # A moved route's copies belong to the old endpoint; adopt_main_credential re-checks them.
+-            if route_changed:
+-                from agent.route_verdicts import reset_route_verdicts
+-                reset_route_verdicts(self)
+-            else:
++            if not route_changed:
+                 _follow_swap(self, old_key, runtime_key)
++            # Tests also call this unbound on a SimpleNamespace agent.
++            self._client_kwargs["api_key"] = self.api_key
++            self._client_kwargs["base_url"] = self.base_url
++            self._reapply_route_client_config(route_changed=route_changed)
++            self._replace_primary_openai_client(reason="credential_rotation")
+             return True
+-        self.api_key, self.base_url = runtime_key, stripped_base
+-        if not route_changed:
+-            _follow_swap(self, old_key, runtime_key)
+-        # Inlined (not _sync_client_kwargs_credentials): tests call this unbound on a SimpleNamespace agent.
+-        self._client_kwargs["api_key"] = self.api_key
+-        self._client_kwargs["base_url"] = self.base_url
+-        self._reapply_route_client_config(route_changed=route_changed)
+-        self._replace_primary_openai_client(reason="credential_rotation")
+-        return True
+ 
+     def _reapply_route_client_config(self, *, route_changed: bool) -> None:
+         """Recompute route-derived client kwargs (TLS material, default headers) for ``self.base_url``.
+diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.py
+--- a/agent/credential_auth_recovery.py
++++ b/agent/credential_auth_recovery.py
+@@ -27,6 +27,7 @@
+ # Cap same-entry OAuth refreshes on a persistent auth failure, else a single-entry pool re-mints forever.
+ _MAX_AUTH_REFRESH_ATTEMPTS = 2
+ _ACTIVITY_TOUCH_S = 30.0
++_REQUEST_AUTH_OVERRIDE = "hermes.request_authorization_override"
+ # A 401 this long after the episode's last one starts a new episode (one more refresh allowed):
+ # hour-long turns must still recover from a key revoked later in the same turn.
+ _EPISODE_IDLE_S = 120.0
+@@ -49,7 +50,54 @@
+     return classified.reason is not FailoverReason.timeout
+ 
+ 
+-def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code: Optional[int]) -> AuthRefresh:
++def replay_replaced_nous_bearer(
++    agent: Any, api_error: Exception, retry: Any, request_headers: Optional[dict[str, Any]] = None,
++) -> Optional[bool]:
++    """Under the credential lock, decide whether to replay a 401 for a replaced Nous bearer."""
++    if agent.api_mode not in ("chat_completions", "anthropic_messages") or agent.provider != "nous":
++        return None
++    from agent.anthropic_endpoints import _is_nous_portal_endpoint
++    from utils import same_base_url_origin
++
++    request = getattr(api_error, "request", None)
++    if request is None or not _is_nous_portal_endpoint(str(request.url)):
++        return None
++    scheme, _, rejected = request.headers.get("Authorization", "").partition(" ")
++    if scheme.lower() != "bearer" or not rejected:
++        return None
++    if agent.api_mode == "anthropic_messages":
++        active_url, live = agent._anthropic_base_url or agent.base_url, agent._anthropic_api_key
++        headers = getattr(agent._anthropic_client, "default_headers", {})
++        authorization = [value for name, value in headers.items() if name.lower() == "authorization"]
++        if authorization != [f"Bearer {live}"]:
++            live = None
++    else:
++        active_url = agent.base_url
++        client = getattr(agent, "client", None)
++        headers = getattr(client, "default_headers", {})
++        live = getattr(client, "api_key", None)
++        if any(name.lower() == "authorization" for name in headers):
++            # Do not infer rotation when custom authorization can override SDK auth.
++            live = None
++    if not same_base_url_origin(str(request.url), active_url):
++        return False  # The old route's 401 must not mutate credentials for the active route.
++    override = getattr(request, "extensions", {}).get(_REQUEST_AUTH_OVERRIDE)
++    if override is None:
++        override = request_headers and any(name.lower() == "authorization" for name in request_headers)
++    if override:
++        return None  # The request selected its own Authorization, not the SDK bearer.
++    if not live or rejected == live:
++        return None
++    if retry.nous_stale_bearer_replay_attempted:
++        return False
++    retry.nous_stale_bearer_replay_attempted = True
++    return True
++
++
++def refresh_after_401(
++    agent: Any, api_error: Exception, retry: Any, status_code: Optional[int],
++    request_headers: Optional[dict[str, Any]] = None,
++) -> AuthRefresh:
+     """Per-provider one-shot credential refresh on a 401 (codex/xai, vertex, nous, a profile's
+     ``refresh_runtime_credentials``, anthropic) and xAI's stale-token 403. ``retry`` is the attempt's
+     ``TurnRetryState``: each provider's guard fires once per attempt. Runs under the agent's
+@@ -60,6 +108,10 @@
+     if status_code != 401 and not _is_xai_bad_credentials_403(agent.provider, status_code, api_error):
+         return AuthRefresh(False)
+     with credential_refresh_lock(agent):
++        if status_code == 401:
++            replay = replay_replaced_nous_bearer(agent, api_error, retry, request_headers)
++            if replay is not None:
++                return AuthRefresh(replay)
+         return _refresh_after_401(agent, retry, status_code)
+ 
+ 
+diff --git a/agent/turn_api_call.py b/agent/turn_api_call.py
+--- a/agent/turn_api_call.py
++++ b/agent/turn_api_call.py
+@@ -89,7 +89,17 @@
+         thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
+ 
+     _use_streaming = _should_stream(agent)
++    request_auth_override = None
+ 
++    def _capture_request_auth(next_api_kwargs):
++        nonlocal request_auth_override
++        headers = next_api_kwargs.get("extra_headers") or {}
++        request_auth_override = any(name.lower() == "authorization" for name in headers)
++
++    def _perform_buffered_call(next_api_kwargs):
++        _capture_request_auth(next_api_kwargs)
++        return agent._interruptible_api_call(next_api_kwargs)
++
+     def _perform_api_call(next_api_kwargs):
+         if agent.api_mode == "codex_responses":
+             from agent.codex_responses_adapter import drops_replay_item_ids
+@@ -99,6 +109,8 @@
+                 sanitize_harmony_tokens=agent._is_codex_backend(),
+             )
+         if _use_streaming:
++            if agent.provider == "nous":
++                _capture_request_auth(next_api_kwargs)
+             return agent._interruptible_streaming_api_call(
+                 next_api_kwargs, on_first_delta=_stop_spinner
+             )
+@@ -106,7 +118,7 @@
+ 
+         return relay_llm.execute(
+             next_api_kwargs,
+-            agent._interruptible_api_call,
++            _perform_buffered_call if agent.provider == "nous" else agent._interruptible_api_call,
+             session_id=str(agent.session_id or ""),
+             name=str(agent.provider or "provider"),
+             model_name=str(agent.model or ""),
+@@ -143,6 +155,15 @@
+             provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
+             api_call_count=api_call_count, middleware_trace=list(_llm_middleware_trace),
+         )
++    except Exception as exc:
++        if request_auth_override is not None and getattr(exc, "status_code", None) == 401:
++            extensions = getattr(getattr(exc, "request", None), "extensions", None)
++            if extensions is not None:
++                from agent.credential_auth_recovery import _REQUEST_AUTH_OVERRIDE
++
++                # Managed streaming can report the headers after Relay interception.
++                extensions.setdefault(_REQUEST_AUTH_OVERRIDE, request_auth_override)
++        raise
+     finally:
+         with _bracket:
+             if _model_request_active is not None:
+diff --git a/agent/turn_api_error.py b/agent/turn_api_error.py
+--- a/agent/turn_api_error.py
++++ b/agent/turn_api_error.py
+@@ -151,6 +151,7 @@
+     _recovered, recovered_with_pool = recover_after_classification(
+         agent, api_error, classified, _retry, status_code=status_code, error_context=error_context,
+         messages=messages, api_messages=api_messages,
++        request_headers=(api_kwargs or {}).get("extra_headers"),
+     )
+     if _recovered:
+         return _verdict("continue")
+diff --git a/agent/turn_recovery.py b/agent/turn_recovery.py
+--- a/agent/turn_recovery.py
++++ b/agent/turn_recovery.py
+@@ -14,11 +14,12 @@
+ import math
+ import re
+ import time
++from contextlib import nullcontext
+ from dataclasses import dataclass
+ from typing import Any, Dict, List, Optional, Tuple
+ 
+ from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
+-from agent.credential_auth_recovery import key_was_judged, refresh_after_401
++from agent.credential_auth_recovery import key_was_judged, refresh_after_401, replay_replaced_nous_bearer
+ from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
+ from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
+ from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
+@@ -407,11 +408,12 @@
+ 
+ 
+ def _refresh_credentials_after_401(
+-    agent: Any, api_error: Exception, _retry: TurnRetryState, status_code: Optional[int]
++    agent: Any, api_error: Exception, _retry: TurnRetryState, status_code: Optional[int],
++    request_headers: Optional[dict[str, Any]] = None,
+ ) -> bool:
+     """The one-shot credential refresh on a 401 (``credential_auth_recovery.refresh_after_401``), with its
+     status lines and the nous/anthropic diagnostics shown to the user. True: retry the call."""
+-    outcome = refresh_after_401(agent, api_error, _retry, status_code)
++    outcome = refresh_after_401(agent, api_error, _retry, status_code, request_headers)
+     for kind, text in outcome.notes:
+         _AUTH_REFRESH_NOTES[kind](agent, api_error, text)
+     return outcome.refreshed
+@@ -618,13 +620,14 @@
+ def recover_after_classification(
+     agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *,
+     status_code: Optional[int], error_context: Any, messages: list[dict[str, Any]],
+-    api_messages: Any,
++    api_messages: Any, request_headers: Optional[dict[str, Any]] = None,
+ ) -> tuple[bool, bool]:
+     """One-shot recovery chain that runs AFTER ``classify_api_error`` and before the
+     generic retry path. Order is load-bearing (each branch may ``return`` early):
+     welcome-tier repair → credit-limited 402 output-cap clamp → ``reasoning.context`` opt-out → Nous paid-entitlement refresh →
+-    Codex stale-reasoning strip on 401 ``token_expired`` → credential-pool rotation → image shrink → multimodal-tool-content strip → corrupt-image
+-    strip → Anthropic OAuth 1M-beta disable → per-provider 401 credential refresh →
++    Codex stale-reasoning strip → Nous stale-bearer replay → credential-pool rotation →
++    image shrink → multimodal-tool-content strip → corrupt-image strip →
++    Anthropic OAuth 1M-beta disable → per-provider 401 credential refresh →
+     format-recovery strips.
+     Returns ``(retry_now, recovered_with_pool)``; the latter feeds the Nous rate-limit guard."""
+     from agent.conversation_loop import _is_nous_inference_route
+@@ -660,10 +663,18 @@
+             _vlines(agent, "🔐 Nous paid access verified — refreshed runtime credentials and retrying request...")
+             return True, False
+ 
++    from agent.client_lifecycle import credential_refresh_lock
+     from agent.turn_api_error import recover_with_pool_unless_declined
+-    recovered_with_pool, _retry.has_retried_429 = recover_with_pool_unless_declined(
+-        agent, classified, _retry.has_retried_429, status_code=status_code,
+-        error_context=_pool_error_context(agent, classified, error_context))
++
++    nous_401 = status_code == 401 and agent.provider == "nous" and classified.reason == FailoverReason.auth
++    with credential_refresh_lock(agent) if nous_401 else nullcontext():
++        if nous_401:
++            replay = replay_replaced_nous_bearer(agent, api_error, _retry, request_headers)
++            if replay is not None:
++                return replay, False
++        recovered_with_pool, _retry.has_retried_429 = recover_with_pool_unless_declined(
++            agent, classified, _retry.has_retried_429, status_code=status_code,
++            error_context=_pool_error_context(agent, classified, error_context))
+     if recovered_with_pool:
+         return True, recovered_with_pool
+ 
+@@ -767,7 +778,9 @@
+             _vlines(agent, "🔕 OAuth subscription doesn't support the 1M-context beta — disabled for this session and retrying...")
+             return True, recovered_with_pool
+ 
+-    if key_was_judged(classified) and _refresh_credentials_after_401(agent, api_error, _retry, status_code):
++    if key_was_judged(classified) and _refresh_credentials_after_401(
++        agent, api_error, _retry, status_code, request_headers,
++    ):
+         return True, recovered_with_pool
+ 
+     if _recover_format_errors(agent, api_error, classified, _retry, messages, api_messages):
+diff --git a/agent/turn_retry_state.py b/agent/turn_retry_state.py
+--- a/agent/turn_retry_state.py
++++ b/agent/turn_retry_state.py
+@@ -18,6 +18,7 @@
+     codex_auth_retry_attempted: bool = False
+     anthropic_auth_retry_attempted: bool = False
+     nous_auth_retry_attempted: bool = False
++    nous_stale_bearer_replay_attempted: bool = False
+     nous_paid_entitlement_refresh_attempted: bool = False
+     # Nous free tier: one model move onto the tier's own model after a ``model_not_free``
+     # refusal, and one route re-read after a wrong-host refusal (``anon_on_paid_host``).
+diff --git a/agent/relay_llm.py b/agent/relay_llm.py
+--- a/agent/relay_llm.py
++++ b/agent/relay_llm.py
+@@ -349,8 +349,10 @@
+         """Relay's provider callback: run the factory and yield JSON-encoded chunks."""
+         run_callback = attempt.run_callback
+         raw_stream = None
++        provider_kwargs = None
+         try:
+-            raw_stream = run_callback(self._stream_factory, attempt.provider_request(next_request))
++            provider_kwargs = attempt.provider_request(next_request)
++            raw_stream = run_callback(self._stream_factory, provider_kwargs)
+             predicate = self._completed_response_predicate
+             if predicate is not None and run_callback(predicate, raw_stream):
+                 self.final_response = raw_stream
+@@ -373,6 +375,14 @@
+                 yield encoded_chunk
+             self._provider_completed = True
+         except BaseException as exc:
++            if (getattr(exc, "status_code", None) == 401 and provider_kwargs is not None
++                    and attempt.relay_kwargs["metadata"].get("hermes.provider") == "nous"):
++                extensions = getattr(getattr(exc, "request", None), "extensions", None)
++                if extensions is not None:
++                    from agent.credential_auth_recovery import _REQUEST_AUTH_OVERRIDE
++
++                    headers = provider_kwargs.get("extra_headers") or {}
++                    extensions[_REQUEST_AUTH_OVERRIDE] = any(name.lower() == "authorization" for name in headers)
+             self._callback_error = exc
+             raise
+         finally:

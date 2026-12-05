@@ -255,12 +255,51 @@ pkgs.runCommand "check-hermes-agent"
     import tempfile
 
     interpreter, pytest_path, source_tests = sys.argv[1:]
+    warmer_test = "agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py"
     cases = {
         "agent/test_prompt_cache_clock.py": [
             "test_nous_ceiling_is_data_on_the_wire_and_in_the_clock",
             "test_a_configured_ceiling_applies_on_the_measured_provider_path_too",
             "test_the_cache_moves_with_the_full_route_and_dies_at_compaction",
             "test_the_live_cold_indicator_ends_with_the_window_and_reads_cold_once_the_prefix_must_be_rewritten",
+        ],
+        warmer_test: [
+            "test_a_401_gets_the_loops_one_refresh_and_exactly_one_resend",
+            "test_refresh_does_not_send_after_losing_admission",
+            "test_refresh_does_not_renew_after_losing_admission_under_credential_lock",
+            "test_refresh_does_not_renew_after_tool_budget_becomes_idle",
+            "test_refresh_attributes_401_to_the_client_that_sent",
+            "test_keepalive_after_a_pool_row_renewal_sends_the_renewed_token_and_the_same_bytes",
+            "test_401_does_not_renew_after_losing_admission_under_credential_lock",
+            "test_401_does_not_resend_after_losing_admission_during_renewal",
+            "test_401_retry_owns_its_client_when_the_shared_transport_closes",
+            "test_warmer_preserves_active_anthropic_authorization_after_config_change",
+            "test_bedrock_warmer_owns_transport_and_preserves_active_bearer",
+            "test_a_late_401_never_renews_or_resends_past_the_turn",
+            "test_a_pool_row_revoked_before_expiry_is_renewed_and_never_rotated",
+            "test_a_relayed_connect_failure_401_is_not_a_rejected_key",
+            "test_401_retry_uses_the_current_budget_after_tool_completion",
+            "test_env_rotation_does_not_publish_a_mismatched_client_and_key",
+            "test_anthropic_pool_swap_does_not_expose_a_partially_published_client",
+            "test_refresh_does_not_expose_the_client_before_admission",
+            "test_nous_oauth_turn_does_not_wait_for_dotenv_adoption",
+            "test_401_retry_uses_its_own_in_flight_timestamp",
+            "test_nous_401_does_not_renew_a_replacement_bearer",
+            "test_nous_stale_401_is_handled_before_the_turn_pool",
+            "test_nous_execution_middleware_authorization_reaches_pool_recovery",
+        ],
+        "agent/prompt_cache_lifecycle/test_backtest_rulings.py": [
+            "test_2_a_human_auto_chat_sends_5m_until_its_first_long_pause_then_1h_for_good",
+        ],
+        "agent/prompt_cache_lifecycle/test_budget_and_caps.py": [
+            "test_a_keep_alive_on_the_wire_when_its_run_is_replaced_still_counts_against_the_user_turn",
+            "test_a_miss_that_lands_after_its_run_was_replaced_still_ends_the_budget_and_decides_step_two",
+        ],
+        "agent/prompt_cache_lifecycle/test_review_round_two.py": [
+            "test_a_late_miss_after_its_run_ended_with_no_successor_still_decides_step_two",
+        ],
+        "agent/prompt_cache_lifecycle/test_warmer.py": [
+            "test_replay_is_the_original_request_capped_at_one_token",
         ],
         "providers/test_google_cutover_surface.py": [
             "test_core_helpers_vertex_and_env_blocklist_work_without_google_plugin",
@@ -283,6 +322,9 @@ pkgs.runCommand "check-hermes-agent"
         "hermes_cli/test_program_resume.py": [
             "test_the_env_load_claims_the_token_before_any_child_can_start",
         ],
+        "hermes_cli/test_env_loader.py": [
+            "test_launch_home_secrets_config_ignores_a_routed_home_override",
+        ],
         "hermes_cli/test_secret_source_refresh_launch_scope.py": [
             "test_forced_rediscovery_keeps_launch_env_in_the_bound_launch_scope",
             "test_a_rotated_then_removed_sources_write_leaves_the_frozen_launch_env",
@@ -304,15 +346,29 @@ pkgs.runCommand "check-hermes-agent"
     import utils, agent.prompt_caching, agent.prompt_cache_clock
     import terminal_backends.local, terminal_backends.process_registry_wait
     sys.path.append(sys.argv.pop(1))
+    sys.path.insert(0, sys.argv.pop(1))
     import pytest
     raise SystemExit(pytest.main(sys.argv[1:]))
     """
     with tempfile.TemporaryDirectory(prefix="hermes-installed-delta-") as temporary:
         root = Path(temporary)
-        for relative, selectors in cases.items():
+        helpers = (
+            "__init__.py",
+            "agent/__init__.py",
+            "agent/prompt_cache_lifecycle/__init__.py",
+        )
+        for relative in (*cases, *helpers):
             test = root / "tests" / relative
             test.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(Path(source_tests) / relative, test)
+        # The wheel source excludes tests. Patch only this isolated test copy.
+        subprocess.run(
+            ["${pkgs.patch}/bin/patch", "--batch", "--forward", "--fuzz=0", "-p1",
+             "-i", "${../patches/hermes-agent-cache-warm-admission-tests.patch}"],
+            cwd=root, check=True,
+        )
+        for relative, selectors in cases.items():
+            test = root / "tests" / relative
             environment = {
                 "HOME": str(root), "HERMES_HOME": str(root / "hermes"), "TMPDIR": str(root),
                 "PATH": "${
@@ -327,7 +383,7 @@ pkgs.runCommand "check-hermes-agent"
             # Upstream conftest resets process-global state; isolate each selector instead.
             for selector in selectors:
                 subprocess.run(
-                    [interpreter, "-I", "-B", "-c", runner, pytest_path,
+                    [interpreter, "-I", "-B", "-c", runner, pytest_path, str(root),
                      "-c", os.devnull, "--noconftest", "--import-mode=importlib", "-p", "no:cacheprovider",
                      "-o", "markers=platforms(*ids): supported platforms\nrequire_symlinks: requires POSIX symlinks",
                      "-q", str(test) + "::" + selector],
