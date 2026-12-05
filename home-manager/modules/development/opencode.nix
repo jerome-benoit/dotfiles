@@ -10,9 +10,8 @@ let
   system = pkgs.stdenv.hostPlatform.system;
   upstreamOpencodePackage = inputs.opencode.packages.${system}.default or null;
   # Workaround: the pinned source ships stale node_modules hashes.
-  # Native bot-nix-hashes run 47454334963 measured OpenCode 612bedeb with nixpkgs
-  # e21fec32. OpenCode 67e59247 retains its dependency inputs, and the followed
-  # nixpkgs 0239e853 uses the same Bun 1.4.4 archives for all three targets.
+  # Measured x86_64-linux at 67e59247. Reuse the two ARM hashes from native run
+  # 47454334963 at 612bedeb: the dependency inputs and selected Bun archives match.
   # Remove when the pinned source supplies valid hashes on all supported systems.
   dependencyHashes = {
     x86_64-linux = "sha256-mdDpx06d+ua9sjCe5WP1Y+e2CiO0ucWsORkNVeZ/+3g=";

@@ -679,7 +679,7 @@ update_contract() {
     caveman_changed=true
   fi
   if ! $omp_changed && ! $prime_changed && ! $caveman_changed; then
-    echo "No supported dependency changes detected"
+    echo "No OMP or Prime Agent pin change or Caveman lock entry change since the merge base"
     return
   fi
 
@@ -701,7 +701,7 @@ update_contract() {
   git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
   git add "$OMP_PIN_REL" "$PRIME_PIN_REL" "$CAVEMAN_PIN_REL"
   if ! git diff --cached --quiet; then
-    git commit -m "fix: update nix hashes for version bump"
+    git commit -m "fix: refresh Nix dependency pins and hashes"
   fi
 }
 

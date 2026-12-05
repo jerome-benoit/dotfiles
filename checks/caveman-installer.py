@@ -296,7 +296,7 @@ def assert_context(output, key=None, mode="caveman"):
 
 
 def claude_events(fixture, hooks, config_dir, *, environment=None, prepared=False):
-    """Run every emitted Claude callback and assert state/events, not exit 0."""
+    """Run the selected Claude callbacks and assert state and events."""
     def command(event, marker):
         return next(
             hook["command"] for group in hooks[event] for hook in group["hooks"]
@@ -1060,4 +1060,4 @@ process.exitCode = result.status === null ? 1 : result.status;
 
 print("Caveman installer: owned A/B payloads/interpreters, protected ownership, real callback events and MCP shrink recovery passed")
 print("UNEXERCISED: real npx skills destinations/scopes and real host discovery/trust/enable/disable sessions; no network or host managers used")
-print("UNEXERCISED: Darwin host behavior unless this check itself runs on Darwin; Windows remains outside the Nix platform scope")
+print("UNEXERCISED: native Darwin host discovery; Windows is outside the Nix platform scope")

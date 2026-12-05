@@ -1,8 +1,8 @@
 # base: hermes-agent 2e446270eafea372935d0942f71bdcdd938fa1e1
-# prerequisites: none
+# prerequisites: no prior patches; substitute @HERMES_NIX_MISE_PATH@ with the Nix resolver.
 # intent: restore gateway mise shim priority after local login profiles, before snapshots and opted-in background commands.
 # upstream: local managed packaging contract; no exact upstream replacement established.
-# removal: remove when opted-in gateways restore mise shims after login profiles before snapshots/background commands without masking activation failures.
+# removal: remove with the resolver substitution when opted-in gateways restore shims after login and inherited PATH recovery, preserve unmarked sessions, and fail without a non-login fallback.
 diff --git a/terminal_backends/local.py b/terminal_backends/local.py
 --- a/terminal_backends/local.py
 +++ b/terminal_backends/local.py
@@ -23,7 +23,7 @@ diff --git a/terminal_backends/local.py b/terminal_backends/local.py
          return cmd_string  # native PATH stays ``;``-joined; bash sees a converted copy
 +    # Nix gateway shims must follow profiles and parent PATH restoration, even
 +    # when no parent entries survive. The resolver runs Bash for any POSIX shell.
-+    # Remove when Hermes offers an additive post-login PATH hook.
++    # Keep shim restoration scoped to opted-in gateway sessions.
 +    if restore_mise:
 +        cmd_string = (
 +            'if [ "${HERMES_NIX_MISE_SHIMS-}" = 1 ]; then '

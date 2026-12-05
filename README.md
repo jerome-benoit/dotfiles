@@ -4,7 +4,15 @@ Nix flakes configuration for Generic Linux and macOS.
 
 ## Installation
 
-Before bootstrapping, install the configured SOPS age identity outside the repository with permissions `0600`.
+Install Git, Make, and Nix with `nix-command` and `flakes` enabled. Bootstrap
+from a login configured for the current platform. Install the SOPS age identity
+with permissions `0600` at `~/.config/sops/age/keys.txt` on Linux (under
+`$XDG_CONFIG_HOME` if configured), or at
+`~/Library/Application Support/sops/age/keys.txt` on macOS.
+
+On macOS desktop, activation with Homebrew installed removes dependencies absent
+from the managed global Brewfile without confirmation. Review the Brewfile
+declared by the configuration before bootstrapping or switching.
 
 ```bash
 git clone <repository-url> ~/.nix
@@ -42,7 +50,7 @@ make decrypt          # Decrypt both files for a manual edit or inspection
 make encrypt          # Re-encrypt; requires both decrypted JSON files
 make edit-private     # Edit private configuration interactively via SOPS
 make edit-credentials # Edit runtime credentials interactively via SOPS
-make clean            # Remove decrypted files and temporary artifacts directly under secrets/
+make clean            # Recover interrupted encryption, then remove local plaintext and temporary files
 ```
 
 Prefer `make edit-private` or `make edit-credentials` for changes. Interactive
@@ -50,6 +58,11 @@ SOPS edits replace ciphertext only after successful encryption. For a manual
 edit, start with `make decrypt`, then run `make encrypt` before `make clean`.
 `make decrypt-private` is for inspection only: it does not produce the credentials
 JSON that `make encrypt` also needs.
+
+For raw evaluation, run `make decrypt-private` from the checkout root and set
+`NIX_PRIVATE_CONFIG_FILE="$PWD/secrets/private.dec.json"` on the `nix` command
+with `--impure`. Without an override, the loader reads
+`$HOME/.nix/secrets/private.dec.json`.
 
 If you already edited `secrets/private.dec.json` after `make decrypt-private`,
 leave it in place and run `make edit-private`. In the SOPS editor, use the local
@@ -65,15 +78,25 @@ these targets.
 After an interruption such as `SIGKILL`, first verify that the secrets manager,
 the editor, and all supervised processes from that operation have stopped. If
 `secrets/.secrets.lock` remains, remove it with `rmdir secrets/.secrets.lock` only
-after confirming it is the stale, empty lock directory. Preserve any edits as
-described above before running `make clean`.
-Check the interrupted process's temporary directory (such as `$TMPDIR` or `/tmp`)
-and remove only the leftover `sops-editor-*` workspace from that edit.
-`make clean` does not inspect that directory.
+after confirming it is the stale, empty lock directory.
+
+- If `make encrypt` was interrupted and both edited JSON files remain, retry
+  `make encrypt`. It restores the previous ciphertext pair if needed before
+  encrypting the edits again. If only one edited file remains, merge its changes
+  through the matching interactive edit target.
+- After an interrupted interactive edit, check that edit's `sops-editor-*`
+  workspace and staged ciphertext under `secrets/` for unpublished changes.
+  Merge any recovered changes through `make edit-private` or
+  `make edit-credentials` before deleting the workspace or running `make clean`.
+  The cleanup target does not inspect the editor workspace.
+
+Run `make clean` only after preserving the edits or deciding to discard them.
+It can restore the previous ciphertext pair before removing the plaintext.
 
 ### Email
 
-Account preference order: **work** — `work`, `piment-noir`, `gmail`; **personal** — `piment-noir`, `gmail`. The first account is the default.
+**Work** prefers `work`, `piment-noir`, then `gmail`, and sets `work` as the
+default. **Personal** excludes `work` and sets `piment-noir` as the default.
 
 | Account       | Service                         | Backend            | Authentication    |
 | ------------- | ------------------------------- | ------------------ | ----------------- |
@@ -81,12 +104,13 @@ Account preference order: **work** — `work`, `piment-noir`, `gmail`; **persona
 | `work`        | Microsoft 365 (Exchange Online) | Microsoft Graph    | OAuth 2.0 (Ortie) |
 | `gmail`       | Gmail                           | Gmail API          | OAuth 2.0 (Ortie) |
 
-After Home Manager activation:
+After activation, use the commands for the accounts and Ortie aliases enabled
+in the active Himalaya configuration:
 
 ```bash
-ortie auth get -a msgraph          # Authorize Microsoft 365 (work only)
+ortie auth get -a msgraph          # Authorize Microsoft 365
 ortie auth get -a gmail            # Authorize Gmail
-himalaya envelope list -a gmail   # List Gmail messages (both specs)
+himalaya envelope list -a gmail   # List Gmail messages
 ```
 
 Tokens use the unlocked system keyring and refresh on demand. The Google project must enable Gmail API; in Testing, Gmail refresh tokens expire after seven days. Microsoft tenant policy may require administrator consent.
@@ -101,8 +125,9 @@ make encrypt-gpg      # Export from a trusted machine; then commit the bundle
 
 Export requires `gpg`, `age`, `age-keygen`, and `tar` on `PATH`. The local GPG
 keyring must contain the selected secret key and a usable encryption subkey.
-`make encrypt-gpg` uses `jq` to read `identity.gpg.fingerprint` from the transient
-private configuration. If no fingerprint is read, it uses Git's `user.signingkey`.
+Use `jq` with `make encrypt-gpg` to read `identity.gpg.fingerprint` from the
+transient private configuration. If no fingerprint is read, the script falls
+back to Git's `user.signingkey`.
 To select a key explicitly without decrypting the SOPS configuration, run
 `./scripts/encrypt-gpg-bundle.sh <fingerprint-or-keyid>` from the checkout.
 Verify that the selected key's full primary fingerprint matches the configured
@@ -110,12 +135,19 @@ Verify that the selected key's full primary fingerprint matches the configured
 key selector or use the `user.signingkey` fallback.
 
 The Home Manager generation retains the encrypted bundle if it is present, GPG bootstrap is enabled, and the fingerprint is not a placeholder.
-After committing an added or replaced bundle, run `make switch` to activate it.
+After committing an added or replaced bundle, apply the current specialisation
+with `hm`, or pass that specialisation explicitly to `make switch`.
 
 Recovery requires the repository and identities that can decrypt the SOPS secrets and the GPG bundle. The GPG primary key is not in the bundle; back it up separately offline.
 
 GPG bundle exports replace the previous bundle only after successful encryption and verification.
 Bundle passphrases preserve leading and trailing whitespace.
+
+After an abrupt stop during export or import, wait for the processes to stop,
+then remove only that operation's identified temporary directory. It can contain
+the subkeys, passphrase and unencrypted archive. An export can also leave an
+unpublished encrypted stage under `secrets/gpg/`. `make clean` reaches neither
+location.
 
 ### Formatting
 

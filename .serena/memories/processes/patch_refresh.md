@@ -119,8 +119,8 @@ selector and verify that the replacement cases run before removing local tests.
 
 ### Hermes local terminal
 
-Keep the Hermes patches inside `nix/python.nix`'s workspace package overlay:
-the outer package does not unpack the Python code, and pre-patching `pythonSrc`
+Apply the Hermes runtime patches in `nix/python.nix`'s workspace package overlay.
+The outer package does not unpack the Python code, and pre-patching `pythonSrc`
 would make workspace lock reads depend on a derivation. Preserve the Darwin
 `fetchPnpmDeps` scope and upstream build authorization overlay.
 
@@ -133,6 +133,10 @@ read-only source, cleanup after exit and failed partial copies, and no mutation
 of source files, modes or external link targets. Use `checks/hermes-provider.py`
 for discovery and cleanup and verify source preservation separately.
 The regressions must exercise an unprivileged process.
+
+Apply the cache-warm admission test patch only to the copied fixtures in
+`checks/hermes-agent.nix`. Run them against the installed wheel and retain
+them until the selected upstream tests cover the same cases.
 
 For source deltas in provider cache ceilings, cwd recovery, secret routing or
 offline TTS, copy only the selected upstream tests and run the installed wheel with
@@ -575,14 +579,11 @@ its actual consumers, not its directory or extension.
 These examples require `filterdiff` from `patchutils` in `PATH`. If needed, enter `nix shell nixpkgs#patchutils` first.
 
 ```bash
-# Note: filterdiff uses fnmatch(3) — '*' matches across '/' (unlike shell globs).
-# So 'packages/opencode/*' matches 'packages/opencode/src/deep/file.ts'.
-
-# Example for opencode:
-filterdiff -p1 -i 'packages/opencode/*' "$PATCH_TMP/fresh.patch" > "$PATCH_TMP/filtered.patch"
-
-# Example for qmd:
-filterdiff -p1 -i 'src/llm.ts' "$PATCH_TMP/fresh.patch" > "$PATCH_TMP/filtered.patch"
+# Choose one pattern after checking the diff paths. '*' also matches '/'.
+# For OpenCode Desktop CLI staging:
+pattern='packages/desktop/src/main/service/*'
+# For qmd instead, use: pattern='src/llm.ts'
+filterdiff -p1 -i "$pattern" "$PATCH_TMP/fresh.patch" > "$PATCH_TMP/filtered.patch"
 
 # GUARD: empty output = wrong pattern or PR changed scope
 if [ ! -s "$PATCH_TMP/filtered.patch" ]; then

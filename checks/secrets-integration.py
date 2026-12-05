@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory() as directory:
     recipient = run([keygen, '-y', str(identity)]).stdout.decode().strip()
     (root / '.sops.yaml').write_text('creation_rules:\n  - path_regex: .*\\.enc\\.yaml$\n    age: ' + recipient + '\n')
     env = {**os.environ, 'HOME': str(root), 'SOPS_AGE_KEY_FILE': str(identity), 'AGE_KEY': str(identity)}
-    # This launcher replaces only Nix resolution, never SOPS behavior.
+    # Run real SOPS directly; LIMIT_SOPS caps writes in the failure scenarios.
     launcher = root / 'bin/nix'
     launcher.write_text('#!' + sys.executable + '\nimport os,resource,sys\na=sys.argv[sys.argv.index("--")+1:]\nif os.getenv("LIMIT_SOPS"): resource.setrlimit(resource.RLIMIT_FSIZE,(512,512))\nos.execv(' + repr(sops) + ',[' + repr(sops) + ']+a)\n')
     launcher.chmod(0o755)

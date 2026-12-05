@@ -99,7 +99,10 @@ in
         ]
       );
       default = "opencode";
-      description = "Built-in or bundled agent used to seed a missing config.toml; null leaves configuration untouched.";
+      description = ''
+        Agent ID written as session.default_tool when creating config.toml.
+        This does not install the agent. Set to null to skip config creation.
+      '';
     };
   };
 

@@ -309,7 +309,7 @@ def mcp_lifetime(f):
         agent: {server: f.registration(agent, server) for server in SERVERS}
         for agent in DIRECT_MCP
     }
-    # Both generations have exactly the same version and payload bytes.
+    # A and B share the CLI build and version but use generation-specific launchers.
     assert (f.a / "lib/caveman/dist/index.js").read_bytes() == (f.b / "lib/caveman/dist/index.js").read_bytes()
     version = f.cli("--version").stdout
     f.switch(f.b)
@@ -1547,9 +1547,11 @@ assert.equal(calls().filter(row=>row.argv[2]==="SessionEnd").length, 0,
 pending.push({type:"session.deleted",data:{sessionID:"location-contract"}});
 wake?.();
 await new Promise(resolve => setImmediate(resolve));
-if (calls().filter(row=>row.argv[2]==="SessionEnd").length !== 1) throw new Error("Locationless deletion dropped");
+assert.equal(calls().filter(row=>row.argv[2]==="SessionEnd").length, 1,
+  "locationless deletion must emit exactly one SessionEnd before disposal");
 dispose();
-if (calls().filter(row=>row.argv[2]==="SessionEnd").length !== 1) throw new Error("Deleted session finalized twice");
+assert.equal(calls().filter(row=>row.argv[2]==="SessionEnd").length, 1,
+  "deleted session must still have exactly one SessionEnd after disposal");
 const legacy = await plugin.server({directory:process.argv[2]});
 await legacy.event({event:{type:"session.created",properties:{info:{id:"legacy-contract"}}}});
 await legacy["experimental.chat.system.transform"]({sessionID:"legacy-contract"},{system:[]});
@@ -1561,7 +1563,8 @@ const legacyCalls = calls().filter(row=>row.payload.session_id==="legacy-contrac
 if (!legacyCalls.some(row=>row.argv[2]==="SessionStart")) throw new Error("V1 SessionStart missing");
 if (!legacyCalls.some(row=>row.argv[2]==="PreCompact")) throw new Error("V1 compaction missing");
 assert.equal(legacyCalls.filter(row=>row.argv[2]==="Stop").length, 1, "V1 idle lifecycle must remain supported");
-if (legacyCalls.filter(row=>row.argv[2]==="SessionEnd").length!==1) throw new Error("V1 session finalized twice");
+assert.equal(legacyCalls.filter(row=>row.argv[2]==="SessionEnd").length, 1,
+  "V1 deletion and disposal must emit exactly one SessionEnd");
 console.log(JSON.stringify(calls()));
 '''
     try:

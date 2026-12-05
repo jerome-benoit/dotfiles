@@ -10,18 +10,19 @@
 
 From the base configuration, use `make switch SPEC=work` or `make switch SPEC=personal`.
 
-**Note**: `hm*` aliases use `_hm_switch` which decrypts sops secrets then calls `nh home switch --impure -c "$(whoami)" -- --impure`. The `-- --impure` is needed because nh has a bug where `--impure` isn't passed to its internal `nix eval` for config discovery.
+`hm`, `hmw` and `hmp` use `_hm_switch` for transient private configuration.
+The wrapper passes `--impure` to both `nh` and the underlying Nix command.
 
 ### Ollama user service (Linux)
 
 See the `ollama.nix` section of `modules_reference` for activation rules and
 service settings.
 
-Before the first activation, stop any manually managed Ollama server at a chosen
-idle point; for the existing launcher, use `~/bin/ollama-serve.sh --stop`.
-Then apply Home Manager. `sd-switch` starts the generated service; no imperative
-enable command or activation hook is needed. Models remain in their existing
-location; the module does not migrate or preload them.
+Before the first activation on a Linux host with the user service enabled,
+stop any existing Ollama server through its manager. Use
+`~/bin/ollama-serve.sh --stop` only if that local launcher started it.
+Home Manager starts the generated unit via `sd-switch`; it does not migrate
+models or preserve a custom launcher's settings.
 
 ```bash
 systemctl --user status ollama.service
@@ -88,33 +89,32 @@ Pure evaluation uses the placeholder identity in `secrets/default.nix`; the focu
 checks above do not require decryption. Home Manager check names use that placeholder
 identity unless private configuration is supplied.
 
-For raw `--impure` Nix evaluation, the loader reads `NIX_PRIVATE_CONFIG_FILE`
-when nonempty; otherwise, it reads `$HOME/.nix/secrets/private.dec.json`. It fails if
-the selected file is absent. See the README's
-[inspection, editing, and cleanup procedures](../../README.md#private-configuration-and-credentials).
+For raw `--impure` evaluation, follow the README's
+[inspection and cleanup procedure](../../README.md#private-configuration-and-credentials).
 
 ## Dependency Management
 
-| Command                                      | Description             |
-| -------------------------------------------- | ----------------------- |
-| `nix flake update`                           | Update all flake inputs |
-| `nix flake lock --update-input nixpkgs`      | Update specific input   |
-| `nix flake lock --update-input home-manager` | Update home-manager     |
-| `nix flake lock --update-input opencode`     | Update opencode         |
+| Command                  | Description                |
+| ------------------------ | -------------------------- |
+| `nix flake update`        | Update all flake inputs    |
+| `nix flake update <input>` | Update the named input     |
 
 ## Maintenance
 
 | Command                  | Description                              |
 | ------------------------ | ---------------------------------------- |
-| `nh clean all --keep 3`  | Clean old generations, keep last 3       |
-| `nix-collect-garbage -d` | Delete all old generations               |
+| `nh clean all --keep 3`  | Keep at least three generations per profile, then collect the store |
+| `nix-collect-garbage -d` | Delete old generations of affected profiles, then collect the store |
 | `nix store gc`           | Garbage collect unreferenced store paths |
 | `nix store optimise`     | Deduplicate store paths                  |
 
 ## Debugging
 
+For the impure examples, first prepare the private configuration as
+[described in the README](../../README.md#private-configuration-and-credentials).
+
 | Command                                                                           | Description                 |
 | --------------------------------------------------------------------------------- | --------------------------- |
-| `nix repl --file flake.nix`                                                       | Interactive REPL with flake |
+| `nix repl .` | Explore resolved flake outputs |
 | `nix eval --impure ".#homeConfigurations.$(whoami).config.home.packages"`         | Evaluate expression         |
 | `nix build --impure ".#homeConfigurations.$(whoami).activationPackage" --dry-run` | Dry-run build               |

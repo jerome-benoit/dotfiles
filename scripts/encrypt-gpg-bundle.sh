@@ -14,7 +14,7 @@ elif [ "$(uname -s)" = Darwin ]; then
 else
   AGE_KEY="${XDG_CONFIG_HOME:-$HOME/.config}/sops/age/keys.txt"
 fi
-[ -r "$AGE_KEY" ] || { echo "missing $AGE_KEY (the project's age identity)" >&2; exit 1; }
+[ -r "$AGE_KEY" ] || { echo "Cannot read the selected age identity file: $AGE_KEY" >&2; exit 1; }
 
 FP="${1:-}"
 if [ -z "$FP" ] && [ -f secrets/private.dec.json ]; then
@@ -82,7 +82,7 @@ ENCRYPT_ERR=$(GNUPGHOME="$TMP/test-keyring" gpg --batch --pinentry-mode loopback
 DECRYPT_ERR=$(GNUPGHOME="$TMP/test-keyring" gpg --batch --pinentry-mode loopback \
   --passphrase-file "$TMP/gpg-passphrase.txt" \
   --decrypt --output /dev/null "$TMP/cipher" 2>&1) \
-  || { echo "Bundle decrypt test failed (bad passphrase)" >&2; [ -n "$DECRYPT_ERR" ] && echo "$DECRYPT_ERR" >&2; exit 1; }
+  || { echo "Bundle decrypt test failed" >&2; [ -n "$DECRYPT_ERR" ] && echo "$DECRYPT_ERR" >&2; exit 1; }
 
 tar czf "$TMP/bundle.tar.gz" -C "$TMP" \
   gpg-secret.asc gpg-passphrase.txt

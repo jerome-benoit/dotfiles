@@ -86,7 +86,7 @@ This map lists entry points, not every file. Category `default.nix` files declar
 
 1. `flake.nix` defines inputs and creates `homeConfigurations` per user (dynamic names from `privateConfig`)
 2. `mkHomeConfiguration` selects `pkgs` from `arch` and passes `profile`, `username`, `constants`, `privateConfig`, and `inputs` through `extraSpecialArgs`.
-3. `secrets/default.nix` loads private configuration: (a) impure + file exists → decrypted JSON, (b) pure/CI (`HOME=""`) → placeholder, (c) impure + file missing → `builtins.abort` with "Run 'make decrypt-private' first"
+3. `secrets/default.nix` uses placeholders in pure evaluation. For raw impure evaluation, follow the [README procedure](../../README.md#private-configuration-and-credentials).
 4. `home.nix` uses the explicit target profile and detects hostname only for host-specific feature flags
 5. Profile system (`profile.nix`) defines which modules are enabled per profile
 6. Specialisations allow runtime switching between work/personal contexts
@@ -95,9 +95,9 @@ This map lists entry points, not every file. Category `default.nix` files declar
 
 ## Key Design Patterns
 
-- **mkPlatformPackage**: Helper in `lib.nix` selects Nix package on Darwin or system stub on Linux
-- **mkSystemPackage**: Creates placeholder packages for system-managed binaries on Linux
+- **mkPlatformPackage**: Selects a Nix package on the platforms specified by `nixOn` (Darwin by default); otherwise returns a system placeholder.
+- **mkSystemPackage**: Provides package metadata for a system-managed program without installing an executable.
 - **Profile-driven**: Modules check `profileModules.<category>.<module>` for enable state
 - **Theme registry**: 7 themes (3 Tokyo Night + 4 Catppuccin) defined via `mkTheme` factory, active theme selected by key, accessed via `config.modules.themes.current`
 - **Assertions**: Modules validate dependencies (e.g., lazygit requires git)
-- **Homebrew integration**: macOS uses `.Brewfile` for casks not in nixpkgs
+- **Homebrew integration**: `core/packages.nix` generates the global Brewfile for macOS desktop profiles.

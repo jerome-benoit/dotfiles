@@ -365,7 +365,7 @@ def check_print_admission(root, env, hello, other):
             listener.close()
             thread.join(timeout=11)
             address.unlink(missing_ok=True)
-    print("Print admission: both flags refuse another executable before create/prompt or daemonless fallback")
+    print("Print admission: both flags reject another generation without sending daemon commands")
 
 
 

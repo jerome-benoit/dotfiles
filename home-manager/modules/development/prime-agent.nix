@@ -30,7 +30,7 @@ let
     packageOverrides = lib.composeExtensions (previousArgs.packageOverrides or (_: _: { })) (
       _: pythonPrev: {
         # Workaround: real-time Trio cancellation tests expire during HTTP/2 initialization on loaded builders.
-        # Remove when pinned nixpkgs carries httpx2#1231 or a release containing its virtual-clock fixture.
+        # Remove when the nixpkgs httpcore2 source checks use the virtual clock from httpx2#1231.
         httpcore2 = pythonPrev.httpcore2.overridePythonAttrs (previousAttrs: {
           patches = (previousAttrs.patches or [ ]) ++ [
             (pkgs.fetchurl {
@@ -114,8 +114,8 @@ let
   # Remove when its source build checks are reliable there.
   tyro = py.pkgs.tyro.overridePythonAttrs (previousAttrs: {
     doCheck = !pkgs.stdenv.hostPlatform.isDarwin;
-    # Workaround: completion tests need compgen, absent from non-interactive Bash.
-    # Remove when nixpkgs supplies interactive Bash for tyro's checks.
+    # Workaround: tyro's completion tests need compgen from the Nix build shell.
+    # Remove when the nixpkgs recipe provides a shell with compgen.
     nativeCheckInputs = (previousAttrs.nativeCheckInputs or [ ]) ++ [ pkgs.bashInteractive ];
   });
   scipy = py.pkgs.scipy;
