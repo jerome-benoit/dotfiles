@@ -27,7 +27,7 @@ diff --git a/persistence/sqlite/conversation/_store/retirement.py b/persistence/
 diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
 --- a/persistence/sqlite/_holder.py
 +++ b/persistence/sqlite/_holder.py
-@@ -15,6 +15,7 @@
+@@ -15,6 +15,7 @@ import logging
  import os
  import queue
  import random
@@ -35,7 +35,15 @@ diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
  import sqlite3
  import stat
  import sys
-@@ -76,6 +77,31 @@
+@@ -28,6 +29,7 @@ from pathlib import Path
+ from typing import Any, Callable, Generator, Literal, Optional, Protocol, TypeVar, overload
+ 
+ from hermes_constants import mkdir_under_hermes_home
++from persistence.core.context import cleanup_io_is_bounded
+ from persistence.core.io_guard import check_storage_io
+ from persistence.sqlite._state.common import escape_like as _escape_like, stat_db_file_identity as _stat_db_file_identity
+ from persistence.sqlite._state.holders import read_only_db_uri
+@@ -76,6 +78,31 @@ logger = logging.getLogger("hermes_state")
  
  T = TypeVar("T")
  
@@ -67,7 +75,7 @@ diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
  # Back off from read-only opens after one fails: not per query, but short enough that
  # transient fd pressure doesn't strand the read pool.
  _READ_OPEN_RETRY_SECONDS = 60.0
-@@ -709,12 +735,12 @@
+@@ -709,12 +736,12 @@ class StoreHolder:
          return None
  
      @overload
@@ -83,7 +91,7 @@ diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
          """Yield a connection for read-only statements: a pooled read-only
          connection with NO lock under WAL; otherwise (non-WAL, open failure,
          ceiling reached) the writer connection under self._lock — deliberate
-@@ -722,8 +748,9 @@
+@@ -722,8 +749,9 @@ class StoreHolder:
          ``reopen=False``: a read after ``close()`` raises instead of reopening the
          writer (an optional reader must not hold a home that is being deleted). Inside this thread's
          ``transcript_read_snapshot``: its connection, so every read there sees one generation.
@@ -95,7 +103,7 @@ diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
  
      def _release_thread_read_conn(self) -> None:
          depth = getattr(self._thread_read_conn, "depth", 0) - 1
-@@ -751,7 +778,7 @@
+@@ -751,7 +779,7 @@ class StoreHolder:
              self._close_read_conn(conn)
  
      @contextmanager
@@ -104,20 +112,20 @@ diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
          check_storage_io("read")
          pinned = self._pinned_read_conn()
          if pinned is not None:
-@@ -788,7 +815,11 @@
+@@ -788,7 +816,11 @@ class StoreHolder:
              yield None
              return
          site = read_site()
 -        with self._lock:
 +        lock = (
 +            writer_mutex_until(self._lock, time.monotonic() + self._WRITE_PATIENCE_S, db=self, site=site)
-+            if bounded_writer else self._lock
++            if bounded_writer or cleanup_io_is_bounded() else self._lock
 +        )
 +        with lock:
              self._writer_owner = (threading.current_thread().name, site, time.monotonic())
              try:
                  if self._conn is None:  # close() raced a still-unwinding reader
-@@ -923,13 +954,15 @@
+@@ -923,13 +955,15 @@ class StoreHolder:
          return conn
  
      def _execute_write(  # health: allow CC -- lock retry, rollback and repair share one deadline
@@ -135,7 +143,7 @@ diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
          check_storage_io("write")
          self._log_reopen_notice("write")
          if patience_s is None:
-@@ -964,7 +997,13 @@
+@@ -964,7 +998,13 @@ class StoreHolder:
                      try:
                          fn_started = True
                          result = fn(conn)
@@ -150,11 +158,51 @@ diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
                      except BaseException:
                          try:
                              conn.rollback()
+@@ -973,10 +1013,12 @@ class StoreHolder:
+                         raise
+                 # Success — periodic best-effort checkpoint + FTS merge.
+                 self._write_count += 1
+-                if self._write_count % self._CHECKPOINT_EVERY_N_WRITES == 0:
+-                    self._try_wal_checkpoint()
+-                if self._write_count % self._FTS_MERGE_EVERY_N_WRITES == 0:
+-                    _try_incremental_merge_fts(self)
++                # Cleanup owns a bounded write; don't reacquire its mutex for unrelated maintenance.
++                if not cleanup_io_is_bounded():
++                    if self._write_count % self._CHECKPOINT_EVERY_N_WRITES == 0:
++                        self._try_wal_checkpoint()
++                    if self._write_count % self._FTS_MERGE_EVERY_N_WRITES == 0:
++                        _try_incremental_merge_fts(self)
+                 return result
+             except WriterMutexTimeout:
+                 # No transaction began; preserve local contention attribution and never replay it.
 diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
 --- a/persistence/core/artifacts.py
 +++ b/persistence/core/artifacts.py
-@@ -23,13 +23,14 @@ REQUEST_DUMP_PATTERN = "request_dump_{session_id}_*.json"
+@@ -7,29 +7,44 @@ Layout includes ``<id>.json`` and ``<id>.jsonl`` (the transcript pair), ``sessio
+ 
+ from __future__ import annotations
+ 
++import hashlib
++import json
+ import os
++import re
++import stat
+ from dataclasses import dataclass
+ from pathlib import Path
+ from typing import Iterable, Tuple
+ 
+ from .identity import SessionId
+ 
+-__all__ = ["REQUEST_DUMP_PATTERN", "TRANSCRIPT_SUFFIXES", "SessionArtifacts"]
++__all__ = ["REQUEST_DUMP_PATTERN", "TRANSCRIPT_SUFFIXES", "SessionArtifacts", "safe_session_filename_component"]
+ 
+ TRANSCRIPT_SUFFIXES: tuple[str, ...] = (".json", ".jsonl")
+ REQUEST_DUMP_PATTERN = "request_dump_{session_id}_*.json"
+ 
+ 
  _DUMP_PREFIX, _DUMP_SUFFIX = REQUEST_DUMP_PATTERN.split("{session_id}_*")
++_DUMP_TIMESTAMP = re.compile(r"(.+)_[0-9]{8}_[0-9]{6}_[0-9]{6}")
++_DUMP_SEQUENCE = re.compile(r"(.+)_[0-9]+")
  
  
 -def _is_dump_of(name: str, ids: frozenset[str]) -> bool:
@@ -164,28 +212,81 @@ diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
 -    body = name[len(_DUMP_PREFIX):]
 -    tail_room = len(body) - len(_DUMP_SUFFIX)
 -    return any(ch == "_" and i < tail_room and body[:i] in ids for i, ch in enumerate(body))
-+def _dump_ids(name: str, ids: frozenset[str]) -> Iterable[str]:
-+    """IDs matched by this dump name, literally (an ID is never a pattern)."""
-+    if name.startswith(_DUMP_PREFIX) and name.endswith(_DUMP_SUFFIX):
-+        body = name[len(_DUMP_PREFIX):]
-+        tail_room = len(body) - len(_DUMP_SUFFIX)
-+        for i, ch in enumerate(body):
-+            if ch == "_" and i < tail_room and body[:i] in ids:
-+                yield body[:i]
++def safe_session_filename_component(session_id: str) -> str:
++    """Keep legitimate IDs unchanged; make other filename components bounded and path-safe."""
++    raw = str(session_id or "").strip()
++    sanitized = re.sub(r"[^\w-]", "_", raw).strip("._")[:96] or "session"
++    if raw and sanitized == raw:
++        return sanitized
++    return f"{sanitized}_{hashlib.sha256(raw.encode('utf-8', errors='surrogatepass')).hexdigest()[:12]}"
++
++
++def _read_dump_owner(path: Path) -> str | None:
++    if not stat.S_ISREG(path.lstat().st_mode):
++        return None
++    with path.open(encoding="utf-8") as handle:
++        payload = json.load(handle)
++    owner = payload.get("session_id") if isinstance(payload, dict) else None
++    return owner if isinstance(owner, str) else None
  
  
  @dataclass(frozen=True, slots=True)
-@@ -49,7 +50,7 @@ class SessionArtifacts:
+@@ -42,27 +57,79 @@ class SessionArtifacts:
+         return [self.transcript_dir / f"{sid}{suffix}" for suffix in TRANSCRIPT_SUFFIXES] + [
+             self.transcript_dir / f"session_{sid}.json"]
+ 
+-    def _request_dumps(self, ids: frozenset[str]) -> list[Path]:
+-        """Existing request dumps of any id in *ids*, from ONE directory listing: a bulk prune of
+-        a thousand sessions used to rescan the transcript directory once per session."""
++    def _request_dumps(self, ids: frozenset[str], failed: set[str] | None = None) -> Iterable[tuple[Path, str]]:
++        """Find exact dump owners in one directory scan."""
+         try:
              names = os.listdir(self.transcript_dir)
++        except FileNotFoundError:
++            return
          except OSError:
-             return []
+-            return []
 -        return sorted(self.transcript_dir / name for name in names if _is_dump_of(name, ids))
-+        return sorted(self.transcript_dir / name for name in names if any(_dump_ids(name, ids)))
++            if failed is not None:
++                failed.update(ids)
++            return
++        by_component: dict[str, list[str]] = {}
++        for sid in ids:
++            by_component.setdefault(safe_session_filename_component(sid), []).append(sid)
++        for name in names:
++            if not name.startswith(_DUMP_PREFIX) or not name.endswith(_DUMP_SUFFIX):
++                continue
++            body = name[len(_DUMP_PREFIX):-len(_DUMP_SUFFIX)]
++            timestamped = _DUMP_TIMESTAMP.fullmatch(body)
++            if timestamped is None:
++                # Sequence-numbered dumps use the original ID and one numeric suffix.
++                numbered = _DUMP_SEQUENCE.fullmatch(body)
++                if numbered is not None and (owner := numbered[1]) in ids:
++                    yield self.transcript_dir / name, owner
++                continue
++            component = timestamped[1]
++            candidates = by_component.get(component)
++            if candidates is None:
++                continue
++            path = self.transcript_dir / name
++            try:
++                owner = _read_dump_owner(path)
++            except FileNotFoundError:
++                continue
++            except (OSError, ValueError):
++                owner = None
++            # Sanitized names can alias a literal ID; the payload disambiguates them.
++            if owner is None or safe_session_filename_component(owner) != component:
++                if failed is not None:
++                    failed.update(candidates)
++            elif owner in ids:
++                yield path, owner
  
      def paths_for(self, session_id: SessionId) -> tuple[Path, ...]:
          """Existing request dumps plus the three transcript and snapshot paths whether or not they exist."""
-@@ -57,7 +58,7 @@ class SessionArtifacts:
-         return tuple(self._fixed_paths(sid) + self._request_dumps(frozenset((sid,))))
+         sid = str(session_id)
+-        return tuple(self._fixed_paths(sid) + self._request_dumps(frozenset((sid,))))
++        return tuple(self._fixed_paths(sid) + sorted(path for path, _ in self._request_dumps(frozenset((sid,)))))
  
      def remove_for(self, session_ids: Iterable[SessionId]) -> None:
 -        """Unlink every artifact of every id, best-effort: missing files and ``OSError`` are ignored."""
@@ -193,7 +294,11 @@ diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
          ids = frozenset(str(sid) for sid in session_ids)
          if not ids:
              return
-@@ -66,3 +67,28 @@ class SessionArtifacts:
+-        for path in [p for sid in sorted(ids) for p in self._fixed_paths(sid)] + self._request_dumps(ids):
++        for path in [p for sid in sorted(ids) for p in self._fixed_paths(sid)] + sorted(
++            path for path, _ in self._request_dumps(ids)
++        ):
+             try:
                  path.unlink(missing_ok=True)
              except OSError:
                  pass
@@ -208,19 +313,11 @@ diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
 +                    path.unlink(missing_ok=True)
 +                except OSError:
 +                    failed.add(sid)
-+        try:
-+            names = os.listdir(self.transcript_dir)
-+        except FileNotFoundError:
-+            names = ()
-+        except OSError:
-+            return ()
-+        for name in names:
-+            owners = tuple(_dump_ids(name, ids))
-+            if owners:
-+                try:
-+                    (self.transcript_dir / name).unlink(missing_ok=True)
-+                except OSError:
-+                    failed.update(owners)
++        for path, owner in self._request_dumps(ids, failed):
++            try:
++                path.unlink(missing_ok=True)
++            except OSError:
++                failed.add(owner)
 +        return tuple(sid for sid in session_ids if sid not in failed)
 diff --git a/persistence/sqlite/housekeeping/_retirement.py b/persistence/sqlite/housekeeping/_retirement.py
 --- a/persistence/sqlite/housekeeping/_retirement.py
@@ -367,7 +464,7 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
                  # Phase 2: commit each batch in its own short write transaction so concurrent writers
                  # (turn-lease refreshes, heartbeats, active turns) interleave between batches.
                  try:
-@@ -413,42 +453,88 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -413,42 +453,87 @@ class SQLiteSessionMaintenance(SessionPortability):
                                  conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({ph})", chunk)
                                  conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
                                  conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
@@ -404,16 +501,15 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
 +        return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids),
 +                           incomplete=incomplete)
 +
-+    def retry_prune_cleanup(self) -> None:
-+        with translated():
-+            holder = self._store.holder()
-+            with holder._read_ctx(bounded_writer=True) as conn:
-+                pending = conn.execute("SELECT 1 FROM state_meta WHERE key = ?", (_PROMPT_CLEANUP_PENDING,)).fetchone()
-+            if pending:
-+                holder._execute_write(lambda conn: _cleanup_prune(conn, pending_only=True))
-+
-+    def drain_prune_transcripts(self, remove: Callable[[Path, tuple[SessionId, ...]], tuple[SessionId, ...]]) -> bool:
++    def drain_prune_transcripts(self, remove: Callable[[Path, tuple[SessionId, ...]], tuple[SessionId, ...]],
++                                *, resume_pending: bool = False) -> bool:
 +        holder = self._store.holder()
++        if resume_pending:
++            with translated():
++                with holder._read_ctx(bounded_writer=True) as conn:
++                    pending = conn.execute("SELECT 1 FROM state_meta WHERE key = ?", (_PROMPT_CLEANUP_PENDING,)).fetchone()
++                if pending:
++                    holder._execute_write(lambda conn: _cleanup_prune(conn, pending_only=True))
 +        # Serialize reading, unlinking and acknowledging across threads and CLI/gateway
 +        # processes. Do not hold the SQLite writer mutex during filesystem I/O.
 +        _, lock = _open_lock_file(holder.db_path, ".prune-transcripts.lock",
@@ -475,7 +571,7 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
                      def _do_batch(conn, _batch=batch):
                          still_empty = _select_matching_ids(
                              conn, _batch,
-@@ -467,15 +553,16 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -467,15 +552,16 @@ class SQLiteSessionMaintenance(SessionPortability):
                              cph = _placeholders(chunk)
                              conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({cph})", chunk)
                              conn.execute(f"DELETE FROM sessions WHERE id IN ({cph})", chunk)
@@ -494,7 +590,7 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
                  except sqlite3.OperationalError as exc:
                      if not is_sqlite_lock_error(exc):
                          raise
-@@ -486,7 +573,7 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -486,7 +572,7 @@ class SQLiteSessionMaintenance(SessionPortability):
          cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
          srcs = STALE_OPEN_EMPTY_SOURCES
          removed_ids: list[str] = []
@@ -503,7 +599,7 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
              holder = self._store.holder()
              stale_predicate = (
                  f"ended_at IS NULL AND {_not_pinned_sql('sessions')} AND title IS NULL "
-@@ -495,46 +582,32 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -495,46 +581,32 @@ class SQLiteSessionMaintenance(SessionPortability):
                  "AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
              )
              stale_params = (*srcs, cutoff, cutoff)
@@ -601,7 +697,7 @@ diff --git a/persistence/housekeeping/maintenance.py b/persistence/housekeeping/
  
  
  @dataclass(frozen=True, slots=True)
-@@ -321,8 +323,22 @@ class TreeServeFacts:
+@@ -321,8 +323,20 @@ class TreeServeFacts:
  class SessionMaintenance(Protocol):
      """Maintenance verbs on the handle's bound profile; see the module docstring for the prune selection."""
  
@@ -617,22 +713,21 @@ diff --git a/persistence/housekeeping/maintenance.py b/persistence/housekeeping/
 +        """
 +        ...
 +
-+    def retry_prune_cleanup(self) -> None:
-+        """Retry deferred prompt and tombstone reclamation without deleting any sessions."""
-+        ...
-+
-+    def drain_prune_transcripts(self, remove: Callable[[Path, tuple[SessionId, ...]], tuple[SessionId, ...]]) -> bool:
-+        """Acknowledge the IDs returned by the remover. False means some work still needs retry."""
++    def drain_prune_transcripts(self, remove: Callable[[Path, tuple[SessionId, ...]], tuple[SessionId, ...]],
++                                *, resume_pending: bool = False) -> bool:
++        """Acknowledge IDs returned by the remover. With ``resume_pending``, also replay deferred
++        database cleanup. False means some work still needs retry."""
          ...
  
      def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
 diff --git a/session_retention.py b/session_retention.py
 --- a/session_retention.py
 +++ b/session_retention.py
-@@ -15,8 +15,9 @@ from typing import Any, Optional, Sequence
+@@ -15,8 +15,10 @@ from typing import Any, Optional, Sequence
  from hermes_startup_watchdog import report_startup_progress
  from persistence.core.admin import AdminUnsupported, StoreAdmin
  from persistence.core.artifacts import SessionArtifacts
++from persistence.core.context import bounded_cleanup_io
 +from persistence.core.errors import StoreContention
  from persistence.core.identity import SessionId
 -from persistence.housekeeping.maintenance import AUTO_PRUNE_STALE_OPEN_SOURCES, PruneCriteria
@@ -640,7 +735,7 @@ diff --git a/session_retention.py b/session_retention.py
  
  # caplog tests pin the "hermes_state" logger name.
  logger = logging.getLogger("hermes_state")
-@@ -64,8 +65,8 @@ def remove_session_files(sessions_dir: Optional[Path], session_ids: Sequence[str
+@@ -64,8 +66,8 @@ def remove_session_files(sessions_dir: Optional[Path], session_ids: Sequence[str
          SessionArtifacts(Path(sessions_dir)).remove_for(SessionId(sid) for sid in session_ids)
  
  
@@ -651,7 +746,7 @@ diff --git a/session_retention.py b/session_retention.py
      from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR
      from tools.results import referenced_spillover_names
      by_dir: dict[str, list[tuple[str, str]]] = {}
-@@ -73,31 +74,36 @@ def collect_retired_spillover(store, store_home) -> None:
+@@ -73,31 +75,47 @@ def collect_retired_spillover(store, store_home) -> None:
          subdir, name = (PRUNED_SUBDIR, ref[len(PRUNED_SUBDIR) + 1:]) if ref.startswith(PRUNED_SUBDIR + "/") else (SPILLOVER_SUBDIR, ref)
          by_dir.setdefault(subdir, []).append((key, name))
      done = []
@@ -677,21 +772,34 @@ diff --git a/session_retention.py b/session_retention.py
 -def collect_retired_media(store, store_home) -> None:
 -    """Release retired media candidates no admission or retained transcript row owns, and drop the candidates whose file is gone; spillover candidates first. Synchronous store reads and writes: async callers run it off the event loop."""
 +def collect_retired_media(store, store_home) -> bool:
-+    """Collect retired spillover and unowned media; report deferred spillover cleanup."""
++    """Collect retired spillover and unowned media; return whether cleanup needs retry."""
      from gateway.session_ingress_media import release_unheld_media
 -    collect_retired_spillover(store, store_home)
 +    needs_retry = collect_retired_spillover(store, store_home)
      rows = store.admissions.retired_candidates("media")
      if rows:
-         release_unheld_media(store, [reference for _key, reference in rows])
-         gone = [key for key, reference in rows if not Path(reference["path"]).exists()]
+-        release_unheld_media(store, [reference for _key, reference in rows])
+-        gone = [key for key, reference in rows if not Path(reference["path"]).exists()]
++        def mark_retry():
++            nonlocal needs_retry
++            needs_retry = True
++
++        release_unheld_media(store, [reference for _key, reference in rows], on_failure=mark_retry)
++        gone = []
++        for key, reference in rows:
++            try:
++                Path(reference["path"]).lstat()
++            except (FileNotFoundError, NotADirectoryError):
++                gone.append(key)
++            except (OSError, ValueError):
++                mark_retry()
          if gone:
              store.admissions.drop_retired_candidates(gone)
 +    return needs_retry
  
  
  def after_sessions_removed(store, store_home, removed_ids: Sequence[str], *, reason: str, primary: Optional[str] = None,
-@@ -109,6 +115,75 @@ def after_sessions_removed(store, store_home, removed_ids: Sequence[str], *, rea
+@@ -109,6 +127,74 @@ def after_sessions_removed(store, store_home, removed_ids: Sequence[str], *, rea
          remove_session_files(sessions_dir, removed_ids)
  
  
@@ -706,33 +814,32 @@ diff --git a/session_retention.py b/session_retention.py
 +    return committed
 +
 +
-+def _finish_prune_cleanup(store, store_home) -> bool:
-+    """Return whether any post-commit work needs retrying."""
++@bounded_cleanup_io()
++def _finish_prune_cleanup(store, store_home, *, resume_pending=False) -> bool:
++    """Collect media, then drain transcripts without holding the writer during unlinks."""
++    try:
++        incomplete = collect_retired_media(store, store_home)
++    except StoreContention as exc:
++        logger.warning("state.db deferred prune media cleanup: %s", exc)
++        return True
++    except OSError as exc:
++        logger.warning("state.db deferred prune media cleanup: %s", exc)
++        incomplete = True
++
 +    def remove(directory, ids):
 +        return SessionArtifacts(directory).remove_for_retry(ids)
 +
 +    try:
-+        incomplete = not store.maintenance.drain_prune_transcripts(remove)
++        complete = store.maintenance.drain_prune_transcripts(remove, resume_pending=resume_pending)
 +    except StoreContention as exc:
 +        logger.warning("state.db deferred prune transcript cleanup: %s", exc)
-+        incomplete = True
-+    try:
-+        if collect_retired_media(store, store_home):
-+            incomplete = True
-+    except (OSError, StoreContention) as exc:
-+        logger.warning("state.db deferred prune media cleanup: %s", exc)
-+        incomplete = True
-+    return incomplete
++        return True
++    return incomplete or not complete
 +
 +
 +def retry_prune_cleanup(store, store_home) -> bool:
 +    """Replay deferred work without selecting more sessions. Return whether retry is still needed."""
-+    incomplete = False
-+    try:
-+        store.maintenance.retry_prune_cleanup()
-+    except StoreContention:
-+        incomplete = True
-+    return _finish_prune_cleanup(store, store_home) or incomplete
++    return _finish_prune_cleanup(store, store_home, resume_pending=True)
 +
 +
 +def prune_sessions_and_cleanup(store, store_home, older_than_days: Optional[float] = 90,
@@ -767,7 +874,7 @@ diff --git a/session_retention.py b/session_retention.py
  def archive_sessions(store, store_home, older_than_days: Optional[float] = None, source: Optional[str] = None, *,
                       criteria: PruneCriteria = PruneCriteria()) -> int:
      """Bulk soft-hide with the prune filter surface, archiving each match's lineage as a unit; idempotent. Returns the matches. Unarchived rows only unless ``criteria.archived`` says otherwise. A lineage is matched through its TIP only: an old compression ancestor never qualifies on its own age, or the fan-out would hide an open, recently active continuation."""
-@@ -200,9 +275,13 @@ def run_auto_prune_and_vacuum(
+@@ -200,9 +286,13 @@ def run_auto_prune_and_vacuum(
          # Startup-watchdog leases: each long step is I/O-bound (near-zero CPU), which the
          # watchdog's CPU fallback misreads as a parked deadlock; the lease is renewed per step.
          report_startup_progress(900.0, phase="state_db_auto_prune")
@@ -784,7 +891,7 @@ diff --git a/session_retention.py b/session_retention.py
          result["pruned"] = pruned = outcome.count
          # Stale open-empty reconciliation before the orphan sweep: an empty row of a fire-driven
          # source holds nothing to resume, so it is deleted outright (past STALE_OPEN_EMPTY_MIN_AGE,
-@@ -214,12 +293,18 @@ def run_auto_prune_and_vacuum(
+@@ -214,12 +304,18 @@ def run_auto_prune_and_vacuum(
          # ``reaped`` is bound before it runs: a failure there keeps the freed rows in the count
          # (and in the VACUUM consideration) and still lets the sweep and the throttle stamp run.
          reaped: tuple = ()
@@ -804,7 +911,7 @@ diff --git a/session_retention.py b/session_retention.py
              logger.warning("state.db stale open-empty reap failed: %s", exc)
          result["reaped_open_empty"] = reaped_count = len(reaped)
          report_startup_progress(900.0, phase="state_db_auto_sweep")
-@@ -258,8 +343,11 @@ def run_auto_prune_and_vacuum(
+@@ -258,8 +354,11 @@ def run_auto_prune_and_vacuum(
                  logger.debug("state.db auto-maintenance: skipping VACUUM, only "
                               "%.1f%% of pages reclaimable (threshold %.0f%%)",
                               ratio * 100.0, min_vacuum_freelist_ratio * 100.0)
@@ -1049,3 +1156,249 @@ diff --git a/tui_gateway/contracts/canonical.py b/tui_gateway/contracts/canonica
  
  
  class CommandObserveParams(Params):
+diff --git a/persistence/core/context.py b/persistence/core/context.py
+--- a/persistence/core/context.py
++++ b/persistence/core/context.py
+@@ -6,10 +6,28 @@
+ from __future__ import annotations
+ 
+ import os
++from contextlib import contextmanager
++from contextvars import ContextVar
+ from dataclasses import dataclass, field
+ from pathlib import Path
+ 
+-__all__ = ["ProfileScope", "canonical_home_key"]
++__all__ = ["ProfileScope", "bounded_cleanup_io", "canonical_home_key", "cleanup_io_is_bounded"]
++
++_bounded_cleanup = ContextVar("bounded_cleanup_io", default=False)
++
++
++@contextmanager
++def bounded_cleanup_io():
++    """Keep cleanup's nested storage operations from waiting indefinitely for a writer."""
++    token = _bounded_cleanup.set(True)
++    try:
++        yield
++    finally:
++        _bounded_cleanup.reset(token)
++
++
++def cleanup_io_is_bounded() -> bool:
++    return _bounded_cleanup.get()
+ 
+ 
+ def _canonical_dir(path: Path) -> Path:
+diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
+--- a/agent/agent_runtime_helpers.py
++++ b/agent/agent_runtime_helpers.py
+@@ -1102,8 +1102,8 @@ def dump_api_request_debug(
+             dump_payload["error"] = _api_error_debug_info(error)
+         # Sanitize the session ID (may come from an untrusted X-Hermes-Session-Id header) so a
+         # "../"-shaped ID cannot write outside logs_dir.
+-        from agent.session_persistence import _safe_session_filename_component
+-        safe_sid = _safe_session_filename_component(agent.session_id)
++        from persistence.core.artifacts import safe_session_filename_component
++        safe_sid = safe_session_filename_component(agent.session_id)
+         dump_file = agent.logs_dir / f"request_dump_{safe_sid}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.json"
+         # Redact secrets first (this fires on every API error with the full request body), leaf-wise:
+         # a whole-JSON pass can eat a string's closing quote and the dump would be dropped.
+diff --git a/agent/session_persistence.py b/agent/session_persistence.py
+--- a/agent/session_persistence.py
++++ b/agent/session_persistence.py
+@@ -1,10 +1,7 @@
+ """Durable transcript persistence for ``AIAgent`` (mixin; MRO-resolved from ``run_agent``): SQLite flush
+ with intrinsic ``_DB_PERSISTED_MARKER`` dedup, ephemeral-scaffolding filtering, explicit
+ trajectory export."""
+-import hashlib
+-
+ import logging
+-import re
+ from contextlib import nullcontext
+ 
+ from typing import Any, Dict, List, Optional, Tuple
+@@ -40,16 +37,6 @@ _PERSIST_AFTER_ADMISSION_INTERRUPT = "_persist_after_admission_interrupt"
+ # written — any in-place mutation that must persist MUST pop it (turn_finalizer, context_compressor).
+ 
+ 
+-def _safe_session_filename_component(session_id: str) -> str:
+-    """Path-safe component for a (possibly untrusted ``X-Hermes-Session-Id``) ID: non ``[A-Za-z0-9_-]`` → ``_``,
+-    capped, plus a content hash when changed so distinct IDs cannot collide."""
+-    raw = str(session_id or "").strip()
+-    sanitized = re.sub(r"[^\w-]", "_", raw).strip("._")[:96] or "session"
+-    if raw and sanitized == raw:
+-        return sanitized
+-    return f"{sanitized}_{hashlib.sha256(raw.encode('utf-8', errors='surrogatepass')).hexdigest()[:12]}"
+-
+-
+ def _override_replaces_content(msg: dict, content: Any, override: Any) -> bool:
+     """May the persist override replace ``content``? A plain-text override must not replace native image/audio
+     blocks (a list override is the clean multimodal payload and does), nor a message MERGED with a compaction
+diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
+--- a/gateway/session_ingress_media.py
++++ b/gateway/session_ingress_media.py
+@@ -6,7 +6,7 @@ native bytes are released by ``release_admission_media`` once their row is
+ terminal and no live native input or retained API image context still holds them.
+ """
+ from collections import Counter
+-from contextlib import contextmanager
++from contextlib import contextmanager, suppress
+ from contextvars import ContextVar
+ import hashlib
+ import json
+@@ -540,12 +540,25 @@ def collect_unheld_api_images(store):
+         return 0
+ 
+ 
+-def _collectable(references, root):
+-    return [reference for reference in references if Path(reference['path']).parent.parent == root
+-            and Path(reference['path']).parent.name == reference['sha256'] and Path(reference['path']).exists()]
++def _collectable(references, root, on_failure):
++    eligible = []
++    for reference in references:
++        path = Path(reference['path'])
++        if path.parent.parent != root or path.parent.name != reference['sha256']:
++            continue
++        try:
++            path.lstat()
++        except (FileNotFoundError, NotADirectoryError):
++            continue
++        except (OSError, ValueError):
++            if on_failure is not None:
++                on_failure()
++        else:
++            eligible.append(reference)
++    return eligible
+ 
+ 
+-def _unlink_unheld(references, held, identities, touched):
++def _unlink_unheld(references, held, identities, touched, on_failure):
+     """Unlink each reference outside *held* that no capture lease, *touched* path or held file
+     identity keeps; the count."""
+     released = 0
+@@ -560,14 +573,19 @@ def _unlink_unheld(references, held, identities, touched):
+                         or _file_identity(path) in identities):
+                     continue
+                 path.unlink()
+-            released += 1
+-            path.parent.rmdir()
+-        except (OSError, ValueError):
++        except FileNotFoundError:
+             continue
++        except (OSError, ValueError):
++            if on_failure is not None:
++                on_failure()
++            continue
++        released += 1
++        with suppress(OSError):
++            path.parent.rmdir()
+     return released
+ 
+ 
+-def release_unheld_media(store, references, *, retain_history=True):
++def release_unheld_media(store, references, *, retain_history=True, on_failure=None):
+     """Delete unowned references, preserving accepted admission and retained transcript owners.
+ 
+     The history owner check is one read-snapshot pass over messages, outside the write lock; under
+@@ -576,9 +594,10 @@ def release_unheld_media(store, references, *, retain_history=True):
+     lock) or from a copied row (branch/compress insert, caught by the range). *store* is a storage
+     interface handle: the held set is computed under its writer and the unlinks follow its commit,
+     skipping every path a capture published, reused or ended a lease on since the release began: an
+-    admission that committed after the held set was read held such a lease until its commit."""
++    admission that committed after the held set was read held such a lease until its commit.
++    *on_failure*, when provided, reports media that could not be safely inspected or unlinked."""
+     root = _media_root()
+-    references = _collectable(references or (), root)
++    references = _collectable(references or (), root, on_failure)
+     if not references:
+         return 0
+     touched = set()
+@@ -594,7 +613,11 @@ def release_unheld_media(store, references, *, retain_history=True):
+         found = store.admissions.unheld_media(references, after_id=last_id, retain_history=retain_history,
+                                               media_root=str(root))
+         identities = _held_file_identities(found.held, root)
+-        return 0 if identities is None else _unlink_unheld(found.candidates, found.held, identities, touched)
++        if identities is None:
++            if found.candidates and on_failure is not None:
++                on_failure()
++            return 0
++        return _unlink_unheld(found.candidates, found.held, identities, touched, on_failure)
+     finally:
+         with _lease_lock:
+             del _releases[id(touched)]
+diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/contracts/_reference/housekeeping/maintenance.py
+--- a/tests/contracts/_reference/housekeeping/maintenance.py
++++ b/tests/contracts/_reference/housekeeping/maintenance.py
+@@ -362,7 +362,7 @@ class InMemoryMaintenance:
+             prunable=len(prunable), total=total, prunable_bytes=measured(prunable), total_bytes=measured(list(transcripts)) if measure_total_bytes else None,
+         )
+ 
+-    def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False, media_root: str) -> PruneResult:
++    def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False, media_root: str, transcript_dir: Optional[Path] = None) -> PruneResult:
+         if criteria.include_open:
+             raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
+         selected = self._whole_lineages(self._selected(self._resolved(older_than_days, criteria), source))
+@@ -375,6 +375,10 @@ class InMemoryMaintenance:
+                 and sessions._ledger_idle(staged.authority, str(record.session_id))
+             )
+             sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
++            if transcript_dir is not None and doomed:
++                root = (transcript_dir.relative_to(scope.profile_dir)
++                        if transcript_dir.is_relative_to(scope.profile_dir) else transcript_dir)
++                staged.scope.setdefault("prune_transcripts", {}).update((SessionId(sid), root) for sid in doomed)
+             messages = staged.scope.get("messages", {})
+             for sid in doomed:
+                 messages.get("transcripts", {}).pop(sid, None)
+@@ -384,6 +388,19 @@ class InMemoryMaintenance:
+                     row["parent_session_id"] = None
+         return PruneResult(count=len(doomed), deleted_ids=tuple(SessionId(sid) for sid in doomed))
+ 
++    def drain_prune_transcripts(self, remove: Callable[[Path, tuple[SessionId, ...]], tuple[SessionId, ...]],
++                                *, resume_pending: bool = False) -> bool:
++        # The reference has no deferred prompt store or expiring fences to reclaim.
++        with authority_state(self._backend, self._scope).transaction() as staged:
++            pending = staged.scope.get("prune_transcripts", {})
++            by_directory: dict[Path, list[SessionId]] = {}
++            for sid, directory in pending.items():
++                by_directory.setdefault(self._scope.profile_dir / directory, []).append(sid)
++            for directory, ids in by_directory.items():
++                for sid in remove(directory, tuple(ids)):
++                    del pending[sid]
++            return not pending
++
+     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
+         cutoff = datetime.now(UTC) - GHOST_SESSION_MIN_AGE
+         sessions = self._backend.sessions
+diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
+--- a/tests/test_session_retention.py
++++ b/tests/test_session_retention.py
+@@ -6,6 +6,7 @@ a PATTERN: its own dumps were left behind and another session's could be matched
+ 
+ from __future__ import annotations
+ 
++import json
+ import os
+ import sys
+ 
+@@ -48,7 +49,8 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
+     kept = [f"cron_job{i}_20261130_0900" for i in range(40)]
+     for sid in removed + kept:
+         (sessions_dir / f"{sid}.jsonl").write_text("{}\n", encoding="utf-8")
+-        (sessions_dir / f"request_dump_{sid}_20261130_080001_000001.json").write_text("{}", encoding="utf-8")
++        (sessions_dir / f"request_dump_{sid}_20261130_080001_000001.json").write_text(
++            json.dumps({"session_id": sid}), encoding="utf-8")
+     scans = []
+     watching = [True]
+ 
+diff --git a/tests/agent/test_run_agent.py b/tests/agent/test_run_agent.py
+--- a/tests/agent/test_run_agent.py
++++ b/tests/agent/test_run_agent.py
+@@ -485,7 +485,7 @@ class TestSessionFilenameSafety:
+         # The sanitizer is the chokepoint: every session-ID-derived artifact
+         # path goes through it, so it must always yield a single, traversal-free
+         # path segment while leaving legitimate IDs untouched.
+-        from agent.session_persistence import _safe_session_filename_component as f
++        from persistence.core.artifacts import safe_session_filename_component as f
+         for raw in ("../../etc/passwd", "/abs/path", "..\\win\\trav", "a/b/c"):
+             out = f(raw)
+             assert "/" not in out and "\\" not in out and ".." not in out, out
