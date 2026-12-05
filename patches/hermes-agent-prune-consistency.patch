@@ -1,0 +1,50 @@
+# base: NousResearch/hermes-agent 081854ff2bb658b366834aa245550d8841b097bd
+# prerequisites: none
+# intent: preserve whole local conversations and process committed deletions even when automatic pruning fails.
+# upstream: https://github.com/NousResearch/hermes-agent/pull/164679 (retirement filter only; automatic cleanup is separate).
+# removal: remove when the pinned prune preserves complete local conversations and handles committed IDs on automatic prune failure.
+diff --git a/persistence/sqlite/conversation/_store/retirement.py b/persistence/sqlite/conversation/_store/retirement.py
+--- a/persistence/sqlite/conversation/_store/retirement.py
++++ b/persistence/sqlite/conversation/_store/retirement.py
+@@ -194,7 +194,16 @@ def retire_prunable(conn, session_ids, *, media_root, filter_quiet=None):
+         return swept.issuperset(whole) and not any(conn.execute(_LIVE_LEDGER_SQL, (x, x)).fetchone() for x in whole)
+     quiet = [sid for sid in session_ids if removable(sid)]
+     if filter_quiet is not None and quiet:
+-        quiet = filter_quiet(conn, quiet)
++        # Iterate to fixed point so compression-parent retention and whole-conversation
++        # retention both hold before retire_sessions mutates tombstones/routes.
++        while quiet:
++            filtered = filter_quiet(conn, quiet)
++            kept_set = set(filtered)
++            whole_ok = [sid for sid in filtered if kept_set.issuperset(conversations.get(sid, (sid,)))]
++            if len(whole_ok) == len(quiet):
++                quiet = whole_ok
++                break
++            quiet = whole_ok
+     derived |= _derived_api_sessions(conn, quiet)
+     retire_sessions(conn, quiet, expiring=[sid for sid in quiet if sid not in derived], media_root=media_root)
+     return quiet
+diff --git a/session_retention.py b/session_retention.py
+--- a/session_retention.py
++++ b/session_retention.py
+@@ -200,8 +200,18 @@ def run_auto_prune_and_vacuum(
+         # Startup-watchdog leases: each long step is I/O-bound (near-zero CPU), which the
+         # watchdog's CPU fallback misreads as a parked deadlock; the lease is renewed per step.
+         report_startup_progress(900.0, phase="state_db_auto_prune")
+-        outcome = store.maintenance.prune_sessions(
+-            older_than_days=retention_days, exclude_active_write_guards=True, media_root=media_root)
++        try:
++            outcome = store.maintenance.prune_sessions(
++                older_than_days=retention_days, exclude_active_write_guards=True, media_root=media_root)
++        except Exception as exc:  # health: allow BLE001 -- preserve post-commit work before reporting the failure
++            committed = getattr(exc, 'committed_ids', ())
++            if committed:
++                result["pruned"] = len(committed)
++                try:
++                    after_sessions_removed(store, store_home, committed, reason="prune", sessions_dir=sessions_dir)
++                except Exception as cleanup_exc:  # health: allow BLE001 -- report cleanup without masking the prune error
++                    logger.warning("state.db auto-prune post-commit cleanup failed: %s", cleanup_exc)
++            raise
+         after_sessions_removed(store, store_home, outcome.deleted_ids, reason="prune", sessions_dir=sessions_dir)
+         result["pruned"] = pruned = outcome.count
+         # Stale open-empty reconciliation before the orphan sweep: an empty row of a fire-driven
