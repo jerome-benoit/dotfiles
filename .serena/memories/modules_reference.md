@@ -98,15 +98,12 @@ Base home-manager configuration:
 
 ### packages.nix
 
-Common packages for all platforms:
+Defines shared and profile-specific packages and generates the macOS desktop Brewfile.
 
-- **All**: litellm, mergiraf, nerd-fonts.jetbrains-mono, nh, nixfmt, volta
 - **GGML inference tools**: llama.cpp, stable-diffusion.cpp (`sd-cli`, `sd-server`) and whisper.cpp on desktop and server profiles. Linux uses the shared CUDA/ROCm/Vulkan selection; Apple Silicon retains native Metal defaults. Only `/bin` and `/share` are exposed in the profile, keeping each package's private libraries isolated.
-- **Linux server**: delta, grc (only on server profile)
+- **Server and macOS desktop**: `delta`, `grc`.
 - **Desktop exclusions**: Antigravity is disabled on `rigel`; Crush is disabled on `faust` and `rigel`.
-- **macOS**: Extensive list (bat, bruno, delta, firefox, go, google-chrome, grc, jetbrains IDEs, python3, rustup, vscode, zed-editor, etc.)
 - **OpenClaw tools** (via `nix-openclaw-tools` flake input): camsnap, discrawl, gogcli, goplaces, sag, sonoscli, summarize and wacrawl (all platforms); imsg, peekaboo and poltergeist (macOS desktop only). These standalone tools do not install the OpenClaw application or gateway.
-- **Homebrew**: .Brewfile with taps (hAIperspace/hai, moltenbits) and packages (docker-desktop, ferdium, ghostty, gpg-suite@nightly, jordanbaird-ice, shuttle, growlrrr, hai, mole)
 
 ### profile.nix
 
@@ -238,7 +235,7 @@ Agent of Empires session manager:
 - Prefer the declared future XDG session environment during activation. Without a declared export, follow the native environment and existing-directory precedence, including Darwin's legacy fallback.
 
 - The selected packaged AoE registry detects and launches Nixpkgs' `cursor-agent`; no generic `agent` alias is installed.
-- The packaged web frontend preserves diagnosed missing-container causes; Retry recreates the container without adapter-install instructions. Remove the patch when upstream carries that cause through recovery UI.
+- When a sandbox container is missing, the web frontend offers `Recreate container` only for eligible sessions; otherwise it shows the recovery action for that session's state.
 
 ### pi.nix
 
@@ -366,9 +363,8 @@ Terminal emulator:
 Terminal emulator:
 
 - Font: constants.fontFamily, 12pt
-- Theme: dynamic from `themes.current.altName` (macOS only)
-- Quick terminal: Ctrl+grave toggle, centered, no animation
-- macOS: option-as-alt enabled
+- Theme: `themes.current.altName`, falling back to `name`.
+- macOS only: Ctrl+grave toggles the centered quick terminal without animation; left Option acts as Alt.
 
 ### tmux.nix
 

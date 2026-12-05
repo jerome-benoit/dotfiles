@@ -13,8 +13,7 @@ The procedure below applies only if the project explicitly switches back to a fo
 
 ## Rules
 
-- Run git commands as `GIT_MASTER=1 git ...`.
-- Work in a temporary clone under `/tmp/opencode`, not in `/home/fraggle/.nix`.
+- Work in a temporary clone separate from the dotfiles checkout.
 - Record the old remote fork SHA before rewriting; use it only as the exact push lease.
 - Do not update the flake input until the pushed fork remote has been fetched and verified.
 - Do not commit or push dotfiles unless explicitly requested.
@@ -22,12 +21,12 @@ The procedure below applies only if the project explicitly switches back to a fo
 
 ## Sync Procedure
 
-1. Inspect `/home/fraggle/.nix` status and preserve any existing dirty work.
-2. Clone the fork in `/tmp/opencode`, add/fetch upstream, and fetch `origin/main-patched`.
+1. Check the dotfiles worktree status and preserve existing changes.
+2. Clone the fork, add and fetch upstream, and fetch `origin/main-patched`.
 3. Record:
    - old fork remote SHA: `origin/main-patched`
    - new upstream SHA: `upstream/main`
-   - current fork-only commits: `GIT_MASTER=1 git log --oneline --reverse upstream/main..origin/main-patched`
+   - current fork-only commits: `git log --oneline --reverse upstream/main..origin/main-patched`
 4. Decide which fork-only commits to keep:
    - keep temporary patches that are still not upstream
    - drop commits that became empty, upstreamed, or obsolete
@@ -39,10 +38,12 @@ The procedure below applies only if the project explicitly switches back to a fo
    - expected fork-only commits only
    - relevant lock/package invariants for any preserved npm/Nix patch
    - do not run a full/slow build by default; only run a targeted build when explicitly requested or when the patch itself changes build logic in a way git/lock checks cannot validate
-7. Push with exact lease: `--force-with-lease=refs/heads/main-patched:<old_remote_sha>`.
-8. Check `git remote get-url origin` points to `jerome-benoit/hermes-agent`.
-   Fetch `refs/heads/main-patched` from that remote and verify `FETCH_HEAD`
-   equals local `HEAD`. Record the verified SHA.
+7. Verify that `git remote get-url origin` and every URL from
+   `git remote get-url --push --all origin` point to `jerome-benoit/hermes-agent`.
+   Push only to that fork:
+   `git push --force-with-lease=refs/heads/main-patched:<old_remote_sha> origin HEAD:refs/heads/main-patched`.
+8. Fetch `refs/heads/main-patched` from the verified fork and check that
+   `FETCH_HEAD` equals local `HEAD`. Record the verified SHA.
 9. In dotfiles, declare `github:jerome-benoit/hermes-agent/main-patched` in
    `flake.nix` before running `nix flake update hermes-agent`. In `flake.lock`,
    follow the root’s `hermes-agent` input to its node. Check that `original`

@@ -627,8 +627,8 @@ class SecretsManager:
                 self.lock_directory.mkdir(mode=0o700)
             except FileExistsError as error:
                 raise SecretsError(
-                    "another secrets operation is active; remove stale lock "
-                    f"{self.lock_directory} only after verifying no operation is running",
+                    f"secrets lock exists at {self.lock_directory}; remove it only "
+                    "after confirming the previous operation and its processes have stopped",
                     EX_TEMPFAIL,
                 ) from error
             self.owns_lock = True
@@ -827,7 +827,7 @@ class SecretsManager:
     def refuse_existing(self, path: Path) -> None:
         if path.exists() or path.is_symlink():
             raise SecretsError(
-                f"refusing to overwrite {path}; run make encrypt or make clean first",
+                f"refusing to overwrite {path}; preserve any edits before running make clean",
                 EX_CANTCREAT,
             )
 
@@ -915,7 +915,7 @@ class SecretsManager:
                 os.link(temporary, plaintext, follow_symlinks=False)
             except FileExistsError as error:
                 raise SecretsError(
-                    f"refusing to overwrite {plaintext}; run make encrypt or make clean first",
+                    f"refusing to overwrite {plaintext}; preserve any edits before running make clean",
                     EX_CANTCREAT,
                 ) from error
             published = True
@@ -957,8 +957,8 @@ class SecretsManager:
         for path in (self.private_config_plaintext, self.credentials_plaintext):
             if not path.is_file() or path.is_symlink():
                 raise SecretsError(
-                    "decrypted private configuration and credentials are required; "
-                    "run make decrypt first",
+                    f"make encrypt requires a regular decrypted file at {path}; "
+                    "make decrypt requires both output paths to be absent. Preserve any edits first.",
                     EX_NOINPUT,
                 )
 

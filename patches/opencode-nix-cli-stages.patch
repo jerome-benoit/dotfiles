@@ -1,9 +1,9 @@
-# base: anomalyco/opencode d5294b6fd08e053197bb360f8f4bb52db3cb8cae
-# prerequisites: none
+# base: anomalyco/opencode 67e59247f17f44bf631a58db8896f6b590834169
+# prerequisites: no prior patches; substitute @opencode-nix-cli-identity@ for the selected CLI. The base above is for the default CLI.
 # intent: isolate Nix CLI builds and retain bundled and adopted stages for the current architecture.
-# upstream: https://github.com/anomalyco/opencode/pull/60683 (closed unmerged) proposed channel isolation and stage retention, not identity for Nix rebuilds with the same version, architecture, and channel.
+# upstream: https://github.com/anomalyco/opencode/pull/68445 (open) proposes a Nix build ID; https://github.com/anomalyco/opencode/pull/60683 (closed unmerged) proposed channel isolation and stage retention without a build ID.
 # issues: https://github.com/anomalyco/opencode/issues/68310 (same-version Nix rebuilds)
-# removal: remove only when same-version/architecture/channel rebuilds are isolated and bundled/adopted stages retained.
+# removal: remove with the identity substitution when same-version, architecture and channel rebuilds are isolated and bundled/adopted stages are retained, including stages from the local patch.
 diff --git a/packages/desktop/src/main/service/cli-version.ts b/packages/desktop/src/main/service/cli-version.ts
 --- a/packages/desktop/src/main/service/cli-version.ts
 +++ b/packages/desktop/src/main/service/cli-version.ts

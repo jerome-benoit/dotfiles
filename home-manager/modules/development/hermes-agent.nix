@@ -142,7 +142,7 @@ let
     + lib.optionalString cudaRuntimeEnabled ":${pkgs.addDriverRunpath.driverLink}/lib";
 
   # Workaround: upstream omits audio library search paths and Linux discovery tools.
-  # Remove when its wrappers expose these libraries and binutils.
+  # Remove when upstream exposes PortAudio, the platform's CUDA libraries and Linux binutils.
   hermesAgentPackage = baseHermesAgentPackage.overrideAttrs (previousAttrs: {
     postFixup = (previousAttrs.postFixup or "") + ''
       for bin in "$out"/bin/*; do
@@ -216,7 +216,8 @@ let
     exec "$@"
   '';
   # Workaround: upstream service launchers omit the account's login environment.
-  # Remove when upstream supports the account's non-interactive login environment.
+  # Remove when the gateway loads the login environment and retains profile and inherited PATH entries.
+  # Preserve the gateway's mise opt-in while the local patch consumes it.
   gatewayLogin = pkgs.writeShellScript "hermes-gateway-login" ''
     set -euo pipefail
     loginShell=$(
@@ -288,7 +289,7 @@ in
 
   # Workaround: upstream emits HERMES_HOME without systemd Environment quoting.
   # Adapt only its exact assignment; leave user additions and quoted entries intact.
-  # Remove when upstream quotes processEnvironment values in its user units.
+  # Remove when both user units quote HERMES_HOME and escape literal %.
   options.systemd.user.services = lib.mkOption {
     type = lib.types.attrsOf (
       lib.types.submodule (

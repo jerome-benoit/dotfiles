@@ -1,4 +1,4 @@
-# base: JuliusBrussee/caveman 41d4d9afb04a62a4ced3285326998b44895493b1
+# base: JuliusBrussee/caveman c1b12c1771c2314a7f2ea0ec7d503f50e323f6c4
 # prerequisites: none
 # intent: require recovery for WebSocket Responses rewrites, honor explicit pass-through, and retain oversized frame boundaries.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622

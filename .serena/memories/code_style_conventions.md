@@ -13,12 +13,12 @@
 
 ### Other Files
 
-| Type                 | Indent   | Notes                                    |
-| -------------------- | -------- | ---------------------------------------- |
-| YAML (_.yml, _.yaml) | 2 spaces |                                          |
-| JSON (\*.json)       | 2 spaces |                                          |
-| Markdown (\*.md)     | -        | No trailing whitespace trim, no max line |
-| Lock files (\*.lock) | -        | No modifications                         |
+| Type                 | Indent   | Notes                                                  |
+| -------------------- | -------- | ------------------------------------------------------ |
+| YAML (_.yml, _.yaml) | 2 spaces |                                                        |
+| JSON (\*.json)       | 2 spaces |                                                        |
+| Markdown (\*.md)     | -        | No trailing whitespace trim, no max line               |
+| Lock files (\*.lock) | -        | No trailing whitespace trim or final newline insertion |
 
 ## Nix Module Structure
 

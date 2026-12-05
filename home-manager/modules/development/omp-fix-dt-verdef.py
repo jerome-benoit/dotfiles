@@ -1,4 +1,4 @@
-"""Restore Bun ELF version definitions after patchelf relocates dynamic sections."""
+"""Repair a stale ELF DT_VERDEF pointer after patchelf relocates .gnu.version_d."""
 
 import struct
 import sys

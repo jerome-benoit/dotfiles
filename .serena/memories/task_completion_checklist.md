@@ -19,7 +19,7 @@
 Run the full checks in [Validation](../../README.md#validation). Confirm that:
 
 - [ ] All .nix files are properly formatted
-- [ ] No broken symlinks in build output
+- [ ] No broken symlinks in compatible Home Manager activation packages
 - [ ] statix lint passes without warnings (fix findings; do not suppress rules in statix.toml)
 - [ ] deadnix passes (no dead code)
 - [ ] Home configurations for the current platform build successfully (personal/almalinux on Linux, work on macOS)
@@ -27,8 +27,8 @@ Run the full checks in [Validation](../../README.md#validation). Confirm that:
 
 ### 3. Test Changes Locally
 
-- [ ] Build the actual Home Manager configuration without activating it (see
-      [Validation](../../README.md#validation)).
+- [ ] If the change needs real private configuration, run `make build` without
+      activating it (see [Validation](../../README.md#validation)).
 - [ ] If activation is needed, use [Home Manager](../../README.md#home-manager)
       and confirm the expected specialisation is active.
 

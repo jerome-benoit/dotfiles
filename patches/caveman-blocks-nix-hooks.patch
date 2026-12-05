@@ -2,7 +2,7 @@
 # prerequisites: none
 # intent: link the selected profile wrapper as the installed hook without copying the executable.
 # upstream: https://github.com/caveman-ai/blocks/issues/25
-# removal: remove when hook installation links the selected profile wrapper atomically and refreshes existing hooks without copying the executable.
+# removal: remove when install and refresh atomically link the selected profile wrapper. Refresh must replace same-version copies and stale links without installing absent hooks.
 diff --git a/internal/repo/repo.go b/internal/repo/repo.go
 --- a/internal/repo/repo.go
 +++ b/internal/repo/repo.go

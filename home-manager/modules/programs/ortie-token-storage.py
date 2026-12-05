@@ -20,7 +20,7 @@ try:
     else:
         token = keyring.get_password("ortie", args.account)
         if token is None:
-            sys.exit("No Ortie token stored; authorize the account with ortie auth get first.")
+            sys.exit("No Ortie token stored; run ortie auth get -a <account-alias> for the affected account.")
         sys.stdout.write(token)
 except KeyringError as error:
     sys.exit(f"Ortie keyring error: {error}")

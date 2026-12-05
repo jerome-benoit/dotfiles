@@ -3,7 +3,7 @@
 # intent: verify Nix executable identity on session admission; preserve cross-generation management and inspected-connection shutdown.
 # upstream: https://github.com/PrimeIntellect-ai/prime-agent/issues/704 closed and PR723 closed unmerged concern missing-binary recovery, not existing generation admission.
 # issues: https://github.com/PrimeIntellect-ai/prime-agent/discussions/3972 covers the shutdown race, not generation admission.
-# removal: remove when managed admission verifies executable identity while management paths can inspect other generations without killing sessions.
+# removal: remove when admission verifies the packaged executable identity, management can inspect other generations without killing sessions, and shutdown uses the inspected connection.
 diff --git a/crates/pa-cli/src/interactive_mode/daemon.rs b/crates/pa-cli/src/interactive_mode/daemon.rs
 --- a/crates/pa-cli/src/interactive_mode/daemon.rs
 +++ b/crates/pa-cli/src/interactive_mode/daemon.rs

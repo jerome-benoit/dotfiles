@@ -119,13 +119,13 @@ selector and verify that the replacement cases run before removing local tests.
 
 ### Hermes local terminal
 
-Keep the Hermes patches inside `nix/python.nix`'s workspace package overlay:
-the outer package does not unpack the Python code, and pre-patching `pythonSrc`
+Apply the Hermes runtime patches in `nix/python.nix`'s workspace package overlay.
+The outer package does not unpack the Python code, and pre-patching `pythonSrc`
 would make workspace lock reads depend on a derivation. Preserve the Darwin
 `fetchPnpmDeps` scope and upstream build authorization overlay.
 
-Apply the mise patch when `programs.mise` is enabled and has a package. The
-gateway marker enables shim restoration at runtime.
+Apply the mise patch when `programs.mise` is enabled and has a package. Keep
+the gateway's `HERMES_NIX_MISE_SHIMS=1` opt-in while the patch consumes it.
 Keep declarative plugin directory links unchanged. Hermes issue #156560 tracks
 cleanup failures; the local patch makes only owned copies writable before
 publication and cleanup. Before retiring it, verify provider discovery from a
@@ -133,6 +133,10 @@ read-only source, cleanup after exit and failed partial copies, and no mutation
 of source files, modes or external link targets. Use `checks/hermes-provider.py`
 for discovery and cleanup and verify source preservation separately.
 The regressions must exercise an unprivileged process.
+
+Apply the cache-warm admission test patch only to the copied fixtures in
+`checks/hermes-agent.nix`. Run them against the installed wheel and retain
+them until the selected upstream tests cover the same cases.
 
 For source deltas in provider cache ceilings, cwd recovery, secret routing or
 offline TTS, copy only the selected upstream tests and run the installed wheel with
@@ -575,14 +579,11 @@ its actual consumers, not its directory or extension.
 These examples require `filterdiff` from `patchutils` in `PATH`. If needed, enter `nix shell nixpkgs#patchutils` first.
 
 ```bash
-# Note: filterdiff uses fnmatch(3) — '*' matches across '/' (unlike shell globs).
-# So 'packages/opencode/*' matches 'packages/opencode/src/deep/file.ts'.
-
-# Example for opencode:
-filterdiff -p1 -i 'packages/opencode/*' "$PATCH_TMP/fresh.patch" > "$PATCH_TMP/filtered.patch"
-
-# Example for qmd:
-filterdiff -p1 -i 'src/llm.ts' "$PATCH_TMP/fresh.patch" > "$PATCH_TMP/filtered.patch"
+# Choose one pattern after checking the diff paths. '*' also matches '/'.
+# For the runtime hunks of the carried OpenCode CLI stages patch only:
+pattern='packages/desktop/src/main/service/*'
+# For qmd instead, use: pattern='src/llm.ts'
+filterdiff -p1 -i "$pattern" "$PATCH_TMP/fresh.patch" > "$PATCH_TMP/filtered.patch"
 
 # GUARD: empty output = wrong pattern or PR changed scope
 if [ ! -s "$PATCH_TMP/filtered.patch" ]; then
@@ -590,6 +591,12 @@ if [ ! -s "$PATCH_TMP/filtered.patch" ]; then
   exit 1
 fi
 ```
+
+Do not use the single-path filter for [OpenCode #68445](https://github.com/anomalyco/opencode/pull/68445).
+Keep the service changes, test, Vite injection and `env.d.ts` declaration
+together. The `nix/desktop.nix` change supplies the build ID when Nix evaluates
+the Desktop derivation. For a backport, set that input in the Desktop derivation
+override, not in `patchPhase`; a patch to the fetched source runs too late.
 
 If `filterdiff` is unavailable, remove only sections unrelated to the selected
 build, runtime and checks.
