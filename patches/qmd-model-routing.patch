@@ -65,15 +65,16 @@ diff --git a/src/db.ts b/src/db.ts
 diff --git a/src/llm.ts b/src/llm.ts
 --- a/src/llm.ts
 +++ b/src/llm.ts
-@@ -8,6 +8,7 @@
+@@ -8,6 +8,8 @@
    Llama,
    LlamaModel,
    LlamaEmbeddingContext,
++  GgufFileInfo,
 +  ModelDownloader,
    Token as LlamaToken,
  } from "node-llama-cpp";
  
-@@ -75,9 +76,10 @@
+@@ -75,9 +77,10 @@
  }
  
  import { homedir } from "os";
@@ -86,7 +87,7 @@ diff --git a/src/llm.ts b/src/llm.ts
  import { RemoteEmbedder, isRemoteEmbedModel, type RemoteEmbedOptions } from "./remote-embed.js";
  import { JevReranker, isJevModel, type JevRerankOptions } from "./jev.js";
  
-@@ -531,8 +533,62 @@
+@@ -531,8 +534,128 @@
    return { directory: cacheDir, cli };
  }
  
@@ -100,6 +101,51 @@ diff --git a/src/llm.ts b/src/llm.ts
 +  } catch {
 +    return "HTTP model URL";
 +  }
++}
++
++// [elements per block, bytes per block] from llama.cpp cd959bae, the pinned SDK's loader.
++// https://github.com/ggml-org/llama.cpp/blob/cd959bae99ff4bed22bef2604f45241c09bbb8c8/gguf-py/gguf/constants.py
++const GGML_QUANT_SIZES: Partial<Record<number, readonly [bigint, bigint]>> = {
++  0: [1n, 4n], 1: [1n, 2n], 2: [32n, 18n], 3: [32n, 20n],
++  6: [32n, 22n], 7: [32n, 24n], 8: [32n, 34n], 9: [32n, 36n],
++  10: [256n, 84n], 11: [256n, 110n], 12: [256n, 144n], 13: [256n, 176n],
++  14: [256n, 210n], 15: [256n, 292n], 16: [256n, 66n], 17: [256n, 74n],
++  18: [256n, 98n], 19: [256n, 50n], 20: [32n, 18n], 21: [256n, 110n],
++  22: [256n, 82n], 23: [256n, 136n], 24: [1n, 1n], 25: [1n, 2n],
++  26: [1n, 4n], 27: [1n, 8n], 28: [1n, 8n], 29: [256n, 56n],
++  30: [1n, 2n], 34: [256n, 54n], 35: [256n, 66n], 39: [32n, 17n],
++  40: [64n, 36n], 41: [128n, 18n], 42: [64n, 18n], 43: [1n, 1n],
++};
++
++function ggufTensorsFit(info: GgufFileInfo, size: bigint): boolean {
++  const { tensorInfo, infoEndOffset } = info;
++  if ((info.version !== 2 && info.version !== 3) || !tensorInfo?.length
++    || infoEndOffset === undefined || !Number.isSafeInteger(infoEndOffset) || infoEndOffset < 0) return false;
++  const alignment = BigInt(info.metadata.general?.alignment ?? 32);
++  if (alignment <= 0n || (alignment & (alignment - 1n)) !== 0n) return false;
++  const dataStart = BigInt(infoEndOffset);
++  if (dataStart > size) return false;
++  let nextOffset = 0n;
++  for (const { dimensions, ggmlType, offset } of tensorInfo) {
++    const trait = GGML_QUANT_SIZES[ggmlType];
++    if (!trait || dimensions.length === 0 || dimensions.some(dim => dim <= 0) || BigInt(offset) !== nextOffset) return false;
++    const [block, bytes] = trait;
++    const width = BigInt(dimensions[0]!);
++    if (width % block !== 0n) return false;
++    let length = width / block * bytes;
++    for (let i = 1; i < dimensions.length; i++) length *= BigInt(dimensions[i]!);
++    if (length > size - dataStart - nextOffset) return false;
++    nextOffset += (length + alignment - 1n) / alignment * alignment;
++  }
++  return true;
++}
++
++function ggufPartNames(entrypoint: string, count: number): string[] {
++  const split = /^(.*)-00001-of-(\d{5})\.gguf$/i.exec(entrypoint);
++  if (!split) return count === 1 ? [entrypoint] : [];
++  return Number(split[2]) === count
++    ? Array.from({ length: count }, (_, i) => `${split[1]}-${String(i + 1).padStart(5, "0")}-of-${split[2]}${entrypoint.slice(-5)}`)
++    : [];
 +}
 +
 +async function useDownloadedHttpModel<T>(
@@ -126,15 +172,36 @@ diff --git a/src/llm.ts b/src/llm.ts
 +      throw new Error(`Could not download model ${label}${status}`);
 +    }
 +    const files = download.filesInfo;
-+    for (const { filePath } of files) {
-+      if (!lstatSync(filePath).isFile()) throw new Error("Downloaded model part is not a regular file");
-+      try {
-+        await readGgufFileInfo(filePath, { spliceSplitFiles: false, logWarnings: false });
-+      } catch {
-+        throw new Error(`Downloaded model ${label} has an invalid or unsupported GGUF part`);
++    const names = ggufPartNames(basename(entrypoint), files.length);
++    const paths = new Map(files.map(({ filePath }) => [basename(filePath), filePath]));
++    try {
++      if (names.length === 0 || names.length !== paths.size) throw new Error("Missing GGUF parts");
++      let totalTensors = 0n;
++      let expectedTensors: number | bigint | undefined;
++      for (const [i, name] of names.entries()) {
++        const path = paths.get(name);
++        if (path === undefined) throw new Error("Missing GGUF part");
++        const stat = lstatSync(path, { bigint: true });
++        if (!stat.isFile()) throw new Error("Non-regular GGUF part");
++        const info = await readGgufFileInfo(path, { spliceSplitFiles: false, logWarnings: false });
++        // The SDK exposes nested GGUF keys at runtime but omits split keys from its metadata type.
++        const { split } = info.metadata as typeof info.metadata & {
++          split?: { count?: number; no?: number; tensors?: { count?: number | bigint } };
++        };
++        const part = names.length > 1 ? Number(split?.no) : Number(split?.no ?? 0);
++        if (!ggufTensorsFit(info, stat.size) || Number(split?.count ?? 1) !== names.length || part !== i) {
++          throw new Error("Invalid GGUF tensor layout or split");
++        }
++        if (i === 0) expectedTensors = split?.tensors?.count;
++        totalTensors += BigInt(info.tensorCount);
 +      }
++      if (names.length > 1 && (expectedTensors === undefined || BigInt(expectedTensors) !== totalTensors)) {
++        throw new Error("Incomplete GGUF tensor set");
++      }
++    } catch {
++      throw new Error(`Downloaded model ${label} has an invalid or incomplete GGUF`);
 +    }
-+    return { entrypoint: basename(entrypoint), files: files.map(({ filePath }) => basename(filePath)) };
++    return { entrypoint: basename(entrypoint), files: names };
 +  }, result => {
 +    const inspection = inspectGgufFile(result.path);
 +    if (!inspection.valid) {
@@ -150,12 +217,13 @@ diff --git a/src/llm.ts b/src/llm.ts
    options: { refresh?: boolean; cacheDir?: string; cli?: boolean } = {}
  ): Promise<PullResult[]> {
    const cacheDir = options.cacheDir || MODEL_CACHE_DIR;
-@@ -541,14 +597,27 @@
+@@ -541,14 +664,30 @@
    }
  
    const results: PullResult[] = [];
 -  for (const model of models) {
 -    if (isJevModel(model)) {
++  const pulledHttpModels = new Set<string>();
 +  const entries = Array.isArray(models)
 +    ? models.map(model => [undefined, model] as const)
 +    : Object.entries(models);
@@ -177,13 +245,15 @@ diff --git a/src/llm.ts b/src/llm.ts
 -      // Validate, but never probe or download a configured HTTP embedding model.
 -      new RemoteEmbedder(model);
 +    if (/^https?:\/\//i.test(model)) {
++      if (pulledHttpModels.has(model)) continue;
++      pulledHttpModels.add(model);
 +      await useDownloadedHttpModel(model, cacheDir, options.refresh ?? false, options.cli === true, result => {
 +        results.push(result);
 +      });
        continue;
      }
      let refreshed = false;
-@@ -1053,7 +1122,7 @@
+@@ -1053,7 +1192,7 @@
    private readonly _ciMode = !!process.env.CI;
    private llama: Llama | null = null;
    private embedModel: LlamaModel | null = null;
@@ -192,7 +262,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    private embedContexts: LlamaEmbeddingContext[] = [];
    private generateModel: LlamaModel | null = null;
    private rerankModel: LlamaModel | null = null;
-@@ -1112,7 +1181,7 @@
+@@ -1112,7 +1251,7 @@
      if (isJevModel(this.rerankModelUri)) {
        this.jevReranker = new JevReranker(this.rerankModelUri, config.rerankOptions);
      } else if (config.rerankOptions !== undefined) {
@@ -201,7 +271,7 @@ diff --git a/src/llm.ts b/src/llm.ts
      }
      this.modelCacheDir = config.modelCacheDir || MODEL_CACHE_DIR;
      this.expandContextSize = resolveExpandContextSize(config.expandContextSize);
-@@ -1268,7 +1337,7 @@
+@@ -1268,7 +1407,7 @@
        if (this.embedModel) {
          await this.embedModel.dispose();
          this.embedModel = null;
@@ -210,7 +280,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        }
        if (this.generateModel) {
          await this.generateModel.dispose();
-@@ -1452,6 +1521,13 @@
+@@ -1452,6 +1591,13 @@
      return modelPath;
    }
  
@@ -224,7 +294,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    /**
     * Load embedding model (lazy)
     */
-@@ -1465,10 +1541,16 @@
+@@ -1465,10 +1611,16 @@
  
      this.embedModelLoadPromise = (async () => {
        const llama = await this.ensureLlama();
@@ -244,7 +314,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        // Model loading counts as activity - ping to keep alive
        this.touchActivity();
        return model;
-@@ -1544,15 +1626,11 @@
+@@ -1544,15 +1696,11 @@
        // figure was measured for nomic-embed; Qwen3-Embedding-0.6B is ~1190 MB
        // and opening 8 of those exhausted VRAM so the reranker could not load (#799).
        let perContextMB = BASELINE_EMBED_CONTEXT_MB;
@@ -265,7 +335,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        }
        const n = await this.computeParallelism(perContextMB, EMBED_POOL_RERANK_RESERVE_MB);
        const threads = await this.threadsPerContext(n);
-@@ -1599,8 +1677,7 @@
+@@ -1599,8 +1747,7 @@
  
        this.generateModelLoadPromise = (async () => {
          const llama = await this.ensureLlama();
@@ -275,7 +345,7 @@ diff --git a/src/llm.ts b/src/llm.ts
          this.generateModel = model;
          return model;
        })();
-@@ -1631,8 +1708,7 @@
+@@ -1631,8 +1778,7 @@
  
      this.rerankModelLoadPromise = (async () => {
        const llama = await this.ensureLlama();
@@ -285,7 +355,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        this.rerankModel = model;
        // Model loading counts as activity - ping to keep alive
        this.touchActivity();
-@@ -2319,7 +2395,7 @@
+@@ -2319,7 +2465,7 @@
      if (this.embedModel) {
        await disposeWithTimeout("embedding model", () => this.embedModel!.dispose());
        this.embedModel = null;

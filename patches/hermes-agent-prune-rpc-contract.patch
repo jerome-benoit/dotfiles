@@ -11,7 +11,7 @@ diff --git a/apps/shared/src/gateway-contract.generated.ts b/apps/shared/src/gat
    [key: string]: unknown
  }
 -/** Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as ``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the dashboard's bulk delete: hand-picked rows, compression chains whole) or ``empty`` (the dashboard's delete-empty sweep). */
-+/** Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as ``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the dashboard's bulk delete: hand-picked rows, compression chains whole), ``empty`` (the dashboard's delete-empty sweep), or ``cleanup_only`` (retry deferred prompt cleanup without deleting sessions). */
++/** Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as ``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the dashboard's bulk delete: hand-picked rows, compression chains whole), ``empty`` (the dashboard's delete-empty sweep), or ``cleanup_only`` (retry deferred prune cleanup without deleting sessions). */
  export interface SessionPruneParams {
    filters?: Record<string, unknown> | null
    never_active_days?: number | null
@@ -33,7 +33,7 @@ diff --git a/apps/shared/src/gateway-contract.generated.ts b/apps/shared/src/gat
    /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
    'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
 -  /** Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, or its sweep of empty ones. */
-+  /** Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, its sweep of empty ones, or deferred prompt cleanup. */
++  /** Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, its sweep of empty ones, or deferred prune cleanup. */
    'session.prune': { params: SessionPruneParams; result: SessionPruneResult }
    'session.redirect': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
    'session.resume': { params: CanonicalResumeParams; result: CanonicalSnapshot }
@@ -45,7 +45,7 @@ diff --git a/apps/shared/src/gateway-contract.openrpc.json b/apps/shared/src/gat
        "SessionPruneParams": {
          "additionalProperties": false,
 -        "description": "Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as\n``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the\ndashboard's bulk delete: hand-picked rows, compression chains whole) or ``empty`` (the dashboard's\ndelete-empty sweep).",
-+        "description": "Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as\n``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the\ndashboard's bulk delete: hand-picked rows, compression chains whole), ``empty`` (the dashboard's\ndelete-empty sweep), or ``cleanup_only`` (retry deferred prompt cleanup without deleting sessions).",
++        "description": "Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as\n``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the\ndashboard's bulk delete: hand-picked rows, compression chains whole), ``empty`` (the dashboard's\ndelete-empty sweep), or ``cleanup_only`` (retry deferred prune cleanup without deleting sessions).",
          "properties": {
            "filters": {
              "anyOf": [
@@ -92,7 +92,7 @@ diff --git a/apps/shared/src/gateway-contract.openrpc.json b/apps/shared/src/gat
      {
        "name": "session.prune",
 -      "summary": "Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, or its sweep of empty ones.",
-+      "summary": "Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, its sweep of empty ones, or deferred prompt cleanup.",
++      "summary": "Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, its sweep of empty ones, or deferred prune cleanup.",
        "params": [
          {
            "name": "params",
