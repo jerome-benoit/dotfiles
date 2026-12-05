@@ -116,7 +116,7 @@ diff --git a/src/llm.ts b/src/llm.ts
  import { RemoteEmbedder, isRemoteEmbedModel, type RemoteEmbedOptions } from "./remote-embed.js";
  import { JevReranker, isJevModel, type JevRerankOptions } from "./jev.js";
  
-@@ -531,8 +538,132 @@ function resolveModelFileArgs(cacheDir: string, cli = false): { directory: strin
+@@ -531,8 +538,199 @@ function resolveModelFileArgs(cacheDir: string, cli = false): { directory: strin
    return { directory: cacheDir, cli };
  }
  
@@ -169,6 +169,69 @@ diff --git a/src/llm.ts b/src/llm.ts
 +  return true;
 +}
 +
++const GGUF_LOAD_METADATA_TYPES = new Map([
++  ["general.alignment", 4], ["split.no", 2], ["split.count", 2], ["split.tensors.count", 5],
++]);
++const GGUF_METADATA_WIDTHS: readonly number[] = [1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8];
++
++// The SDK exposes decoded values, but the native loader also checks their on-disk types.
++function validateGgufMetadataTypes(path: string, end: number, size: bigint): void {
++  if (!Number.isSafeInteger(end) || end < 24 || BigInt(end) > size) throw new Error("Invalid GGUF metadata size");
++  const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, end));
++  const fd = openSync(path, "r");
++  // GGUF v2/v3: magic, version, tensor count, metadata count, metadata pairs.
++  let position = 16;
++  let start = 0;
++  let buffered = 0;
++  const skip = (length: number) => {
++    if (!Number.isSafeInteger(length) || length < 0 || length > end - position) throw new Error("Truncated GGUF metadata");
++    position += length;
++  };
++  const read = (length: number) => {
++    const offset = position;
++    skip(length);
++    if (position > start + buffered) {
++      start = offset;
++      buffered = readSync(fd, buffer, 0, Math.min(buffer.length, end - offset), offset);
++      if (buffered < length) throw new Error("Truncated GGUF metadata");
++    }
++    return buffer.subarray(offset - start, position - start);
++  };
++  const readU32 = () => read(4).readUInt32LE();
++  const readSize = () => Number(read(8).readBigUInt64LE());
++  try {
++    const entries = readSize();
++    const seen = new Set<string>();
++    for (let i = 0; i < entries; i++) {
++      const length = readSize();
++      let key = "";
++      if (length <= "split.tensors.count".length) key = read(length).toString("utf8");
++      else skip(length);
++      let type = readU32();
++      const expected = GGUF_LOAD_METADATA_TYPES.get(key);
++      if (expected !== undefined) {
++        if (type !== expected || seen.has(key)) throw new Error("Invalid GGUF metadata field");
++        seen.add(key);
++      }
++      let count = 1;
++      if (type === 9) { // Array: element type and count precede the values.
++        type = readU32();
++        count = readSize();
++      }
++      if (type === 8) { // String: skip each length-prefixed payload.
++        if (count > (end - position) / 8) throw new Error("Truncated GGUF metadata");
++        for (let j = 0; j < count; j++) skip(readSize());
++      } else {
++        const width = GGUF_METADATA_WIDTHS[type];
++        if (!width) throw new Error("Invalid GGUF metadata type");
++        skip(count * width);
++      }
++    }
++  } finally {
++    closeSync(fd);
++  }
++}
++
 +function ggufPartNames(entrypoint: string, count: number): string[] {
 +  const split = /^(.+)-00001-of-(\d{5})\.gguf$/.exec(entrypoint);
 +  if (!split) return count === 1 ? [entrypoint] : [];
@@ -216,10 +279,14 @@ diff --git a/src/llm.ts b/src/llm.ts
 +        const { split } = info.metadata as typeof info.metadata & {
 +          split?: { count?: number; no?: number; tensors?: { count?: number | bigint } };
 +        };
-+        const part = names.length > 1 ? Number(split?.no) : Number(split?.no ?? 0);
-+        if (!ggufTensorsFit(info, stat.size) || Number(split?.count ?? 1) !== names.length || part !== i) {
++        const count = split?.count;
++        const splitMatches = names.length > 1
++          ? split?.no === i && (count === names.length || (i > 0 && count === undefined))
++          : count === undefined || count === 0 || count === 1;
++        if (!ggufTensorsFit(info, stat.size) || !splitMatches) {
 +          throw new Error("Invalid GGUF tensor layout or split");
 +        }
++        validateGgufMetadataTypes(path, info.metadataSize, stat.size);
 +        for (const tensor of info.tensorInfo!) {
 +          if (tensorNames.has(tensor.name)) throw new Error("Duplicate GGUF tensor name");
 +          tensorNames.add(tensor.name);
@@ -250,7 +317,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    options: { refresh?: boolean; cacheDir?: string; cli?: boolean } = {}
  ): Promise<PullResult[]> {
    const cacheDir = options.cacheDir || MODEL_CACHE_DIR;
-@@ -541,14 +672,30 @@ export async function pullModels(
+@@ -541,14 +739,30 @@ export async function pullModels(
    }
  
    const results: PullResult[] = [];
@@ -286,7 +353,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        continue;
      }
      let refreshed = false;
-@@ -1053,7 +1200,7 @@ export class LlamaCpp implements LLM {
+@@ -1053,7 +1267,7 @@ export class LlamaCpp implements LLM {
    private readonly _ciMode = !!process.env.CI;
    private llama: Llama | null = null;
    private embedModel: LlamaModel | null = null;
@@ -295,7 +362,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    private embedContexts: LlamaEmbeddingContext[] = [];
    private generateModel: LlamaModel | null = null;
    private rerankModel: LlamaModel | null = null;
-@@ -1112,7 +1259,7 @@ export class LlamaCpp implements LLM {
+@@ -1112,7 +1326,7 @@ export class LlamaCpp implements LLM {
      if (isJevModel(this.rerankModelUri)) {
        this.jevReranker = new JevReranker(this.rerankModelUri, config.rerankOptions);
      } else if (config.rerankOptions !== undefined) {
@@ -304,7 +371,7 @@ diff --git a/src/llm.ts b/src/llm.ts
      }
      this.modelCacheDir = config.modelCacheDir || MODEL_CACHE_DIR;
      this.expandContextSize = resolveExpandContextSize(config.expandContextSize);
-@@ -1268,7 +1415,7 @@ export class LlamaCpp implements LLM {
+@@ -1268,7 +1482,7 @@ export class LlamaCpp implements LLM {
        if (this.embedModel) {
          await this.embedModel.dispose();
          this.embedModel = null;
@@ -313,7 +380,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        }
        if (this.generateModel) {
          await this.generateModel.dispose();
-@@ -1452,6 +1599,13 @@ export class LlamaCpp implements LLM {
+@@ -1452,6 +1666,13 @@ export class LlamaCpp implements LLM {
      return modelPath;
    }
  
@@ -327,7 +394,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    /**
     * Load embedding model (lazy)
     */
-@@ -1465,10 +1619,16 @@ export class LlamaCpp implements LLM {
+@@ -1465,10 +1686,16 @@ export class LlamaCpp implements LLM {
  
      this.embedModelLoadPromise = (async () => {
        const llama = await this.ensureLlama();
@@ -347,7 +414,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        // Model loading counts as activity - ping to keep alive
        this.touchActivity();
        return model;
-@@ -1544,15 +1704,11 @@ export class LlamaCpp implements LLM {
+@@ -1544,15 +1771,11 @@ export class LlamaCpp implements LLM {
        // figure was measured for nomic-embed; Qwen3-Embedding-0.6B is ~1190 MB
        // and opening 8 of those exhausted VRAM so the reranker could not load (#799).
        let perContextMB = BASELINE_EMBED_CONTEXT_MB;
@@ -368,7 +435,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        }
        const n = await this.computeParallelism(perContextMB, EMBED_POOL_RERANK_RESERVE_MB);
        const threads = await this.threadsPerContext(n);
-@@ -1599,8 +1755,7 @@ export class LlamaCpp implements LLM {
+@@ -1599,8 +1822,7 @@ export class LlamaCpp implements LLM {
  
        this.generateModelLoadPromise = (async () => {
          const llama = await this.ensureLlama();
@@ -378,7 +445,7 @@ diff --git a/src/llm.ts b/src/llm.ts
          this.generateModel = model;
          return model;
        })();
-@@ -1631,8 +1786,7 @@ export class LlamaCpp implements LLM {
+@@ -1631,8 +1853,7 @@ export class LlamaCpp implements LLM {
  
      this.rerankModelLoadPromise = (async () => {
        const llama = await this.ensureLlama();
@@ -388,7 +455,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        this.rerankModel = model;
        // Model loading counts as activity - ping to keep alive
        this.touchActivity();
-@@ -2319,7 +2473,7 @@ export class LlamaCpp implements LLM {
+@@ -2319,7 +2540,7 @@ export class LlamaCpp implements LLM {
      if (this.embedModel) {
        await disposeWithTimeout("embedding model", () => this.embedModel!.dispose());
        this.embedModel = null;
