@@ -35,5 +35,5 @@ build: ## Build Home Manager with transient private configuration
 switch: ## Switch Home Manager with transient private configuration. Usage: make switch SPEC=work
 	@$(SECRETS) run $(GPU_ENV) env NH_FLAKE=. nh home switch --impure -c "$$(whoami)" $(if $(SPEC),--specialisation $(SPEC)) -- --impure
 
-clean: ## Remove plaintext and temporary files even if encryption recovery fails
+clean: ## Remove plaintext and temporary files directly under secrets/, even if encryption recovery fails
 	@$(CLEAN_SECRETS)
