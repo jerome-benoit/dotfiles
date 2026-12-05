@@ -1,0 +1,78 @@
+# base: tobi/qmd 335195b753096a232a6a0171ec9c1e11f0d51719
+# prerequisites: none
+# intent: preserve direct GGUF downloads and validate remote models by role during pull.
+# upstream: https://github.com/tobi/qmd/pull/1169 introduced HTTP(S) Decisions endpoints.
+# removal: remove when upstream preserves direct and multipart GGUF URLs and validates configured pull models by role.
+diff --git a/src/jev.ts b/src/jev.ts
+--- a/src/jev.ts
++++ b/src/jev.ts
+@@ -25,7 +25,9 @@
+ };
+ 
+ export function isJevModel(uri: string): boolean {
+-  return uri.startsWith("typesafe:") || /^https?:/i.test(uri);
++  // A direct GGUF download is not a Decisions endpoint; a fragment still selects a model.
++  const directGguf = /^https?:\/\/[^/?#]+\/[^?#]*\.gguf(?:\.part\d+of\d+)?(?:\?[^#]*)?$/i.test(uri);
++  return uri.startsWith("typesafe:") || (/^https?:/i.test(uri) && !directGguf);
+ }
+ 
+ /** Alias for readability when handling external http[s] decision-model rerank URIs. */
+diff --git a/src/llm.ts b/src/llm.ts
+--- a/src/llm.ts
++++ b/src/llm.ts
+@@ -532,7 +532,7 @@
+ }
+ 
+ export async function pullModels(
+-  models: string[],
++  models: string[] | Required<ModelResolutionConfig>,
+   options: { refresh?: boolean; cacheDir?: string; cli?: boolean } = {}
+ ): Promise<PullResult[]> {
+   const cacheDir = options.cacheDir || MODEL_CACHE_DIR;
+@@ -541,16 +541,20 @@
+   }
+ 
+   const results: PullResult[] = [];
+-  for (const model of models) {
+-    if (isJevModel(model)) {
+-      new JevReranker(model); // Configuration only: no HTTP or local download.
+-      continue;
+-    }
+-    if (isRemoteEmbedModel(model)) {
++  const entries = Array.isArray(models)
++    ? models.map(model => [undefined, model] as const)
++    : Object.entries(models);
++  for (const [role, model] of entries) {
++    const reranker = (role === "rerank" || role === undefined) && isJevModel(model);
++    if ((role === "embed" || (role === undefined && reranker)) && isRemoteEmbedModel(model)) {
+       // Validate, but never probe or download a configured HTTP embedding model.
+       new RemoteEmbedder(model);
+       continue;
+     }
++    if (reranker) {
++      new JevReranker(model); // Configuration only: no HTTP or local download.
++      continue;
++    }
+     let refreshed = false;
+     const hfRef = parseHfUri(model);
+     const filename = model.split("/").pop();
+diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
+--- a/src/cli/qmd.ts
++++ b/src/cli/qmd.ts
+@@ -5111,15 +5111,10 @@
+       await resolveLocalConfigTrust();
+       const refresh = cli.values.refresh === undefined ? false : Boolean(cli.values.refresh);
+       const activeModels = resolveModelsForRuntime();
+-      const models = [
+-        activeModels.embed,
+-        activeModels.generate,
+-        activeModels.rerank,
+-      ];
+       if (isRemoteEmbedModel(activeModels.embed)) console.log("Embedding: configured remote; no local download (not probed)");
+       if (isJevModel(activeModels.rerank)) console.log(activeModels.rerank.startsWith("typesafe:") ? "Reranking: configured remote TypeSafe; no local download (not probed)" : "Reranking: configured remote decision model; no local download (not probed)");
+       console.log(`${c.bold}Pulling models${c.reset}`);
+-      const results = await pullModels(models, {
++      const results = await pullModels(activeModels, {
+         refresh,
+         cacheDir: DEFAULT_MODEL_CACHE_DIR,
+         cli: Boolean(cli.values.progress),

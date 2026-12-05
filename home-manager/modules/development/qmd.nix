@@ -16,9 +16,12 @@ let
     else
       upstreamQmd.overrideAttrs (previousAttrs: {
         patches = (previousAttrs.patches or [ ]) ++ [
-          # Workaround: Decisions endpoints shadow direct HTTP(S) GGUF rerank URLs.
-          # Remove when upstream preserves direct GGUF downloads alongside Decisions.
-          ../../../patches/qmd-https-gguf-rerank.patch
+          # Workaround: choice reranking reuses scores from different candidate sets.
+          # Remove when upstream preserves the full candidate set on warm calls.
+          ../../../patches/qmd-choice-rerank-cache.patch
+          # Workaround: Decisions endpoints shadow GGUF URLs and embedding models during pull.
+          # Remove when upstream preserves GGUF downloads and routes pulls by model role.
+          ../../../patches/qmd-model-routing.patch
         ];
       });
 
