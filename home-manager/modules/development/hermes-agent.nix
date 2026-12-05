@@ -89,33 +89,54 @@ let
     {
       callPackage =
         path: args:
-        hermesCallPackage path (
-          # The runtime patches do not affect icon generation.
-          if toString path == "${inputs.hermes-agent}/nix/icons.nix" then
-            args // { venv = inputs.hermes-agent.packages.${system}.minimal.hermesVenv; }
-          else if toString path == "${inputs.hermes-agent}/nix/python.nix" then
-            args
-            // {
-              uv2nix = args.uv2nix // {
-                lib = args.uv2nix.lib // {
-                  workspace = args.uv2nix.lib.workspace // {
-                    loadWorkspace =
-                      workspaceArgs:
-                      let
-                        workspace = args.uv2nix.lib.workspace.loadWorkspace workspaceArgs;
-                      in
-                      workspace
-                      // {
-                        mkPyprojectOverlay =
-                          options: lib.composeExtensions (workspace.mkPyprojectOverlay options) runtimeOverlay;
-                      };
+        if toString path == "${inputs.hermes-agent}/nix/lib.nix" then
+          let
+            npm = hermesCallPackage path args;
+          in
+          npm
+          // {
+            # Workaround: dashboard and generated contracts drop partial-prune status.
+            # Remove with the prune patch when upstream clients reflect the gateway contract.
+            buildPnpmPackage =
+              frontendArgs:
+              npm.buildPnpmPackage (
+                frontendArgs
+                // {
+                  patches =
+                    (frontendArgs.patches or [ ])
+                    ++ lib.optional (builtins.elem "apps/shared" frontendArgs.dirs) ../../../patches/hermes-agent-prune-rpc-contract.patch
+                    ++ lib.optional (builtins.elem "web" frontendArgs.dirs) ../../../patches/hermes-agent-prune-dashboard.patch;
+                }
+              );
+          }
+        else
+          hermesCallPackage path (
+            # The runtime patches do not affect icon generation.
+            if toString path == "${inputs.hermes-agent}/nix/icons.nix" then
+              args // { venv = inputs.hermes-agent.packages.${system}.minimal.hermesVenv; }
+            else if toString path == "${inputs.hermes-agent}/nix/python.nix" then
+              args
+              // {
+                uv2nix = args.uv2nix // {
+                  lib = args.uv2nix.lib // {
+                    workspace = args.uv2nix.lib.workspace // {
+                      loadWorkspace =
+                        workspaceArgs:
+                        let
+                          workspace = args.uv2nix.lib.workspace.loadWorkspace workspaceArgs;
+                        in
+                        workspace
+                        // {
+                          mkPyprojectOverlay =
+                            options: lib.composeExtensions (workspace.mkPyprojectOverlay options) runtimeOverlay;
+                        };
+                    };
                   };
                 };
-              };
-            }
-          else
-            args
-        );
+              }
+            else
+              args
+          );
     }
     // lib.optionalAttrs isLinux {
       # Workaround: PM applies a 0.19.2 patch to nixpkgs' patchelf 0.15.2.

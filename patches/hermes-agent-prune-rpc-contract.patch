@@ -1,0 +1,98 @@
+# base: NousResearch/hermes-agent 081854ff2bb658b366834aa245550d8841b097bd
+# prerequisites: hermes-agent-prune-consistency.patch (Python service)
+# intent: publish the generated TypeScript and OpenRPC contract for the carried prune fix.
+# upstream: none (generated from the carried prune fix).
+# removal: remove with the local prune RPC changes.
+diff --git a/apps/shared/src/gateway-contract.generated.ts b/apps/shared/src/gateway-contract.generated.ts
+--- a/apps/shared/src/gateway-contract.generated.ts
++++ b/apps/shared/src/gateway-contract.generated.ts
+@@ -4955,18 +4955,20 @@
+   revision?: number | null
+   [key: string]: unknown
+ }
+-/** Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as ``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the dashboard's bulk delete: hand-picked rows, compression chains whole) or ``empty`` (the dashboard's delete-empty sweep). */
++/** Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as ``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the dashboard's bulk delete: hand-picked rows, compression chains whole), ``empty`` (the dashboard's delete-empty sweep), or ``cleanup_only`` (retry deferred prompt cleanup without deleting sessions). */
+ export interface SessionPruneParams {
+   filters?: Record<string, unknown> | null
+   never_active_days?: number | null
+   ids?: string[] | null
+   empty?: boolean | null
++  cleanup_only?: boolean | null
+ }
+ export interface SessionPruneResult {
+   deleted: number
+   routing_deleted?: number | null
+   skipped?: number | null
+   skipped_ids?: string[] | null
++  incomplete?: boolean | null
+ }
+ export interface CommandObserveParams {
+   session_id: string
+@@ -7395,7 +7397,7 @@
+   'session.list': { params: CanonicalListParams; result: CanonicalListResult }
+   /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
+   'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
+-  /** Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, or its sweep of empty ones. */
++  /** Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, its sweep of empty ones, or deferred prompt cleanup. */
+   'session.prune': { params: SessionPruneParams; result: SessionPruneResult }
+   'session.redirect': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
+   'session.resume': { params: CanonicalResumeParams; result: CanonicalSnapshot }
+diff --git a/apps/shared/src/gateway-contract.openrpc.json b/apps/shared/src/gateway-contract.openrpc.json
+--- a/apps/shared/src/gateway-contract.openrpc.json
++++ b/apps/shared/src/gateway-contract.openrpc.json
+@@ -41182,7 +41182,7 @@
+       },
+       "SessionPruneParams": {
+         "additionalProperties": false,
+-        "description": "Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as\n``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the\ndashboard's bulk delete: hand-picked rows, compression chains whole) or ``empty`` (the dashboard's\ndelete-empty sweep).",
++        "description": "Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as\n``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the\ndashboard's bulk delete: hand-picked rows, compression chains whole), ``empty`` (the dashboard's\ndelete-empty sweep), or ``cleanup_only`` (retry deferred prompt cleanup without deleting sessions).",
+         "properties": {
+           "filters": {
+             "anyOf": [
+@@ -41235,6 +41235,18 @@
+             ],
+             "default": null,
+             "title": "Empty"
++          },
++          "cleanup_only": {
++            "anyOf": [
++              {
++                "type": "boolean"
++              },
++              {
++                "type": "null"
++              }
++            ],
++            "default": null,
++            "title": "Cleanup Only"
+           }
+         },
+         "title": "SessionPruneParams",
+@@ -41285,6 +41297,18 @@
+             ],
+             "default": null,
+             "title": "Skipped Ids"
++          },
++          "incomplete": {
++            "anyOf": [
++              {
++                "type": "boolean"
++              },
++              {
++                "type": "null"
++              }
++            ],
++            "default": null,
++            "title": "Incomplete"
+           }
+         },
+         "required": [
+@@ -52438,7 +52462,7 @@
+     },
+     {
+       "name": "session.prune",
+-      "summary": "Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, or its sweep of empty ones.",
++      "summary": "Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, its sweep of empty ones, or deferred prompt cleanup.",
+       "params": [
+         {
+           "name": "params",

@@ -1,8 +1,8 @@
 # base: tobi/qmd 335195b753096a232a6a0171ec9c1e11f0d51719
 # prerequisites: qmd-rerank-candidate-cache.patch
-# intent: route models by role, publish complete HTTP model generations per URL, and redact signed URLs in diagnostics.
+# intent: route models by role, publish bounded HTTP model generations per URL, and redact signed URLs.
 # upstream: https://github.com/tobi/qmd/pull/1169 introduced HTTP(S) Decisions endpoints.
-# removal: remove when the pin routes models by role, isolates and atomically refreshes HTTP downloads, and redacts signed URLs.
+# removal: remove when upstream routes by role, atomically refreshes isolated and bounded HTTP downloads, and redacts signed URLs.
 diff --git a/src/jev.ts b/src/jev.ts
 --- a/src/jev.ts
 +++ b/src/jev.ts
@@ -42,6 +42,26 @@ diff --git a/src/jev.ts b/src/jev.ts
    }
  }
  
+diff --git a/src/db.ts b/src/db.ts
+--- a/src/db.ts
++++ b/src/db.ts
+@@ -115,13 +115,13 @@
+  * restores the upstream fail-fast behaviour). See
+  * https://bun.sh/docs/api/sqlite#busy-timeout.
+  */
+-export function openDatabase(path: string): Database {
++export function openDatabase(path: string, options: { wal?: boolean; busyTimeoutMs?: number } = {}): Database {
+   const db = new _Database(path) as Database;
+   const raw = process.env.QMD_SQLITE_BUSY_TIMEOUT;
+   const parsed = raw !== undefined && raw !== "" ? Number(raw) : Number.NaN;
+   const busyTimeoutMs = Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : 120_000;
+-  db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
+-  enableWal(db, busyTimeoutMs);
++  db.exec(`PRAGMA busy_timeout = ${options.busyTimeoutMs ?? busyTimeoutMs}`);
++  if (options.wal !== false) enableWal(db, options.busyTimeoutMs ?? busyTimeoutMs);
+   return db;
+ }
+ 
 diff --git a/src/llm.ts b/src/llm.ts
 --- a/src/llm.ts
 +++ b/src/llm.ts
@@ -52,13 +72,13 @@ diff --git a/src/llm.ts b/src/llm.ts
 -import { dirname, join } from "path";
 -import { accessSync, constants, existsSync, mkdirSync, statSync, unlinkSync, readdirSync, readFileSync, writeFileSync, openSync, readSync, closeSync } from "fs";
 +import { basename, dirname, join } from "path";
-+import { accessSync, constants, existsSync, lstatSync, linkSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, unlinkSync, readdirSync, readFileSync, writeFileSync, openSync, readSync, closeSync } from "fs";
++import { accessSync, constants, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, readdirSync, readFileSync, writeFileSync, openSync, readSync, closeSync } from "fs";
  import { createRequire } from "node:module";
-+import { createHash } from "node:crypto";
++import { useHttpModel } from "./http-model-cache.js";
  import { RemoteEmbedder, isRemoteEmbedModel, type RemoteEmbedOptions } from "./remote-embed.js";
  import { JevReranker, isJevModel, type JevRerankOptions } from "./jev.js";
  
-@@ -531,8 +532,109 @@
+@@ -531,8 +532,53 @@
    return { directory: cacheDir, cli };
  }
  
@@ -74,90 +94,34 @@ diff --git a/src/llm.ts b/src/llm.ts
 +  }
 +}
 +
-+function httpModelCacheDir(cacheDir: string, model: string): string {
-+  return join(cacheDir, "http-v1", createHash("sha256").update(model).digest("hex"));
-+}
-+
-+type HttpModelGeneration = { directory: string; entrypoint: string; files: string[] };
-+
-+export function cachedHttpModelPath(cacheDir: string, model: string): string | undefined {
-+  const root = httpModelCacheDir(cacheDir, model);
-+  let generation: HttpModelGeneration;
-+  try {
-+    generation = JSON.parse(readFileSync(join(root, "current.json"), "utf8"));
-+  } catch (error) {
-+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-+    throw error;
-+  }
-+  const directory = join(root, generation.directory);
-+  if (!generation.files.every(file => existsSync(join(directory, file)))) return undefined;
-+  return join(directory, generation.entrypoint);
-+}
-+
-+function cachedHttpPull(model: string, path: string, label: string): PullResult {
-+  validateGgufFile(path, label);
-+  return { model, path, refreshed: false, sizeBytes: statSync(path).size };
-+}
-+
-+function publishHttpModel(manifest: string, current: string, refresh: boolean): boolean {
-+  if (refresh) {
-+    renameSync(manifest, current);
-+    return true;
-+  }
-+  try {
-+    linkSync(manifest, current);
-+    return true;
-+  } catch (error) {
-+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
-+    throw error;
-+  }
-+}
-+
-+async function resolveHttpModel(model: string, cacheDir: string, refresh = false, cli = false): Promise<PullResult> {
++async function useDownloadedHttpModel<T>(
++  model: string, cacheDir: string, refresh: boolean, cli: boolean,
++  use: (result: PullResult) => Promise<T> | T
++): Promise<T> {
 +  const label = displayModelUri(model);
-+  const cached = cachedHttpModelPath(cacheDir, model);
-+  if (cached && !refresh) return cachedHttpPull(model, cached, label);
-+
-+  const root = httpModelCacheDir(cacheDir, model);
-+  mkdirSync(root, { recursive: true });
-+  const staging = mkdtempSync(join(root, "model-"));
 +  try {
-+    // Keep the platform-native SDK behind the same lazy boundary as ordinary model loading.
-+    const { createModelDownloader } =
-+      await withNativeStdoutRedirectedToStderr(() => import("node-llama-cpp"));
-+    const downloader = await createModelDownloader({
-+      modelUri: model, dirPath: staging, showCliProgress: cli, skipExisting: false,
-+    });
-+    const entrypoint = await downloader.download().catch(async error => {
-+      await downloader.cancel().catch(() => undefined);
-+      throw error;
-+    });
-+    const files = downloader.filesInfo;
-+    for (const { filePath } of files) {
-+      if (!lstatSync(filePath).isFile()) throw new Error("Downloaded model part is not a regular file");
-+      validateGgufFile(filePath, label);
-+    }
-+    const result = { model, path: entrypoint, sizeBytes: statSync(entrypoint).size, refreshed: !!cached };
-+    const generation: HttpModelGeneration = {
-+      directory: basename(staging), entrypoint: basename(entrypoint),
-+      files: files.map(({ filePath }) => basename(filePath)),
-+    };
-+    const manifest = join(staging, ".publication.json");
-+    writeFileSync(manifest, JSON.stringify(generation));
-+    // Readers resolve this pointer once; older generations stay valid for readers already using them.
-+    const current = join(root, "current.json");
-+    if (!publishHttpModel(manifest, current, refresh)) {
-+      const winner = cachedHttpModelPath(cacheDir, model);
-+      if (winner) {
-+        rmSync(staging, { recursive: true, force: true });
-+        return cachedHttpPull(model, winner, label);
++    return await useHttpModel(cacheDir, model, refresh, async staging => {
++      // Keep the platform-native SDK behind the same lazy boundary as ordinary model loading.
++      const { createModelDownloader } =
++        await withNativeStdoutRedirectedToStderr(() => import("node-llama-cpp"));
++      const downloader = await createModelDownloader({
++        modelUri: model, dirPath: staging, showCliProgress: cli, skipExisting: false,
++      });
++      const entrypoint = await downloader.download().catch(async error => {
++        await downloader.cancel().catch(() => undefined);
++        throw error;
++      });
++      const files = downloader.filesInfo;
++      for (const { filePath } of files) {
++        if (!lstatSync(filePath).isFile()) throw new Error("Downloaded model part is not a regular file");
++        validateGgufFile(filePath, label);
 +      }
-+      // The old manifest refers to missing files; replace it with a complete generation.
-+      renameSync(manifest, current);
-+    }
-+    return result;
++      return { entrypoint: basename(entrypoint), files: files.map(({ filePath }) => basename(filePath)) };
++    }, result => {
++      validateGgufFile(result.path, label);
++      return use({ model, ...result });
++    });
 +  } catch (error) {
-+    rmSync(staging, { recursive: true, force: true });
 +    const message = error instanceof Error ? error.message : String(error);
 +    throw new Error(message.replace(/https?:\/\/[^\s"'<>]+/gi, displayModelUri));
 +  }
@@ -169,7 +133,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    options: { refresh?: boolean; cacheDir?: string; cli?: boolean } = {}
  ): Promise<PullResult[]> {
    const cacheDir = options.cacheDir || MODEL_CACHE_DIR;
-@@ -541,14 +643,25 @@
+@@ -541,14 +587,27 @@
    }
  
    const results: PullResult[] = [];
@@ -196,11 +160,22 @@ diff --git a/src/llm.ts b/src/llm.ts
 -      // Validate, but never probe or download a configured HTTP embedding model.
 -      new RemoteEmbedder(model);
 +    if (/^https?:\/\//i.test(model)) {
-+      results.push(await resolveHttpModel(model, cacheDir, options.refresh, options.cli === true));
++      await useDownloadedHttpModel(model, cacheDir, options.refresh ?? false, options.cli === true, result => {
++        results.push(result);
++      });
        continue;
      }
      let refreshed = false;
-@@ -1112,7 +1225,7 @@
+@@ -1053,7 +1112,7 @@
+   private readonly _ciMode = !!process.env.CI;
+   private llama: Llama | null = null;
+   private embedModel: LlamaModel | null = null;
+-  private embedModelPath: string | null = null;
++  private embedModelBytes: number | null = null;
+   private embedContexts: LlamaEmbeddingContext[] = [];
+   private generateModel: LlamaModel | null = null;
+   private rerankModel: LlamaModel | null = null;
+@@ -1112,7 +1171,7 @@
      if (isJevModel(this.rerankModelUri)) {
        this.jevReranker = new JevReranker(this.rerankModelUri, config.rerankOptions);
      } else if (config.rerankOptions !== undefined) {
@@ -209,27 +184,113 @@ diff --git a/src/llm.ts b/src/llm.ts
      }
      this.modelCacheDir = config.modelCacheDir || MODEL_CACHE_DIR;
      this.expandContextSize = resolveExpandContextSize(config.expandContextSize);
-@@ -1445,6 +1558,7 @@
+@@ -1268,7 +1327,7 @@
+       if (this.embedModel) {
+         await this.embedModel.dispose();
+         this.embedModel = null;
+-        this.embedModelPath = null;
++        this.embedModelBytes = null;
+       }
+       if (this.generateModel) {
+         await this.generateModel.dispose();
+@@ -1452,6 +1511,13 @@
+     return modelPath;
+   }
+ 
++  private async withResolvedModel<T>(uri: string, use: (path: string, bytes?: number) => Promise<T>): Promise<T> {
++    if (/^https?:\/\//i.test(uri)) {
++      return useDownloadedHttpModel(uri, this.modelCacheDir, false, false, ({ path, sizeBytes }) => use(path, sizeBytes));
++    }
++    return use(await this.resolveModel(uri));
++  }
++
+   /**
+    * Load embedding model (lazy)
     */
-   private async resolveModel(modelUri: string): Promise<string> {
-     this.ensureModelCacheDir();
-+    if (/^https?:\/\//i.test(modelUri)) return (await resolveHttpModel(modelUri, this.modelCacheDir)).path;
-     // resolveModelFile handles HF URIs and downloads to the cache dir
-     const { resolveModelFile } = await loadNodeLlamaCpp();
-     const modelPath = await resolveModelFile(modelUri, resolveModelFileArgs(this.modelCacheDir));
+@@ -1465,10 +1531,16 @@
+ 
+     this.embedModelLoadPromise = (async () => {
+       const llama = await this.ensureLlama();
+-      const modelPath = await this.resolveModel(this.embedModelUri);
+-      const model = await llama.loadModel(this.modelLoadOptions(modelPath));
++      const model = await this.withResolvedModel(this.embedModelUri, async (path, bytes) => {
++        const loaded = await llama.loadModel(this.modelLoadOptions(path));
++        try {
++          this.embedModelBytes = bytes ?? statSync(path).size;
++        } catch {
++          // Keep the baseline if a local model size is unavailable.
++        }
++        return loaded;
++      });
+       this.embedModel = model;
+-      this.embedModelPath = modelPath;
+       // Model loading counts as activity - ping to keep alive
+       this.touchActivity();
+       return model;
+@@ -1544,15 +1616,11 @@
+       // figure was measured for nomic-embed; Qwen3-Embedding-0.6B is ~1190 MB
+       // and opening 8 of those exhausted VRAM so the reranker could not load (#799).
+       let perContextMB = BASELINE_EMBED_CONTEXT_MB;
+-      if (this.embedModelPath) {
+-        try {
+-          perContextMB = estimateEmbedContextMB({
+-            modelBytes: statSync(this.embedModelPath).size,
+-            contextSize: LlamaCpp.EMBED_CONTEXT_SIZE,
+-          });
+-        } catch {
+-          // Keep the baseline if the file cannot be stat'd.
+-        }
++      if (this.embedModelBytes !== null) {
++        perContextMB = estimateEmbedContextMB({
++          modelBytes: this.embedModelBytes,
++          contextSize: LlamaCpp.EMBED_CONTEXT_SIZE,
++        });
+       }
+       const n = await this.computeParallelism(perContextMB, EMBED_POOL_RERANK_RESERVE_MB);
+       const threads = await this.threadsPerContext(n);
+@@ -1599,8 +1667,7 @@
+ 
+       this.generateModelLoadPromise = (async () => {
+         const llama = await this.ensureLlama();
+-        const modelPath = await this.resolveModel(this.generateModelUri);
+-        const model = await llama.loadModel(this.modelLoadOptions(modelPath));
++        const model = await this.withResolvedModel(this.generateModelUri, path => llama.loadModel(this.modelLoadOptions(path)));
+         this.generateModel = model;
+         return model;
+       })();
+@@ -1631,8 +1698,7 @@
+ 
+     this.rerankModelLoadPromise = (async () => {
+       const llama = await this.ensureLlama();
+-      const modelPath = await this.resolveModel(this.rerankModelUri);
+-      const model = await llama.loadModel(this.modelLoadOptions(modelPath));
++      const model = await this.withResolvedModel(this.rerankModelUri, path => llama.loadModel(this.modelLoadOptions(path)));
+       this.rerankModel = model;
+       // Model loading counts as activity - ping to keep alive
+       this.touchActivity();
+@@ -2319,7 +2385,7 @@
+     if (this.embedModel) {
+       await disposeWithTimeout("embedding model", () => this.embedModel!.dispose());
+       this.embedModel = null;
+-      this.embedModelPath = null;
++      this.embedModelBytes = null;
+     }
+     if (this.generateModel) {
+       await disposeWithTimeout("generation model", () => this.generateModel!.dispose());
 diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
 --- a/src/cli/qmd.ts
 +++ b/src/cli/qmd.ts
-@@ -128,7 +128,7 @@
+@@ -128,7 +128,8 @@
  import { hasVectorIndex, storedEmbedding } from "../vec-layout.js";
  import { RemoteEmbedder, isRemoteEmbedModel } from "../remote-embed.js";
  import { JevReranker, isJevModel } from "../jev.js";
 -import { disposeDefaultLlamaCpp, getDefaultLlamaCpp, setDefaultLlamaCpp, LlamaCpp, withLLMSession, pullModels, DEFAULT_MODEL_CACHE_DIR, resolveEmbedModel, resolveGenerateModel, resolveRerankModel, resolveModels, inspectGgufFile, isDarwinMetalMitigationActive } from "../llm.js";
-+import { disposeDefaultLlamaCpp, getDefaultLlamaCpp, setDefaultLlamaCpp, LlamaCpp, withLLMSession, pullModels, DEFAULT_MODEL_CACHE_DIR, resolveEmbedModel, resolveGenerateModel, resolveRerankModel, resolveModels, inspectGgufFile, isDarwinMetalMitigationActive, cachedHttpModelPath, displayModelUri } from "../llm.js";
++import { disposeDefaultLlamaCpp, getDefaultLlamaCpp, setDefaultLlamaCpp, LlamaCpp, withLLMSession, pullModels, DEFAULT_MODEL_CACHE_DIR, resolveEmbedModel, resolveGenerateModel, resolveRerankModel, resolveModels, inspectGgufFile, isDarwinMetalMitigationActive, displayModelUri } from "../llm.js";
++import { inspectHttpModel } from "../http-model-cache.js";
  import {
    formatSearchResults,
    formatDocuments,
-@@ -714,12 +714,16 @@
+@@ -714,12 +715,16 @@
      // hf:org/repo/file.gguf → https://huggingface.co/org/repo
      const hfLink = (uri: string) => {
        const match = uri.match(/^hf:([^/]+\/[^/]+)\//);
@@ -248,7 +309,7 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
      console.log(`  Generation:  ${hfLink(activeModels.generate)}`);
    }
  
-@@ -2453,7 +2457,7 @@
+@@ -2453,7 +2458,7 @@
    if (isRemoteEmbedModel(models.embed)) new RemoteEmbedder(models.embed, current.embedOptions);
    else if (current.embedOptions !== undefined) throw new Error("embedOptions requires a remote embedding URI");
    if (isJevModel(models.rerank)) new JevReranker(models.rerank, current.rerankOptions);
@@ -257,22 +318,28 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
    return models;
  }
  
-@@ -4177,9 +4181,11 @@
+@@ -4177,10 +4182,16 @@
      return { path: null, invalid };
    }
  
 -  const inspection = inspectGgufFile(model);
 -  if (inspection.valid) return { path: model, invalid };
 -  if (inspection.exists) invalid.push(`${formatModelDiagnosticPath(model)}: ${inspection.details}`);
-+  const path = /^https?:\/\//i.test(model) ? cachedHttpModelPath(DEFAULT_MODEL_CACHE_DIR, model) : model;
-+  if (!path) return { path: null, invalid };
-+  const inspection = inspectGgufFile(path);
-+  if (inspection.valid) return { path, invalid };
-+  if (inspection.exists) invalid.push(`${formatModelDiagnosticPath(path)}: ${inspection.details}`);
-   return { path: null, invalid };
+-  return { path: null, invalid };
++  const inspect = (path: string) => {
++    const inspection = inspectGgufFile(path);
++    if (inspection.valid) return { path, invalid };
++    if (inspection.exists) invalid.push(`${formatModelDiagnosticPath(path)}: ${inspection.details}`);
++    return { path: null, invalid };
++  };
++  if (/^https?:\/\//i.test(model)) {
++    return inspectHttpModel(DEFAULT_MODEL_CACHE_DIR, model, inspect) ?? { path: null, invalid };
++  }
++  return inspect(model);
  }
  
-@@ -4206,9 +4212,9 @@
+ type EnvOverride = {
+@@ -4206,9 +4217,9 @@
      if (!raw) return;
      const configured = configModels[key];
      const consequence = configured && configured !== raw
@@ -285,7 +352,7 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
    };
  
    add("INDEX_PATH", "overrides the SQLite index path; QMD reads/writes a different database");
-@@ -4287,12 +4293,12 @@
+@@ -4287,12 +4298,12 @@
    for (const check of checks) {
      const envValue = check.envValue?.trim();
      if (envValue && check.active === envValue) {
@@ -302,7 +369,7 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
      }
    }
  
-@@ -4330,7 +4336,7 @@
+@@ -4330,7 +4341,7 @@
    const cached: string[] = [];
    const invalid: string[] = [];
    for (const [model, roles] of unique) {
@@ -311,7 +378,7 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
      const inspection = findCachedModelInspection(model);
      invalid.push(...inspection.invalid.map(detail => `${label} (${detail})`));
      if (inspection.path) {
-@@ -5111,15 +5117,10 @@
+@@ -5111,15 +5122,10 @@
        await resolveLocalConfigTrust();
        const refresh = cli.values.refresh === undefined ? false : Boolean(cli.values.refresh);
        const activeModels = resolveModelsForRuntime();
@@ -328,7 +395,7 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
          refresh,
          cacheDir: DEFAULT_MODEL_CACHE_DIR,
          cli: Boolean(cli.values.progress),
-@@ -5127,7 +5128,7 @@
+@@ -5127,7 +5133,7 @@
        for (const result of results) {
          const size = formatBytes(result.sizeBytes);
          const note = result.refreshed ? "refreshed" : "cached/checked";
@@ -337,3 +404,132 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
        }
        break;
      }
+diff --git a/src/http-model-cache.ts b/src/http-model-cache.ts
+new file mode 100644
+--- /dev/null
++++ b/src/http-model-cache.ts
+@@ -0,0 +1,124 @@
++import { createHash } from "node:crypto";
++import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
++import { basename, join } from "node:path";
++import { setTimeout as delay } from "node:timers/promises";
++import { isBusyError, openDatabase, type Database } from "./db.js";
++
++type Generation = { directory: string; entrypoint: string; files: string[]; digest: string; sizeBytes: number };
++type Artifact = { path: string; sizeBytes: number; refreshed: boolean };
++const SCHEMA = "CREATE TABLE IF NOT EXISTS current_model (id INTEGER PRIMARY KEY CHECK(id=1), manifest TEXT NOT NULL)";
++
++function cacheRoot(cacheDir: string, model: string) {
++  return join(cacheDir, "http-v2", createHash("sha256").update(model).digest("hex"));
++}
++
++function openCatalog(root: string) {
++  // In rollback-journal mode, COMMIT drains readers of the old generation before it can be removed.
++  return openDatabase(join(root, "cache.sqlite"), { wal: false, busyTimeoutMs: 0 });
++}
++
++async function waitForLock<T>(op: () => T): Promise<T> {
++  const deadline = Date.now() + 120_000;
++  for (;;) {
++    try { return op(); }
++    catch (error) {
++      if (!isBusyError(error) || Date.now() >= deadline) throw error;
++      await delay(25);
++    }
++  }
++}
++
++function readGeneration(db: Database): Generation | undefined {
++  const row = db.prepare("SELECT manifest FROM current_model WHERE id=1").get<{ manifest: string }>();
++  return row && JSON.parse(row.manifest);
++}
++
++function available(root: string, generation: Generation | undefined): generation is Generation {
++  return !!generation && generation.files.every(file => existsSync(join(root, generation.directory, file)));
++}
++
++export function inspectHttpModel<T>(cacheDir: string, model: string, inspect: (path: string) => T): T | undefined {
++  const root = cacheRoot(cacheDir, model);
++  if (!existsSync(join(root, "cache.sqlite"))) return undefined;
++  const db = openCatalog(root);
++  try {
++    db.exec("PRAGMA busy_timeout = 250");
++    db.exec("BEGIN");
++    // The catalog can exist just before its first writer creates the table.
++    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='current_model'").get()) return undefined;
++    const generation = readGeneration(db);
++    return available(root, generation) ? inspect(join(root, generation.directory, generation.entrypoint)) : undefined;
++  } finally { db.close(); }
++}
++
++async function measure(dir: string, files: string[]) {
++  const digest = createHash("sha256");
++  let sizeBytes = 0;
++  for (const file of files) {
++    const path = join(dir, file);
++    const size = statSync(path).size;
++    sizeBytes += size;
++    digest.update(JSON.stringify([file, size]));
++    for await (const chunk of createReadStream(path)) digest.update(chunk);
++  }
++  return { digest: digest.digest("hex"), sizeBytes };
++}
++
++/** Select and use one complete generation while holding its SQLite read transaction. */
++export async function useHttpModel<T>(
++  cacheDir: string, model: string, refresh: boolean,
++  download: (dir: string) => Promise<{ entrypoint: string; files: string[] }>,
++  use: (artifact: Artifact) => Promise<T> | T,
++): Promise<T> {
++  const root = cacheRoot(cacheDir, model);
++  mkdirSync(root, { recursive: true });
++  const db = openCatalog(root);
++  let refreshed = false;
++  try {
++    await waitForLock(() => {
++      if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='current_model'").get()) db.exec(SCHEMA);
++    });
++    for (;;) {
++      db.exec("BEGIN");
++      const cached = await waitForLock(() => readGeneration(db));
++      if (!refresh && available(root, cached)) {
++        return await use({ path: join(root, cached.directory, cached.entrypoint), sizeBytes: cached.sizeBytes, refreshed });
++      }
++      db.exec("ROLLBACK");
++      await waitForLock(() => db.exec("BEGIN IMMEDIATE"));
++      const previous = readGeneration(db);
++      if (!refresh && available(root, previous)) {
++        db.exec("ROLLBACK");
++        continue;
++      }
++      // Only a writer stages files. A non-current directory can only be an abandoned stage or a drained generation.
++      for (const name of readdirSync(root)) {
++        if (name.startsWith("model-") && name !== previous?.directory) {
++          rmSync(join(root, name), { recursive: true, force: true });
++        }
++      }
++      const staging = mkdtempSync(join(root, "model-"));
++      try {
++        const { entrypoint, files } = await download(staging);
++        files.sort();
++        const measured = await measure(staging, files);
++        if (available(root, previous) && previous.digest === measured.digest && previous.entrypoint === entrypoint) {
++          db.exec("ROLLBACK");
++          rmSync(staging, { recursive: true, force: true });
++        } else {
++          const generation: Generation = { directory: basename(staging), entrypoint, files, ...measured };
++          db.prepare("INSERT INTO current_model VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET manifest=excluded.manifest")
++            .run(JSON.stringify(generation));
++          await waitForLock(() => db.exec("COMMIT"));
++          refreshed = !!previous;
++        }
++      } catch (error) {
++        rmSync(staging, { recursive: true, force: true });
++        throw error;
++      }
++      // Once COMMIT publishes the replacement, all pre-publication loaders have opened their files.
++      if (refreshed && previous) rmSync(join(root, previous.directory), { recursive: true, force: true });
++      refresh = false;
++    }
++  } finally { db.close(); }
++}
