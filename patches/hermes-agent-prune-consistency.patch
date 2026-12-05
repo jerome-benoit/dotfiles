@@ -218,23 +218,27 @@ diff --git a/persistence/sqlite/housekeeping/_retirement.py b/persistence/sqlite
 diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite/housekeeping/maintenance.py
 --- a/persistence/sqlite/housekeeping/maintenance.py
 +++ b/persistence/sqlite/housekeeping/maintenance.py
-@@ -16,6 +16,7 @@
+@@ -16,8 +16,9 @@
  import os
  import time
  from dataclasses import asdict
 +from contextlib import contextmanager
  from pathlib import Path
- from collections.abc import Mapping
+-from collections.abc import Mapping
++from collections.abc import Callable, Mapping
  from typing import Optional
-@@ -31,6 +32,7 @@
+ 
+ from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
+@@ -31,6 +32,8 @@
  
  from .._backend import SQLiteStore, register_repository, translated
  from .._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRIGGERS
 +from .._state.keys import prefix_range
++from .._state.repair import _open_lock_file, _release_lock_handle, _try_lock_nonblocking
  from ..conversation._store.core import _delete_unreferenced_system_prompts
  from ..conversation._store.retirement import _local_conversations, retire_prunable
  from ..conversation._store.sessions import _cwd_prefix_clause, _set_lineage_column_in_transaction
-@@ -38,7 +40,7 @@
+@@ -38,7 +41,7 @@
  from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
  from ..gateway._routes import _sql_session_last_active
  from ._portability import SessionPortability
@@ -243,7 +247,7 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
  
  __all__ = ["SQLiteSessionMaintenance"]
  
-@@ -57,6 +59,40 @@
+@@ -57,6 +60,40 @@
  # and live session turns interleave without hitting SQLITE_BUSY / WriterMutexTimeout.
  logger = logging.getLogger(__name__)
  _PRUNE_TX_BATCH = 200
@@ -284,7 +288,17 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
  
  
  def _group_lineage_batches(
-@@ -376,16 +412,14 @@
+@@ -368,7 +405,8 @@
+ 
+     def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *,
+                        criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False,
+-                       media_root: str) -> PruneResult:
++                       media_root: str, transcript_dir: Optional[Path] = None) -> PruneResult:
++        transcript_root = os.fspath(transcript_dir) if transcript_dir is not None else None
+         filters = asdict(criteria)
+         if filters.get("include_open"):
+             # Deletion is not reversible, so the ended-session guard is structural here: the
+@@ -376,16 +414,14 @@
              raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
          where, where_params = _prune_where(older_than_days, source, filters, whole_lineages=True)
          removed_ids: list[str] = []
@@ -307,13 +321,14 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
                  # Phase 2: commit each batch in its own short write transaction so concurrent writers
                  # (turn-lease refreshes, heartbeats, active turns) interleave between batches.
                  try:
-@@ -413,42 +447,55 @@
+@@ -413,42 +449,84 @@
                                  conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({ph})", chunk)
                                  conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
                                  conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
 +                            _mark_prompt_cleanup(conn)
-+                            conn.executemany("INSERT OR IGNORE INTO state_meta(key,value) VALUES (?,?)",
-+                                             ((PRUNE_TRANSCRIPT_PREFIX + sid, sid) for sid in retired))
++                            if transcript_root is not None:
++                                conn.executemany("INSERT INTO state_meta(key,value) VALUES (?,?)",
++                                                 ((PRUNE_TRANSCRIPT_PREFIX + sid, transcript_root) for sid in retired))
                              return retired
 -                        removed_ids.extend(holder._execute_write(_do_batch))
 +                        holder._execute_write(_do_batch, on_commit=removed_ids.extend)
@@ -351,17 +366,45 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
 +            if pending:
 +                holder._execute_write(lambda conn: _cleanup_prune(conn, pending_only=True))
 +
-+    def pending_prune_transcripts(self) -> tuple[SessionId, ...]:
-+        with translated(), self._store.holder()._read_ctx(bounded_writer=True) as conn:
-+            rows = conn.execute("SELECT value FROM state_meta WHERE key >= ? AND key < ?"
-+                                " AND NOT EXISTS (SELECT 1 FROM sessions WHERE id = state_meta.value)",
-+                                prefix_range(PRUNE_TRANSCRIPT_PREFIX))
-+            return tuple(SessionId(row[0]) for row in rows)
-+
-+    def complete_prune_transcripts(self, ids: tuple[SessionId, ...]) -> None:
-+        with translated():
-+            self._store.holder()._execute_write(lambda conn: conn.executemany(
-+                "DELETE FROM state_meta WHERE key = ?", ((PRUNE_TRANSCRIPT_PREFIX + sid,) for sid in ids)))
++    def drain_prune_transcripts(self, remove: Callable[[Path, tuple[SessionId, ...]], None]) -> bool:
++        holder = self._store.holder()
++        # Serialize reading, unlinking and acknowledging across threads and CLI/gateway
++        # processes. Do not hold the SQLite writer mutex during filesystem I/O.
++        _, lock = _open_lock_file(holder.db_path, ".prune-transcripts.lock",
++                                  "prune transcripts", "leaving transcript cleanup pending.")
++        if lock is None:
++            return False
++        try:
++            _try_lock_nonblocking(lock)
++        except OSError:
++            lock.close()
++            return False
++        try:
++            with translated():
++                with holder._read_ctx(bounded_writer=True) as conn:
++                    rows = conn.execute("SELECT key,value FROM state_meta WHERE key >= ? AND key < ?",
++                                        prefix_range(PRUNE_TRANSCRIPT_PREFIX)).fetchall()
++                by_directory: dict[str, list[SessionId]] = {}
++                for key, directory in rows:
++                    by_directory.setdefault(directory, []).append(SessionId(key[len(PRUNE_TRANSCRIPT_PREFIX):]))
++                complete = True
++                for directory, ids in by_directory.items():
++                    root = Path(directory)
++                    if not root.is_absolute():
++                        logger.warning("state.db prune receipt has no absolute transcript directory")
++                        complete = False
++                        continue
++                    try:
++                        remove(root, tuple(ids))
++                    except OSError as exc:
++                        logger.warning("state.db deferred prune transcript cleanup: %s", exc)
++                        complete = False
++                        continue
++                    holder._execute_write(lambda conn: conn.executemany(
++                        "DELETE FROM state_meta WHERE key = ?", ((PRUNE_TRANSCRIPT_PREFIX + sid,) for sid in ids)))
++                return complete
++        finally:
++            _release_lock_handle(lock)
  
      def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
          cutoff = time.time() - 86400
@@ -382,7 +425,7 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
                      def _do_batch(conn, _batch=batch):
                          still_empty = _select_matching_ids(
                              conn, _batch,
-@@ -467,15 +514,16 @@
+@@ -467,15 +545,16 @@
                              cph = _placeholders(chunk)
                              conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({cph})", chunk)
                              conn.execute(f"DELETE FROM sessions WHERE id IN ({cph})", chunk)
@@ -401,7 +444,7 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
                  except sqlite3.OperationalError as exc:
                      if not is_sqlite_lock_error(exc):
                          raise
-@@ -486,7 +534,7 @@
+@@ -486,7 +565,7 @@
          cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
          srcs = STALE_OPEN_EMPTY_SOURCES
          removed_ids: list[str] = []
@@ -410,7 +453,7 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
              holder = self._store.holder()
              stale_predicate = (
                  f"ended_at IS NULL AND {_not_pinned_sql('sessions')} AND title IS NULL "
-@@ -495,46 +543,32 @@
+@@ -495,46 +574,32 @@
                  "AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
              )
              stale_params = (*srcs, cutoff, cutoff)
@@ -485,7 +528,17 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
 diff --git a/persistence/housekeeping/maintenance.py b/persistence/housekeeping/maintenance.py
 --- a/persistence/housekeeping/maintenance.py
 +++ b/persistence/housekeeping/maintenance.py
-@@ -140,10 +140,11 @@
+@@ -9,7 +9,8 @@
+ 
+ from dataclasses import dataclass, fields
+ from datetime import timedelta
+-from typing import Mapping, Optional, Protocol, Sequence, runtime_checkable
++from pathlib import Path
++from typing import Callable, Mapping, Optional, Protocol, Sequence, runtime_checkable
+ 
+ from ..conversation.messages import TranscriptRow
+ from ..core.identity import JsonValue, SessionId
+@@ -140,10 +141,11 @@
  
  @dataclass(frozen=True, slots=True)
  class PruneResult:
@@ -498,25 +551,31 @@ diff --git a/persistence/housekeeping/maintenance.py b/persistence/housekeeping/
  
  
  @dataclass(frozen=True, slots=True)
-@@ -325,6 +326,18 @@
-         """Delete the ended rows the whole-lineage selection matches, in one write: a compression ancestor is kept while any continuation after it is not selected; with ``exclude_active_write_guards`` a row under a live turn lease or compression lock is skipped (expired guards are reclaimed); a row whose ledger holds work is skipped; deleted ids are retired. Children of deleted rows are detached, never cascaded. ``criteria.include_open`` raises ``ValueError``. ``media_root`` as for ``SessionRepository.delete``."""
-         ...
+@@ -321,8 +323,22 @@
+ class SessionMaintenance(Protocol):
+     """Maintenance verbs on the handle's bound profile; see the module docstring for the prune selection."""
  
+-    def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False, media_root: str) -> PruneResult:
+-        """Delete the ended rows the whole-lineage selection matches, in one write: a compression ancestor is kept while any continuation after it is not selected; with ``exclude_active_write_guards`` a row under a live turn lease or compression lock is skipped (expired guards are reclaimed); a row whose ledger holds work is skipped; deleted ids are retired. Children of deleted rows are detached, never cascaded. ``criteria.include_open`` raises ``ValueError``. ``media_root`` as for ``SessionRepository.delete``."""
++    def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False, media_root: str, transcript_dir: Optional[Path] = None) -> PruneResult:
++        """Prune matching ended sessions in bounded transactions. Keep a compression ancestor if
++        any continuation stays. Skip rows whose ledger holds work and, when requested, rows with
++        active write guards. Detach surviving children. Refuse ``criteria.include_open``.
++
++        If supplied, ``transcript_dir`` is the caller's trusted absolute directory. Each deletion
++        records its transcript cleanup there in the same commit, for ``drain_prune_transcripts``.
++        """
++        ...
++
 +    def retry_prune_cleanup(self) -> None:
 +        """Retry deferred prompt and tombstone reclamation without deleting any sessions."""
 +        ...
 +
-+    def pending_prune_transcripts(self) -> tuple[SessionId, ...]:
-+        """Return committed prune IDs whose transcript removal has not been acknowledged."""
-+        ...
-+
-+    def complete_prune_transcripts(self, ids: tuple[SessionId, ...]) -> None:
-+        """Acknowledge records only after their transcript files have been removed."""
-+        ...
-+
-     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
-         """Delete every ended, untitled ``GHOST_SESSION_SOURCE`` row that started more than ``GHOST_SESSION_MIN_AGE`` ago and holds no message row, skipping rows whose ledger holds work, in one write; return the deleted ids. ``media_root`` as for ``SessionRepository.delete``."""
++    def drain_prune_transcripts(self, remove: Callable[[Path, tuple[SessionId, ...]], None]) -> bool:
++        """Remove and acknowledge pending transcripts exclusively; false means retry is needed."""
          ...
+ 
+     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
 diff --git a/session_retention.py b/session_retention.py
 --- a/session_retention.py
 +++ b/session_retention.py
@@ -531,7 +590,7 @@ diff --git a/session_retention.py b/session_retention.py
  
  # caplog tests pin the "hermes_state" logger name.
  logger = logging.getLogger("hermes_state")
-@@ -109,6 +110,79 @@
+@@ -109,6 +110,74 @@
          remove_session_files(sessions_dir, removed_ids)
  
  
@@ -546,23 +605,16 @@ diff --git a/session_retention.py b/session_retention.py
 +    return committed
 +
 +
-+def _finish_prune_cleanup(store, store_home, sessions_dir, committed=()) -> bool:
++def _finish_prune_cleanup(store, store_home) -> bool:
 +    """Return whether any post-commit work needs retrying."""
-+    incomplete = False
++    def remove(directory, ids):
++        SessionArtifacts(directory).remove_for(ids, strict=True)
++
 +    try:
-+        pending = store.maintenance.pending_prune_transcripts()
-+    except StoreContention:
-+        # Fresh receipts can still be removed without SQLite. Unseen IDs remain queued.
-+        pending = committed
++        incomplete = not store.maintenance.drain_prune_transcripts(remove)
++    except StoreContention as exc:
++        logger.warning("state.db deferred prune transcript cleanup: %s", exc)
 +        incomplete = True
-+    if pending:
-+        try:
-+            SessionArtifacts(Path(sessions_dir) if sessions_dir is not None else Path(store_home) / "sessions").remove_for(
-+                pending, strict=True)
-+            store.maintenance.complete_prune_transcripts(pending)
-+        except (OSError, StoreContention) as exc:
-+            logger.warning("state.db deferred prune transcript cleanup: %s", exc)
-+            incomplete = True
 +    try:
 +        collect_retired_media(store, store_home)
 +    except (OSError, StoreContention) as exc:
@@ -571,14 +623,14 @@ diff --git a/session_retention.py b/session_retention.py
 +    return incomplete
 +
 +
-+def retry_prune_cleanup(store, store_home, *, sessions_dir: Optional[Path] = None) -> bool:
++def retry_prune_cleanup(store, store_home) -> bool:
 +    """Replay deferred work without selecting more sessions. Return whether retry is still needed."""
 +    incomplete = False
 +    try:
 +        store.maintenance.retry_prune_cleanup()
 +    except StoreContention:
 +        incomplete = True
-+    return _finish_prune_cleanup(store, store_home, sessions_dir) or incomplete
++    return _finish_prune_cleanup(store, store_home) or incomplete
 +
 +
 +def prune_sessions_and_cleanup(store, store_home, older_than_days: Optional[float] = 90,
@@ -586,22 +638,24 @@ diff --git a/session_retention.py b/session_retention.py
 +                               exclude_active_write_guards: bool = False, media_root: str,
 +                               sessions_dir: Optional[Path] = None) -> PruneResult:
 +    """Run post-commit effects even if a later prune batch fails."""
++    transcript_dir = Path(sessions_dir).resolve() if sessions_dir is not None else None
 +    try:
 +        outcome = store.maintenance.prune_sessions(
 +            older_than_days=older_than_days, source=source, criteria=criteria,
-+            exclude_active_write_guards=exclude_active_write_guards, media_root=media_root)
++            exclude_active_write_guards=exclude_active_write_guards, media_root=media_root,
++            transcript_dir=transcript_dir)
 +    except (Exception, KeyboardInterrupt) as exc:  # health: allow BLE001 -- preserve post-commit work before reporting the failure
 +        committed = getattr(exc, "committed_ids", ())
 +        if committed:
 +            try:
 +                emit_session_deleted(store_home, committed, reason="prune", sessions_dir=sessions_dir)
-+                _finish_prune_cleanup(store, store_home, sessions_dir, committed)
++                _finish_prune_cleanup(store, store_home)
 +            except Exception:
 +                logger.warning("state.db partial prune cleanup failed", exc_info=True)
 +        raise
 +    try:
 +        emit_session_deleted(store_home, outcome.deleted_ids, reason="prune", sessions_dir=sessions_dir)
-+        deferred = _finish_prune_cleanup(store, store_home, sessions_dir, outcome.deleted_ids)
++        deferred = _finish_prune_cleanup(store, store_home)
 +    except (Exception, KeyboardInterrupt) as exc:
 +        exc.__dict__["committed_ids"] = outcome.deleted_ids
 +        raise
@@ -611,7 +665,7 @@ diff --git a/session_retention.py b/session_retention.py
  def archive_sessions(store, store_home, older_than_days: Optional[float] = None, source: Optional[str] = None, *,
                       criteria: PruneCriteria = PruneCriteria()) -> int:
      """Bulk soft-hide with the prune filter surface, archiving each match's lineage as a unit; idempotent. Returns the matches. Unarchived rows only unless ``criteria.archived`` says otherwise. A lineage is matched through its TIP only: an old compression ancestor never qualifies on its own age, or the fan-out would hide an open, recently active continuation."""
-@@ -200,9 +274,13 @@
+@@ -200,9 +269,13 @@
          # Startup-watchdog leases: each long step is I/O-bound (near-zero CPU), which the
          # watchdog's CPU fallback misreads as a parked deadlock; the lease is renewed per step.
          report_startup_progress(900.0, phase="state_db_auto_prune")
@@ -628,7 +682,7 @@ diff --git a/session_retention.py b/session_retention.py
          result["pruned"] = pruned = outcome.count
          # Stale open-empty reconciliation before the orphan sweep: an empty row of a fire-driven
          # source holds nothing to resume, so it is deleted outright (past STALE_OPEN_EMPTY_MIN_AGE,
-@@ -214,12 +292,18 @@
+@@ -214,12 +287,18 @@
          # ``reaped`` is bound before it runs: a failure there keeps the freed rows in the count
          # (and in the VACUUM consideration) and still lets the sweep and the throttle stamp run.
          reaped: tuple = ()
@@ -648,7 +702,7 @@ diff --git a/session_retention.py b/session_retention.py
              logger.warning("state.db stale open-empty reap failed: %s", exc)
          result["reaped_open_empty"] = reaped_count = len(reaped)
          report_startup_progress(900.0, phase="state_db_auto_sweep")
-@@ -258,8 +342,11 @@
+@@ -258,8 +337,11 @@
                  logger.debug("state.db auto-maintenance: skipping VACUUM, only "
                               "%.1f%% of pages reclaimable (threshold %.0f%%)",
                               ratio * 100.0, min_vacuum_freelist_ratio * 100.0)
@@ -673,7 +727,7 @@ diff --git a/hermes_cli/sessions_cmd.py b/hermes_cli/sessions_cmd.py
 +            owner = getattr(args, "owner_endpoint", None)
 +            if owner is None:
 +                from session_retention import retry_prune_cleanup
-+                if retry_prune_cleanup(persistence, persistence.scope.profile_dir, sessions_dir=_sessions_dir()):
++                if retry_prune_cleanup(persistence, persistence.scope.profile_dir):
 +                    print("Prune cleanup incomplete; run it again to finish.")
 +            else:
 +                from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
@@ -797,7 +851,7 @@ diff --git a/gateway/session_prune.py b/gateway/session_prune.py
      if sum(modes) != 1 or (
              never_active is not None and (isinstance(never_active, bool) or not isinstance(never_active, (int, float))
                                            or never_active < 0)) or (
-@@ -43,20 +44,24 @@
+@@ -43,20 +44,23 @@
      filters = _filters(params['filters']) if 'filters' in params else None
      authority._require_admission_open()
      from gateway.session_runtime_workers import track_mutation
@@ -819,13 +873,12 @@ diff --git a/gateway/session_prune.py b/gateway/session_prune.py
      # Same transcript dir the CLI's local prune unlinks under (dispatch runs in the owner's scope).
      sessions_dir = Path(get_hermes_home()) / 'sessions'
 +    if cleanup_only:
-+        incomplete = await asyncio.to_thread(retry_prune_cleanup, store, store.scope.profile_dir,
-+                                             sessions_dir=sessions_dir)
++        incomplete = await asyncio.to_thread(retry_prune_cleanup, store, store.scope.profile_dir)
 +        return {'deleted': 0, 'incomplete': True} if incomplete else {'deleted': 0}
      media_root = str(native_inputs_root())
  
      def prune_never_active():
-@@ -71,22 +76,9 @@
+@@ -71,22 +75,9 @@
      def prune_sessions():
          bounds = {key: filters[key] for key in ('older_than_days', 'source') if key in filters}
          criteria = PruneCriteria(**{key: value for key, value in filters.items() if key not in bounds})
@@ -851,7 +904,7 @@ diff --git a/gateway/session_prune.py b/gateway/session_prune.py
  
      def delete_named(named_ids):  # the dashboard's bulk delete (``hermes_cli/web_routers/sessions.py``)
          outcome = store.sessions.delete_many(named_ids, skip_guarded=True, include_compression_chain=True,
-@@ -123,5 +115,7 @@
+@@ -123,5 +114,7 @@
                  retire_live_sessions(authority, list(committed))
              raise
          result = {'deleted': outcome.count}

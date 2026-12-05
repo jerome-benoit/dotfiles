@@ -65,7 +65,7 @@ diff --git a/src/db.ts b/src/db.ts
 diff --git a/src/llm.ts b/src/llm.ts
 --- a/src/llm.ts
 +++ b/src/llm.ts
-@@ -8,6 +8,8 @@
+@@ -8,8 +8,11 @@
    Llama,
    LlamaModel,
    LlamaEmbeddingContext,
@@ -73,8 +73,37 @@ diff --git a/src/llm.ts b/src/llm.ts
 +  ModelDownloader,
    Token as LlamaToken,
  } from "node-llama-cpp";
++import type * as NodeLlamaCppSdk from "node-llama-cpp";
  
-@@ -75,9 +77,10 @@
+ type StdoutChunk = string | Uint8Array;
+ type WriteCallback = (err?: Error | null) => void;
+@@ -27,16 +30,19 @@
+   LlamaLogLevel: { error: unknown };
+ };
+ 
+-let nodeLlamaCppImport: Promise<NodeLlamaCppModule> | null = null;
++let nodeLlamaCppImport: Promise<typeof NodeLlamaCppSdk> | undefined;
++let nodeLlamaCppTestModule: NodeLlamaCppModule | null = null;
++
++function loadNodeLlamaCppSdk() {
++  return nodeLlamaCppImport ??= withNativeStdoutRedirectedToStderr(() => import("node-llama-cpp"));
++}
++
+ async function loadNodeLlamaCpp(): Promise<NodeLlamaCppModule> {
+-  nodeLlamaCppImport ??= withNativeStdoutRedirectedToStderr(
+-    () => import("node-llama-cpp") as Promise<NodeLlamaCppModule>
+-  );
+-  return nodeLlamaCppImport;
++  return nodeLlamaCppTestModule ?? await loadNodeLlamaCppSdk() as NodeLlamaCppModule;
+ }
+ 
+ export function setNodeLlamaCppModuleForTest(module: NodeLlamaCppModule | null): void {
+-  nodeLlamaCppImport = module ? Promise.resolve(module) : null;
++  nodeLlamaCppTestModule = module;
+   failedGpuInitModes.clear();
+   noGpuAccelerationWarningShown = false;
+   cpuForcedPrebuiltFallbackWarningShown = false;
+@@ -75,9 +81,10 @@
  }
  
  import { homedir } from "os";
@@ -87,7 +116,7 @@ diff --git a/src/llm.ts b/src/llm.ts
  import { RemoteEmbedder, isRemoteEmbedModel, type RemoteEmbedOptions } from "./remote-embed.js";
  import { JevReranker, isJevModel, type JevRerankOptions } from "./jev.js";
  
-@@ -531,8 +534,128 @@
+@@ -531,8 +538,132 @@
    return { directory: cacheDir, cli };
  }
  
@@ -119,7 +148,7 @@ diff --git a/src/llm.ts b/src/llm.ts
 +
 +function ggufTensorsFit(info: GgufFileInfo, size: bigint): boolean {
 +  const { tensorInfo, infoEndOffset } = info;
-+  if ((info.version !== 2 && info.version !== 3) || !tensorInfo?.length
++  if ((info.version !== 2 && info.version !== 3) || !tensorInfo
 +    || infoEndOffset === undefined || !Number.isSafeInteger(infoEndOffset) || infoEndOffset < 0) return false;
 +  const alignment = BigInt(info.metadata.general?.alignment ?? 32);
 +  if (alignment <= 0n || (alignment & (alignment - 1n)) !== 0n) return false;
@@ -141,10 +170,10 @@ diff --git a/src/llm.ts b/src/llm.ts
 +}
 +
 +function ggufPartNames(entrypoint: string, count: number): string[] {
-+  const split = /^(.*)-00001-of-(\d{5})\.gguf$/i.exec(entrypoint);
++  const split = /^(.+)-00001-of-(\d{5})\.gguf$/.exec(entrypoint);
 +  if (!split) return count === 1 ? [entrypoint] : [];
 +  return Number(split[2]) === count
-+    ? Array.from({ length: count }, (_, i) => `${split[1]}-${String(i + 1).padStart(5, "0")}-of-${split[2]}${entrypoint.slice(-5)}`)
++    ? Array.from({ length: count }, (_, i) => `${split[1]}-${String(i + 1).padStart(5, "0")}-of-${split[2]}.gguf`)
 +    : [];
 +}
 +
@@ -154,9 +183,7 @@ diff --git a/src/llm.ts b/src/llm.ts
 +): Promise<T> {
 +  const label = displayModelUri(model);
 +  return useHttpModel(cacheDir, model, refresh, async staging => {
-+    // Keep the platform-native SDK behind the same lazy boundary as ordinary model loading.
-+    const { createModelDownloader, readGgufFileInfo } =
-+      await withNativeStdoutRedirectedToStderr(() => import("node-llama-cpp"));
++    const { createModelDownloader, readGgufFileInfo } = await loadNodeLlamaCppSdk();
 +    let download: ModelDownloader | undefined;
 +    let entrypoint: string;
 +    try {
@@ -178,6 +205,7 @@ diff --git a/src/llm.ts b/src/llm.ts
 +      if (names.length === 0 || names.length !== paths.size) throw new Error("Missing GGUF parts");
 +      let totalTensors = 0n;
 +      let expectedTensors: number | bigint | undefined;
++      const tensorNames = new Set<string>();
 +      for (const [i, name] of names.entries()) {
 +        const path = paths.get(name);
 +        if (path === undefined) throw new Error("Missing GGUF part");
@@ -192,10 +220,15 @@ diff --git a/src/llm.ts b/src/llm.ts
 +        if (!ggufTensorsFit(info, stat.size) || Number(split?.count ?? 1) !== names.length || part !== i) {
 +          throw new Error("Invalid GGUF tensor layout or split");
 +        }
++        for (const tensor of info.tensorInfo!) {
++          if (tensorNames.has(tensor.name)) throw new Error("Duplicate GGUF tensor name");
++          tensorNames.add(tensor.name);
++        }
 +        if (i === 0) expectedTensors = split?.tensors?.count;
 +        totalTensors += BigInt(info.tensorCount);
 +      }
-+      if (names.length > 1 && (expectedTensors === undefined || BigInt(expectedTensors) !== totalTensors)) {
++      if (totalTensors === 0n || (names.length > 1
++        && (expectedTensors === undefined || BigInt(expectedTensors) !== totalTensors))) {
 +        throw new Error("Incomplete GGUF tensor set");
 +      }
 +    } catch {
@@ -217,7 +250,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    options: { refresh?: boolean; cacheDir?: string; cli?: boolean } = {}
  ): Promise<PullResult[]> {
    const cacheDir = options.cacheDir || MODEL_CACHE_DIR;
-@@ -541,14 +664,30 @@
+@@ -541,14 +672,30 @@
    }
  
    const results: PullResult[] = [];
@@ -253,7 +286,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        continue;
      }
      let refreshed = false;
-@@ -1053,7 +1192,7 @@
+@@ -1053,7 +1200,7 @@
    private readonly _ciMode = !!process.env.CI;
    private llama: Llama | null = null;
    private embedModel: LlamaModel | null = null;
@@ -262,7 +295,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    private embedContexts: LlamaEmbeddingContext[] = [];
    private generateModel: LlamaModel | null = null;
    private rerankModel: LlamaModel | null = null;
-@@ -1112,7 +1251,7 @@
+@@ -1112,7 +1259,7 @@
      if (isJevModel(this.rerankModelUri)) {
        this.jevReranker = new JevReranker(this.rerankModelUri, config.rerankOptions);
      } else if (config.rerankOptions !== undefined) {
@@ -271,7 +304,7 @@ diff --git a/src/llm.ts b/src/llm.ts
      }
      this.modelCacheDir = config.modelCacheDir || MODEL_CACHE_DIR;
      this.expandContextSize = resolveExpandContextSize(config.expandContextSize);
-@@ -1268,7 +1407,7 @@
+@@ -1268,7 +1415,7 @@
        if (this.embedModel) {
          await this.embedModel.dispose();
          this.embedModel = null;
@@ -280,7 +313,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        }
        if (this.generateModel) {
          await this.generateModel.dispose();
-@@ -1452,6 +1591,13 @@
+@@ -1452,6 +1599,13 @@
      return modelPath;
    }
  
@@ -294,7 +327,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    /**
     * Load embedding model (lazy)
     */
-@@ -1465,10 +1611,16 @@
+@@ -1465,10 +1619,16 @@
  
      this.embedModelLoadPromise = (async () => {
        const llama = await this.ensureLlama();
@@ -314,7 +347,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        // Model loading counts as activity - ping to keep alive
        this.touchActivity();
        return model;
-@@ -1544,15 +1696,11 @@
+@@ -1544,15 +1704,11 @@
        // figure was measured for nomic-embed; Qwen3-Embedding-0.6B is ~1190 MB
        // and opening 8 of those exhausted VRAM so the reranker could not load (#799).
        let perContextMB = BASELINE_EMBED_CONTEXT_MB;
@@ -335,7 +368,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        }
        const n = await this.computeParallelism(perContextMB, EMBED_POOL_RERANK_RESERVE_MB);
        const threads = await this.threadsPerContext(n);
-@@ -1599,8 +1747,7 @@
+@@ -1599,8 +1755,7 @@
  
        this.generateModelLoadPromise = (async () => {
          const llama = await this.ensureLlama();
@@ -345,7 +378,7 @@ diff --git a/src/llm.ts b/src/llm.ts
          this.generateModel = model;
          return model;
        })();
-@@ -1631,8 +1778,7 @@
+@@ -1631,8 +1786,7 @@
  
      this.rerankModelLoadPromise = (async () => {
        const llama = await this.ensureLlama();
@@ -355,7 +388,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        this.rerankModel = model;
        // Model loading counts as activity - ping to keep alive
        this.touchActivity();
-@@ -2319,7 +2465,7 @@
+@@ -2319,7 +2473,7 @@
      if (this.embedModel) {
        await disposeWithTimeout("embedding model", () => this.embedModel!.dispose());
        this.embedModel = null;
