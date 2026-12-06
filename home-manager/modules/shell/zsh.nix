@@ -11,6 +11,38 @@ let
   distroIds = config.modules.core.distro.ids;
   profileModules = config.modules.core.profile.modules;
   mkSystemPackage = config.modules.core.lib.mkSystemPackage;
+  ghTokenInit = ''
+    () {
+      emulate -L zsh
+      unsetopt XTRACE
+      local token line marker=' # home-manager: gh fallback'
+      local -a nix_config_lines
+      local -i changed=0
+
+      for line in "''${(@f)NIX_CONFIG}"; do
+        if [[ "$line" == 'extra-access-tokens = github.com='*"$marker" ]]; then
+          changed=1
+        else
+          nix_config_lines+=("$line")
+        fi
+      done
+
+      if [[ -o interactive ]]; then
+        unset GH_CLI_AUTH_TOKEN
+      fi
+      if command -v gh >/dev/null 2>&1 &&
+         token=$(gh auth token --hostname github.com 2>/dev/null) && [[ -n "$token" ]]; then
+        nix_config_lines+=("extra-access-tokens = github.com=$token$marker")
+        changed=1
+        if [[ -o interactive ]]; then
+          export GH_CLI_AUTH_TOKEN="$token"
+        fi
+      fi
+      if (( changed )); then
+        export NIX_CONFIG="''${(F)nix_config_lines}"
+      fi
+    }
+  '';
 in
 {
   options.modules.shell.zsh = {
@@ -197,26 +229,16 @@ in
             source "$shell_secrets"
           fi
         fi
+
+        ${ghTokenInit}
       '';
 
       envExtra = ''
         [[ -f "$HOME/.cargo/env" ]] && . "$HOME/.cargo/env"
 
-        () {
-          emulate -L zsh
-          unsetopt XTRACE
-          local token
-          if [[ -o interactive ]]; then
-            unset GH_CLI_AUTH_TOKEN
-          fi
-          if command -v gh >/dev/null 2>&1 &&
-             token=$(gh auth token --hostname github.com 2>/dev/null) && [[ -n "$token" ]]; then
-            export NIX_CONFIG="$NIX_CONFIG"$'\n'"extra-access-tokens = github.com=$token"
-            if [[ -o interactive ]]; then
-              export GH_CLI_AUTH_TOKEN="$token"
-            fi
-          fi
-        }
+        if [[ ! -o interactive ]]; then
+          ${ghTokenInit}
+        fi
       '';
 
       profileExtra = ''

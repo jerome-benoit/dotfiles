@@ -130,7 +130,7 @@ Shell configuration with oh-my-zsh:
 - Base plugins: colorize, screen, docker, python, poetry, rust, deno, volta, node, npm, etc.
 - Dynamic plugins based on: profile modules, distro, platform
 - Custom init: `_hm_switch`, editor/SSH setup, DVM support and permission-checked secrets loading
-- envExtra: Load the Cargo environment and fill a missing `github.com` entry in Nix's access tokens from `gh auth token --hostname github.com`. Interactive Zsh also exports the gh token as `GH_CLI_AUTH_TOKEN` at startup. Commands inherit it; use this shell only with trusted programs.
+- Load the Cargo environment and refresh the shell-managed GitHub fallback for Nix without replacing explicit access tokens. Interactive Zsh also exports `GH_CLI_AUTH_TOKEN` after shell initialization. Commands inherit it; use this shell only with trusted programs.
 - Profile: Volta setup, PATH configuration, .zprofile.d scripts sourcing
 
 ### fzf.nix

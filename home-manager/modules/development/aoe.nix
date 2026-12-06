@@ -22,8 +22,8 @@ let
       baseAoePackage.overrideAttrs (previousAttrs: {
         patches = (previousAttrs.patches or [ ]) ++ [
           ../../../patches/agent-of-empires-cursor-executable.patch
-          # Workaround: Skip CLI startup side effects when reading the shell token.
-          # Remove when the pinned AoE exposes a read-only token lookup.
+          # Workaround: Read the shell token without CLI startup or partial URL writes.
+          # Remove when the pinned AoE supports read-only lookup and atomic URL publication.
           ../../../patches/agent-of-empires-read-only-token.patch
         ];
         env = (previousAttrs.env or { }) // {
