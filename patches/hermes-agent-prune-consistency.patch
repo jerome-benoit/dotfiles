@@ -3,7 +3,7 @@
 # intent: preserve whole conversations, report committed batches across interruption, and resume incomplete pruning and transcript cleanup.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/164679 supplies the whole-conversation filter and gateway committed-ID cleanup in this pin.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/165053 tracks failed transcript cleanup that is not retried.
-# removal: remove when all prune paths preserve conversations, bound discovery, and resume incomplete deletion and cleanup.
+# removal: remove when all prune paths preserve conversations, bound fallback writer-mutex acquisition during discovery, and resume incomplete deletion and cleanup.
 diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
 --- a/persistence/sqlite/_holder.py
 +++ b/persistence/sqlite/_holder.py

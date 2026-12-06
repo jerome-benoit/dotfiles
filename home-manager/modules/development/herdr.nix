@@ -22,8 +22,8 @@ let
       (package.override { herdr-core = cfg.corePackage; }).overrideAttrs (
         previousAttrs:
         lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
-          # Workaround: Nix-managed apps must not rewrite user CLI launchers.
-          # Remove when nixpkgs disables automatic CLI link installation.
+          # Policy: Nix-managed Desktop startup must not install or refresh user CLI links.
+          # Remove when the package can opt out of CLI-link installation, including copied bundles.
           patches = (previousAttrs.patches or [ ]) ++ [
             ../../../patches/herdr-desktop-nix-cli-link.patch
           ];
