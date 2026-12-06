@@ -1,0 +1,69 @@
+# base: tobi/qmd 335195b753096a232a6a0171ec9c1e11f0d51719
+# prerequisites: none
+# intent: preserve the ordered candidates for batch and choice without per-document cache reuse or deduplication.
+# upstream: https://github.com/tobi/qmd/pull/1169 introduced batch and choice reranking.
+# removal: remove when upstream compares the same ordered candidates on cold and warm batch and choice calls.
+diff --git a/src/jev.ts b/src/jev.ts
+--- a/src/jev.ts
++++ b/src/jev.ts
+@@ -193,6 +193,10 @@
+     this.modelName = `${prefix}:${createHash("sha256").update(identity).digest("hex")}`;
+   }
+ 
++  get requiresFullCandidateSet(): boolean {
++    return this.style !== "pair";
++  }
++
+   private buildPairPayload(query: string, doc: { text: string; title?: string }): unknown {
+     const state = doc.title
+       ? { query, document_title: doc.title, document: doc.text }
+diff --git a/src/llm.ts b/src/llm.ts
+--- a/src/llm.ts
++++ b/src/llm.ts
+@@ -1146,6 +1146,10 @@
+     return this.jevReranker?.modelName ?? this.rerankModelUri;
+   }
+ 
++  get rerankRequiresFullCandidateSet(): boolean {
++    return this.jevReranker?.requiresFullCandidateSet ?? false;
++  }
++
+   /**
+    * Reset the inactivity timer. Called after each model operation.
+    *
+diff --git a/src/store.ts b/src/store.ts
+--- a/src/store.ts
++++ b/src/store.ts
+@@ -5991,6 +5991,20 @@
+   // reuse another model's cache entries (#764).
+   const cacheModel = llm.rerankModelName ?? model;
+ 
++  const rerankCandidates = (candidates: RerankDocument[]) => {
++    const callOptions = signal ? { model: cacheModel, signal } : { model: cacheModel };
++    return cacheModel.startsWith("remote-typesafe:")
++      ? withLLMSessionForLlm(llm, session => session.rerank(rerankQuery, candidates, callOptions), { signal, name: "rerank" })
++      : llm.rerank(rerankQuery, candidates, callOptions);
++  };
++
++  if (llm.rerankRequiresFullCandidateSet) {
++    if (documents.length === 0) return [];
++    const result = await rerankCandidates(documents);
++    signal?.throwIfAborted();
++    return result.results.map(({ file, score }) => ({ file, score }));
++  }
++
+   const cachedResults: Map<string, number> = new Map();
+   const uncachedDocsByChunk: Map<string, RerankDocument> = new Map();
+ 
+@@ -6013,10 +6027,7 @@
+   // Rerank uncached documents using LlamaCpp
+   if (uncachedDocsByChunk.size > 0) {
+     const uncachedDocs = [...uncachedDocsByChunk.values()];
+-    const callOptions = signal ? { model: cacheModel, signal } : { model: cacheModel };
+-    const rerankResult = cacheModel.startsWith("remote-typesafe:")
+-      ? await withLLMSessionForLlm(llm, session => session.rerank(rerankQuery, uncachedDocs, callOptions), { signal, name: "rerank" })
+-      : await llm.rerank(rerankQuery, uncachedDocs, callOptions);
++    const rerankResult = await rerankCandidates(uncachedDocs);
+     signal?.throwIfAborted();
+ 
+     // Complete scores arrive before any writes. Index, not file, identifies a

@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 2e446270eafea372935d0942f71bdcdd938fa1e1
+# base: NousResearch/hermes-agent 081854ff2bb658b366834aa245550d8841b097bd
 # prerequisites: none
 # intent: preserve keep-alive admission, credential attribution and cache timing across retries.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/159768 (introduced credential renewal)
