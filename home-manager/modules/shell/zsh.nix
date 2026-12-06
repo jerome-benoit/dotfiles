@@ -202,13 +202,21 @@ in
       envExtra = ''
         [[ -f "$HOME/.cargo/env" ]] && . "$HOME/.cargo/env"
 
-        if command -v gh >/dev/null 2>&1; then
-          _gh_token=$(gh auth token 2>/dev/null)
-          if [[ -n "$_gh_token" ]]; then
-            export NIX_CONFIG="access-tokens = github.com=$_gh_token"
+        () {
+          emulate -L zsh
+          unsetopt XTRACE
+          local token
+          if [[ -o interactive ]]; then
+            unset GH_CLI_AUTH_TOKEN
           fi
-          unset _gh_token
-        fi
+          if command -v gh >/dev/null 2>&1 &&
+             token=$(gh auth token --hostname github.com 2>/dev/null) && [[ -n "$token" ]]; then
+            export NIX_CONFIG="access-tokens = github.com=$token"
+            if [[ -o interactive ]]; then
+              export GH_CLI_AUTH_TOKEN="$token"
+            fi
+          fi
+        }
       '';
 
       profileExtra = ''
