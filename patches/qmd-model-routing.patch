@@ -765,7 +765,7 @@ diff --git a/src/http-model-cache.ts b/src/http-model-cache.ts
 new file mode 100644
 --- /dev/null
 +++ b/src/http-model-cache.ts
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,189 @@
 +import { createHash } from "node:crypto";
 +import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 +import { basename, join } from "node:path";
@@ -779,6 +779,23 @@ new file mode 100644
 +const SCHEMA = "CREATE TABLE IF NOT EXISTS current_model (id INTEGER PRIMARY KEY CHECK(id=1), manifest TEXT NOT NULL)";
 +const LOCK_IDLE_MS = 120_000;
 +const STALLED = "HTTP model transfer stalled: no download progress for 120 seconds";
++
++function removeUnusedGeneration(path: string) {
++  try { rmSync(path, { recursive: true, force: true }); }
++  catch { console.warn(`Could not remove unused HTTP model generation ${basename(path)}; will retry on the next download.`); }
++}
++
++function pruneUnusedGenerations(root: string, current?: string) {
++  let names: string[];
++  try { names = readdirSync(root); }
++  catch {
++    console.warn("Could not list unused HTTP model generations; will retry on the next download.");
++    return;
++  }
++  for (const name of names) {
++    if (name.startsWith("model-") && name !== current) removeUnusedGeneration(join(root, name));
++  }
++}
 +
 +function cacheRoot(cacheDir: string, model: string) {
 +  return join(cacheDir, "http-v2", createHash("sha256").update(model).digest("hex"));
@@ -866,11 +883,7 @@ new file mode 100644
 +    if (!refresh && previous && generationStatus(root, previous) !== "missing") return false;
 +
 +    // With no other transfer owner, non-current directories are abandoned or drained.
-+    for (const name of readdirSync(root)) {
-+      if (name.startsWith("model-") && name !== previous?.directory) {
-+        rmSync(join(root, name), { recursive: true, force: true });
-+      }
-+    }
++    pruneUnusedGenerations(root, previous?.directory);
 +    const staging = mkdtempSync(join(root, "model-"));
 +    try {
 +      writeFileSync(progressPath, "0");
@@ -903,11 +916,11 @@ new file mode 100644
 +      await waitForLock(() => db.exec("COMMIT"));
 +    } catch (error) {
 +      if (db.inTransaction) db.exec("ROLLBACK");
-+      rmSync(staging, { recursive: true, force: true });
++      removeUnusedGeneration(staging);
 +      throw error;
 +    }
 +    // COMMIT drained the readers of the old generation before it became removable.
-+    if (previous) rmSync(join(root, previous.directory), { recursive: true, force: true });
++    if (previous) removeUnusedGeneration(join(root, previous.directory));
 +    return !!previous;
 +  } finally { closeDatabase(transfer); }
 +}
@@ -945,13 +958,13 @@ new file mode 100644
 diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
 --- a/test/remote-embed-cli.test.ts
 +++ b/test/remote-embed-cli.test.ts
-@@ -1,11 +1,15 @@
+@@ -1,13 +1,22 @@
 -import { expect, test } from "vitest";
 +import { expect, test, vi } from "vitest";
  import { createServer } from "node:http";
  import { once } from "node:events";
 -import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
-+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
++import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
  import { tmpdir } from "node:os";
 -import { join } from "node:path";
 +import { dirname, join } from "node:path";
@@ -963,8 +976,15 @@ diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
 +import { downloadHttpModel } from "../src/http-model-download.js";
  import { LlamaCpp, withLLMSessionForLlm } from "../src/llm.js";
  
++vi.mock(import("node:fs"), async importOriginal => {
++  const fs = await importOriginal();
++  return { ...fs, rmSync: vi.fn(fs.rmSync), readdirSync: vi.fn(fs.readdirSync) };
++});
++
  const project = fileURLToPath(new URL("..", import.meta.url));
-@@ -85,6 +89,248 @@
+ const script = join(project, "src", "cli", "qmd.ts");
+ const args = "Bun" in globalThis ? [script] : [join(project, "node_modules", "tsx", "dist", "cli.mjs"), script];
+@@ -85,6 +94,291 @@
      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
      rmSync(root, { recursive: true, force: true });
    }
@@ -1125,6 +1145,49 @@ diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
 +    await Promise.allSettled([owner, follower]);
 +    clock.mockRestore();
 +    rmSync(root, { recursive: true, force: true });
++  }
++});
++
++test("HTTP cache publishes despite cleanup failures and preserves download errors", async () => {
++  const root = mkdtempSync(join(tmpdir(), "qmd-http-cleanup-"));
++  const model = "https://example.invalid/model.gguf";
++  const store = (value: string, refresh = false) => useHttpModel(root, model, refresh, async dir => {
++    writeFileSync(join(dir, "model.gguf"), value);
++    return { entrypoint: "model.gguf", files: ["model.gguf"] };
++  }, result => ({ ...result, value: readFileSync(result.path, "utf8") }));
++  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
++  const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
++  try {
++    const first = await store("first");
++    const blocked = new Set([dirname(first.path)]);
++    vi.mocked(rmSync).mockImplementation((path, options) => {
++      if (blocked.has(String(path))) throw new Error("cannot remove this generation");
++      fs.rmSync(path, options);
++    });
++    const second = await store("second", true);
++    expect(second).toMatchObject({ value: "second", refreshed: true });
++    expect(existsSync(first.path)).toBe(true);
++
++    const failure = new Error("incomplete download");
++    await expect(useHttpModel(root, model, true, async dir => {
++      blocked.add(dir);
++      throw failure;
++    }, () => null)).rejects.toBe(failure);
++    expect((await store("not downloaded")).value).toBe("second");
++
++    vi.mocked(readdirSync).mockImplementationOnce(() => { throw new Error("cannot list cache"); });
++    expect((await store("third", true)).value).toBe("third");
++    expect(existsSync(second.path)).toBe(false);
++    expect(warn).toHaveBeenCalled();
++
++    blocked.clear();
++    expect((await store("fourth", true)).value).toBe("fourth");
++    expect(existsSync(first.path)).toBe(false);
++  } finally {
++    warn.mockRestore();
++    vi.mocked(readdirSync).mockReset();
++    vi.mocked(rmSync).mockReset();
++    fs.rmSync(root, { recursive: true, force: true });
 +  }
 +});
 +

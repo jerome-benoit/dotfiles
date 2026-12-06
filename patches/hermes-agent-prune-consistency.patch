@@ -360,7 +360,7 @@ diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
 diff --git a/persistence/sqlite/housekeeping/_retirement.py b/persistence/sqlite/housekeeping/_retirement.py
 --- a/persistence/sqlite/housekeeping/_retirement.py
 +++ b/persistence/sqlite/housekeeping/_retirement.py
-@@ -12,6 +12,18 @@ from ..gateway._routes import _EXPIRED, RETRY_HORIZON_S, ROUTE_FENCE_PREFIX, _re
+@@ -12,6 +12,18 @@
  
  __all__ = ["prune_retired_tombstones"]
  
@@ -379,7 +379,7 @@ diff --git a/persistence/sqlite/housekeeping/_retirement.py b/persistence/sqlite
  
  def prune_retired_tombstones(conn, older_than=RETRY_HORIZON_S):
      """Reclaim deletion tombstones retired more than *older_than* seconds ago: the terminal admission
-@@ -32,5 +44,10 @@ def prune_retired_tombstones(conn, older_than=RETRY_HORIZON_S):
+@@ -32,5 +44,11 @@
          conn.execute('DELETE FROM state_meta WHERE key IN (?,?,?)', (key, RESULT_PREFIX + row['admission_id'],
                       identity_key(row['principal_id'], row['target_session_id'], row['request_id'])))
      conn.execute(f'DELETE FROM state_meta WHERE key GLOB ? AND {_EXPIRED}', (WORKER_PREFIX + '*', cutoff))
@@ -388,8 +388,9 @@ diff --git a/persistence/sqlite/housekeeping/_retirement.py b/persistence/sqlite
 +    # Keep the session ID fenced until deferred transcript removal is acknowledged.
 +    conn.execute(
 +        f"DELETE FROM state_meta WHERE key GLOB ? AND {_EXPIRED_SESSION_FENCE}"
-+        " AND NOT EXISTS (SELECT 1 FROM state_meta AS pending WHERE pending.key = ? || substr(state_meta.key, ?))",
-+        (RETIRED_PREFIX + '*', cutoff, PRUNE_TRANSCRIPT_PREFIX, len(RETIRED_PREFIX) + 1),
++        " AND NOT EXISTS (SELECT 1 FROM state_meta AS pending WHERE pending.key = ? ||"
++        " CAST(substr(CAST(state_meta.key AS BLOB), length(CAST(? AS BLOB)) + 1) AS TEXT))",
++        (RETIRED_PREFIX + '*', cutoff, PRUNE_TRANSCRIPT_PREFIX, RETIRED_PREFIX),
 +    )
 +    _reclaim_expired(conn, ROUTE_FENCE_PREFIX, cutoff)
 diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite/housekeeping/maintenance.py

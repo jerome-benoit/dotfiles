@@ -68,29 +68,36 @@ diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/cont
 diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
 --- a/tests/test_session_retention.py
 +++ b/tests/test_session_retention.py
-@@ -6,11 +6,19 @@
+@@ -6,11 +6,25 @@
  
  from __future__ import annotations
  
 +import errno
 +import json
  import os
++import sqlite3
  import sys
-+import time
-+from pathlib import Path
- 
+-
 -from persistence import SessionArtifacts
 -from session_retention import remove_session_files
++import time
++from pathlib import Path
++from contextlib import closing
++
 +import pytest
 +
 +from persistence import SessionArtifacts, SessionId
 +from persistence.core.artifacts import request_dump_filename
++from persistence.sqlite.conversation._store.retirement import RETIRED_PREFIX
++from persistence.sqlite.housekeeping._retirement import (
++    PRUNE_TRANSCRIPT_PREFIX, acknowledge_prune_transcripts, prune_retired_tombstones,
++)
 +from persistence_assembly import open_persistence, profile_scope
 +from session_retention import remove_session_files, retry_prune_cleanup, run_auto_prune_and_vacuum
  
  
  def test_remove_session_files_escapes_glob_metacharacters(tmp_path):
-@@ -48,7 +56,8 @@
+@@ -48,7 +62,8 @@
      kept = [f"cron_job{i}_20261130_0900" for i in range(40)]
      for sid in removed + kept:
          (sessions_dir / f"{sid}.jsonl").write_text("{}\n", encoding="utf-8")
@@ -100,7 +107,7 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
      scans = []
      watching = [True]
  
-@@ -66,3 +75,93 @@
+@@ -66,3 +81,110 @@
      assert len(scans) == 1
      assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
          [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])
@@ -194,6 +201,23 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
 +    assert transcript.exists() == external
 +    if external:
 +        assert "external prune transcripts" in caplog.text
++
++
++@pytest.mark.parametrize("sid", ["ordinary", "préfixe\0suffixe"])
++def test_expired_prune_fence_survives_until_its_receipt_is_acknowledged(sid):
++    with closing(sqlite3.connect(":memory:")) as conn:
++        conn.execute("CREATE TABLE state_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
++        fence = RETIRED_PREFIX + sid
++        unrelated = RETIRED_PREFIX + "unrelated"
++        receipt = PRUNE_TRANSCRIPT_PREFIX + sid
++        expired = '{"retired_at": 0, "expires": true}'
++        conn.executemany("INSERT INTO state_meta VALUES (?, ?)", [
++            (fence, expired), (unrelated, expired), (receipt, "./transcripts"),
++        ])
++        prune_retired_tombstones(conn)
++        assert {key for key, in conn.execute("SELECT key FROM state_meta")} == {fence, receipt}
++        acknowledge_prune_transcripts(conn, (sid,))
++        assert not conn.execute("SELECT key FROM state_meta").fetchall()
 diff --git a/tests/agent/test_run_agent.py b/tests/agent/test_run_agent.py
 --- a/tests/agent/test_run_agent.py
 +++ b/tests/agent/test_run_agent.py
