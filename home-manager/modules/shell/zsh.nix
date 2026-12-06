@@ -11,6 +11,59 @@ let
   distroIds = config.modules.core.distro.ids;
   profileModules = config.modules.core.profile.modules;
   mkSystemPackage = config.modules.core.lib.mkSystemPackage;
+  ghTokenInit = phase: ''
+    () {
+      emulate -L zsh
+      unsetopt XTRACE
+      local gh_path token line fallback marker=' # home-manager: gh fallback'
+      local -i reuse_fallback=0
+      if [[ "$1" == interactive ]]; then
+        unset GH_CLI_AUTH_TOKEN
+      fi
+      if [[ "$1" == profile && "''${_hm_gh_nix_ready:-}" == 1 ]]; then
+        reuse_fallback=1
+      elif gh_path=$(builtin whence -p gh); then
+        token=$("$gh_path" auth token --hostname github.com 2>/dev/null) || token=
+      elif [[ "$1" == profile ]]; then
+        reuse_fallback=1
+      elif [[ "$1" == early ]]; then
+        return 1
+      else
+        return 0
+      fi
+      if [[ "$1" == early && -z "$token" ]]; then
+        return 1
+      fi
+
+      local -a nix_config_lines
+      local -i changed=0
+
+      for line in "''${(@f)NIX_CONFIG}"; do
+        if [[ "$line" == 'extra-access-tokens = github.com='*"$marker" ]]; then
+          changed=1
+          if (( reuse_fallback )) && [[ -z "$fallback" ]]; then
+            fallback=$line
+          fi
+        else
+          nix_config_lines+=("$line")
+        fi
+      done
+
+      if [[ -n "$token" ]]; then
+        fallback="extra-access-tokens = github.com=$token$marker"
+        changed=1
+        if [[ "$1" == interactive ]]; then
+          export GH_CLI_AUTH_TOKEN="$token"
+        fi
+      fi
+      if [[ -n "$fallback" ]]; then
+        nix_config_lines+=("$fallback")
+      fi
+      if (( changed )); then
+        export NIX_CONFIG="''${(F)nix_config_lines}"
+      fi
+    } ${phase}
+  '';
 in
 {
   options.modules.shell.zsh = {
@@ -197,17 +250,21 @@ in
             source "$shell_secrets"
           fi
         fi
+
+        ${ghTokenInit "interactive"}
       '';
 
       envExtra = ''
         [[ -f "$HOME/.cargo/env" ]] && . "$HOME/.cargo/env"
 
-        if command -v gh >/dev/null 2>&1; then
-          _gh_token=$(gh auth token 2>/dev/null)
-          if [[ -n "$_gh_token" ]]; then
-            export NIX_CONFIG="access-tokens = github.com=$_gh_token"
+        if [[ -o login ]]; then
+          unset _hm_gh_nix_ready
+          if ${ghTokenInit "early"}
+          then
+            _hm_gh_nix_ready=1
           fi
-          unset _gh_token
+        elif [[ ! -o interactive ]]; then
+          ${ghTokenInit "nix"}
         fi
       '';
 
@@ -233,6 +290,11 @@ in
           done
           unset profile_script
         fi
+
+        if [[ ! -o interactive ]]; then
+          ${ghTokenInit "profile"}
+        fi
+        unset _hm_gh_nix_ready
       '';
     };
   };

@@ -130,7 +130,7 @@ Shell configuration with oh-my-zsh:
 - Base plugins: colorize, screen, docker, python, poetry, rust, deno, volta, node, npm, etc.
 - Dynamic plugins based on: profile modules, distro, platform
 - Custom init: `_hm_switch`, editor/SSH setup, DVM support and permission-checked secrets loading
-- envExtra: cargo env, gh auth token for NIX_CONFIG access-tokens
+- Load the Cargo environment and refresh the shell-managed GitHub fallback for Nix without replacing explicit access tokens. Interactive Zsh also exports `GH_CLI_AUTH_TOKEN` after shell initialization. Commands inherit it; use this shell only with trusted programs.
 - Profile: Volta setup, PATH configuration, .zprofile.d scripts sourcing
 
 ### fzf.nix
@@ -231,6 +231,7 @@ Agent of Empires session manager:
 - Package from `inputs.agent-of-empires.packages.${system}`; `enableWeb` selects `aoe-with-web` instead of `default`
 - Default tool: `opencode`; default theme: `tokyo-night-storm`
 - Shell completions: bash, fish, zsh
+- With the default patched package, interactive Zsh reads `AOE_SERVER_TOKEN` at startup and before each interactive command line, not between commands on that line. It unsets the variable when the daemon has no token. Commands inherit it; use this shell only with trusted programs.
 - Seed `config.toml` only when no file or symlink exists; dry runs leave files and directories unchanged.
 - Prefer the declared future XDG session environment during activation. Without a declared export, follow the native environment and existing-directory precedence, including Darwin's legacy fallback.
 
