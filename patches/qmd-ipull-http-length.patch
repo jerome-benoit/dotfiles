@@ -1,8 +1,23 @@
 # base: ipull 3.9.5 (npm tarball, pinned by QMD)
 # prerequisites: none; apply to the unpacked dependency, not the QMD source.
-# intent: reject short HTTP bodies before the download finalizer can zero-extend them.
+# intent: reject short HTTP bodies and prevent a non-range retry at an advanced write offset.
 # upstream: https://github.com/ido-pluto/ipull/issues/27
-# removal: remove when the pinned downloader checks response bytes before finalization.
+# upstream: https://github.com/ido-pluto/ipull/issues/28
+# removal: remove when the pinned downloader checks response bytes and safely handles interrupted non-range transfers.
+diff --git a/dist/download/download-engine/streams/download-engine-fetch-stream/base-download-engine-fetch-stream.js b/dist/download/download-engine/streams/download-engine-fetch-stream/base-download-engine-fetch-stream.js
+--- a/dist/download/download-engine/streams/download-engine-fetch-stream/base-download-engine-fetch-stream.js
++++ b/dist/download/download-engine/streams/download-engine-fetch-stream/base-download-engine-fetch-stream.js
+@@ -102,6 +102,10 @@
+             catch (error) {
++                // A non-range retry starts at byte zero, but our write offset has advanced.
++                if (!this.state.rangeSupport && lastStartLocation !== this.state.startChunk) {
++                    throw error;
++                }
+                 if (error?.name === "AbortError")
+                     return;
+                 if (error instanceof HttpError && !this.retryOnServerError(error)) {
+                     throw error;
+                 }
 diff --git a/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js b/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js
 --- a/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js
 +++ b/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js
