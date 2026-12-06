@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 081854ff2bb658b366834aa245550d8841b097bd
+# base: NousResearch/hermes-agent 7e39facb66f32a81d68f943ab3c033ee5f9909de
 # prerequisites: hermes-agent-prune-consistency.patch (Python service)
 # intent: report partial pruning and keep the dashboard dialog open for retry.
 # upstream: none (dashboard counterpart of the carried prune fix).

@@ -347,6 +347,20 @@ pkgs.runCommand "check-hermes-agent"
             "test_retry_keeps_receipt_when_name_error_does_not_prove_an_impossible_leaf",
             "test_retry_removes_hashed_dump_when_fixed_filename_is_impossible",
             "test_reap_replays_only_profile_local_transcript_cleanup",
+            "test_unverified_legacy_dump_keeps_prune_receipt_until_manual_cleanup",
+            "test_prune_hook_can_read_transcript_before_concurrent_replay",
+            "test_partial_prune_keeps_original_interrupt_when_notification_fails",
+            "test_second_interrupt_during_prune_cleanup_retains_committed_ids",
+            "test_expired_prune_fence_survives_until_its_receipt_is_acknowledged",
+        ],
+        "gateway/test_session_prune_cleanup.py": [
+            "test_cleanup_error_after_a_clean_prune_still_retires_the_deleted_ids",
+            "test_cleanup_error_after_a_partial_prune_still_retires_the_committed_ids",
+            "test_a_prune_that_deleted_nothing_still_collects_retired_media",
+        ],
+        "persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py": [
+            "test_ghost_sweep_keeps_the_reset_ancestor_of_a_kept_compression_segment",
+            "test_ghost_sweep_keeps_a_compression_parent_whose_continuation_the_conversation_rule_kept",
         ],
     }
     if sys.platform == "linux":
