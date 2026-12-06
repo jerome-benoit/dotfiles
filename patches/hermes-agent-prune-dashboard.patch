@@ -1,0 +1,52 @@
+# base: NousResearch/hermes-agent 081854ff2bb658b366834aa245550d8841b097bd
+# prerequisites: hermes-agent-prune-consistency.patch (Python service)
+# intent: report partial pruning and keep the dashboard dialog open for retry.
+# upstream: none (dashboard counterpart of the carried prune fix).
+# removal: remove when the dashboard reports incomplete pruning without closing the retry dialog.
+diff --git a/web/src/lib/api.ts b/web/src/lib/api.ts
+--- a/web/src/lib/api.ts
++++ b/web/src/lib/api.ts
+@@ -530,7 +530,7 @@
+     source?: string,
+     profile = getManagementProfile(),
+   ) =>
+-    fetchJSON<{ ok: boolean; removed: number; skipped_open: number }>(
++    fetchJSON<{ ok: boolean; removed: number; skipped_open: number; incomplete?: boolean }>(
+       "/api/sessions/prune",
+       {
+         method: "POST",
+diff --git a/web/src/lib/session-prune.ts b/web/src/lib/session-prune.ts
+--- a/web/src/lib/session-prune.ts
++++ b/web/src/lib/session-prune.ts
+@@ -1,11 +1,14 @@
+ interface SessionPruneResult {
+   removed: number
+   skipped_open: number
++  incomplete?: boolean
+ }
+ 
+ export function formatSessionPruneResult(result: SessionPruneResult): string {
+   const removed = `Pruned ${result.removed} session${result.removed === 1 ? '' : 's'}`
+-  if (!result.skipped_open) return removed
+-
+-  return `${removed}. Skipped ${result.skipped_open} open session${result.skipped_open === 1 ? '' : 's'}; prune only removes ended sessions.`
++  const skipped = result.skipped_open
++    ? `. Skipped ${result.skipped_open} open session${result.skipped_open === 1 ? '' : 's'}; prune only removes ended sessions.`
++    : ''
++  const retry = result.incomplete ? `${skipped ? '' : '.'} Prune incomplete; retry to finish.` : ''
++  return removed + skipped + retry
+ }
+diff --git a/web/src/pages/SessionsPage.tsx b/web/src/pages/SessionsPage.tsx
+--- a/web/src/pages/SessionsPage.tsx
++++ b/web/src/pages/SessionsPage.tsx
+@@ -1460,8 +1460,8 @@
+     setPruning(true);
+     try {
+       const resp = await api.pruneSessions(days);
+-      showToast(formatSessionPruneResult(resp), "success");
+-      setPruneOpen(false);
++      showToast(formatSessionPruneResult(resp), resp.incomplete ? "error" : "success");
++      if (!resp.incomplete) setPruneOpen(false);
+       loadSessions(0);
+       setPage(0);
+       loadStats();

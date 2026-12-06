@@ -1,0 +1,81 @@
+# base: ipull 3.9.5 (npm tarball, pinned by QMD)
+# prerequisites: none; apply to the unpacked dependency, not the QMD source.
+# intent: validate HTTP responses, prevent unsafe non-range retries, and expose received bytes to QMD.
+# upstream: https://github.com/ido-pluto/ipull/issues/27
+# upstream: https://github.com/ido-pluto/ipull/issues/28
+# upstream: https://github.com/ido-pluto/ipull/issues/29
+# upstream: https://github.com/ido-pluto/ipull/issues/30
+# removal: remove when ipull validates response lengths and ranges, safely retries non-range transfers, and QMD uses uncapped progress.
+diff --git a/dist/download/download-engine/streams/download-engine-fetch-stream/base-download-engine-fetch-stream.js b/dist/download/download-engine/streams/download-engine-fetch-stream/base-download-engine-fetch-stream.js
+--- a/dist/download/download-engine/streams/download-engine-fetch-stream/base-download-engine-fetch-stream.js
++++ b/dist/download/download-engine/streams/download-engine-fetch-stream/base-download-engine-fetch-stream.js
+@@ -102,6 +102,10 @@
+             catch (error) {
++                // A non-range retry starts at byte zero, but our write offset has advanced.
++                if (!this.state.rangeSupport && lastStartLocation !== this.state.startChunk) {
++                    throw error;
++                }
+                 if (error?.name === "AbortError")
+                     return;
+                 if (error instanceof HttpError && !this.retryOnServerError(error)) {
+                     throw error;
+                 }
+diff --git a/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js b/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js
+--- a/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js
++++ b/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js
+@@ -1,10 +1,13 @@
++import { channel } from "node:diagnostics_channel";
+ import BaseDownloadEngineFetchStream, { MIN_LENGTH_FOR_MORE_INFO_REQUEST } from "./base-download-engine-fetch-stream.js";
+ import InvalidContentLengthError from "./errors/invalid-content-length-error.js";
+ import SmartChunkSplit from "./utils/smart-chunk-split.js";
+ import { parseContentDisposition } from "./utils/content-disposition.js";
++import HttpError from "./errors/http-error.js";
+ import StatusCodeError from "./errors/status-code-error.js";
+ import { parseHttpContentRange } from "./utils/httpRange.js";
+ import { browserCheck } from "./utils/browserCheck.js";
++const bodyBytes = channel("ipull:fetch:body-bytes");
+ export default class DownloadEngineFetchStreamFetch extends BaseDownloadEngineFetchStream {
+     _fetchDownloadInfoWithHEAD = false;
+     transferAction = "Downloading";
+@@ -28,16 +31,36 @@
+         if (response.status < 200 || response.status >= 300) {
+             throw new StatusCodeError(this.state.url, response.status, response.statusText, headers);
+         }
+-        const contentLength = parseHttpContentRange(response.headers.get("content-range"))?.length ?? parseInt(response.headers.get("content-length"));
+-        const expectedContentLength = this._endSize - this._startSize;
+-        if (this.state.rangeSupport && contentLength !== expectedContentLength) {
+-            throw new InvalidContentLengthError(expectedContentLength, contentLength);
++        const expectedContentLength = this.state.rangeSupport ? this._endSize - this._startSize : this.state.totalSize;
++        if (this.state.rangeSupport) {
++            const contentRange = response.headers.get("content-range");
++            const fullResponse = response.status === 200 && contentRange === null && this._startSize === 0 &&
++                expectedContentLength > 0 && expectedContentLength === this.state.totalSize;
++            const range = contentRange && /^bytes ([0-9]+)-([0-9]+)\/([0-9]+|\*)$/i.exec(contentRange);
++            if (!fullResponse && (response.status !== 206 || !range || Number(range[1]) !== this._startSize ||
++                Number(range[2]) !== this._endSize - 1 || (range[3] !== "*" && Number(range[3]) !== this.state.totalSize))) {
++                controller.abort();
++                throw new HttpError("Invalid Content-Range for requested byte range");
++            }
+         }
+         this.on("aborted", () => {
+             controller.abort();
+         });
+         const reader = response.body.getReader();
+-        return await this.chunkGenerator(callback, () => reader.read());
++        let received = 0;
++        return await this.chunkGenerator(callback, async () => {
++            const chunk = await reader.read();
++            const size = chunk.value?.byteLength ?? 0;
++            if (expectedContentLength > 0) {
++                received += size;
++                if (received > expectedContentLength || (chunk.done && received !== expectedContentLength)) {
++                    controller.abort();
++                    throw new InvalidContentLengthError(expectedContentLength, received);
++                }
++            }
++            if (size > 0) bodyBytes.publish(size);
++            return chunk;
++        });
+     }
+     async fetchDownloadInfoWithoutRetry(url) {
+         if (this._fetchDownloadInfoWithHEAD) {

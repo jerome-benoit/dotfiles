@@ -1,0 +1,16 @@
+# base: NousResearch/hermes-agent 081854ff2bb658b366834aa245550d8841b097bd
+# prerequisites: none
+# intent: ship the gateway storage I/O allowlist beside its loader in the wheel.
+# upstream: https://github.com/NousResearch/hermes-agent/pull/164592 introduced the guard.
+# removal: remove when the upstream wheel supplies the allowlist and the installed check passes.
+diff --git a/pyproject.toml b/pyproject.toml
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -794,6 +794,7 @@
+ # Bot Desktop starts Xvnc + Xfce through a shell launcher and seeds the wallpaper; both are read
+ # via Path(__file__).parent in bots/desktop/runtime.py and vanish from sealed wheels otherwise.
+ bots = ["desktop/launcher.sh", "desktop/wallpaper.png"]
++"persistence.core" = ["io_guard_allowlist.txt"]
+ 
+ [tool.pytest.ini_options]
+ testpaths = ["tests"]
