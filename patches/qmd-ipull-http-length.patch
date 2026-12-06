@@ -1,7 +1,7 @@
 # base: ipull 3.9.5 (npm tarball, pinned by QMD)
 # prerequisites: none; apply to the unpacked dependency, not the QMD source.
 # intent: reject short HTTP bodies before the download finalizer can zero-extend them.
-# upstream: https://github.com/ido-pluto/ipull
+# upstream: https://github.com/ido-pluto/ipull/issues/27
 # removal: remove when the pinned downloader checks response bytes before finalization.
 diff --git a/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js b/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js
 --- a/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js

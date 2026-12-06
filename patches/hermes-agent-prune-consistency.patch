@@ -249,8 +249,8 @@ diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
      transcript_dir: Path
  
      def _fixed_paths(self, sid: str) -> list[Path]:
-+        # A NUL cannot occur in a filename. Still match dumps by the original ID.
-+        if "\0" in sid:
++        # Fixed transcripts use a single filename. Dumps still match the original ID.
++        if "\0" in sid or os.path.basename(sid) != sid:
 +            return []
          return [self.transcript_dir / f"{sid}{suffix}" for suffix in TRANSCRIPT_SUFFIXES] + [
              self.transcript_dir / f"session_{sid}.json"]

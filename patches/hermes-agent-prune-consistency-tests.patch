@@ -100,7 +100,7 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
      scans = []
      watching = [True]
  
-@@ -66,3 +75,89 @@
+@@ -66,3 +75,93 @@
      assert len(scans) == 1
      assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
          [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])
@@ -139,16 +139,20 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
 +    assert not blocked.exists()
 +
 +
-+def test_retry_removes_hashed_dump_when_fixed_filename_is_impossible(tmp_path):
-+    sid = SessionId("session\0from-import")
++@pytest.mark.parametrize("sid", [SessionId("session\0from-import"), SessionId("nested/session")])
++def test_retry_removes_hashed_dump_when_fixed_filename_is_impossible(tmp_path, sid):
 +    dump = tmp_path / request_dump_filename(sid, "20261130_080001_000001")
 +    dump.write_text("{}\n", encoding="utf-8")
 +    neighbour = tmp_path / "session.jsonl"
 +    neighbour.write_text("{}\n", encoding="utf-8")
++    nested = tmp_path / "nested" / "session.jsonl"
++    nested.parent.mkdir()
++    nested.write_text("{}\n", encoding="utf-8")
 +
 +    assert SessionArtifacts(tmp_path).remove_for_retry((sid,)) == (sid,)
 +    assert not dump.exists()
 +    assert neighbour.exists()
++    assert nested.exists()
 +
 +
 +@pytest.mark.parametrize("external", [False, True])

@@ -1,7 +1,7 @@
 # base: tobi/qmd 335195b753096a232a6a0171ec9c1e11f0d51719
 # prerequisites: none
 # intent: preserve the ordered candidates for batch and choice without per-document cache reuse or deduplication.
-# upstream: https://github.com/tobi/qmd/pull/1169 introduced batch and choice reranking.
+# upstream: https://github.com/tobi/qmd/issues/1171
 # removal: remove when upstream compares the same ordered candidates on cold and warm batch and choice calls.
 diff --git a/src/jev.ts b/src/jev.ts
 --- a/src/jev.ts
