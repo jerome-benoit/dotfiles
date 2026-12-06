@@ -22,6 +22,9 @@ let
       baseAoePackage.overrideAttrs (previousAttrs: {
         patches = (previousAttrs.patches or [ ]) ++ [
           ../../../patches/agent-of-empires-cursor-executable.patch
+          # Workaround: Skip CLI startup side effects when reading the shell token.
+          # Remove when the pinned AoE exposes a read-only token lookup.
+          ../../../patches/agent-of-empires-read-only-token.patch
         ];
         env = (previousAttrs.env or { }) // {
           NIX_AOE_WHICH = "${pkgs.which}/bin/which";
@@ -111,8 +114,13 @@ in
 
     warnings = optionalPackages.warnings;
 
-    programs.zsh.initContent = lib.mkIf (config.programs.zsh.enable && cfg.package != null) (lib.mkAfter ''
-      _dotfiles_refresh_aoe_server_token() {
+    programs.zsh.initContent = lib.mkIf (
+      config.programs.zsh.enable
+      && cfg.package != null
+      && aoePackage != null
+      && cfg.package.outPath == aoePackage.outPath
+    ) (lib.mkAfter ''
+      _aoe_refresh_server_token() {
         emulate -L zsh
         unsetopt XTRACE
         local token
@@ -124,8 +132,8 @@ in
       }
 
       autoload -Uz add-zsh-hook
-      add-zsh-hook preexec _dotfiles_refresh_aoe_server_token
-      _dotfiles_refresh_aoe_server_token
+      add-zsh-hook preexec _aoe_refresh_server_token
+      _aoe_refresh_server_token
     '');
 
     home.activation.aoeConfig = lib.mkIf (cfg.package != null && cfg.defaultTool != null) (

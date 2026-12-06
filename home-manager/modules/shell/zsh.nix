@@ -211,7 +211,7 @@ in
           fi
           if command -v gh >/dev/null 2>&1 &&
              token=$(gh auth token --hostname github.com 2>/dev/null) && [[ -n "$token" ]]; then
-            export NIX_CONFIG="access-tokens = github.com=$token"
+            export NIX_CONFIG="$NIX_CONFIG"$'\n'"extra-access-tokens = github.com=$token"
             if [[ -o interactive ]]; then
               export GH_CLI_AUTH_TOKEN="$token"
             fi

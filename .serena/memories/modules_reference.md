@@ -130,7 +130,7 @@ Shell configuration with oh-my-zsh:
 - Base plugins: colorize, screen, docker, python, poetry, rust, deno, volta, node, npm, etc.
 - Dynamic plugins based on: profile modules, distro, platform
 - Custom init: `_hm_switch`, editor/SSH setup, DVM support and permission-checked secrets loading
-- envExtra: Cargo environment and the token selected by `gh auth token --hostname github.com` for Nix access to GitHub. Interactive Zsh also exports it as `GH_CLI_AUTH_TOKEN` at startup, without changing `GH_TOKEN`, `GITHUB_TOKEN`, or other gh inputs. The token is inherited by commands; use this shell only with trusted programs.
+- envExtra: Load the Cargo environment and fill a missing `github.com` entry in Nix's access tokens from `gh auth token --hostname github.com`. Interactive Zsh also exports the gh token as `GH_CLI_AUTH_TOKEN` at startup. Commands inherit it; use this shell only with trusted programs.
 - Profile: Volta setup, PATH configuration, .zprofile.d scripts sourcing
 
 ### fzf.nix
@@ -231,7 +231,7 @@ Agent of Empires session manager:
 - Package from `inputs.agent-of-empires.packages.${system}`; `enableWeb` selects `aoe-with-web` instead of `default`
 - Default tool: `opencode`; default theme: `tokyo-night-storm`
 - Shell completions: bash, fish, zsh
-- Interactive Zsh exports `AOE_SERVER_TOKEN` from `aoe url --token-only` at startup and refreshes it before each command. If the running daemon does not provide a token, Zsh unsets the variable. The token is inherited by commands; use this shell only with trusted programs.
+- With the default patched package, interactive Zsh reads `AOE_SERVER_TOKEN` at startup and before each interactive command line, not between commands on that line. It unsets the variable when the daemon has no token. Commands inherit it; use this shell only with trusted programs.
 - Seed `config.toml` only when no file or symlink exists; dry runs leave files and directories unchanged.
 - Prefer the declared future XDG session environment during activation. Without a declared export, follow the native environment and existing-directory precedence, including Darwin's legacy fallback.
 

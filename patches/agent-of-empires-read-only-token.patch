@@ -1,0 +1,90 @@
+# base: agent-of-empires/agent-of-empires 74b7066d5f6633a70b111511eadfdce47bec4cbf
+# prerequisites: no prior patches.
+# intent: let shell hooks read the daemon token without logging, telemetry or migrations.
+# removal: remove when the pinned AoE exposes a read-only daemon token lookup.
+diff --git a/src/main.rs b/src/main.rs
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -116,6 +116,11 @@
+     if let Some(err) = serve_unavailable_error(&cli) {
+         err.exit();
+     }
++    if let Some(Commands::Url(args)) = &cli.command {
++        if args.token_only {
++            return cli::url::run(args);
++        }
++    }
+     if let Some(url) = &cli.daemon_url {
+         // SAFETY: no runtime or background work has started.
+         unsafe { agent_of_empires::acp::client::discovery::export_daemon_url(url) };
+@@ -481,7 +486,7 @@
+             return exit_zero(cli::telemetry::run(command).await)
+         }
+         Some(Commands::Serve(args)) => cli::serve::run(&profile, args, serve_lock).await,
+-        Some(Commands::Url(args)) => cli::url::run(args),
++        Some(Commands::Url(args)) => cli::url::run(&args),
+         Some(Commands::Sandbox { command }) => cli::sandbox::run(&profile, command).await,
+         // Runs after migrations, which run for every command: `approve` writes
+         // state.toml, and on a pre-v021 install v021 strips [app_state] from
+diff --git a/src/cli/serve.rs b/src/cli/serve.rs
+--- a/src/cli/serve.rs
++++ b/src/cli/serve.rs
+@@ -893,14 +893,22 @@
+         .bind_file(std::ffi::OsStr::new(name))
+ }
+
++fn read_launch_file(name: &str) -> Result<Option<String>> {
++    let dir = crate::session::get_app_dir_path()?;
++    let root = match crate::session::AnchoredDir::open(&dir) {
++        Ok(root) => root,
++        Err(_) if !dir.try_exists()? => return Ok(None),
++        Err(err) => return Err(err),
++    };
++    root.bind_file(std::ffi::OsStr::new(name))?.read()
++}
++
+ fn write_serve_launch(state: &ServeLaunch) -> Result<()> {
+     launch_file("serve.launch")?.replace(&serde_json::to_vec_pretty(state)?)
+ }
+
+ fn read_serve_launch() -> Result<ServeLaunch> {
+-    let raw = launch_file("serve.launch")?
+-        .read()?
+-        .context("Missing daemon launch record")?;
++    let raw = read_launch_file("serve.launch")?.context("Missing daemon launch record")?;
+     serde_json::from_str(&raw).context("Invalid daemon launch record")
+ }
+
+@@ -1154,10 +1162,7 @@
+ /// empty. The primary URL gets `label: None` for rendering; alternates
+ /// carry their label.
+ pub fn read_serve_urls() -> Vec<ServeUrl> {
+-    let Some(raw) = launch_file("serve.url")
+-        .ok()
+-        .and_then(|file| file.read().ok().flatten())
+-    else {
++    let Ok(Some(raw)) = read_launch_file("serve.url") else {
+         return Vec::new();
+     };
+     let mut out: Vec<ServeUrl> = Vec::new();
+@@ -1531,7 +1536,7 @@
+     probe: impl FnOnce(i32) -> DaemonProbeDisposition,
+     inspect: impl FnOnce(i32) -> DaemonProcessIdentity,
+ ) -> DaemonStatus {
+-    let pid_str = match launch_file("serve.pid").and_then(|file| file.read()) {
++    let pid_str = match read_launch_file("serve.pid") {
+         Ok(Some(pid)) => pid,
+         Ok(None) => return DaemonStatus::Absent,
+         Err(_) => return DaemonStatus::Unverified,
+diff --git a/src/cli/url.rs b/src/cli/url.rs
+--- a/src/cli/url.rs
++++ b/src/cli/url.rs
+@@ -22,7 +22,7 @@
+ }
+
+ #[tracing::instrument(target = "cli.serve", skip_all)]
+-pub fn run(args: UrlArgs) -> Result<()> {
++pub fn run(args: &UrlArgs) -> Result<()> {
+     if daemon_pid().is_none() {
+         bail!(
+             "No aoe serve daemon is running.\n\
