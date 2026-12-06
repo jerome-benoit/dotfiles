@@ -45,6 +45,22 @@ let
       warning = "aoe: package not available for system ${system}";
     }
   ];
+
+  refreshAoeToken = ''
+    emulate -L zsh
+    unsetopt XTRACE
+    local token
+    if token="$(${cfg.package}/bin/aoe url --token-only 2>/dev/null)" && [[ -n "$token" ]]; then
+      export AOE_SERVER_TOKEN="$token"
+    else
+      unset AOE_SERVER_TOKEN
+    fi
+  '';
+  refreshAoeTokenOnce = ''
+    () {
+      ${refreshAoeToken}
+    }
+  '';
 in
 {
   options.modules.development.aoe = {
@@ -114,7 +130,7 @@ in
 
     warnings = optionalPackages.warnings;
 
-    programs.zsh.initContent =
+    programs.zsh =
       lib.mkIf
         (
           config.programs.zsh.enable
@@ -122,24 +138,29 @@ in
           && aoePackage != null
           && cfg.package.outPath == aoePackage.outPath
         )
-        (
-          lib.mkAfter ''
+        {
+          envExtra = ''
+            if [[ ! -o interactive && ! -o login ]]; then
+              # Match the session's XDG environment even without a login shell.
+              . "${config.home.sessionVariablesPackage}/etc/profile.d/hm-session-vars.sh"
+              ${refreshAoeTokenOnce}
+            fi
+          '';
+          profileExtra = lib.mkAfter ''
+            if [[ ! -o interactive ]]; then
+              ${refreshAoeTokenOnce}
+            fi
+          '';
+          initContent = lib.mkAfter ''
             _aoe_refresh_server_token() {
-              emulate -L zsh
-              unsetopt XTRACE
-              local token
-              if token="$(${cfg.package}/bin/aoe url --token-only 2>/dev/null)" && [[ -n "$token" ]]; then
-                export AOE_SERVER_TOKEN="$token"
-              else
-                unset AOE_SERVER_TOKEN
-              fi
+              ${refreshAoeToken}
             }
 
             autoload -Uz add-zsh-hook
             add-zsh-hook preexec _aoe_refresh_server_token
             _aoe_refresh_server_token
-          ''
-        );
+          '';
+        };
 
     home.activation.aoeConfig = lib.mkIf (cfg.package != null && cfg.defaultTool != null) (
       lib.hm.dag.entryAfter [ "writeBoundary" ] ''

@@ -22,7 +22,7 @@ let
       fi
       if [[ "$1" == profile && "''${_hm_gh_nix_ready:-}" == 1 ]]; then
         reuse_fallback=1
-      elif gh_path=$(builtin whence -p gh); then
+      elif gh_path=$(builtin whence -p gh)${lib.optionalString config.programs.gh.enable " || { [[ \"$1\" != early ]] && gh_path=${lib.escapeShellArg (lib.getExe config.programs.gh.package)}; }"}; then
         token=$("$gh_path" auth token --hostname github.com 2>/dev/null) || token=
       elif [[ "$1" == profile ]]; then
         reuse_fallback=1
@@ -33,6 +33,9 @@ let
       fi
       if [[ "$1" == early && -z "$token" ]]; then
         return 1
+      fi
+      if [[ "$1" != early && "$reuse_fallback" == 0 ]]; then
+        unset GH_CLI_AUTH_TOKEN
       fi
 
       local -a nix_config_lines
@@ -52,7 +55,7 @@ let
       if [[ -n "$token" ]]; then
         fallback="extra-access-tokens = github.com=$token$marker"
         changed=1
-        if [[ "$1" == interactive ]]; then
+        if [[ "$1" != early || ! -o interactive ]]; then
           export GH_CLI_AUTH_TOKEN="$token"
         fi
       fi
@@ -264,6 +267,8 @@ in
             _hm_gh_nix_ready=1
           fi
         elif [[ ! -o interactive ]]; then
+          # Load the managed XDG environment before looking up credentials.
+          . "${config.home.sessionVariablesPackage}/etc/profile.d/hm-session-vars.sh"
           ${ghTokenInit "nix"}
         fi
       '';
