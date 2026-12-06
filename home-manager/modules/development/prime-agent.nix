@@ -243,7 +243,7 @@ let
           "--lib"
         ];
         # Workaround: this wall-clock test flakes under sandbox load.
-        # Remove when it passes reliably under sandbox load.
+        # Remove when upstream tests idle-window reset without wall-clock producer scheduling.
         checkFlags = [
           "--skip=piped_stdin::tests::a_live_producer_resets_the_window"
         ];

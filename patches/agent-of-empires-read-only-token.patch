@@ -1,14 +1,17 @@
-# base: agent-of-empires/agent-of-empires 74b7066d5f6633a70b111511eadfdce47bec4cbf
+# base: agent-of-empires/agent-of-empires 59ae2f6e1224592572774c8de4fc543ad8d2ceec
 # prerequisites: no prior patches.
 # intent: read live daemon tokens without CLI startup, stale URLs or partial writes.
 # removal: remove when the pinned AoE supports read-only lookup and safe URL publication across rotation and restart.
 diff --git a/src/main.rs b/src/main.rs
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -95,6 +95,19 @@
-         }
-     }
-
+@@ -92,6 +92,19 @@
+                 ),
+             );
+             return Ok(());
++        }
++    }
++
 +    // Shell refresh needs only local daemon state, not CLI config or plugins.
 +    if helper.as_deref() == Some("url") {
 +        let mut tail = std::env::args_os().skip(2);
@@ -19,19 +22,16 @@ diff --git a/src/main.rs b/src/main.rs
 +                all: false,
 +                token_only: true,
 +            });
-+        }
-+    }
-+
-     // Only a parse failure loads the plugin registry to graft plugin commands.
-     let mut cli = match Cli::try_parse() {
-         Ok(cli) => cli,
+         }
+     }
+ 
 diff --git a/src/cli/serve.rs b/src/cli/serve.rs
 --- a/src/cli/serve.rs
 +++ b/src/cli/serve.rs
-@@ -893,14 +893,26 @@
+@@ -901,14 +901,26 @@
          .bind_file(std::ffi::OsStr::new(name))
  }
-
+ 
 +fn read_launch_file(name: &str) -> Result<Option<String>> {
 +    let dir = crate::session::get_app_dir_path()?;
 +    let root = match crate::session::AnchoredDir::open(&dir) {
@@ -49,7 +49,7 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
  fn write_serve_launch(state: &ServeLaunch) -> Result<()> {
      launch_file("serve.launch")?.replace(&serde_json::to_vec_pretty(state)?)
  }
-
+ 
  fn read_serve_launch() -> Result<ServeLaunch> {
 -    let raw = launch_file("serve.launch")?
 -        .read()?
@@ -57,8 +57,8 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
 +    let raw = read_launch_file("serve.launch")?.context("Missing daemon launch record")?;
      serde_json::from_str(&raw).context("Invalid daemon launch record")
  }
-
-@@ -1154,10 +1166,7 @@
+ 
+@@ -1206,10 +1218,7 @@
  /// empty. The primary URL gets `label: None` for rendering; alternates
  /// carry their label.
  pub fn read_serve_urls() -> Vec<ServeUrl> {
@@ -70,9 +70,9 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
          return Vec::new();
      };
      let mut out: Vec<ServeUrl> = Vec::new();
-@@ -1326,7 +1335,10 @@
+@@ -1378,7 +1387,10 @@
  }
-
+ 
  fn command_is_aoe_serve(command: &[u8]) -> bool {
 -    let args = split_argv(command);
 +    argv_is_aoe_serve(&split_argv(command))
@@ -82,16 +82,16 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
      let Some(executable) = args.first() else {
          return false;
      };
-@@ -1334,7 +1346,7 @@
+@@ -1386,7 +1398,7 @@
          .rsplit(|byte| *byte == b'/')
          .next()
          .unwrap_or(executable);
 -    matches!(basename, b"aoe" | b"agent-of-empires") && serve_subcommand_index(&args).is_some()
 +    matches!(basename, b"aoe" | b"agent-of-empires") && serve_subcommand_index(args).is_some()
  }
-
+ 
  /// Whether `args` is `<any executable> [globals] serve --daemon-child`, the argv
-@@ -1356,9 +1368,17 @@
+@@ -1408,9 +1420,17 @@
  /// evidence, else `Indeterminate`, so a stale PID is never signalled and its
  /// launch state is never deleted.
  fn classify_renamed_daemon(pid: u32, args: &[&[u8]]) -> Option<DaemonProcessIdentity> {
@@ -110,9 +110,9 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
          if renamed_daemon_evidence(launch.as_ref(), pid, live) {
              DaemonProcessIdentity::Verified
          } else {
-@@ -1516,6 +1536,10 @@
+@@ -1568,6 +1588,10 @@
  }
-
+ 
  pub(crate) fn daemon_status() -> DaemonStatus {
 +    probe_daemon_status(inspect_daemon_process)
 +}
@@ -121,7 +121,7 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
      daemon_status_with(
          |pid| {
              classify_daemon_probe(nix::sys::signal::kill(
-@@ -1523,7 +1547,7 @@
+@@ -1575,7 +1599,7 @@
                  None,
              ))
          },
@@ -129,8 +129,8 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
 +        inspect,
      )
  }
-
-@@ -1531,7 +1555,7 @@
+ 
+@@ -1583,7 +1607,7 @@
      probe: impl FnOnce(i32) -> DaemonProbeDisposition,
      inspect: impl FnOnce(i32) -> DaemonProcessIdentity,
  ) -> DaemonStatus {
@@ -139,10 +139,12 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
          Ok(Some(pid)) => pid,
          Ok(None) => return DaemonStatus::Absent,
          Err(_) => return DaemonStatus::Unverified,
-@@ -1566,6 +1590,35 @@
+@@ -1616,6 +1640,35 @@
+         DaemonStatus::Verified(pid) => Some(pid),
+         DaemonStatus::Absent | DaemonStatus::Unverified => None,
      }
- }
-
++}
++
 +#[cfg(target_os = "macos")]
 +pub(super) fn token_daemon_pid() -> Option<u32> {
 +    let status = probe_daemon_status(|pid| {
@@ -170,12 +172,10 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
 +#[cfg(not(target_os = "macos"))]
 +pub(super) fn token_daemon_pid() -> Option<u32> {
 +    daemon_pid()
-+}
-+
+ }
+ 
  /// The verified daemon's recorded launch, which a TUI restart replays.
- pub(crate) fn recorded_launch() -> Option<ServeLaunch> {
-     managed_launch(daemon_pid()?).ok()
-@@ -1853,6 +1906,8 @@
+@@ -1929,6 +1982,8 @@
      // Write PID file for non-daemon mode too (so --stop works either way)
      if let Ok(path) = pid_file_path() {
          let _lock = lock_serve_state()?;
@@ -190,14 +190,14 @@ diff --git a/src/cli/url.rs b/src/cli/url.rs
 @@ -3,7 +3,7 @@
  use anyhow::{bail, Result};
  use clap::Args;
-
+ 
 -use super::serve::{daemon_pid, read_serve_urls, ServeUrl};
 +use super::serve::{daemon_pid, read_serve_urls, token_daemon_pid, ServeUrl};
-
+ 
  #[derive(Args)]
  pub struct UrlArgs {
 @@ -23,7 +23,12 @@
-
+ 
  #[tracing::instrument(target = "cli.serve", skip_all)]
  pub fn run(args: UrlArgs) -> Result<()> {
 -    if daemon_pid().is_none() {
@@ -209,7 +209,7 @@ diff --git a/src/cli/url.rs b/src/cli/url.rs
 +    if pid.is_none() {
          bail!(
              "No aoe serve daemon is running.\n\
-              Start one with: aoe serve --daemon"
+              Start one with: aoe serve"
 diff --git a/src/server/startup.rs b/src/server/startup.rs
 --- a/src/server/startup.rs
 +++ b/src/server/startup.rs
@@ -226,10 +226,13 @@ diff --git a/src/server/startup.rs b/src/server/startup.rs
                  }
              }
          }
-@@ -181,6 +177,23 @@
-     }
- }
-
+@@ -178,6 +174,23 @@
+             }
+             self.publish(&tokens).await;
+         }
++    }
++}
++
 +async fn publish_serve_url(app_dir: &std::path::Path, contents: String) {
 +    let app_dir = app_dir.to_path_buf();
 +    match tokio::task::spawn_blocking(move || {
@@ -244,12 +247,9 @@ diff --git a/src/server/startup.rs b/src/server/startup.rs
 +            tracing::error!(target: "auth.token", %error, "failed to publish serve.url")
 +        }
 +        Err(error) => tracing::error!(target: "auth.token", %error, "serve.url writer failed"),
-+    }
-+}
-+
- /// Sleep until the retention sweep started at `swept_at` is due again, waking
- /// at least every [`SWEEP_RECHECK`](crate::session::trash::SWEEP_RECHECK) to
- /// re-read `interval`: a shortened window comes from the TUI or a hand edit as
+     }
+ }
+ 
 @@ -1017,7 +1030,7 @@
                  contents.push_str(url);
                  contents.push('\n');

@@ -1076,7 +1076,7 @@ class SecretsManager:
             self.temporaries.discard(staged)
             self.sync_secrets_directory()
         finally:
-            # ProcessSupervisor drains descendants before returning or raising.
+            # Workspace cleanup also runs if supervised descendant shutdown raises.
             shutil.rmtree(workspace)
             self.editor_workspaces.discard(workspace)
 

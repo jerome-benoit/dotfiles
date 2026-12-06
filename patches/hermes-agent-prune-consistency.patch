@@ -1,30 +1,9 @@
-# base: NousResearch/hermes-agent 081854ff2bb658b366834aa245550d8841b097bd
+# base: NousResearch/hermes-agent 7e39facb66f32a81d68f943ab3c033ee5f9909de
 # prerequisites: none
 # intent: preserve whole conversations, report committed batches across interruption, and resume incomplete pruning and transcript cleanup.
-# upstream: https://github.com/NousResearch/hermes-agent/pull/164679 fixes the whole-conversation filter and preserves committed IDs on gateway cleanup errors.
+# upstream: https://github.com/NousResearch/hermes-agent/pull/164679 supplies the whole-conversation filter and gateway committed-ID cleanup in this pin.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/165053 tracks failed transcript cleanup that is not retried.
-# removal: remove when all prune paths preserve conversations, bound discovery, and resume incomplete deletion and cleanup.
-diff --git a/persistence/sqlite/conversation/_store/retirement.py b/persistence/sqlite/conversation/_store/retirement.py
---- a/persistence/sqlite/conversation/_store/retirement.py
-+++ b/persistence/sqlite/conversation/_store/retirement.py
-@@ -194,7 +194,16 @@
-         return swept.issuperset(whole) and not any(conn.execute(_LIVE_LEDGER_SQL, (x, x)).fetchone() for x in whole)
-     quiet = [sid for sid in session_ids if removable(sid)]
-     if filter_quiet is not None and quiet:
--        quiet = filter_quiet(conn, quiet)
-+        # Iterate to fixed point so compression-parent retention and whole-conversation
-+        # retention both hold before retire_sessions mutates tombstones/routes.
-+        while quiet:
-+            filtered = filter_quiet(conn, quiet)
-+            kept_set = set(filtered)
-+            whole_ok = [sid for sid in filtered if kept_set.issuperset(conversations.get(sid, (sid,)))]
-+            if len(whole_ok) == len(quiet):
-+                quiet = whole_ok
-+                break
-+            quiet = whole_ok
-     derived |= _derived_api_sessions(conn, quiet)
-     retire_sessions(conn, quiet, expiring=[sid for sid in quiet if sid not in derived], media_root=media_root)
-     return quiet
+# removal: remove when all prune paths preserve conversations, bound fallback writer-mutex acquisition during discovery, and resume incomplete deletion and cleanup.
 diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
 --- a/persistence/sqlite/_holder.py
 +++ b/persistence/sqlite/_holder.py
@@ -1139,7 +1118,7 @@ diff --git a/hermes_cli/sessions_cmd.py b/hermes_cli/sessions_cmd.py
 diff --git a/hermes_cli/web_routers/sessions.py b/hermes_cli/web_routers/sessions.py
 --- a/hermes_cli/web_routers/sessions.py
 +++ b/hermes_cli/web_routers/sessions.py
-@@ -128,15 +128,17 @@
+@@ -131,15 +131,17 @@
                  "newest_started_at": max(r.started_at for r in rows) if rows else None,
                  "sessions": [{k: getattr(r, "session_id" if k == "id" else k) for k in _PRUNE_ROW_KEYS}
                               for r in rows]}
@@ -1164,7 +1143,7 @@ diff --git a/hermes_cli/web_routers/sessions.py b/hermes_cli/web_routers/session
  
  
  _ACTIVE_WINDOW_S = 300
-@@ -1174,4 +1176,7 @@
+@@ -1239,4 +1241,7 @@
      def _open_matches():  # what the owner's prune left: open sessions are never pruned
          with _profile_store(body.profile, read_only=True) as store:
              return store.maintenance.count_open_prune_matches(older_than, source, criteria=PruneCriteria(**fields))
@@ -1235,25 +1214,26 @@ diff --git a/gateway/session_prune.py b/gateway/session_prune.py
      media_root = str(native_inputs_root())
  
      def prune_never_active():
-@@ -71,22 +75,9 @@
+@@ -71,23 +75,9 @@
      def prune_sessions():
          bounds = {key: filters[key] for key in ('older_than_days', 'source') if key in filters}
          criteria = PruneCriteria(**{key: value for key, value in filters.items() if key not in bounds})
+-        def _run_cleanup(ids):
+-            try:
+-                after_sessions_removed(store, store.scope.profile_dir, ids, reason='prune',
+-                                       sessions_dir=sessions_dir)
+-            except Exception as cleanup_exc:
+-                cleanup_exc.__dict__['committed_ids'] = ids
+-                raise
+-
 -        try:
 -            outcome = store.maintenance.prune_sessions(
 -                **bounds, criteria=criteria, exclude_active_write_guards=True, media_root=media_root)
 -        except Exception as exc:
--            committed = getattr(exc, 'committed_ids', None)
--            if committed:
--                try:
--                    after_sessions_removed(store, store.scope.profile_dir, committed, reason='prune',
--                                           sessions_dir=sessions_dir)
--                except Exception as cleanup_exc:
--                    cleanup_exc.__dict__['committed_ids'] = committed
--                    raise
+-            if committed := getattr(exc, 'committed_ids', None):
+-                _run_cleanup(committed)
 -            raise
--        after_sessions_removed(store, store.scope.profile_dir, outcome.deleted_ids, reason='prune',
--                               sessions_dir=sessions_dir)
+-        _run_cleanup(outcome.deleted_ids)
 -        return outcome
 +        return prune_sessions_and_cleanup(
 +            store, store.scope.profile_dir, **bounds, criteria=criteria, exclude_active_write_guards=True,
@@ -1261,7 +1241,7 @@ diff --git a/gateway/session_prune.py b/gateway/session_prune.py
  
      def delete_named(named_ids):  # the dashboard's bulk delete (``hermes_cli/web_routers/sessions.py``)
          outcome = store.sessions.delete_many(named_ids, skip_guarded=True, include_compression_chain=True,
-@@ -123,5 +114,7 @@
+@@ -124,5 +114,7 @@
                  retire_live_sessions(authority, list(committed))
              raise
          result = {'deleted': outcome.count}

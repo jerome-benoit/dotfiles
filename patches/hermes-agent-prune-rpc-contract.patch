@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 081854ff2bb658b366834aa245550d8841b097bd
+# base: NousResearch/hermes-agent 7e39facb66f32a81d68f943ab3c033ee5f9909de
 # prerequisites: hermes-agent-prune-consistency.patch (Python service)
 # intent: publish the generated TypeScript and OpenRPC contract for the carried prune fix.
 # upstream: none (generated from the carried prune fix).
@@ -6,7 +6,7 @@
 diff --git a/apps/shared/src/gateway-contract.generated.ts b/apps/shared/src/gateway-contract.generated.ts
 --- a/apps/shared/src/gateway-contract.generated.ts
 +++ b/apps/shared/src/gateway-contract.generated.ts
-@@ -4955,18 +4955,20 @@
+@@ -4972,18 +4972,20 @@
    revision?: number | null
    [key: string]: unknown
  }
@@ -28,7 +28,7 @@ diff --git a/apps/shared/src/gateway-contract.generated.ts b/apps/shared/src/gat
  }
  export interface CommandObserveParams {
    session_id: string
-@@ -7395,7 +7397,7 @@
+@@ -7459,7 +7461,7 @@
    'session.list': { params: CanonicalListParams; result: CanonicalListResult }
    /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
    'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
@@ -40,7 +40,7 @@ diff --git a/apps/shared/src/gateway-contract.generated.ts b/apps/shared/src/gat
 diff --git a/apps/shared/src/gateway-contract.openrpc.json b/apps/shared/src/gateway-contract.openrpc.json
 --- a/apps/shared/src/gateway-contract.openrpc.json
 +++ b/apps/shared/src/gateway-contract.openrpc.json
-@@ -41182,7 +41182,7 @@
+@@ -41538,7 +41538,7 @@
        },
        "SessionPruneParams": {
          "additionalProperties": false,
@@ -49,7 +49,7 @@ diff --git a/apps/shared/src/gateway-contract.openrpc.json b/apps/shared/src/gat
          "properties": {
            "filters": {
              "anyOf": [
-@@ -41235,6 +41235,18 @@
+@@ -41591,6 +41591,18 @@
              ],
              "default": null,
              "title": "Empty"
@@ -68,7 +68,7 @@ diff --git a/apps/shared/src/gateway-contract.openrpc.json b/apps/shared/src/gat
            }
          },
          "title": "SessionPruneParams",
-@@ -41285,6 +41297,18 @@
+@@ -41641,6 +41653,18 @@
              ],
              "default": null,
              "title": "Skipped Ids"
@@ -87,7 +87,7 @@ diff --git a/apps/shared/src/gateway-contract.openrpc.json b/apps/shared/src/gat
            }
          },
          "required": [
-@@ -52438,7 +52462,7 @@
+@@ -52944,7 +52968,7 @@
      },
      {
        "name": "session.prune",

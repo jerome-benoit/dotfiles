@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 081854ff2bb658b366834aa245550d8841b097bd
+# base: NousResearch/hermes-agent 7e39facb66f32a81d68f943ab3c033ee5f9909de
 # prerequisites: none
 # intent: preserve keep-alive admission, credential attribution and cache timing across retries.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/159768 (introduced credential renewal)
@@ -664,7 +664,7 @@ diff --git a/agent/turn_retry_state.py b/agent/turn_retry_state.py
 diff --git a/agent/relay_llm.py b/agent/relay_llm.py
 --- a/agent/relay_llm.py
 +++ b/agent/relay_llm.py
-@@ -349,8 +349,10 @@
+@@ -348,8 +348,10 @@
          """Relay's provider callback: run the factory and yield JSON-encoded chunks."""
          run_callback = attempt.run_callback
          raw_stream = None
@@ -676,7 +676,7 @@ diff --git a/agent/relay_llm.py b/agent/relay_llm.py
              predicate = self._completed_response_predicate
              if predicate is not None and run_callback(predicate, raw_stream):
                  self.final_response = raw_stream
-@@ -373,6 +375,14 @@
+@@ -372,6 +374,14 @@
                  yield encoded_chunk
              self._provider_completed = True
          except BaseException as exc:

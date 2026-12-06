@@ -1,9 +1,9 @@
 # base: tobi/qmd 335195b753096a232a6a0171ec9c1e11f0d51719
 # prerequisites: qmd-rerank-candidate-cache.patch
-# intent: route models by role, publish bounded HTTP model generations per URL, and redact signed URLs.
+# intent: route models by role, atomically publish HTTP model generations per URL, retry unused-generation cleanup, and redact signed URLs.
 # upstream: https://github.com/tobi/qmd/pull/1169 introduced HTTP(S) Decisions endpoints.
 # upstream: https://github.com/tobi/qmd/issues/1172 tracks HTTP GGUF pulls routed as remote embeddings.
-# removal: remove when upstream routes by role, atomically refreshes isolated and validated HTTP downloads, bounds retained generations, avoids stale inference scores, and redacts signed URLs.
+# removal: remove when upstream routes by role, atomically refreshes isolated and validated HTTP downloads, removes unused generations when cleanup succeeds and retries failures on subsequent downloads, avoids stale inference scores, and redacts signed URLs.
 diff --git a/src/jev.ts b/src/jev.ts
 --- a/src/jev.ts
 +++ b/src/jev.ts

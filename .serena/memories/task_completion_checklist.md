@@ -14,15 +14,15 @@
 
 - [ ] Format changed Nix files using the [README](../../README.md#formatting).
 
-### 2. Run All Checks
+### 2. Select Relevant Checks
 
-Run the full checks in [Validation](../../README.md#validation). Confirm that:
+Choose checks from [Validation](../../README.md#validation) for the changed behavior and its consumers. Patch refreshes follow the [refresh procedure](processes/patch_refresh.md#local-patch-refresh), including its provenance-only exception. Run full checks only when narrower checks cannot cover the change. Confirm the applicable items:
 
 - [ ] All .nix files are properly formatted
 - [ ] No broken symlinks in compatible Home Manager activation packages
-- [ ] statix lint passes without warnings (fix findings; do not suppress rules in statix.toml)
+- [ ] statix lint passes without warnings; fix findings rather than adding rule suppressions
 - [ ] deadnix passes (no dead code)
-- [ ] Home configurations for the current platform build successfully (personal/almalinux on Linux, work on macOS)
+- [ ] Affected Home configurations build when configuration or packaging changes require it
 - [ ] Relevant integration checks pass (see `suggested_commands`, **Validation & Testing**)
 
 ### 3. Test Changes Locally
@@ -59,7 +59,7 @@ Run the full checks in [Validation](../../README.md#validation). Confirm that:
 3. If a profile controls the module, add its defaults in
    `home-manager/modules/core/profile.nix` and wire them in `home-manager/home.nix`.
    See [Profile System](code_style_conventions.md#profile-system).
-4. Follow **Run All Checks** above.
+4. Follow **Select Relevant Checks** above.
 
 ## Adding New Themes
 

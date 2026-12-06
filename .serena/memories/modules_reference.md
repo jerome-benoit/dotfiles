@@ -33,7 +33,7 @@ Private configuration is loaded through the `privateConfig` argument (SOPS-encry
 Canonical multi-account email configuration:
 
 - Private account metadata comes from `privateConfig.email.accounts`
-- Runtime credentials use `email/accounts/<account>/password` in `credentials.enc.yaml`
+- Active password-backed accounts use `email/accounts/<account>/password` in `credentials.enc.yaml`; native API accounts use token commands
 - Projects selected account definitions into Home Manager's canonical `accounts.email.accounts`
 - `modules.core.email.defaultAccount` selects the primary account
 - `modules.core.email.selectedAccounts` selects account definitions materialized per profile
@@ -51,12 +51,12 @@ SOPS secrets management via `sops-nix` home-manager module:
 - **Activation ordering (Linux)**: reload user units before materializing secrets; consumers require `sops-nix.service`
 - **Activation ordering (macOS)**: decrypt synchronously before `setupLaunchAgents`; `RunAtLoad` refreshes secrets at login
 - **App credentials**: hermes-env, shell-secrets (from credentials.enc.yaml)
-- **Email credentials**: declared per active account by `core/email.nix`
+- **Email credentials**: mailbox password secrets declared for active password-backed accounts by `core/email.nix`
 - **SSH key**: `secrets/ssh/id_rsa` (format=binary, deployed to `~/.ssh/id_rsa`)
 - **SSH pubkey**: `secrets/ssh/id_rsa.pub` (via home.file, plaintext)
 - **Interactive edits**: `scripts/secrets.py` stages ciphertext beside its destination, preserves the final YAML suffix for editor detection and passes the original filename to SOPS for creation rules.
 - **Publication**: interactive edits publish by rename after successful encryption; `scripts/encrypt-gpg-bundle.sh` also verifies its staged export before replacing the previous bundle.
-- **Editor cleanup**: plaintext stays in a private manager-owned workspace until supervised descendants stop. Handled HUP, QUIT, INT and TERM trigger cleanup; SIGKILL or machine failure can leave plaintext.
+- **Editor cleanup**: the manager supervises editor descendants and attempts to stop them before workspace cleanup; termination failures are reported. Handled HUP, QUIT, INT and TERM trigger cleanup; SIGKILL or machine failure can leave plaintext.
 
 ### distro.nix
 
@@ -207,7 +207,7 @@ Hermes Agent configuration:
 - Mise's shim paths precede the combined login/profile/service PATH while preserving those entries' relative order. A gateway-only boolean opts the packaged local terminal into restoring shim priority after its login profiles and configured init files, before its snapshot. Background commands opt in only through upstream `restore_login_path=true`; other background calls retain upstream behavior.
 - Each shim selects the tool version from the command's current directory, including persistent terminal `cd` changes and same-name tools exposed by login. Default profiles, explicit `terminal.shell_init_files`, `auto_source_bashrc` and runtime edits remain upstream-owned. Neither runtime YAML nor `services.hermes-agent.configFile` receives injected settings or migrations.
 - Disabling mise or setting its package to null removes activation and its gateway marker in the next generation. Restart the gateway to replace existing snapshots; existing sessions are not repaired in place. CLI processes outside the gateway, backends, containers and remote environments do not opt in. No tools are provisioned; normal mise trust, fallback and auto-install policies still apply.
-- The local terminal fix patches the module-provided package's actual workspace wheel before building `hermesVenv`. Arbitrary `services.hermes-agent.package` replacements remain supported but do not automatically acquire that source patch. Remove it when Hermes offers an additive post-login PATH hook.
+- The local terminal fix patches the module-provided package's actual workspace wheel before building `hermesVenv`. Arbitrary `services.hermes-agent.package` replacements remain supported but do not automatically acquire that source patch. Retire the patch and resolver substitution together only when the selected source satisfies the [terminal retirement contract](processes/patch_refresh.md#hermes-local-terminal).
 - Gateway mise mode requires successful login/profile initialization. If snapshot activation fails, terminal commands retry that same login path and report its failure instead of bypassing it with Hermes's non-login fallback. Unmarked processes retain the upstream fallback.
 - Declare extra service tools with `services.hermes-agent.extraPackages`. Put user-specific PATH exports in non-interactive login files, not interactive-only shell setup.
 - Unsupported shells fail explicitly; login startup must not require a TTY. No PATH entry is added to credentials or the global service-manager environment.
