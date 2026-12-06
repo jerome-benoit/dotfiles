@@ -15,18 +15,22 @@ let
     () {
       emulate -L zsh
       unsetopt XTRACE
-      local token line marker=' # home-manager: gh fallback'
+      local token line fallback marker=' # home-manager: gh fallback'
+      local -i reuse_fallback=0
       if [[ "$1" == interactive ]]; then
         unset GH_CLI_AUTH_TOKEN
       fi
-      if ! command -v gh >/dev/null 2>&1; then
-        if [[ "$1" == early ]]; then
-          return 1
-        fi
+      if [[ "$1" == profile && "''${_hm_gh_nix_ready:-}" == 1 ]]; then
+        reuse_fallback=1
+      elif command -v gh >/dev/null 2>&1; then
+        token=$(command gh auth token --hostname github.com 2>/dev/null) || token=
+      elif [[ "$1" == profile ]]; then
+        reuse_fallback=1
+      elif [[ "$1" == early ]]; then
+        return 1
+      else
         return 0
       fi
-
-      token=$(command gh auth token --hostname github.com 2>/dev/null) || token=
       if [[ "$1" == early && -z "$token" ]]; then
         return 1
       fi
@@ -37,17 +41,23 @@ let
       for line in "''${(@f)NIX_CONFIG}"; do
         if [[ "$line" == 'extra-access-tokens = github.com='*"$marker" ]]; then
           changed=1
+          if (( reuse_fallback )) && [[ -z "$fallback" ]]; then
+            fallback=$line
+          fi
         else
           nix_config_lines+=("$line")
         fi
       done
 
       if [[ -n "$token" ]]; then
-        nix_config_lines+=("extra-access-tokens = github.com=$token$marker")
+        fallback="extra-access-tokens = github.com=$token$marker"
         changed=1
         if [[ "$1" == interactive ]]; then
           export GH_CLI_AUTH_TOKEN="$token"
         fi
+      fi
+      if [[ -n "$fallback" ]]; then
+        nix_config_lines+=("$fallback")
       fi
       if (( changed )); then
         export NIX_CONFIG="''${(F)nix_config_lines}"
@@ -281,8 +291,8 @@ in
           unset profile_script
         fi
 
-        if [[ ! -o interactive && "''${_hm_gh_nix_ready:-}" != 1 ]]; then
-          ${ghTokenInit "nix"}
+        if [[ ! -o interactive ]]; then
+          ${ghTokenInit "profile"}
         fi
         unset _hm_gh_nix_ready
       '';
