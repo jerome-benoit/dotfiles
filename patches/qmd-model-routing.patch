@@ -563,7 +563,7 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
  import type { Database, SQLiteValue } from "../db.js";
  import fastGlob from "fast-glob";
  import { createCommandProcessor } from "../processors.js";
-@@ -128,7 +128,8 @@ import { parseMetadataFilter, parseMetadataMatch, type MetadataFilter, type Meta
+@@ -128,7 +128,8 @@
  import { hasVectorIndex, storedEmbedding } from "../vec-layout.js";
  import { RemoteEmbedder, isRemoteEmbedModel } from "../remote-embed.js";
  import { JevReranker, isJevModel } from "../jev.js";
@@ -573,7 +573,7 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
  import {
    formatSearchResults,
    formatDocuments,
-@@ -714,12 +715,16 @@ async function showStatus(): Promise<void> {
+@@ -714,12 +715,16 @@
      // hf:org/repo/file.gguf → https://huggingface.co/org/repo
      const hfLink = (uri: string) => {
        const match = uri.match(/^hf:([^/]+\/[^/]+)\//);
@@ -592,7 +592,7 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
      console.log(`  Generation:  ${hfLink(activeModels.generate)}`);
    }
  
-@@ -2453,7 +2458,7 @@ function resolveAndValidateConfiguredModels(config: CollectionConfig): { embed:
+@@ -2453,7 +2458,7 @@
    if (isRemoteEmbedModel(models.embed)) new RemoteEmbedder(models.embed, current.embedOptions);
    else if (current.embedOptions !== undefined) throw new Error("embedOptions requires a remote embedding URI");
    if (isJevModel(models.rerank)) new JevReranker(models.rerank, current.rerankOptions);
@@ -601,7 +601,7 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
    return models;
  }
  
-@@ -4150,6 +4155,7 @@ function cosineDistance(a: ArrayLike<number>, b: ArrayLike<number>): number {
+@@ -4150,6 +4155,7 @@
  type CachedModelInspection = {
    path: string | null;
    invalid: string[];
@@ -609,7 +609,7 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
  };
  
  function formatModelDiagnosticPath(path: string): string {
-@@ -4177,10 +4183,25 @@ function findCachedModelInspection(model: string): CachedModelInspection {
+@@ -4177,10 +4183,25 @@
      return { path: null, invalid };
    }
  
@@ -639,7 +639,7 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
  }
  
  type EnvOverride = {
-@@ -4206,9 +4227,9 @@ function collectEnvironmentOverrides(activeModels: { embed: string; generate: st
+@@ -4206,9 +4227,9 @@
      if (!raw) return;
      const configured = configModels[key];
      const consequence = configured && configured !== raw
@@ -652,7 +652,7 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
    };
  
    add("INDEX_PATH", "overrides the SQLite index path; QMD reads/writes a different database");
-@@ -4287,12 +4308,12 @@ function checkModelDefaults(activeModels: { embed: string; generate: string; rer
+@@ -4287,12 +4308,12 @@
    for (const check of checks) {
      const envValue = check.envValue?.trim();
      if (envValue && check.active === envValue) {
@@ -669,7 +669,7 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
      }
    }
  
-@@ -4329,18 +4350,21 @@ function checkModelCache(activeModels: { embed: string; generate: string; rerank
+@@ -4329,18 +4350,21 @@
    const missing: string[] = [];
    const cached: string[] = [];
    const invalid: string[] = [];
@@ -694,7 +694,7 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
      doctorCheck("model cache", true, `${cached.length} active ${cached.length === 1 ? "model is" : "models are"} downloaded and valid GGUF`);
      return;
    }
-@@ -4348,13 +4372,14 @@ function checkModelCache(activeModels: { embed: string; generate: string; rerank
+@@ -4348,13 +4372,14 @@
    const parts: string[] = [];
    if (invalid.length > 0) parts.push(`invalid ${invalid.length}: ${invalid.join("; ")}`);
    if (missing.length > 0) parts.push(`missing ${missing.length}/${unique.size}: ${missing.join("; ")}`);
@@ -711,7 +711,7 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
      nextSteps.push("Run `qmd pull` to download missing embedding/generation/reranking models before `qmd embed` or `qmd query`.");
    }
  }
-@@ -5111,15 +5136,10 @@ if (isMain) {
+@@ -5111,15 +5136,10 @@
        await resolveLocalConfigTrust();
        const refresh = cli.values.refresh === undefined ? false : Boolean(cli.values.refresh);
        const activeModels = resolveModelsForRuntime();
@@ -728,12 +728,14 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
          refresh,
          cacheDir: DEFAULT_MODEL_CACHE_DIR,
          cli: Boolean(cli.values.progress),
-@@ -5127,7 +5147,7 @@ if (isMain) {
+@@ -5127,7 +5147,9 @@
        for (const result of results) {
          const size = formatBytes(result.sizeBytes);
          const note = result.refreshed ? "refreshed" : "cached/checked";
 -        console.log(`- ${result.model} -> ${result.path} (${size}, ${note})`);
-+        console.log(`- ${displayModelUri(result.model)} -> ${result.path} (${size}, ${note})`);
++        const label = displayModelUri(result.model);
++        const location = /^https?:\/\//i.test(result.model) ? "" : ` -> ${result.path}`;
++        console.log(`- ${label}${location} (${size}, ${note})`);
        }
        break;
      }
@@ -873,3 +875,51 @@ index 000000000..8fd5c8ce6
 +    }
 +  } finally { closeCatalog(db); }
 +}
+diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
+--- a/test/remote-embed-cli.test.ts
++++ b/test/remote-embed-cli.test.ts
+@@ -87,6 +87,44 @@
+   }
+ });
+ 
++test("CLI pull reports HTTP downloads without a generation path", async () => {
++  const root = mkdtempSync(join(tmpdir(), "qmd-http-pull-"));
++  const gguf = Buffer.alloc(68);
++  gguf.write("GGUF");
++  gguf.writeUInt32LE(3, 4); // GGUF version
++  gguf.writeBigUInt64LE(1n, 8); // one tensor, no metadata
++  gguf.writeBigUInt64LE(1n, 24); // one-byte tensor name
++  gguf.write("x", 32);
++  gguf.writeUInt32LE(1, 33); // one dimension
++  gguf.writeBigUInt64LE(1n, 37); // one f32 value at aligned offset 64
++  const server = createServer((request, response) => {
++    response.setHeader("Content-Length", gguf.length);
++    response.end(request.method === "HEAD" ? undefined : gguf);
++  });
++  server.listen(0, "127.0.0.1");
++  await once(server, "listening");
++  try {
++    const address = server.address();
++    if (!address || typeof address === "string") throw new Error("No loopback port");
++    const url = `http://127.0.0.1:${address.port}/model.gguf`;
++    const local = join(root, "local.gguf");
++    writeFileSync(local, gguf);
++    mkdirSync(join(root, "config"));
++    writeFileSync(join(root, "config", "index.yml"), `collections: {}\nmodels:\n  embed: ${local}\n  generate: '${url}?token=synthetic'\n  rerank: ${local}\n`);
++    const result = await run(root, ["pull"]);
++    expect(result.code, result.stderr).toBe(0);
++    const modelLines = result.stdout.split("\n").filter(line => line.startsWith("- "));
++    expect(modelLines.find(line => line.startsWith(`- ${url}`))).toMatch(
++      /\/model\.gguf \(\d+ B, (?:refreshed|cached\/checked)\)$/,
++    );
++    expect(result.stdout + result.stderr).not.toContain("token=synthetic");
++    expect(modelLines.find(line => line.startsWith(`- ${local}`))).toContain(` -> ${local} (`);
++  } finally {
++    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
+ test("native fetch aborts a held HTTP request when its session is cancelled", async () => {
+   let received!: () => void;
+   const started = new Promise<void>(resolve => { received = resolve; });

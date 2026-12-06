@@ -1,0 +1,218 @@
+# base: NousResearch/hermes-agent 081854ff2bb658b366834aa245550d8841b097bd
+# prerequisites: none (applied to the check source, not the wheel)
+# intent: verify prune and request-dump cleanup against the patched Python package.
+# upstream: https://github.com/NousResearch/hermes-agent/pull/164679 partially addresses the runtime behavior.
+# removal: keep the regressions active until equivalent upstream tests run against the installed package.
+diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/contracts/_reference/housekeeping/maintenance.py
+--- a/tests/contracts/_reference/housekeeping/maintenance.py
++++ b/tests/contracts/_reference/housekeeping/maintenance.py
+@@ -362,7 +362,7 @@
+             prunable=len(prunable), total=total, prunable_bytes=measured(prunable), total_bytes=measured(list(transcripts)) if measure_total_bytes else None,
+         )
+ 
+-    def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False, media_root: str) -> PruneResult:
++    def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *, criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False, media_root: str, transcript_dir: Optional[Path] = None) -> PruneResult:
+         if criteria.include_open:
+             raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
+         selected = self._whole_lineages(self._selected(self._resolved(older_than_days, criteria), source))
+@@ -375,6 +375,9 @@
+                 and sessions._ledger_idle(staged.authority, str(record.session_id))
+             )
+             sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
++            if transcript_dir is not None and doomed and transcript_dir.is_relative_to(scope.profile_dir):
++                root = transcript_dir.relative_to(scope.profile_dir)
++                staged.scope.setdefault("prune_transcripts", {}).update((SessionId(sid), root) for sid in doomed)
+             messages = staged.scope.get("messages", {})
+             for sid in doomed:
+                 messages.get("transcripts", {}).pop(sid, None)
+@@ -384,6 +387,19 @@
+                     row["parent_session_id"] = None
+         return PruneResult(count=len(doomed), deleted_ids=tuple(SessionId(sid) for sid in doomed))
+ 
++    def drain_prune_transcripts(self, remove: Callable[[Path, tuple[SessionId, ...]], tuple[SessionId, ...]],
++                                *, resume_pending: bool = False) -> bool:
++        # The reference has no deferred prompt store or expiring fences to reclaim.
++        with authority_state(self._backend, self._scope).transaction() as staged:
++            pending = staged.scope.get("prune_transcripts", {})
++            by_directory: dict[Path, list[SessionId]] = {}
++            for sid, directory in pending.items():
++                by_directory.setdefault(self._scope.profile_dir / directory, []).append(sid)
++            for directory, ids in by_directory.items():
++                for sid in remove(directory, tuple(ids)):
++                    del pending[sid]
++            return not pending
++
+     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
+         cutoff = datetime.now(UTC) - GHOST_SESSION_MIN_AGE
+         sessions = self._backend.sessions
+@@ -398,7 +414,8 @@
+             sessions._retire_staged(staged.scope, staged.authority, ghosts, media_root)
+         return tuple(SessionId(sid) for sid in ghosts)
+ 
+-    def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
++    def prune_stale_open_empty_sessions(self, *, media_root: str, transcript_dir: Optional[Path] = None) -> tuple[SessionId, ...]:
++        scope = self._scope
+         cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
+         sessions = self._backend.sessions
+         transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
+@@ -421,6 +438,9 @@
+                 and all(sessions._ledger_idle(staged.authority, x) for x in whole)
+             ]
+             sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
++            if transcript_dir is not None and doomed and transcript_dir.is_relative_to(scope.profile_dir):
++                root = transcript_dir.relative_to(scope.profile_dir)
++                staged.scope.setdefault("prune_transcripts", {}).update((SessionId(sid), root) for sid in doomed)
+             for row in staged.scope.get("sessions", {}).values():
+                 if row["parent_session_id"] in doomed:
+                     row["parent_session_id"] = None
+diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
+--- a/tests/test_session_retention.py
++++ b/tests/test_session_retention.py
+@@ -6,11 +6,18 @@
+ 
+ from __future__ import annotations
+ 
++import errno
++import json
+ import os
+ import sys
++import time
++from pathlib import Path
+ 
+-from persistence import SessionArtifacts
+-from session_retention import remove_session_files
++import pytest
++
++from persistence import SessionArtifacts, SessionId
++from persistence_assembly import open_persistence, profile_scope
++from session_retention import remove_session_files, retry_prune_cleanup, run_auto_prune_and_vacuum
+ 
+ 
+ def test_remove_session_files_escapes_glob_metacharacters(tmp_path):
+@@ -48,7 +55,8 @@
+     kept = [f"cron_job{i}_20261130_0900" for i in range(40)]
+     for sid in removed + kept:
+         (sessions_dir / f"{sid}.jsonl").write_text("{}\n", encoding="utf-8")
+-        (sessions_dir / f"request_dump_{sid}_20261130_080001_000001.json").write_text("{}", encoding="utf-8")
++        (sessions_dir / f"request_dump_{sid}_20261130_080001_000001.json").write_text(
++            json.dumps({"session_id": sid}), encoding="utf-8")
+     scans = []
+     watching = [True]
+ 
+@@ -66,3 +74,77 @@
+     assert len(scans) == 1
+     assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
+         [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])
++
++
++@pytest.mark.parametrize("character", ["a", "é"])
++def test_retry_acknowledges_impossible_legacy_snapshot(tmp_path, character):
++    if not hasattr(os, "pathconf") or (name_max := os.pathconf(tmp_path, "PC_NAME_MAX")) < 20:
++        pytest.skip("directory does not expose a usable NAME_MAX")
++    sid = SessionId(character * ((name_max - len(".jsonl")) // len(os.fsencode(character))))
++    transcript = tmp_path / f"{sid}.jsonl"
++    transcript.write_text("{}\n", encoding="utf-8")
++    assert len(os.fsencode(f"session_{sid}.json")) > name_max
++
++    assert SessionArtifacts(tmp_path).remove_for_retry((sid,)) == (sid,)
++    assert not transcript.exists()
++
++
++def test_retry_keeps_receipt_when_name_error_does_not_prove_an_impossible_leaf(tmp_path, monkeypatch):
++    sid = SessionId("blocked")
++    blocked = tmp_path / f"{sid}.jsonl"
++    blocked.write_text("{}\n", encoding="utf-8")
++    unlink = Path.unlink
++
++    def unlink_until_path_is_reachable(path, *args, **kwargs):
++        if path == blocked:
++            raise OSError(errno.ENAMETOOLONG, "path too long", os.fspath(path))
++        return unlink(path, *args, **kwargs)
++
++    with monkeypatch.context() as patch:
++        patch.setattr(Path, "unlink", unlink_until_path_is_reachable)
++        assert SessionArtifacts(tmp_path).remove_for_retry((sid,)) == ()
++        assert blocked.exists()
++
++    assert SessionArtifacts(tmp_path).remove_for_retry((sid,)) == (sid,)
++    assert not blocked.exists()
++
++
++@pytest.mark.parametrize("external", [False, True])
++def test_reap_replays_only_profile_local_transcript_cleanup(tmp_path, monkeypatch, caplog, external):
++    profile = tmp_path / "profile"
++    profile.mkdir()
++    scope = profile_scope(home=profile)
++    directory = (tmp_path if external else profile) / "transcripts"
++    directory.mkdir()
++    transcript = directory.resolve() / "stale-cron.jsonl"
++    transcript.write_text("{}\n", encoding="utf-8")
++    media_root = str(profile / "media")
++    sid = SessionId("stale-cron")
++    unlink = Path.unlink
++
++    def blocked_unlink(path, *args, **kwargs):
++        if path == transcript:
++            raise PermissionError(errno.EACCES, "blocked transcript", path)
++        return unlink(path, *args, **kwargs)
++
++    with open_persistence(scope) as store:
++        assert store.maintenance.import_sessions([{
++            "id": sid, "source": "cron", "started_at": time.time() - 3 * 86400,
++            "ended_at": None, "messages": [],
++        }]).ok
++        with monkeypatch.context() as blocked:
++            blocked.setattr(Path, "unlink", blocked_unlink)
++            result = run_auto_prune_and_vacuum(
++                store, None, store_home=profile, media_root=media_root,
++                retention_days=90, sessions_dir=directory,
++            )
++        assert result["reaped_open_empty"] == 1
++        assert store.sessions.get(sid) is None
++        assert (store.state_meta.get("last_auto_prune") is not None) == external
++
++    assert transcript.exists()
++    with open_persistence(scope) as reopened:
++        assert not retry_prune_cleanup(reopened, profile)
++    assert transcript.exists() == external
++    if external:
++        assert "external prune transcripts" in caplog.text
+diff --git a/tests/agent/test_run_agent.py b/tests/agent/test_run_agent.py
+--- a/tests/agent/test_run_agent.py
++++ b/tests/agent/test_run_agent.py
+@@ -485,7 +485,7 @@ class TestSessionFilenameSafety:
+         # The sanitizer is the chokepoint: every session-ID-derived artifact
+         # path goes through it, so it must always yield a single, traversal-free
+         # path segment while leaving legitimate IDs untouched.
+-        from agent.session_persistence import _safe_session_filename_component as f
++        from persistence.core.artifacts import safe_session_filename_component as f
+         for raw in ("../../etc/passwd", "/abs/path", "..\\win\\trav", "a/b/c"):
+             out = f(raw)
+             assert "/" not in out and "\\" not in out and ".." not in out, out
+diff --git a/tests/contracts/housekeeping/test_session_retention.py b/tests/contracts/housekeeping/test_session_retention.py
+--- a/tests/contracts/housekeeping/test_session_retention.py
++++ b/tests/contracts/housekeeping/test_session_retention.py
+@@ -362,15 +362,17 @@
+     store = backend.open(scope_a)
+     _seed(store, _cron_open("s-dead-cron", NOW - 3 * DAY), _payload("s-open-cli", NOW - 100 * DAY))
+ 
+-    def _boom(_sessions_dir, _session_id):
+-        raise OSError("transcript unlink boom")
++    def _boom(_store_home, ids, **_kwargs):
++        if ids:
++            raise OSError("delete notification failed")
+ 
+-    monkeypatch.setattr(session_retention, "remove_session_files", _boom)
++    monkeypatch.setattr(session_retention, "emit_session_deleted", _boom)
+     result = _prune(store, scope_a, _Admin(), retention_days=90)
+-    # CONTRACT: the reap's post-delete cleanup failing still counts the freed row, and the orphan sweep and throttle stamp after it run.
++    # A post-commit failure keeps the count and does not starve the sweep.
++    # The next maintenance pass must not be throttled.
+-    assert result == {"skipped": False, "pruned": 0, "reaped_open_empty": 1, "closed": 1, "vacuumed": False, "freelist_ratio": 0.0}
++    assert result == {"skipped": False, "pruned": 0, "reaped_open_empty": 1, "closed": 1, "vacuumed": False, "freelist_ratio": 0.0, "incomplete": True}
+     assert store.sessions.get(SessionId("s-open-cli")).end_reason == "startup_orphan_reap"
+-    assert store.state_meta.get("last_auto_prune") is not None
++    assert store.state_meta.get("last_auto_prune") is None
+ 
+ 
+ # ── collect_retired_media and collect_retired_spillover ──────────────────────

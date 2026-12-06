@@ -341,6 +341,12 @@ pkgs.runCommand "check-hermes-agent"
         "tools/test_hermes_subprocess_env.py": [
             "TestInternalDynamicSecrets::test_osc7577_token_scrubbed_from_subprocesses",
         ],
+        "test_session_retention.py": [
+            "test_removing_many_sessions_lists_the_transcript_directory_once",
+            "test_retry_acknowledges_impossible_legacy_snapshot",
+            "test_retry_keeps_receipt_when_name_error_does_not_prove_an_impossible_leaf",
+            "test_reap_replays_only_profile_local_transcript_cleanup",
+        ],
     }
     if sys.platform == "linux":
         cases["pm/test_linux_build_compilers.py"] = [
@@ -362,17 +368,23 @@ pkgs.runCommand "check-hermes-agent"
             "__init__.py",
             "agent/__init__.py",
             "agent/prompt_cache_lifecycle/__init__.py",
+            "agent/test_run_agent.py",
+            "contracts/_reference/housekeeping/maintenance.py",
+            "contracts/housekeeping/test_session_retention.py",
         )
         for relative in (*cases, *helpers):
             test = root / "tests" / relative
             test.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(Path(source_tests) / relative, test)
         # The wheel source excludes tests. Patch only this isolated test copy.
-        subprocess.run(
-            ["${pkgs.patch}/bin/patch", "--batch", "--forward", "--fuzz=0", "-p1",
-             "-i", "${../patches/hermes-agent-cache-warm-admission-tests.patch}"],
-            cwd=root, check=True,
-        )
+        for test_patch in (
+            "${../patches/hermes-agent-cache-warm-admission-tests.patch}",
+            "${../patches/hermes-agent-prune-consistency-tests.patch}",
+        ):
+            subprocess.run(
+                ["${pkgs.patch}/bin/patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i", test_patch],
+                cwd=root, check=True,
+            )
         for relative, selectors in cases.items():
             test = root / "tests" / relative
             environment = {
