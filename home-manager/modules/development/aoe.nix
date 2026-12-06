@@ -146,7 +146,7 @@ in
     };
 
     programs.zsh = lib.mkIf exportAoeToken {
-      profileExtra = lib.mkAfter ''
+      loginExtra = lib.mkAfter ''
         if [[ ! -o interactive ]]; then
           ${refreshAoeTokenOnce}
         fi

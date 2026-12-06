@@ -22,7 +22,7 @@ let
       fi
       if gh_path=$(builtin whence -p gh)${lib.optionalString config.programs.gh.enable " || { [[ \"$1\" != early ]] && gh_path=${lib.escapeShellArg (lib.getExe config.programs.gh.package)}; }"}; then
         token=$("$gh_path" auth token --hostname github.com 2>/dev/null) || token=
-      elif [[ "$1" == profile ]]; then
+      elif [[ "$1" == login ]]; then
         reuse_fallback=1
       else
         return 0
@@ -49,8 +49,8 @@ let
       done
 
       if [[ -n "$token" ]]; then
-        # Respect a profile that removed the fallback seeded at login.
-        if [[ "$1" != profile || "''${_hm_gh_nix_seeded:-}" != 1 ]] || (( changed )); then
+        # Respect login configuration that removed the early fallback.
+        if [[ "$1" != login || "''${_hm_gh_nix_seeded:-}" != 1 ]] || (( changed )); then
           fallback="extra-access-tokens = github.com=$token$marker"
           changed=1
         fi
@@ -297,9 +297,11 @@ in
           done
           unset profile_script
         fi
+      '';
 
+      loginExtra = lib.mkAfter ''
         if [[ ! -o interactive ]]; then
-          ${ghTokenInit "profile"}
+          ${ghTokenInit "login"}
         fi
         unset _hm_gh_nix_seeded
       '';
