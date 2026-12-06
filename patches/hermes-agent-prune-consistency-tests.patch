@@ -107,7 +107,7 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
      scans = []
      watching = [True]
  
-@@ -66,3 +81,110 @@
+@@ -66,3 +81,138 @@
      assert len(scans) == 1
      assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
          [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])
@@ -201,6 +201,34 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
 +    assert transcript.exists() == external
 +    if external:
 +        assert "external prune transcripts" in caplog.text
++
++
++def test_unverified_legacy_dump_keeps_prune_receipt_until_manual_cleanup(tmp_path, caplog):
++    scope = profile_scope(home=tmp_path)
++    directory = tmp_path / "transcripts"
++    directory.mkdir()
++    sid = SessionId("stale-cron")
++    dump = directory / "request_dump_stale-cron_20261130_080001_000001.json"
++    dump.write_text('{"session_id": "[REDACTED]"}', encoding="utf-8")
++    with open_persistence(scope) as store:
++        assert store.maintenance.import_sessions([{
++            "id": sid, "source": "cron", "started_at": time.time() - 3 * 86400,
++            "ended_at": None, "messages": [],
++        }]).ok
++        outcome = run_auto_prune_and_vacuum(
++            store, None, store_home=tmp_path, media_root=str(tmp_path / "media"),
++            retention_days=90, sessions_dir=directory,
++        )
++        assert outcome["reaped_open_empty"] == 1
++        assert outcome["incomplete"] is True
++        assert dump.exists()
++    assert "inspect the transcript directory before retrying cleanup" in caplog.text
++
++    with open_persistence(scope) as store:
++        assert retry_prune_cleanup(store, tmp_path)
++        assert dump.exists()
++        dump.unlink()
++        assert not retry_prune_cleanup(store, tmp_path)
 +
 +
 +@pytest.mark.parametrize("sid", ["ordinary", "préfixe\0suffixe"])

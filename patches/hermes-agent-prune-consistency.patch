@@ -245,7 +245,7 @@ diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
  
  
  @dataclass(frozen=True, slots=True)
-@@ -39,30 +68,103 @@
+@@ -39,30 +68,107 @@
      transcript_dir: Path
  
      def _fixed_paths(self, sid: str) -> list[Path]:
@@ -306,7 +306,11 @@ diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
 +                owner = None
 +            # Sanitized names can alias a literal ID; the payload disambiguates them.
 +            if owner is None or safe_session_filename_component(owner) != component:
-+                logger.warning("Kept legacy request dump with unverified session ownership")
++                if failed is not None:
++                    failed.update(candidates)
++                # The old filename can contain unredacted data; do not log it.
++                logger.warning("Kept legacy request dump with unverified session ownership; "
++                               "inspect the transcript directory before retrying cleanup")
 +            elif owner in ids:
 +                yield path, owner
  

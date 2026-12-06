@@ -114,7 +114,7 @@ diff --git a/src/llm.ts b/src/llm.ts
  import { RemoteEmbedder, isRemoteEmbedModel, type RemoteEmbedOptions } from "./remote-embed.js";
  import { JevReranker, isJevModel, type JevRerankOptions } from "./jev.js";
  
-@@ -531,8 +538,214 @@
+@@ -531,8 +538,222 @@
    return { directory: cacheDir, cli };
  }
  
@@ -157,7 +157,7 @@ diff --git a/src/llm.ts b/src/llm.ts
 +const GGML_MAX_NAME = 64;
 +
 +/** Validate loader-critical metadata and tensor extents without decoding arbitrary strings or arrays. */
-+function inspectGgufPart(path: string, size: bigint, tensorNames: Set<string>) {
++function inspectGgufPart(path: string, size: bigint, tensorNames: Set<string>, isEntrypoint: boolean) {
 +  const end = Number(size);
 +  if (!Number.isSafeInteger(end) || end < 24) throw new Error("Invalid GGUF size");
 +  const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, end));
@@ -186,6 +186,7 @@ diff --git a/src/llm.ts b/src/llm.ts
 +    const length = readSize();
 +    if (length > GGUF_MAX_STRING_BYTES) throw new Error("GGUF metadata string is too long");
 +    skip(length);
++    return length;
 +  };
 +  try {
 +    if (readU32() !== 0x46554747) throw new Error("Invalid GGUF magic");
@@ -196,6 +197,7 @@ diff --git a/src/llm.ts b/src/llm.ts
 +    if (entries > (end - position) / 12) throw new Error("Invalid GGUF metadata count");
 +    const loaderFields = new Map<string, number>();
 +    const seenKeys = new Set<string>();
++    let hasArchitecture = false;
 +    for (let i = 0; i < entries; i++) {
 +      const length = readSize();
 +      if (length === 0 || length > GGUF_MAX_METADATA_KEY_BYTES) throw new Error("Invalid GGUF metadata key length");
@@ -204,8 +206,13 @@ diff --git a/src/llm.ts b/src/llm.ts
 +      const identity = createHash("sha256").update(bytes).digest("hex");
 +      if (seenKeys.has(identity)) throw new Error("Duplicate GGUF metadata key");
 +      seenKeys.add(identity);
-+      const key = length <= "split.tensors.count".length ? bytes.toString("latin1") : "";
++      const key = length <= "general.architecture".length ? bytes.toString("latin1") : "";
 +      let type = readU32();
++      if (isEntrypoint && key === "general.architecture") {
++        if (type !== 8 || skipString() === 0) throw new Error("Invalid GGUF architecture");
++        hasArchitecture = true;
++        continue;
++      }
 +      const expected = GGUF_LOAD_METADATA_TYPES.get(key);
 +      if (expected !== undefined) {
 +        if (type !== expected) throw new Error("Invalid GGUF metadata field");
@@ -229,6 +236,7 @@ diff --git a/src/llm.ts b/src/llm.ts
 +        skip(count * width);
 +      }
 +    }
++    if (isEntrypoint && !hasArchitecture) throw new Error("Missing GGUF architecture");
 +
 +    const alignment = BigInt(loaderFields.get("general.alignment") ?? 32);
 +    if (alignment <= 0n || (alignment & (alignment - 1n)) !== 0n) throw new Error("Invalid GGUF alignment");
@@ -298,7 +306,7 @@ diff --git a/src/llm.ts b/src/llm.ts
 +        if (path === undefined) throw new Error("Missing GGUF part");
 +        const stat = lstatSync(path, { bigint: true });
 +        if (!stat.isFile()) throw new Error("Non-regular GGUF part");
-+        const info = inspectGgufPart(path, stat.size, tensorNames);
++        const info = inspectGgufPart(path, stat.size, tensorNames, i === 0);
 +        const count = info.partCount;
 +        const splitMatches = names.length > 1
 +          ? info.part === i && (count === names.length || (i > 0 && count === undefined))
@@ -330,7 +338,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    options: { refresh?: boolean; cacheDir?: string; cli?: boolean } = {}
  ): Promise<PullResult[]> {
    const cacheDir = options.cacheDir || MODEL_CACHE_DIR;
-@@ -541,14 +754,30 @@
+@@ -541,14 +762,30 @@
    }
  
    const results: PullResult[] = [];
@@ -366,7 +374,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        continue;
      }
      let refreshed = false;
-@@ -1053,7 +1282,7 @@
+@@ -1053,7 +1290,7 @@
    private readonly _ciMode = !!process.env.CI;
    private llama: Llama | null = null;
    private embedModel: LlamaModel | null = null;
@@ -375,7 +383,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    private embedContexts: LlamaEmbeddingContext[] = [];
    private generateModel: LlamaModel | null = null;
    private rerankModel: LlamaModel | null = null;
-@@ -1112,7 +1341,7 @@
+@@ -1112,7 +1349,7 @@
      if (isJevModel(this.rerankModelUri)) {
        this.jevReranker = new JevReranker(this.rerankModelUri, config.rerankOptions);
      } else if (config.rerankOptions !== undefined) {
@@ -384,7 +392,7 @@ diff --git a/src/llm.ts b/src/llm.ts
      }
      this.modelCacheDir = config.modelCacheDir || MODEL_CACHE_DIR;
      this.expandContextSize = resolveExpandContextSize(config.expandContextSize);
-@@ -1268,7 +1497,7 @@
+@@ -1268,7 +1505,7 @@
        if (this.embedModel) {
          await this.embedModel.dispose();
          this.embedModel = null;
@@ -393,7 +401,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        }
        if (this.generateModel) {
          await this.generateModel.dispose();
-@@ -1452,6 +1681,13 @@
+@@ -1452,6 +1689,13 @@
      return modelPath;
    }
  
@@ -407,7 +415,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    /**
     * Load embedding model (lazy)
     */
-@@ -1465,10 +1701,16 @@
+@@ -1465,10 +1709,16 @@
  
      this.embedModelLoadPromise = (async () => {
        const llama = await this.ensureLlama();
@@ -427,7 +435,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        // Model loading counts as activity - ping to keep alive
        this.touchActivity();
        return model;
-@@ -1544,15 +1786,11 @@
+@@ -1544,15 +1794,11 @@
        // figure was measured for nomic-embed; Qwen3-Embedding-0.6B is ~1190 MB
        // and opening 8 of those exhausted VRAM so the reranker could not load (#799).
        let perContextMB = BASELINE_EMBED_CONTEXT_MB;
@@ -448,7 +456,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        }
        const n = await this.computeParallelism(perContextMB, EMBED_POOL_RERANK_RESERVE_MB);
        const threads = await this.threadsPerContext(n);
-@@ -1599,8 +1837,7 @@
+@@ -1599,8 +1845,7 @@
  
        this.generateModelLoadPromise = (async () => {
          const llama = await this.ensureLlama();
@@ -458,7 +466,7 @@ diff --git a/src/llm.ts b/src/llm.ts
          this.generateModel = model;
          return model;
        })();
-@@ -1631,8 +1868,7 @@
+@@ -1631,8 +1876,7 @@
  
      this.rerankModelLoadPromise = (async () => {
        const llama = await this.ensureLlama();
@@ -468,7 +476,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        this.rerankModel = model;
        // Model loading counts as activity - ping to keep alive
        this.touchActivity();
-@@ -2319,7 +2555,7 @@
+@@ -2319,7 +2563,7 @@
      if (this.embedModel) {
        await disposeWithTimeout("embedding model", () => this.embedModel!.dispose());
        this.embedModel = null;
@@ -984,20 +992,36 @@ diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
  const project = fileURLToPath(new URL("..", import.meta.url));
  const script = join(project, "src", "cli", "qmd.ts");
  const args = "Bun" in globalThis ? [script] : [join(project, "node_modules", "tsx", "dist", "cli.mjs"), script];
-@@ -85,6 +94,291 @@
+@@ -85,6 +94,321 @@
      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
      rmSync(root, { recursive: true, force: true });
    }
 +});
 +
-+function tinyGguf(rank = 1, metadataKeys: string[] = []): Buffer {
-+  const entries = metadataKeys.map(key => {
++function tinyGguf(rank = 1, metadataKeys: string[] = [], architecture: string | null = "llama", shard?: number): Buffer {
++  const entries: Buffer[] = [];
++  function add(key: string, type: number, value: Buffer) {
 +    const length = Buffer.byteLength(key);
-+    const entry = Buffer.alloc(13 + length); // string key, UINT8 type, zero value
++    const entry = Buffer.alloc(12 + length);
 +    entry.writeBigUInt64LE(BigInt(length));
 +    entry.write(key, 8);
-+    return entry;
-+  });
++    entry.writeUInt32LE(type, 8 + length);
++    entries.push(entry, value);
++  }
++  for (const key of metadataKeys) add(key, 0, Buffer.alloc(1));
++  if (architecture !== null) {
++    const value = Buffer.alloc(8 + Buffer.byteLength(architecture));
++    value.writeBigUInt64LE(BigInt(value.length - 8));
++    value.write(architecture, 8);
++    add("general.architecture", 8, value);
++  }
++  if (shard !== undefined) {
++    add("split.no", 2, Buffer.from([shard, 0]));
++    if (shard === 0) {
++      add("split.count", 2, Buffer.from([2, 0]));
++      add("split.tensors.count", 5, Buffer.from([2, 0, 0, 0]));
++    }
++  }
 +  const metadata = Buffer.concat(entries);
 +  const tensor = 24 + metadata.length;
 +  const dataStart = Math.ceil((tensor + 25 + rank * 8) / 32) * 32;
@@ -1005,10 +1029,10 @@ diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
 +  gguf.write("GGUF");
 +  gguf.writeUInt32LE(3, 4);
 +  gguf.writeBigUInt64LE(1n, 8);
-+  gguf.writeBigUInt64LE(BigInt(entries.length), 16);
++  gguf.writeBigUInt64LE(BigInt(entries.length / 2), 16);
 +  metadata.copy(gguf, 24);
 +  gguf.writeBigUInt64LE(1n, tensor);
-+  gguf.write("x", tensor + 8);
++  gguf.write(shard === 1 ? "y" : "x", tensor + 8);
 +  gguf.writeUInt32LE(rank, tensor + 9);
 +  for (let d = 0; d < rank; d++) gguf.writeBigUInt64LE(1n, tensor + 13 + d * 8);
 +  return gguf;
@@ -1019,9 +1043,14 @@ diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
 +  const key = "fixture.extra_metadata_key";
 +  const gguf = tinyGguf(4, [key]);
 +  let served = gguf;
++  const shards = new Map([
++    ["/split-00001-of-00002.gguf", tinyGguf(1, [], "llama", 0)],
++    ["/split-00002-of-00002.gguf", tinyGguf(1, [], null, 1)],
++  ]);
 +  const server = createServer((request, response) => {
-+    response.setHeader("Content-Length", served.length);
-+    response.end(request.method === "HEAD" ? undefined : served);
++    const data = shards.get(request.url ?? "") ?? served;
++    response.setHeader("Content-Length", data.length);
++    response.end(request.method === "HEAD" ? undefined : data);
 +  });
 +  server.listen(0, "127.0.0.1");
 +  await once(server, "listening");
@@ -1047,6 +1076,9 @@ diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
 +      gguf.subarray(0, gguf.length - 1),
 +      tinyGguf(4, [key, key]),
 +      tinyGguf(4, [""]),
++      tinyGguf(4, [], null),
++      tinyGguf(4, ["general.architecture"], null),
++      tinyGguf(4, [], ""),
 +    ];
 +    for (const invalid of invalidModels) {
 +      served = invalid;
@@ -1057,6 +1089,12 @@ diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
 +      expect(cached.code, cached.stderr).toBe(0);
 +      expect(cached.stdout).toContain(`- ${url} (${gguf.length} B, cached/checked)`);
 +    }
++
++    const split = url.replace("/model.gguf", "/split-00001-of-00002.gguf");
++    writeFileSync(join(root, "config", "index.yml"), `collections: {}\nmodels:\n  embed: ${local}\n  generate: '${split}'\n  rerank: ${local}\n`);
++    const splitPull = await run(root, ["pull"]);
++    expect(splitPull.code, splitPull.stderr).toBe(0);
++    expect(splitPull.stdout).toContain(`- ${split} (`);
 +  } finally {
 +    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 +    rmSync(root, { recursive: true, force: true });
