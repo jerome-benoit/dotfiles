@@ -46,6 +46,12 @@ let
     }
   ];
 
+  exportAoeToken =
+    config.programs.zsh.enable
+    && cfg.package != null
+    && aoePackage != null
+    && cfg.package.outPath == aoePackage.outPath;
+
   refreshAoeToken = ''
     emulate -L zsh
     unsetopt XTRACE
@@ -130,37 +136,31 @@ in
 
     warnings = optionalPackages.warnings;
 
-    programs.zsh =
-      lib.mkIf
-        (
-          config.programs.zsh.enable
-          && cfg.package != null
-          && aoePackage != null
-          && cfg.package.outPath == aoePackage.outPath
-        )
-        {
-          envExtra = ''
-            if [[ ! -o interactive && ! -o login ]]; then
-              # Match the session's XDG environment even without a login shell.
-              . "${config.home.sessionVariablesPackage}/etc/profile.d/hm-session-vars.sh"
-              ${refreshAoeTokenOnce}
-            fi
-          '';
-          profileExtra = lib.mkAfter ''
-            if [[ ! -o interactive ]]; then
-              ${refreshAoeTokenOnce}
-            fi
-          '';
-          initContent = lib.mkAfter ''
-            _aoe_refresh_server_token() {
-              ${refreshAoeToken}
-            }
+    # envExtra precedes Home Manager's Zsh session variables.
+    home.file."${config.lib.zsh.dotDirRel or "."}/.zshenv".text = lib.mkIf exportAoeToken (
+      lib.mkAfter ''
+        if [[ ! -o interactive && ! -o login ]]; then
+          ${refreshAoeTokenOnce}
+        fi
+      ''
+    );
 
-            autoload -Uz add-zsh-hook
-            add-zsh-hook preexec _aoe_refresh_server_token
-            _aoe_refresh_server_token
-          '';
-        };
+    programs.zsh = lib.mkIf exportAoeToken {
+      profileExtra = lib.mkAfter ''
+        if [[ ! -o interactive ]]; then
+          ${refreshAoeTokenOnce}
+        fi
+      '';
+      initContent = lib.mkAfter ''
+        _aoe_refresh_server_token() {
+          ${refreshAoeToken}
+        }
+
+        autoload -Uz add-zsh-hook
+        add-zsh-hook preexec _aoe_refresh_server_token
+        _aoe_refresh_server_token
+      '';
+    };
 
     home.activation.aoeConfig = lib.mkIf (cfg.package != null && cfg.defaultTool != null) (
       lib.hm.dag.entryAfter [ "writeBoundary" ] ''

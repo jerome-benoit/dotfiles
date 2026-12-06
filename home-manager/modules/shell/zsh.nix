@@ -20,19 +20,15 @@ let
       if [[ "$1" == interactive ]]; then
         unset GH_CLI_AUTH_TOKEN
       fi
-      if [[ "$1" == profile && "''${_hm_gh_nix_ready:-}" == 1 ]]; then
-        reuse_fallback=1
-      elif gh_path=$(builtin whence -p gh)${lib.optionalString config.programs.gh.enable " || { [[ \"$1\" != early ]] && gh_path=${lib.escapeShellArg (lib.getExe config.programs.gh.package)}; }"}; then
+      if gh_path=$(builtin whence -p gh)${lib.optionalString config.programs.gh.enable " || { [[ \"$1\" != early ]] && gh_path=${lib.escapeShellArg (lib.getExe config.programs.gh.package)}; }"}; then
         token=$("$gh_path" auth token --hostname github.com 2>/dev/null) || token=
       elif [[ "$1" == profile ]]; then
         reuse_fallback=1
-      elif [[ "$1" == early ]]; then
-        return 1
       else
         return 0
       fi
       if [[ "$1" == early && -z "$token" ]]; then
-        return 1
+        return 0
       fi
       if [[ "$1" != early && "$reuse_fallback" == 0 ]]; then
         unset GH_CLI_AUTH_TOKEN
@@ -55,7 +51,7 @@ let
       if [[ -n "$token" ]]; then
         fallback="extra-access-tokens = github.com=$token$marker"
         changed=1
-        if [[ "$1" != early || ! -o interactive ]]; then
+        if [[ "$1" != early ]]; then
           export GH_CLI_AUTH_TOKEN="$token"
         fi
       fi
@@ -74,6 +70,13 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # envExtra precedes Home Manager's Zsh session variables.
+    home.file."${config.lib.zsh.dotDirRel or "."}/.zshenv".text = lib.mkAfter ''
+      if [[ ! -o interactive && ! -o login ]]; then
+        ${ghTokenInit "nix"}
+      fi
+    '';
+
     programs.zsh = {
       enable = true;
       package = mkSystemPackage "zsh" { };
@@ -261,15 +264,7 @@ in
         [[ -f "$HOME/.cargo/env" ]] && . "$HOME/.cargo/env"
 
         if [[ -o login ]]; then
-          unset _hm_gh_nix_ready
-          if ${ghTokenInit "early"}
-          then
-            _hm_gh_nix_ready=1
-          fi
-        elif [[ ! -o interactive ]]; then
-          # Load the managed XDG environment before looking up credentials.
-          . "${config.home.sessionVariablesPackage}/etc/profile.d/hm-session-vars.sh"
-          ${ghTokenInit "nix"}
+          ${ghTokenInit "early"}
         fi
       '';
 
@@ -299,7 +294,6 @@ in
         if [[ ! -o interactive ]]; then
           ${ghTokenInit "profile"}
         fi
-        unset _hm_gh_nix_ready
       '';
     };
   };
