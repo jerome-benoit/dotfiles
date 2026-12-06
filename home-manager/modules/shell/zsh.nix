@@ -22,7 +22,7 @@ let
       fi
       if [[ "$1" == profile ]]; then
         reuse_fallback=1
-      elif gh_path=$(builtin whence -p gh)${lib.optionalString config.programs.gh.enable " || { [[ \"$1\" != early ]] && gh_path=${lib.escapeShellArg (lib.getExe config.programs.gh.package)}; }"}; then
+      elif gh_path=$(builtin whence -p gh)${lib.optionalString config.programs.gh.enable " || { [[ \"$1\" != early ]] && gh_path=${lib.escapeShellArg (lib.getExe' config.programs.gh.package "gh")}; }"}; then
         token=$("$gh_path" auth token --hostname github.com 2>/dev/null) || token=
         if [[ "$1" == early && -z "$token" ]]; then
           reuse_fallback=1
@@ -47,13 +47,18 @@ let
         fi
       done
 
+      if [[ "$1" == profile && -z "$fallback" && "''${_hm_gh_nix_seeded:-}" != 1 ]] &&
+        gh_path=$(builtin whence -p gh); then
+        token=$("$gh_path" auth token --hostname github.com 2>/dev/null) || token=
+      fi
+
       if [[ -n "$token" ]]; then
         # Respect login configuration that removed the initial fallback.
         if [[ "$1" != login || "''${_hm_gh_nix_seeded:-}" != 1 ]] || (( changed )); then
           fallback="extra-access-tokens = github.com=$token$marker"
           changed=1
         fi
-        if [[ "$1" != early ]]; then
+        if [[ "$1" != early && "$1" != profile ]]; then
           export GH_CLI_AUTH_TOKEN="$token"
         fi
       fi
@@ -62,7 +67,7 @@ let
       fi
       if (( changed )); then
         export NIX_CONFIG="''${(F)nix_config_lines}"
-        if [[ "$1" == early ]]; then
+        if [[ "$1" == early || "$1" == profile ]]; then
           _hm_gh_nix_seeded=1
         fi
       fi

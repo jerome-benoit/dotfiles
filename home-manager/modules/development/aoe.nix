@@ -64,8 +64,11 @@ let
   '';
   refreshAoeBatchToken = ''
     () {
+      unset AOE_EXPORT_SERVER_TOKEN
       if [[ "''${_hm_aoe_export_server_token:-}" == 1 ]]; then
         ${refreshAoeToken}
+      else
+        unset AOE_SERVER_TOKEN
       fi
       unset _hm_aoe_export_server_token
     }
@@ -140,20 +143,23 @@ in
     warnings = optionalPackages.warnings;
 
     home.file = lib.mkIf exportAoeToken {
-      # envExtra precedes Home Manager's Zsh session variables.
-      "${config.lib.zsh.dotDirRel or "."}/.zshenv".text = lib.mkAfter ''
-        if [[ ! -o interactive ]]; then
-          # Do not let profile commands inherit the request or an old token.
-          unset _hm_aoe_export_server_token AOE_SERVER_TOKEN
-          if [[ "''${AOE_EXPORT_SERVER_TOKEN:-}" == 1 ]]; then
-            typeset -g +x _hm_aoe_export_server_token=1
+      "${config.lib.zsh.dotDirRel or "."}/.zshenv".text = lib.mkMerge [
+        (lib.mkBefore ''
+          if [[ ! -o interactive ]]; then
+            # Consume only the launch-time request, before startup fills the environment.
+            unset _hm_aoe_export_server_token AOE_SERVER_TOKEN
+            if [[ "''${AOE_EXPORT_SERVER_TOKEN:-}" == 1 ]]; then
+              typeset -g +x _hm_aoe_export_server_token=1
+            fi
+            unset AOE_EXPORT_SERVER_TOKEN
           fi
-          unset AOE_EXPORT_SERVER_TOKEN
-          if [[ ! -o login ]]; then
+        '')
+        (lib.mkAfter ''
+          if [[ ! -o interactive && ! -o login ]]; then
             ${refreshAoeBatchToken}
           fi
-        fi
-      '';
+        '')
+      ];
     };
 
     programs.zsh = lib.mkIf exportAoeToken {
