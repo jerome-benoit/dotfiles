@@ -141,11 +141,19 @@ let
         buildPhase =
           let
             staging = ''export OPENCODE_CLI_DIST="$TMPDIR/desktop-cli"'';
+            # Workaround: Electron fuse resets use codesign flags unsupported by sigtool.
+            # Remove when upstream uses the Nix signing toolchain for fuse resets.
+            identityFlag = "--config.mac.identity=null";
           in
           assert lib.assertMsg (lib.hasInfix staging previousAttrs.buildPhase)
             "OpenCode Desktop CLI staging changed; refresh the Nix workaround";
-          lib.replaceStrings [ staging ] [ ''export OPENCODE_CLI_DIST="$PWD/../cli/dist"'' ]
-            previousAttrs.buildPhase;
+          assert lib.assertMsg (
+            !pkgs.stdenv.hostPlatform.isDarwin || lib.hasInfix identityFlag previousAttrs.buildPhase
+          ) "OpenCode Desktop Darwin builder invocation changed; refresh the Nix workaround";
+          lib.replaceStrings ([ staging ] ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin identityFlag) (
+            [ ''export OPENCODE_CLI_DIST="$PWD/../cli/dist"'' ]
+            ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin "--config.mac.identity=null --config.electronFuses.resetAdHocDarwinSignature=false"
+          ) previousAttrs.buildPhase;
       })
     else
       null;
