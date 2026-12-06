@@ -102,7 +102,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    failedGpuInitModes.clear();
    noGpuAccelerationWarningShown = false;
    cpuForcedPrebuiltFallbackWarningShown = false;
-@@ -75,9 +80,10 @@
+@@ -75,9 +80,11 @@
  }
  
  import { homedir } from "os";
@@ -110,12 +110,13 @@ diff --git a/src/llm.ts b/src/llm.ts
 -import { accessSync, constants, existsSync, mkdirSync, statSync, unlinkSync, readdirSync, readFileSync, writeFileSync, openSync, readSync, closeSync } from "fs";
 +import { basename, dirname, join } from "path";
 +import { accessSync, constants, existsSync, lstatSync, mkdirSync, statSync, unlinkSync, readdirSync, readFileSync, writeFileSync, openSync, readSync, closeSync } from "fs";
++import { createHash } from "node:crypto";
  import { createRequire } from "node:module";
 +import { useHttpModel } from "./http-model-cache.js";
  import { RemoteEmbedder, isRemoteEmbedModel, type RemoteEmbedOptions } from "./remote-embed.js";
  import { JevReranker, isJevModel, type JevRerankOptions } from "./jev.js";
  
-@@ -531,8 +537,213 @@
+@@ -531,8 +538,220 @@
    return { directory: cacheDir, cli };
  }
  
@@ -149,6 +150,8 @@ diff --git a/src/llm.ts b/src/llm.ts
 +  ["general.alignment", 4], ["split.no", 2], ["split.count", 2], ["split.tensors.count", 5],
 +]);
 +const GGUF_METADATA_WIDTHS: readonly number[] = [1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8];
++// GGUF metadata keys are at most 2^16 - 1 bytes.
++const GGUF_MAX_METADATA_KEY_BYTES = 65_535;
 +const GGML_MAX_DIMS = 4;
 +const GGML_MAX_NAME = 64;
 +
@@ -186,15 +189,20 @@ diff --git a/src/llm.ts b/src/llm.ts
 +    const entries = readSize();
 +    if (entries > (end - position) / 12) throw new Error("Invalid GGUF metadata count");
 +    const loaderFields = new Map<string, number>();
++    const seenKeys = new Set<string>();
 +    for (let i = 0; i < entries; i++) {
 +      const length = readSize();
-+      let key = "";
-+      if (length <= "split.tensors.count".length) key = read(length).toString("utf8");
-+      else skip(length);
++      if (length === 0 || length > GGUF_MAX_METADATA_KEY_BYTES) throw new Error("Invalid GGUF metadata key length");
++      const bytes = read(length);
++      // Retain a fixed-size identity, not a copy of each on-disk key.
++      const identity = createHash("sha256").update(bytes).digest("hex");
++      if (seenKeys.has(identity)) throw new Error("Duplicate GGUF metadata key");
++      seenKeys.add(identity);
++      const key = length <= "split.tensors.count".length ? bytes.toString("latin1") : "";
 +      let type = readU32();
 +      const expected = GGUF_LOAD_METADATA_TYPES.get(key);
 +      if (expected !== undefined) {
-+        if (type !== expected || loaderFields.has(key)) throw new Error("Invalid GGUF metadata field");
++        if (type !== expected) throw new Error("Invalid GGUF metadata field");
 +        const value = type === 2 ? read(2).readUInt16LE()
 +          : type === 5 ? read(4).readInt32LE() : readU32();
 +        loaderFields.set(key, value);
@@ -330,7 +338,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    options: { refresh?: boolean; cacheDir?: string; cli?: boolean } = {}
  ): Promise<PullResult[]> {
    const cacheDir = options.cacheDir || MODEL_CACHE_DIR;
-@@ -541,14 +752,30 @@
+@@ -541,14 +760,30 @@
    }
  
    const results: PullResult[] = [];
@@ -366,7 +374,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        continue;
      }
      let refreshed = false;
-@@ -1053,7 +1280,7 @@
+@@ -1053,7 +1288,7 @@
    private readonly _ciMode = !!process.env.CI;
    private llama: Llama | null = null;
    private embedModel: LlamaModel | null = null;
@@ -375,7 +383,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    private embedContexts: LlamaEmbeddingContext[] = [];
    private generateModel: LlamaModel | null = null;
    private rerankModel: LlamaModel | null = null;
-@@ -1112,7 +1339,7 @@
+@@ -1112,7 +1347,7 @@
      if (isJevModel(this.rerankModelUri)) {
        this.jevReranker = new JevReranker(this.rerankModelUri, config.rerankOptions);
      } else if (config.rerankOptions !== undefined) {
@@ -384,7 +392,7 @@ diff --git a/src/llm.ts b/src/llm.ts
      }
      this.modelCacheDir = config.modelCacheDir || MODEL_CACHE_DIR;
      this.expandContextSize = resolveExpandContextSize(config.expandContextSize);
-@@ -1268,7 +1495,7 @@
+@@ -1268,7 +1503,7 @@
        if (this.embedModel) {
          await this.embedModel.dispose();
          this.embedModel = null;
@@ -393,7 +401,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        }
        if (this.generateModel) {
          await this.generateModel.dispose();
-@@ -1452,6 +1679,13 @@
+@@ -1452,6 +1687,13 @@
      return modelPath;
    }
  
@@ -407,7 +415,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    /**
     * Load embedding model (lazy)
     */
-@@ -1465,10 +1699,16 @@
+@@ -1465,10 +1707,16 @@
  
      this.embedModelLoadPromise = (async () => {
        const llama = await this.ensureLlama();
@@ -427,7 +435,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        // Model loading counts as activity - ping to keep alive
        this.touchActivity();
        return model;
-@@ -1544,15 +1784,11 @@
+@@ -1544,15 +1792,11 @@
        // figure was measured for nomic-embed; Qwen3-Embedding-0.6B is ~1190 MB
        // and opening 8 of those exhausted VRAM so the reranker could not load (#799).
        let perContextMB = BASELINE_EMBED_CONTEXT_MB;
@@ -448,7 +456,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        }
        const n = await this.computeParallelism(perContextMB, EMBED_POOL_RERANK_RESERVE_MB);
        const threads = await this.threadsPerContext(n);
-@@ -1599,8 +1835,7 @@
+@@ -1599,8 +1843,7 @@
  
        this.generateModelLoadPromise = (async () => {
          const llama = await this.ensureLlama();
@@ -458,7 +466,7 @@ diff --git a/src/llm.ts b/src/llm.ts
          this.generateModel = model;
          return model;
        })();
-@@ -1631,8 +1866,7 @@
+@@ -1631,8 +1874,7 @@
  
      this.rerankModelLoadPromise = (async () => {
        const llama = await this.ensureLlama();
@@ -468,7 +476,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        this.rerankModel = model;
        // Model loading counts as activity - ping to keep alive
        this.touchActivity();
-@@ -2319,7 +2553,7 @@
+@@ -2319,7 +2561,7 @@
      if (this.embedModel) {
        await disposeWithTimeout("embedding model", () => this.embedModel!.dispose());
        this.embedModel = null;
@@ -605,6 +613,15 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
      console.log(`  Generation:  ${hfLink(activeModels.generate)}`);
    }
  
+@@ -859,7 +864,7 @@
+   if (gated.models.length > 0) {
+     console.log(`${c.yellow}Custom models:${c.reset}`);
+     for (const item of gated.models) {
+-      console.log(`  ${c.bold}${item.slot}${c.reset}: ${item.uri}`);
++      console.log(`  ${c.bold}${item.slot}${c.reset}: ${displayModelUri(item.uri)}`);
+     }
+   }
+ }
 @@ -2453,7 +2458,7 @@
    if (isRemoteEmbedModel(models.embed)) new RemoteEmbedder(models.embed, current.embedOptions);
    else if (current.embedOptions !== undefined) throw new Error("embedOptions requires a remote embedding URI");
@@ -891,26 +908,38 @@ index 000000000..8fd5c8ce6
 diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
 --- a/test/remote-embed-cli.test.ts
 +++ b/test/remote-embed-cli.test.ts
-@@ -87,6 +87,62 @@
+@@ -87,6 +87,79 @@
    }
  });
  
-+function tinyGguf(rank = 1): Buffer {
-+  const dataStart = Math.ceil((49 + rank * 8) / 32) * 32;
++function tinyGguf(rank = 1, metadataKeys: string[] = []): Buffer {
++  const entries = metadataKeys.map(key => {
++    const length = Buffer.byteLength(key);
++    const entry = Buffer.alloc(13 + length); // string key, UINT8 type, zero value
++    entry.writeBigUInt64LE(BigInt(length));
++    entry.write(key, 8);
++    return entry;
++  });
++  const metadata = Buffer.concat(entries);
++  const tensor = 24 + metadata.length;
++  const dataStart = Math.ceil((tensor + 25 + rank * 8) / 32) * 32;
 +  const gguf = Buffer.alloc(dataStart + 4);
 +  gguf.write("GGUF");
 +  gguf.writeUInt32LE(3, 4);
 +  gguf.writeBigUInt64LE(1n, 8);
-+  gguf.writeBigUInt64LE(1n, 24);
-+  gguf.write("x", 32);
-+  gguf.writeUInt32LE(rank, 33);
-+  for (let d = 0; d < rank; d++) gguf.writeBigUInt64LE(1n, 37 + d * 8);
++  gguf.writeBigUInt64LE(BigInt(entries.length), 16);
++  metadata.copy(gguf, 24);
++  gguf.writeBigUInt64LE(1n, tensor);
++  gguf.write("x", tensor + 8);
++  gguf.writeUInt32LE(rank, tensor + 9);
++  for (let d = 0; d < rank; d++) gguf.writeBigUInt64LE(1n, tensor + 13 + d * 8);
 +  return gguf;
 +}
 +
 +test("CLI pull keeps the usable generation when a refresh fails validation", async () => {
 +  const root = mkdtempSync(join(tmpdir(), "qmd-http-pull-"));
-+  const gguf = tinyGguf(4);
++  const key = "fixture.extra_metadata_key";
++  const gguf = tinyGguf(4, [key]);
 +  let served = gguf;
 +  const server = createServer((request, response) => {
 +    response.setHeader("Content-Length", served.length);
@@ -935,8 +964,13 @@ diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
 +    expect(result.stdout + result.stderr).not.toContain("token=synthetic");
 +    expect(modelLines.find(line => line.startsWith(`- ${local}`))).toContain(` -> ${local} (`);
 +
-+    // Neither an unsupported rank nor a truncated file may replace a usable generation.
-+    for (const invalid of [tinyGguf(5), gguf.subarray(0, gguf.length - 1)]) {
++    const invalidModels = [
++      tinyGguf(5),
++      gguf.subarray(0, gguf.length - 1),
++      tinyGguf(4, [key, key]),
++      tinyGguf(4, [""]),
++    ];
++    for (const invalid of invalidModels) {
 +      served = invalid;
 +      const refresh = await run(root, ["pull", "--refresh"]);
 +      expect(refresh.code).not.toBe(0);
@@ -954,3 +988,41 @@ diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
  test("native fetch aborts a held HTTP request when its session is cancelled", async () => {
    let received!: () => void;
    const started = new Promise<void>(resolve => { received = resolve; });
+diff --git a/test/local-config-trust-cli.test.ts b/test/local-config-trust-cli.test.ts
+--- a/test/local-config-trust-cli.test.ts
++++ b/test/local-config-trust-cli.test.ts
+@@ -166,6 +166,34 @@
+     expect(result.stdout).not.toContain("Custom models");
+     expect(result.stdout).toContain("Indexed: 1 new");
+   }, 120_000);
++
++  test("redacts signed rerank URLs without changing which URI is trusted", async () => {
++    const url = "https://example.invalid/rerank.gguf";
++    const configure = (signature: string) => writeLocalConfig([
++      "collections:",
++      "  docs:",
++      "    path: ./docs",
++      '    pattern: "**/*.md"',
++      "models:",
++      `  rerank: "${url}?sig=${signature}"`,
++      "",
++    ].join("\n"));
++    configure("synthetic-v1");
++
++    for (const command of ["update", "trust"]) {
++      const result = await runQmd([command], { QMD_TRUST_LOCAL_CONFIG: "0" });
++      expect(result.exitCode, result.stderr).toBe(0);
++      expect(result.stdout).toContain(`rerank: ${url}`);
++      expect(result.stdout + result.stderr).not.toContain("synthetic-v1");
++    }
++
++    configure("synthetic-v2");
++    const changed = await runQmd(["update"], { QMD_TRUST_LOCAL_CONFIG: "0" });
++    expect(changed.exitCode, changed.stderr).toBe(0);
++    expect(changed.stdout).toContain("Custom models");
++    expect(changed.stdout).toContain(`rerank: ${url}`);
++    expect(changed.stdout + changed.stderr).not.toContain("synthetic-v2");
++  }, 120_000);
+ });
+ 
+ describe("qmd update with only in-project paths", () => {
