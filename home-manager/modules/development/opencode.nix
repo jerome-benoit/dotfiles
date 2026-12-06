@@ -142,7 +142,7 @@ let
           let
             staging = ''export OPENCODE_CLI_DIST="$TMPDIR/desktop-cli"'';
             # Workaround: Electron fuse resets use codesign flags unsupported by sigtool.
-            # Remove when upstream uses the Nix signing toolchain for fuse resets.
+            # Remove when upstream's Darwin fuse-signature reset supports Nix's signing tools.
             identityFlag = "--config.mac.identity=null";
           in
           assert lib.assertMsg (lib.hasInfix staging previousAttrs.buildPhase)
