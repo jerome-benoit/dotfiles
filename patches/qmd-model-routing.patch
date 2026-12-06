@@ -780,10 +780,9 @@ diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
      }
 diff --git a/src/http-model-cache.ts b/src/http-model-cache.ts
 new file mode 100644
-index 000000000..8fd5c8ce6
 --- /dev/null
 +++ b/src/http-model-cache.ts
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,140 @@
 +import { createHash } from "node:crypto";
 +import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 +import { basename, join } from "node:path";
@@ -792,6 +791,7 @@ index 000000000..8fd5c8ce6
 +
 +type Generation = { directory: string; entrypoint: string; files: string[]; fileSizes?: number[]; sizeBytes: number };
 +type Artifact = { path: string; sizeBytes: number; refreshed: boolean };
++type Download = (dir: string) => Promise<{ entrypoint: string; files: string[] }>;
 +const SCHEMA = "CREATE TABLE IF NOT EXISTS current_model (id INTEGER PRIMARY KEY CHECK(id=1), manifest TEXT NOT NULL)";
 +
 +function cacheRoot(cacheDir: string, model: string) {
@@ -803,7 +803,7 @@ index 000000000..8fd5c8ce6
 +  return openDatabase(join(root, "cache.sqlite"), { wal: false, busyTimeoutMs: 0 });
 +}
 +
-+function closeCatalog(db: Database) {
++function closeDatabase(db: Database) {
 +  try {
 +    // Bun may defer closing a database with live prepared statements.
 +    if (db.inTransaction) db.exec("ROLLBACK");
@@ -812,13 +812,13 @@ index 000000000..8fd5c8ce6
 +  }
 +}
 +
-+async function waitForLock<T>(op: () => T): Promise<T> {
-+  const deadline = Date.now() + 120_000;
++async function waitForLock<T>(op: () => T, { timeout = 120_000, poll = 25 } = {}): Promise<T> {
++  const deadline = Date.now() + timeout;
 +  for (;;) {
 +    try { return op(); }
 +    catch (error) {
 +      if (!isBusyError(error) || Date.now() >= deadline) throw error;
-+      await delay(25);
++      await delay(poll);
 +    }
 +  }
 +}
@@ -854,13 +854,49 @@ index 000000000..8fd5c8ce6
 +    const status = generationStatus(root, generation);
 +    if (status === "missing") return undefined;
 +    return inspect(join(root, generation.directory, generation.entrypoint), status === "invalid" ? INVALID_SHARDS : undefined);
-+  } finally { closeCatalog(db); }
++  } finally { closeDatabase(db); }
++}
++
++async function publishIfNeeded(root: string, db: Database, refresh: boolean, download: Download): Promise<boolean> {
++  // This lock spans the transfer and is released on process exit. The catalog
++  // stays writable until a complete generation is ready to publish.
++  const transfer = openDatabase(join(root, "download.sqlite"), { wal: false, busyTimeoutMs: 0 });
++  try {
++    await waitForLock(() => transfer.exec("BEGIN IMMEDIATE"), { timeout: Infinity, poll: 100 });
++    const previous = await waitForLock(() => readGeneration(db));
++    if (!refresh && previous && generationStatus(root, previous) !== "missing") return false;
++
++    // With no other transfer owner, non-current directories are abandoned or drained.
++    for (const name of readdirSync(root)) {
++      if (name.startsWith("model-") && name !== previous?.directory) {
++        rmSync(join(root, name), { recursive: true, force: true });
++      }
++    }
++    const staging = mkdtempSync(join(root, "model-"));
++    try {
++      const { entrypoint, files } = await download(staging);
++      const fileSizes = files.map(file => statSync(join(staging, file)).size);
++      const sizeBytes = fileSizes.reduce((total, size) => total + size, 0);
++      const generation: Generation = { directory: basename(staging), entrypoint, files, fileSizes, sizeBytes };
++      await waitForLock(() => db.exec("BEGIN IMMEDIATE"));
++      db.prepare("INSERT INTO current_model VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET manifest=excluded.manifest")
++        .run(JSON.stringify(generation));
++      await waitForLock(() => db.exec("COMMIT"));
++    } catch (error) {
++      if (db.inTransaction) db.exec("ROLLBACK");
++      rmSync(staging, { recursive: true, force: true });
++      throw error;
++    }
++    // COMMIT drained the readers of the old generation before it became removable.
++    if (previous) rmSync(join(root, previous.directory), { recursive: true, force: true });
++    return !!previous;
++  } finally { closeDatabase(transfer); }
 +}
 +
 +/** Select and use one complete generation while holding its SQLite read transaction. */
 +export async function useHttpModel<T>(
 +  cacheDir: string, model: string, refresh: boolean,
-+  download: (dir: string) => Promise<{ entrypoint: string; files: string[] }>,
++  download: Download,
 +  use: (artifact: Artifact) => Promise<T> | T,
 +): Promise<T> {
 +  const root = cacheRoot(cacheDir, model);
@@ -882,45 +918,35 @@ index 000000000..8fd5c8ce6
 +        }
 +      }
 +      db.exec("ROLLBACK");
-+      await waitForLock(() => db.exec("BEGIN IMMEDIATE"));
-+      const previous = readGeneration(db);
-+      if (!refresh && previous && generationStatus(root, previous) !== "missing") {
-+        db.exec("ROLLBACK");
-+        continue;
-+      }
-+      // Only a writer stages files. A non-current directory can only be an abandoned stage or a drained generation.
-+      for (const name of readdirSync(root)) {
-+        if (name.startsWith("model-") && name !== previous?.directory) {
-+          rmSync(join(root, name), { recursive: true, force: true });
-+        }
-+      }
-+      const staging = mkdtempSync(join(root, "model-"));
-+      try {
-+        const { entrypoint, files } = await download(staging);
-+        const fileSizes = files.map(file => statSync(join(staging, file)).size);
-+        const sizeBytes = fileSizes.reduce((total, size) => total + size, 0);
-+        const generation: Generation = { directory: basename(staging), entrypoint, files, fileSizes, sizeBytes };
-+        db.prepare("INSERT INTO current_model VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET manifest=excluded.manifest")
-+          .run(JSON.stringify(generation));
-+        await waitForLock(() => db.exec("COMMIT"));
-+        refreshed = !!previous;
-+      } catch (error) {
-+        rmSync(staging, { recursive: true, force: true });
-+        throw error;
-+      }
-+      // Once COMMIT publishes the replacement, all pre-publication loaders have opened their files.
-+      if (refreshed && previous) rmSync(join(root, previous.directory), { recursive: true, force: true });
++      refreshed = await publishIfNeeded(root, db, refresh, download);
 +      refresh = false;
 +    }
-+  } finally { closeCatalog(db); }
++  } finally { closeDatabase(db); }
 +}
 diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
 --- a/test/remote-embed-cli.test.ts
 +++ b/test/remote-embed-cli.test.ts
-@@ -87,6 +87,79 @@
+@@ -1,11 +1,13 @@
+ import { expect, test } from "vitest";
+ import { createServer } from "node:http";
+ import { once } from "node:events";
+-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
++import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+ import { tmpdir } from "node:os";
+-import { join } from "node:path";
++import { dirname, join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { spawn } from "node:child_process";
++import { openDatabase } from "../src/db.js";
++import { useHttpModel } from "../src/http-model-cache.js";
+ import { LlamaCpp, withLLMSessionForLlm } from "../src/llm.js";
+ 
+ const project = fileURLToPath(new URL("..", import.meta.url));
+@@ -86,6 +88,118 @@
+     rmSync(root, { recursive: true, force: true });
    }
  });
- 
++
 +function tinyGguf(rank = 1, metadataKeys: string[] = []): Buffer {
 +  const entries = metadataKeys.map(key => {
 +    const length = Buffer.byteLength(key);
@@ -994,9 +1020,47 @@ diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
 +  }
 +});
 +
++test.each([false, true])("cold pulls share transfer ownership (first fails: %s)", async fails => {
++  const root = mkdtempSync(join(tmpdir(), "qmd-http-transfer-"));
++  const model = "https://example.invalid/model.gguf";
++  let markStarted!: (dir: string) => void;
++  const started = new Promise<string>(resolve => { markStarted = resolve; });
++  let release!: () => void;
++  const paused = new Promise<void>(resolve => { release = resolve; });
++  const writeModel = (dir: string, value: string) => {
++    writeFileSync(join(dir, "model.gguf"), value);
++    return { entrypoint: "model.gguf", files: ["model.gguf"] };
++  };
++  const readModel = ({ path }: { path: string }) => readFileSync(path, "utf8");
++  const first = useHttpModel(root, model, false, async dir => {
++    markStarted(dir);
++    await paused;
++    if (fails) throw new Error("transfer failed");
++    return writeModel(dir, "first");
++  }, readModel).catch(error => error);
++  let second: Promise<string> | undefined;
++  try {
++    const staged = await Promise.race([started, first.then(error => { throw error; })]);
++    // A transfer in progress must not reserve the catalog's writer lock.
++    const db = openDatabase(join(dirname(staged), "cache.sqlite"), { wal: false, busyTimeoutMs: 0 });
++    try {
++      db.exec("BEGIN IMMEDIATE");
++      db.exec("ROLLBACK");
++    } finally { db.close(); }
++
++    second = useHttpModel(root, model, false, async dir => writeModel(dir, "second"), readModel);
++    release();
++    expect(await first).toEqual(fails ? new Error("transfer failed") : "first");
++    expect(await second).toBe(fails ? "second" : "first");
++  } finally {
++    release();
++    await Promise.allSettled([first, second]);
++    rmSync(root, { recursive: true, force: true });
++  }
++});
+ 
  test("native fetch aborts a held HTTP request when its session is cancelled", async () => {
    let received!: () => void;
-   const started = new Promise<void>(resolve => { received = resolve; });
 diff --git a/test/local-config-trust-cli.test.ts b/test/local-config-trust-cli.test.ts
 --- a/test/local-config-trust-cli.test.ts
 +++ b/test/local-config-trust-cli.test.ts
