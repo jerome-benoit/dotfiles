@@ -2,6 +2,7 @@
 # prerequisites: none
 # intent: ship the gateway storage I/O allowlist beside its loader in the wheel.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/164592 introduced the guard.
+# upstream: https://github.com/NousResearch/hermes-agent/issues/165051 tracks the missing wheel data.
 # removal: remove when the upstream wheel supplies the allowlist and the installed check passes.
 diff --git a/pyproject.toml b/pyproject.toml
 --- a/pyproject.toml
