@@ -114,27 +114,32 @@ in
 
     warnings = optionalPackages.warnings;
 
-    programs.zsh.initContent = lib.mkIf (
-      config.programs.zsh.enable
-      && cfg.package != null
-      && aoePackage != null
-      && cfg.package.outPath == aoePackage.outPath
-    ) (lib.mkAfter ''
-      _aoe_refresh_server_token() {
-        emulate -L zsh
-        unsetopt XTRACE
-        local token
-        if token="$(${cfg.package}/bin/aoe url --token-only 2>/dev/null)" && [[ -n "$token" ]]; then
-          export AOE_SERVER_TOKEN="$token"
-        else
-          unset AOE_SERVER_TOKEN
-        fi
-      }
+    programs.zsh.initContent =
+      lib.mkIf
+        (
+          config.programs.zsh.enable
+          && cfg.package != null
+          && aoePackage != null
+          && cfg.package.outPath == aoePackage.outPath
+        )
+        (
+          lib.mkAfter ''
+            _aoe_refresh_server_token() {
+              emulate -L zsh
+              unsetopt XTRACE
+              local token
+              if token="$(${cfg.package}/bin/aoe url --token-only 2>/dev/null)" && [[ -n "$token" ]]; then
+                export AOE_SERVER_TOKEN="$token"
+              else
+                unset AOE_SERVER_TOKEN
+              fi
+            }
 
-      autoload -Uz add-zsh-hook
-      add-zsh-hook preexec _aoe_refresh_server_token
-      _aoe_refresh_server_token
-    '');
+            autoload -Uz add-zsh-hook
+            add-zsh-hook preexec _aoe_refresh_server_token
+            _aoe_refresh_server_token
+          ''
+        );
 
     home.activation.aoeConfig = lib.mkIf (cfg.package != null && cfg.defaultTool != null) (
       lib.hm.dag.entryAfter [ "writeBoundary" ] ''
