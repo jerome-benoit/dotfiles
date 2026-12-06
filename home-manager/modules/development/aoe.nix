@@ -146,13 +146,13 @@ in
       "${config.lib.zsh.dotDirRel or "."}/.zshenv".text = lib.mkMerge [
         (lib.mkBefore ''
           if [[ ! -o interactive ]]; then
-            # Consume only the launch-time request, before startup fills the environment.
+            # Capture only the batch launch request before loading session variables.
             unset _hm_aoe_export_server_token AOE_SERVER_TOKEN
             if [[ "''${AOE_EXPORT_SERVER_TOKEN:-}" == 1 ]]; then
               typeset -g +x _hm_aoe_export_server_token=1
             fi
-            unset AOE_EXPORT_SERVER_TOKEN
           fi
+          unset AOE_EXPORT_SERVER_TOKEN
         '')
         (lib.mkAfter ''
           if [[ ! -o interactive && ! -o login ]]; then
