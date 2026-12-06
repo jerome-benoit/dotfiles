@@ -1,9 +1,10 @@
 # base: ipull 3.9.5 (npm tarball, pinned by QMD)
 # prerequisites: none; apply to the unpacked dependency, not the QMD source.
-# intent: reject short HTTP bodies and prevent a non-range retry at an advanced write offset.
+# intent: validate HTTP response bodies and ranges, and prevent unsafe non-range retries.
 # upstream: https://github.com/ido-pluto/ipull/issues/27
 # upstream: https://github.com/ido-pluto/ipull/issues/28
-# removal: remove when the pinned downloader checks response bytes and safely handles interrupted non-range transfers.
+# upstream: https://github.com/ido-pluto/ipull/issues/29
+# removal: remove when the pinned downloader validates response lengths and ranges and safely retries non-range transfers.
 diff --git a/dist/download/download-engine/streams/download-engine-fetch-stream/base-download-engine-fetch-stream.js b/dist/download/download-engine/streams/download-engine-fetch-stream/base-download-engine-fetch-stream.js
 --- a/dist/download/download-engine/streams/download-engine-fetch-stream/base-download-engine-fetch-stream.js
 +++ b/dist/download/download-engine/streams/download-engine-fetch-stream/base-download-engine-fetch-stream.js
@@ -21,12 +22,30 @@ diff --git a/dist/download/download-engine/streams/download-engine-fetch-stream/
 diff --git a/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js b/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js
 --- a/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js
 +++ b/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js
-@@ -31,11 +31,22 @@
-         const contentLength = parseHttpContentRange(response.headers.get("content-range"))?.length ?? parseInt(response.headers.get("content-length"));
+@@ -2,6 +2,7 @@
+ import InvalidContentLengthError from "./errors/invalid-content-length-error.js";
+ import SmartChunkSplit from "./utils/smart-chunk-split.js";
+ import { parseContentDisposition } from "./utils/content-disposition.js";
++import HttpError from "./errors/http-error.js";
+ import StatusCodeError from "./errors/status-code-error.js";
+ import { parseHttpContentRange } from "./utils/httpRange.js";
+ import { browserCheck } from "./utils/browserCheck.js";
+@@ -28,16 +29,31 @@
+         if (response.status < 200 || response.status >= 300) {
+             throw new StatusCodeError(this.state.url, response.status, response.statusText, headers);
+         }
+-        const contentLength = parseHttpContentRange(response.headers.get("content-range"))?.length ?? parseInt(response.headers.get("content-length"));
 -        const expectedContentLength = this._endSize - this._startSize;
+-        if (this.state.rangeSupport && contentLength !== expectedContentLength) {
+-            throw new InvalidContentLengthError(expectedContentLength, contentLength);
 +        const expectedContentLength = this.state.rangeSupport ? this._endSize - this._startSize : this.state.totalSize;
-         if (this.state.rangeSupport && contentLength !== expectedContentLength) {
-             throw new InvalidContentLengthError(expectedContentLength, contentLength);
++        if (this.state.rangeSupport) {
++            const range = /^bytes ([0-9]+)-([0-9]+)\/([0-9]+)$/i.exec(response.headers.get("content-range") ?? "");
++            if (response.status !== 206 || !range || Number(range[1]) !== this._startSize ||
++                Number(range[2]) !== this._endSize - 1 || Number(range[3]) !== this.state.totalSize) {
++                controller.abort();
++                throw new HttpError("Invalid Content-Range for requested byte range");
++            }
          }
          this.on("aborted", () => {
              controller.abort();
@@ -46,3 +65,5 @@ diff --git a/dist/download/download-engine/streams/download-engine-fetch-stream/
 +            return chunk;
 +        });
      }
+     async fetchDownloadInfoWithoutRetry(url) {
+         if (this._fetchDownloadInfoWithHEAD) {
