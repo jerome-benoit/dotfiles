@@ -47,14 +47,15 @@ let
         fi
       done
 
-      if [[ "$1" == profile && -z "$fallback" && "''${_hm_gh_nix_seeded:-}" != 1 ]] &&
+      if [[ "$1" == profile && "''${_hm_gh_nix_fallback:-}" != refreshed ]] &&
+        [[ -n "$fallback" || -z "''${_hm_gh_nix_fallback:-}" ]] &&
         gh_path=$(builtin whence -p gh); then
         token=$("$gh_path" auth token --hostname github.com 2>/dev/null) || token=
       fi
 
       if [[ -n "$token" ]]; then
         # Respect login configuration that removed the initial fallback.
-        if [[ "$1" != login || "''${_hm_gh_nix_seeded:-}" != 1 ]] || (( changed )); then
+        if [[ "$1" != login || -z "''${_hm_gh_nix_fallback:-}" ]] || (( changed )); then
           fallback="extra-access-tokens = github.com=$token$marker"
           changed=1
         fi
@@ -68,7 +69,11 @@ let
       if (( changed )); then
         export NIX_CONFIG="''${(F)nix_config_lines}"
         if [[ "$1" == early || "$1" == profile ]]; then
-          _hm_gh_nix_seeded=1
+          if [[ -n "$token" ]]; then
+            _hm_gh_nix_fallback=refreshed
+          elif [[ -z "''${_hm_gh_nix_fallback:-}" ]]; then
+            _hm_gh_nix_fallback=inherited
+          fi
         fi
       fi
     } ${phase}
@@ -280,7 +285,7 @@ in
         [[ -f "$HOME/.cargo/env" ]] && . "$HOME/.cargo/env"
 
         if [[ -o login ]]; then
-          unset _hm_gh_nix_seeded
+          unset _hm_gh_nix_fallback
           ${ghTokenInit "early"}
         fi
       '';
@@ -313,7 +318,7 @@ in
         if [[ ! -o interactive ]]; then
           ${ghTokenInit "login"}
         fi
-        unset _hm_gh_nix_seeded
+        unset _hm_gh_nix_fallback
       '';
     };
   };
