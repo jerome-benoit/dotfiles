@@ -45,6 +45,34 @@ let
       warning = "aoe: package not available for system ${system}";
     }
   ];
+
+  exportAoeToken =
+    config.programs.zsh.enable
+    && cfg.package != null
+    && aoePackage != null
+    && cfg.package.outPath == aoePackage.outPath;
+
+  refreshAoeToken = ''
+    emulate -L zsh
+    unsetopt XTRACE
+    local token
+    if token="$(${cfg.package}/bin/aoe url --token-only 2>/dev/null)" && [[ -n "$token" ]]; then
+      export AOE_SERVER_TOKEN="$token"
+    else
+      unset AOE_SERVER_TOKEN
+    fi
+  '';
+  refreshAoeBatchToken = ''
+    () {
+      unset AOE_EXPORT_SERVER_TOKEN
+      if [[ "''${_hm_aoe_export_server_token:-}" == 1 ]]; then
+        ${refreshAoeToken}
+      else
+        unset AOE_SERVER_TOKEN
+      fi
+      unset _hm_aoe_export_server_token
+    }
+  '';
 in
 {
   options.modules.development.aoe = {
@@ -114,32 +142,42 @@ in
 
     warnings = optionalPackages.warnings;
 
-    programs.zsh.initContent =
-      lib.mkIf
-        (
-          config.programs.zsh.enable
-          && cfg.package != null
-          && aoePackage != null
-          && cfg.package.outPath == aoePackage.outPath
-        )
-        (
-          lib.mkAfter ''
-            _aoe_refresh_server_token() {
-              emulate -L zsh
-              unsetopt XTRACE
-              local token
-              if token="$(${cfg.package}/bin/aoe url --token-only 2>/dev/null)" && [[ -n "$token" ]]; then
-                export AOE_SERVER_TOKEN="$token"
-              else
-                unset AOE_SERVER_TOKEN
-              fi
-            }
+    home.file = lib.mkIf exportAoeToken {
+      "${config.lib.zsh.dotDirRel or "."}/.zshenv".text = lib.mkMerge [
+        (lib.mkBefore ''
+          if [[ ! -o interactive ]]; then
+            # Capture only the batch launch request before loading session variables.
+            unset _hm_aoe_export_server_token AOE_SERVER_TOKEN
+            if [[ "''${AOE_EXPORT_SERVER_TOKEN:-}" == 1 ]]; then
+              typeset -g +x _hm_aoe_export_server_token=1
+            fi
+          fi
+          unset AOE_EXPORT_SERVER_TOKEN
+        '')
+        (lib.mkAfter ''
+          if [[ ! -o interactive && ! -o login ]]; then
+            ${refreshAoeBatchToken}
+          fi
+        '')
+      ];
+    };
 
-            autoload -Uz add-zsh-hook
-            add-zsh-hook preexec _aoe_refresh_server_token
-            _aoe_refresh_server_token
-          ''
-        );
+    programs.zsh = lib.mkIf exportAoeToken {
+      loginExtra = lib.mkAfter ''
+        if [[ ! -o interactive ]]; then
+          ${refreshAoeBatchToken}
+        fi
+      '';
+      initContent = lib.mkAfter ''
+        _aoe_refresh_server_token() {
+          ${refreshAoeToken}
+        }
+
+        autoload -Uz add-zsh-hook
+        add-zsh-hook preexec _aoe_refresh_server_token
+        _aoe_refresh_server_token
+      '';
+    };
 
     home.activation.aoeConfig = lib.mkIf (cfg.package != null && cfg.defaultTool != null) (
       lib.hm.dag.entryAfter [ "writeBoundary" ] ''
