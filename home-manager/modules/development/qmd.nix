@@ -23,6 +23,11 @@ let
           # Remove when upstream routes by role, isolates and atomically refreshes downloads, and redacts signed URLs.
           ../../../patches/qmd-model-routing.patch
         ];
+        # Workaround: ipull can pad a short HTTP response before QMD validates it.
+        # Remove when the pinned downloader checks response bytes before finalization.
+        buildPhase = previousAttrs.buildPhase + ''
+          patch --directory=node_modules/ipull --strip=1 --fuzz=0 < ${../../../patches/qmd-ipull-http-length.patch}
+        '';
       });
 
   optionalPackages = config.modules.core.lib.mkOptionalPackages [

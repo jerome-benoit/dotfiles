@@ -178,12 +178,13 @@ diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
 diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
 --- a/persistence/core/artifacts.py
 +++ b/persistence/core/artifacts.py
-@@ -7,29 +7,44 @@ Layout includes ``<id>.json`` and ``<id>.jsonl`` (the transcript pair), ``sessio
+@@ -7,29 +7,57 @@ Layout includes ``<id>.json`` and ``<id>.jsonl`` (the transcript pair), ``sessio
  
  from __future__ import annotations
  
 +import hashlib
 +import json
++import logging
  import os
 +import re
 +import stat
@@ -194,7 +195,8 @@ diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
  from .identity import SessionId
  
 -__all__ = ["REQUEST_DUMP_PATTERN", "TRANSCRIPT_SUFFIXES", "SessionArtifacts"]
-+__all__ = ["REQUEST_DUMP_PATTERN", "TRANSCRIPT_SUFFIXES", "SessionArtifacts", "safe_session_filename_component"]
++__all__ = ["REQUEST_DUMP_PATTERN", "TRANSCRIPT_SUFFIXES", "SessionArtifacts", "request_dump_filename",
++           "safe_session_filename_component"]
  
  TRANSCRIPT_SUFFIXES: tuple[str, ...] = (".json", ".jsonl")
  REQUEST_DUMP_PATTERN = "request_dump_{session_id}_*.json"
@@ -203,6 +205,8 @@ diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
  _DUMP_PREFIX, _DUMP_SUFFIX = REQUEST_DUMP_PATTERN.split("{session_id}_*")
 +_DUMP_TIMESTAMP = re.compile(r"(.+)_[0-9]{8}_[0-9]{6}_[0-9]{6}")
 +_DUMP_SEQUENCE = re.compile(r"(.+)_[0-9]+")
++_DUMP_ID_PREFIX = "v2."
++logger = logging.getLogger(__name__)
  
  
 -def _is_dump_of(name: str, ids: frozenset[str]) -> bool:
@@ -212,6 +216,15 @@ diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
 -    body = name[len(_DUMP_PREFIX):]
 -    tail_room = len(body) - len(_DUMP_SUFFIX)
 -    return any(ch == "_" and i < tail_room and body[:i] in ids for i, ch in enumerate(body))
++def _dump_id(session_id: str) -> str:
++    return _DUMP_ID_PREFIX + hashlib.sha256(session_id.encode("utf-8", errors="surrogatepass")).hexdigest()
++
++
++def request_dump_filename(session_id: str, timestamp: str) -> str:
++    """Name dumps from the exact unredacted ID without persisting it in the basename."""
++    return f"{_DUMP_PREFIX}{_dump_id(session_id)}_{timestamp}{_DUMP_SUFFIX}"
++
++
 +def safe_session_filename_component(session_id: str) -> str:
 +    """Keep legitimate IDs unchanged; make other filename components bounded and path-safe."""
 +    raw = str(session_id or "").strip()
@@ -231,7 +244,7 @@ diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
  
  
  @dataclass(frozen=True, slots=True)
-@@ -42,27 +57,79 @@ class SessionArtifacts:
+@@ -42,27 +70,87 @@ class SessionArtifacts:
          return [self.transcript_dir / f"{sid}{suffix}" for suffix in TRANSCRIPT_SUFFIXES] + [
              self.transcript_dir / f"session_{sid}.json"]
  
@@ -251,6 +264,7 @@ diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
 +                failed.update(ids)
 +            return
 +        by_component: dict[str, list[str]] = {}
++        by_dump_id = {_dump_id(sid): sid for sid in ids}
 +        for sid in ids:
 +            by_component.setdefault(safe_session_filename_component(sid), []).append(sid)
 +        for name in names:
@@ -265,6 +279,10 @@ diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
 +                    yield self.transcript_dir / name, owner
 +                continue
 +            component = timestamped[1]
++            if component.startswith(_DUMP_ID_PREFIX):
++                if (owner := by_dump_id.get(component)) is not None:
++                    yield self.transcript_dir / name, owner
++                continue
 +            candidates = by_component.get(component)
 +            if candidates is None:
 +                continue
@@ -273,12 +291,15 @@ diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
 +                owner = _read_dump_owner(path)
 +            except FileNotFoundError:
 +                continue
-+            except (OSError, ValueError):
++            except OSError:
++                if failed is not None:
++                    failed.update(candidates)
++                continue
++            except ValueError:
 +                owner = None
 +            # Sanitized names can alias a literal ID; the payload disambiguates them.
 +            if owner is None or safe_session_filename_component(owner) != component:
-+                if failed is not None:
-+                    failed.update(candidates)
++                logger.warning("Kept legacy request dump with unverified session ownership")
 +            elif owner in ids:
 +                yield path, owner
  
@@ -427,21 +448,20 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
  
  
  def _group_lineage_batches(
-@@ -368,7 +405,12 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -368,7 +405,11 @@ class SQLiteSessionMaintenance(SessionPortability):
  
      def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *,
                         criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False,
 -                       media_root: str) -> PruneResult:
 +                       media_root: str, transcript_dir: Optional[Path] = None) -> PruneResult:
 +        transcript_root = None
-+        if transcript_dir is not None:
-+            profile_root = self._store.scope.profile_dir
-+            transcript_root = ("./" + transcript_dir.relative_to(profile_root).as_posix()
-+                               if transcript_dir.is_relative_to(profile_root) else os.fspath(transcript_dir))
++        profile_root = self._store.scope.profile_dir
++        if transcript_dir is not None and transcript_dir.is_relative_to(profile_root):
++            transcript_root = "./" + transcript_dir.relative_to(profile_root).as_posix()
          filters = asdict(criteria)
          if filters.get("include_open"):
              # Deletion is not reversible, so the ended-session guard is structural here: the
-@@ -376,16 +418,14 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -376,16 +417,14 @@ class SQLiteSessionMaintenance(SessionPortability):
              raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
          where, where_params = _prune_where(older_than_days, source, filters, whole_lineages=True)
          removed_ids: list[str] = []
@@ -464,7 +484,7 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
                  # Phase 2: commit each batch in its own short write transaction so concurrent writers
                  # (turn-lease refreshes, heartbeats, active turns) interleave between batches.
                  try:
-@@ -413,42 +453,87 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -413,42 +452,92 @@ class SQLiteSessionMaintenance(SessionPortability):
                                  conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({ph})", chunk)
                                  conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
                                  conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
@@ -531,11 +551,16 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
 +                    by_directory.setdefault(directory, []).append(SessionId(key[len(PRUNE_TRANSCRIPT_PREFIX):]))
 +                complete = True
 +                for directory, ids in by_directory.items():
-+                    root = (self._store.scope.profile_dir / directory[2:]
-+                            if directory.startswith("./") else Path(directory))
-+                    if not root.is_absolute():
-+                        logger.warning("state.db prune receipt has no bound transcript directory")
++                    try:
++                        root = (self._store.scope.profile_dir / directory[2:]).resolve() if directory.startswith("./") else None
++                    except (OSError, RuntimeError) as exc:
++                        logger.warning("state.db deferred prune transcript directory lookup: %s", exc)
 +                        complete = False
++                        continue
++                    if root is None or not root.is_relative_to(self._store.scope.profile_dir):
++                        # A portable state.db does not authorize unlinks outside its profile.
++                        logger.warning("state.db discarded %d prune receipts outside the profile; files kept", len(ids))
++                        holder._execute_write(lambda conn: acknowledge_prune_transcripts(conn, ids))
 +                        continue
 +                    try:
 +                        removed = remove(root, tuple(ids))
@@ -571,7 +596,7 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
                      def _do_batch(conn, _batch=batch):
                          still_empty = _select_matching_ids(
                              conn, _batch,
-@@ -467,15 +552,16 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -467,15 +556,16 @@ class SQLiteSessionMaintenance(SessionPortability):
                              cph = _placeholders(chunk)
                              conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({cph})", chunk)
                              conn.execute(f"DELETE FROM sessions WHERE id IN ({cph})", chunk)
@@ -590,7 +615,7 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
                  except sqlite3.OperationalError as exc:
                      if not is_sqlite_lock_error(exc):
                          raise
-@@ -486,7 +572,7 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -486,7 +576,7 @@ class SQLiteSessionMaintenance(SessionPortability):
          cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
          srcs = STALE_OPEN_EMPTY_SOURCES
          removed_ids: list[str] = []
@@ -599,7 +624,7 @@ diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite
              holder = self._store.holder()
              stale_predicate = (
                  f"ended_at IS NULL AND {_not_pinned_sql('sessions')} AND title IS NULL "
-@@ -495,46 +581,32 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -495,46 +585,32 @@ class SQLiteSessionMaintenance(SessionPortability):
                  "AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
              )
              stale_params = (*srcs, cutoff, cutoff)
@@ -708,8 +733,8 @@ diff --git a/persistence/housekeeping/maintenance.py b/persistence/housekeeping/
 +        any continuation stays. Skip rows whose ledger holds work and, when requested, rows with
 +        active write guards. Detach surviving children. Refuse ``criteria.include_open``.
 +
-+        If supplied, ``transcript_dir`` is the caller's trusted absolute directory. Each deletion
-+        records its cleanup in the same commit, relative to the profile when possible.
++        If ``transcript_dir`` is within the profile, record its cleanup relative to the profile
++        in the deleting transaction. The caller handles external directories without a durable receipt.
 +        """
 +        ...
 +
@@ -799,7 +824,7 @@ diff --git a/session_retention.py b/session_retention.py
  
  
  def after_sessions_removed(store, store_home, removed_ids: Sequence[str], *, reason: str, primary: Optional[str] = None,
-@@ -109,6 +127,74 @@ def after_sessions_removed(store, store_home, removed_ids: Sequence[str], *, rea
+@@ -109,6 +127,87 @@ def after_sessions_removed(store, store_home, removed_ids: Sequence[str], *, rea
          remove_session_files(sessions_dir, removed_ids)
  
  
@@ -848,6 +873,21 @@ diff --git a/session_retention.py b/session_retention.py
 +                               sessions_dir: Optional[Path] = None) -> PruneResult:
 +    """Run post-commit effects even if a later prune batch fails."""
 +    transcript_dir = Path(sessions_dir).resolve() if sessions_dir is not None else None
++    external_dir = (transcript_dir if transcript_dir is not None
++                    and not transcript_dir.is_relative_to(store.scope.profile_dir) else None)
++
++    def finish(ids):
++        emit_session_deleted(store_home, ids, reason="prune", sessions_dir=sessions_dir)
++        try:
++            return _finish_prune_cleanup(store, store_home)
++        finally:
++            if external_dir is not None and ids:
++                # Only this invocation can authorize work in its external directory.
++                removed = SessionArtifacts(external_dir).remove_for_retry(ids)
++                if len(removed) != len(ids):
++                    logger.warning("state.db could not clean %d external prune transcripts; remove them manually",
++                                   len(ids) - len(removed))
++
 +    try:
 +        outcome = store.maintenance.prune_sessions(
 +            older_than_days=older_than_days, source=source, criteria=criteria,
@@ -857,14 +897,12 @@ diff --git a/session_retention.py b/session_retention.py
 +        committed = getattr(exc, "committed_ids", ())
 +        if committed:
 +            try:
-+                emit_session_deleted(store_home, committed, reason="prune", sessions_dir=sessions_dir)
-+                _finish_prune_cleanup(store, store_home)
++                finish(committed)
 +            except Exception:
 +                logger.warning("state.db partial prune cleanup failed", exc_info=True)
 +        raise
 +    try:
-+        emit_session_deleted(store_home, outcome.deleted_ids, reason="prune", sessions_dir=sessions_dir)
-+        deferred = _finish_prune_cleanup(store, store_home)
++        deferred = finish(outcome.deleted_ids)
 +    except (Exception, KeyboardInterrupt) as exc:
 +        exc.__dict__["committed_ids"] = outcome.deleted_ids
 +        raise
@@ -874,7 +912,7 @@ diff --git a/session_retention.py b/session_retention.py
  def archive_sessions(store, store_home, older_than_days: Optional[float] = None, source: Optional[str] = None, *,
                       criteria: PruneCriteria = PruneCriteria()) -> int:
      """Bulk soft-hide with the prune filter surface, archiving each match's lineage as a unit; idempotent. Returns the matches. Unarchived rows only unless ``criteria.archived`` says otherwise. A lineage is matched through its TIP only: an old compression ancestor never qualifies on its own age, or the fan-out would hide an open, recently active continuation."""
-@@ -200,9 +286,13 @@ def run_auto_prune_and_vacuum(
+@@ -200,9 +299,13 @@ def run_auto_prune_and_vacuum(
          # Startup-watchdog leases: each long step is I/O-bound (near-zero CPU), which the
          # watchdog's CPU fallback misreads as a parked deadlock; the lease is renewed per step.
          report_startup_progress(900.0, phase="state_db_auto_prune")
@@ -891,7 +929,7 @@ diff --git a/session_retention.py b/session_retention.py
          result["pruned"] = pruned = outcome.count
          # Stale open-empty reconciliation before the orphan sweep: an empty row of a fire-driven
          # source holds nothing to resume, so it is deleted outright (past STALE_OPEN_EMPTY_MIN_AGE,
-@@ -214,12 +304,18 @@ def run_auto_prune_and_vacuum(
+@@ -214,12 +317,18 @@ def run_auto_prune_and_vacuum(
          # ``reaped`` is bound before it runs: a failure there keeps the freed rows in the count
          # (and in the VACUUM consideration) and still lets the sweep and the throttle stamp run.
          reaped: tuple = ()
@@ -911,7 +949,7 @@ diff --git a/session_retention.py b/session_retention.py
              logger.warning("state.db stale open-empty reap failed: %s", exc)
          result["reaped_open_empty"] = reaped_count = len(reaped)
          report_startup_progress(900.0, phase="state_db_auto_sweep")
-@@ -258,8 +354,11 @@ def run_auto_prune_and_vacuum(
+@@ -258,8 +367,11 @@ def run_auto_prune_and_vacuum(
                  logger.debug("state.db auto-maintenance: skipping VACUUM, only "
                               "%.1f%% of pages reclaimable (threshold %.0f%%)",
                               ratio * 100.0, min_vacuum_freelist_ratio * 100.0)
@@ -1192,17 +1230,20 @@ diff --git a/persistence/core/context.py b/persistence/core/context.py
 diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
 --- a/agent/agent_runtime_helpers.py
 +++ b/agent/agent_runtime_helpers.py
-@@ -1102,8 +1102,8 @@ def dump_api_request_debug(
+@@ -1100,11 +1100,8 @@ def dump_api_request_debug(
+         }
+         if error is not None:
              dump_payload["error"] = _api_error_debug_info(error)
-         # Sanitize the session ID (may come from an untrusted X-Hermes-Session-Id header) so a
-         # "../"-shaped ID cannot write outside logs_dir.
+-        # Sanitize the session ID (may come from an untrusted X-Hermes-Session-Id header) so a
+-        # "../"-shaped ID cannot write outside logs_dir.
 -        from agent.session_persistence import _safe_session_filename_component
 -        safe_sid = _safe_session_filename_component(agent.session_id)
-+        from persistence.core.artifacts import safe_session_filename_component
-+        safe_sid = safe_session_filename_component(agent.session_id)
-         dump_file = agent.logs_dir / f"request_dump_{safe_sid}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.json"
+-        dump_file = agent.logs_dir / f"request_dump_{safe_sid}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.json"
++        from persistence.core.artifacts import request_dump_filename
++        dump_file = agent.logs_dir / request_dump_filename(agent.session_id, datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
          # Redact secrets first (this fires on every API error with the full request body), leaf-wise:
          # a whole-JSON pass can eat a string's closing quote and the dump would be dropped.
+         from agent.redact_structured import redact_structured
 diff --git a/agent/session_persistence.py b/agent/session_persistence.py
 --- a/agent/session_persistence.py
 +++ b/agent/session_persistence.py
@@ -1338,18 +1379,17 @@ diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/cont
          if criteria.include_open:
              raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
          selected = self._whole_lineages(self._selected(self._resolved(older_than_days, criteria), source))
-@@ -375,6 +375,10 @@ class InMemoryMaintenance:
+@@ -375,6 +375,9 @@ class InMemoryMaintenance:
                  and sessions._ledger_idle(staged.authority, str(record.session_id))
              )
              sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
-+            if transcript_dir is not None and doomed:
-+                root = (transcript_dir.relative_to(scope.profile_dir)
-+                        if transcript_dir.is_relative_to(scope.profile_dir) else transcript_dir)
++            if transcript_dir is not None and doomed and transcript_dir.is_relative_to(scope.profile_dir):
++                root = transcript_dir.relative_to(scope.profile_dir)
 +                staged.scope.setdefault("prune_transcripts", {}).update((SessionId(sid), root) for sid in doomed)
              messages = staged.scope.get("messages", {})
              for sid in doomed:
                  messages.get("transcripts", {}).pop(sid, None)
-@@ -384,6 +388,19 @@ class InMemoryMaintenance:
+@@ -384,6 +387,19 @@ class InMemoryMaintenance:
                      row["parent_session_id"] = None
          return PruneResult(count=len(doomed), deleted_ids=tuple(SessionId(sid) for sid in doomed))
  
