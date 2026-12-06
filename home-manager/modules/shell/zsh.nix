@@ -49,8 +49,11 @@ let
       done
 
       if [[ -n "$token" ]]; then
-        fallback="extra-access-tokens = github.com=$token$marker"
-        changed=1
+        # Respect a profile that removed the fallback seeded at login.
+        if [[ "$1" != profile || "''${_hm_gh_nix_seeded:-}" != 1 ]] || (( changed )); then
+          fallback="extra-access-tokens = github.com=$token$marker"
+          changed=1
+        fi
         if [[ "$1" != early ]]; then
           export GH_CLI_AUTH_TOKEN="$token"
         fi
@@ -60,6 +63,9 @@ let
       fi
       if (( changed )); then
         export NIX_CONFIG="''${(F)nix_config_lines}"
+        if [[ "$1" == early ]]; then
+          _hm_gh_nix_seeded=1
+        fi
       fi
     } ${phase}
   '';
@@ -264,6 +270,7 @@ in
         [[ -f "$HOME/.cargo/env" ]] && . "$HOME/.cargo/env"
 
         if [[ -o login ]]; then
+          unset _hm_gh_nix_seeded
           ${ghTokenInit "early"}
         fi
       '';
@@ -294,6 +301,7 @@ in
         if [[ ! -o interactive ]]; then
           ${ghTokenInit "profile"}
         fi
+        unset _hm_gh_nix_seeded
       '';
     };
   };

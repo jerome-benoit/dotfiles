@@ -136,14 +136,14 @@ in
 
     warnings = optionalPackages.warnings;
 
-    # envExtra precedes Home Manager's Zsh session variables.
-    home.file."${config.lib.zsh.dotDirRel or "."}/.zshenv".text = lib.mkIf exportAoeToken (
-      lib.mkAfter ''
+    home.file = lib.mkIf exportAoeToken {
+      # envExtra precedes Home Manager's Zsh session variables.
+      "${config.lib.zsh.dotDirRel or "."}/.zshenv".text = lib.mkAfter ''
         if [[ ! -o interactive && ! -o login ]]; then
           ${refreshAoeTokenOnce}
         fi
-      ''
-    );
+      '';
+    };
 
     programs.zsh = lib.mkIf exportAoeToken {
       profileExtra = lib.mkAfter ''
