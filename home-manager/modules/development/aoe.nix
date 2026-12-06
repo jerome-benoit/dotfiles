@@ -62,9 +62,12 @@ let
       unset AOE_SERVER_TOKEN
     fi
   '';
-  refreshAoeTokenOnce = ''
+  refreshAoeBatchToken = ''
     () {
-      ${refreshAoeToken}
+      if [[ "''${_hm_aoe_export_server_token:-}" == 1 ]]; then
+        ${refreshAoeToken}
+      fi
+      unset _hm_aoe_export_server_token
     }
   '';
 in
@@ -139,8 +142,16 @@ in
     home.file = lib.mkIf exportAoeToken {
       # envExtra precedes Home Manager's Zsh session variables.
       "${config.lib.zsh.dotDirRel or "."}/.zshenv".text = lib.mkAfter ''
-        if [[ ! -o interactive && ! -o login ]]; then
-          ${refreshAoeTokenOnce}
+        if [[ ! -o interactive ]]; then
+          # Do not let profile commands inherit the request or an old token.
+          unset _hm_aoe_export_server_token AOE_SERVER_TOKEN
+          if [[ "''${AOE_EXPORT_SERVER_TOKEN:-}" == 1 ]]; then
+            typeset -g +x _hm_aoe_export_server_token=1
+          fi
+          unset AOE_EXPORT_SERVER_TOKEN
+          if [[ ! -o login ]]; then
+            ${refreshAoeBatchToken}
+          fi
         fi
       '';
     };
@@ -148,7 +159,7 @@ in
     programs.zsh = lib.mkIf exportAoeToken {
       loginExtra = lib.mkAfter ''
         if [[ ! -o interactive ]]; then
-          ${refreshAoeTokenOnce}
+          ${refreshAoeBatchToken}
         fi
       '';
       initContent = lib.mkAfter ''
