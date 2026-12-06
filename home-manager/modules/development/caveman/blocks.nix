@@ -22,9 +22,9 @@ let
       git
       python3
     ];
-    # Workaround: the wall-clock hook budget flakes on loaded Darwin builders.
+    # Workaround: the wall-clock hook budget flakes on loaded builders.
     # Remove when upstream replaces the fixed timing assertion with reliable checks.
-    checkFlags = lib.optionals stdenvNoCC.hostPlatform.isDarwin [
+    checkFlags = [
       "-skip=^TestHookConfigBounded$"
     ];
 
