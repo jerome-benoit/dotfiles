@@ -231,6 +231,7 @@ Agent of Empires session manager:
 - Package from `inputs.agent-of-empires.packages.${system}`; `enableWeb` selects `aoe-with-web` instead of `default`
 - Default tool: `opencode`; default theme: `tokyo-night-storm`
 - Shell completions: bash, fish, zsh
+- Interactive Zsh exports `AOE_SERVER_TOKEN` from `aoe url --token-only` at startup and refreshes it before each command. If the running daemon does not provide a token, Zsh unsets the variable. The token is inherited by commands; use this shell only with trusted programs.
 - Seed `config.toml` only when no file or symlink exists; dry runs leave files and directories unchanged.
 - Prefer the declared future XDG session environment during activation. Without a declared export, follow the native environment and existing-directory precedence, including Darwin's legacy fallback.
 
