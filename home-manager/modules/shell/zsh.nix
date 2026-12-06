@@ -16,9 +16,17 @@ let
       emulate -L zsh
       unsetopt XTRACE
       local token line marker=' # home-manager: gh fallback'
-      if command -v gh >/dev/null 2>&1; then
-        token=$(command gh auth token --hostname github.com 2>/dev/null) || token=
+      if [[ "$1" == interactive ]]; then
+        unset GH_CLI_AUTH_TOKEN
       fi
+      if ! command -v gh >/dev/null 2>&1; then
+        if [[ "$1" == early ]]; then
+          return 1
+        fi
+        return 0
+      fi
+
+      token=$(command gh auth token --hostname github.com 2>/dev/null) || token=
       if [[ "$1" == early && -z "$token" ]]; then
         return 1
       fi
@@ -34,9 +42,6 @@ let
         fi
       done
 
-      if [[ "$1" == interactive ]]; then
-        unset GH_CLI_AUTH_TOKEN
-      fi
       if [[ -n "$token" ]]; then
         nix_config_lines+=("extra-access-tokens = github.com=$token$marker")
         changed=1
@@ -276,7 +281,7 @@ in
           unset profile_script
         fi
 
-        if [[ ! -o interactive && "$_hm_gh_nix_ready" != 1 ]]; then
+        if [[ ! -o interactive && "''${_hm_gh_nix_ready:-}" != 1 ]]; then
           ${ghTokenInit "nix"}
         fi
         unset _hm_gh_nix_ready
