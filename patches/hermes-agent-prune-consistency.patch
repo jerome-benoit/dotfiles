@@ -178,10 +178,11 @@ diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
 diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
 --- a/persistence/core/artifacts.py
 +++ b/persistence/core/artifacts.py
-@@ -7,29 +7,57 @@ Layout includes ``<id>.json`` and ``<id>.jsonl`` (the transcript pair), ``sessio
+@@ -7,29 +7,58 @@ Layout includes ``<id>.json`` and ``<id>.jsonl`` (the transcript pair), ``sessio
  
  from __future__ import annotations
  
++import errno
 +import hashlib
 +import json
 +import logging
@@ -244,7 +245,7 @@ diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
  
  
  @dataclass(frozen=True, slots=True)
-@@ -42,27 +70,87 @@ class SessionArtifacts:
+@@ -42,27 +71,97 @@ class SessionArtifacts:
          return [self.transcript_dir / f"{sid}{suffix}" for suffix in TRANSCRIPT_SUFFIXES] + [
              self.transcript_dir / f"session_{sid}.json"]
  
@@ -328,11 +329,21 @@ diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
 +        """Attempt all removals; return only IDs with no artifacts left to retry."""
 +        ids = frozenset(str(sid) for sid in session_ids)
 +        failed: set[str] = set()
++        name_max: int | None = None
 +        for sid in ids:
 +            for path in self._fixed_paths(sid):
 +                try:
 +                    path.unlink(missing_ok=True)
-+                except OSError:
++                except OSError as exc:
++                    if exc.errno == errno.ENAMETOOLONG:
++                        if name_max is None:
++                            try:
++                                name_max = os.pathconf(self.transcript_dir, "PC_NAME_MAX")
++                            except (AttributeError, OSError, ValueError):
++                                name_max = -1
++                        # Ignore only an impossible leaf, not an inaccessible directory or path.
++                        if name_max > 0 and len(os.fsencode(path.name)) > name_max:
++                            continue
 +                    failed.add(sid)
 +        for path, owner in self._request_dumps(ids, failed):
 +            try:
@@ -1412,15 +1423,24 @@ diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/cont
 diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
 --- a/tests/test_session_retention.py
 +++ b/tests/test_session_retention.py
-@@ -6,6 +6,7 @@ a PATTERN: its own dumps were left behind and another session's could be matched
+@@ -6,10 +6,15 @@ a PATTERN: its own dumps were left behind and another session's could be matched
  
  from __future__ import annotations
  
++import errno
 +import json
  import os
  import sys
++from pathlib import Path
  
-@@ -48,7 +49,8 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
+-from persistence import SessionArtifacts
++import pytest
++
++from persistence import SessionArtifacts, SessionId
+ from session_retention import remove_session_files
+ 
+ 
+@@ -48,7 +53,8 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
      kept = [f"cron_job{i}_20261130_0900" for i in range(40)]
      for sid in removed + kept:
          (sessions_dir / f"{sid}.jsonl").write_text("{}\n", encoding="utf-8")
@@ -1430,6 +1450,43 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
      scans = []
      watching = [True]
  
+@@ -66,3 +72,36 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
+     assert len(scans) == 1
+     assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
+         [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])
++
++
++@pytest.mark.parametrize("character", ["a", "é"])
++def test_retry_acknowledges_impossible_legacy_snapshot(tmp_path, character):
++    if not hasattr(os, "pathconf") or (name_max := os.pathconf(tmp_path, "PC_NAME_MAX")) < 20:
++        pytest.skip("directory does not expose a usable NAME_MAX")
++    sid = SessionId(character * ((name_max - len(".jsonl")) // len(os.fsencode(character))))
++    transcript = tmp_path / f"{sid}.jsonl"
++    transcript.write_text("{}\n", encoding="utf-8")
++    assert len(os.fsencode(f"session_{sid}.json")) > name_max
++
++    assert SessionArtifacts(tmp_path).remove_for_retry((sid,)) == (sid,)
++    assert not transcript.exists()
++
++
++def test_retry_keeps_receipt_when_name_error_does_not_prove_an_impossible_leaf(tmp_path, monkeypatch):
++    sid = SessionId("blocked")
++    blocked = tmp_path / f"{sid}.jsonl"
++    blocked.write_text("{}\n", encoding="utf-8")
++    unlink = Path.unlink
++
++    def unlink_until_path_is_reachable(path, *args, **kwargs):
++        if path == blocked:
++            raise OSError(errno.ENAMETOOLONG, "path too long", os.fspath(path))
++        return unlink(path, *args, **kwargs)
++
++    with monkeypatch.context() as patch:
++        patch.setattr(Path, "unlink", unlink_until_path_is_reachable)
++        assert SessionArtifacts(tmp_path).remove_for_retry((sid,)) == ()
++        assert blocked.exists()
++
++    assert SessionArtifacts(tmp_path).remove_for_retry((sid,)) == (sid,)
++    assert not blocked.exists()
 diff --git a/tests/agent/test_run_agent.py b/tests/agent/test_run_agent.py
 --- a/tests/agent/test_run_agent.py
 +++ b/tests/agent/test_run_agent.py
