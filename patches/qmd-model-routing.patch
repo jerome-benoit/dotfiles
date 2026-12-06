@@ -992,7 +992,7 @@ diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
  const project = fileURLToPath(new URL("..", import.meta.url));
  const script = join(project, "src", "cli", "qmd.ts");
  const args = "Bun" in globalThis ? [script] : [join(project, "node_modules", "tsx", "dist", "cli.mjs"), script];
-@@ -85,6 +94,321 @@
+@@ -85,6 +94,359 @@
      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
      rmSync(root, { recursive: true, force: true });
    }
@@ -1311,6 +1311,44 @@ diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
 +    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 +    rmSync(root, { recursive: true, force: true });
 +  }
++});
++
++test("binary split worker reports bytes from the unknown-length part before EOF", async () => {
++  const root = mkdtempSync(join(tmpdir(), "qmd-http-worker-progress-"));
++  const first = Buffer.alloc(4);
++  const second = Buffer.alloc(12);
++  let probes = 0;
++  const server = createServer((request, response) => {
++    if (request.url?.endsWith(".part1of2")) {
++      response.setHeader("Content-Length", first.length);
++      response.end(first);
++    } else {
++      response.write(second); // A streaming body has no Content-Length.
++      if (++probes === 1) response.end();
++    }
++  });
++  server.listen(0, "127.0.0.1");
++  await once(server, "listening");
++  const address = server.address();
++  if (!address || typeof address === "string") throw new Error("No loopback port");
++  const controller = new AbortController();
++  const reason = new Error("transfer canceled after progress");
++  let observed!: (bytes: number) => void;
++  const advancing = new Promise<number>(resolve => { observed = resolve; });
++  const work = downloadHttpModel(`http://127.0.0.1:${address.port}/model.gguf.part1of2`, root, false,
++    "split model", bytes => { if (bytes >= first.length + second.length) observed(bytes); },
++    // Bound a broken worker without using a sleep to infer progress from the held socket.
++    AbortSignal.any([controller.signal, AbortSignal.timeout(3500)])).catch(error => error);
++  try {
++    expect(await Promise.race([advancing, work])).toBe(first.length + second.length);
++    controller.abort(reason);
++    expect(await work).toBe(reason);
++  } finally {
++    controller.abort(reason);
++    await work;
++    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
++    rmSync(root, { recursive: true, force: true });
++  }
  });
  
  test("native fetch aborts a held HTTP request when its session is cancelled", async () => {
@@ -1356,7 +1394,8 @@ diff --git a/src/http-model-download.ts b/src/http-model-download.ts
 new file mode 100644
 --- /dev/null
 +++ b/src/http-model-download.ts
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,81 @@
++import { channel } from "node:diagnostics_channel";
 +import { parentPort, Worker, workerData, type MessagePort } from "node:worker_threads";
 +
 +type Request = { kind: "qmd-http-download"; model: string; staging: string; cli: boolean };
@@ -1368,11 +1407,19 @@ new file mode 100644
 +
 +async function runDownload(port: MessagePort, { model, staging, cli }: Request): Promise<void> {
 +  const send = (reply: Reply) => port.postMessage(reply);
++  // The SDK's display counter can plateau while a part of unknown size is still arriving.
++  const bodyBytes = channel("ipull:fetch:body-bytes");
++  let received = 0;
++  const onBytes = (size: unknown) => {
++    if (typeof size !== "number") return;
++    received += size;
++    send({ kind: "progress", bytes: received });
++  };
++  bodyBytes.subscribe(onBytes);
 +  try {
 +    const { createModelDownloader } = await import("node-llama-cpp");
 +    const downloader = await createModelDownloader({
 +      modelUri: model, dirPath: staging, showCliProgress: cli, skipExisting: false,
-+      onProgress: ({ downloadedSize }) => send({ kind: "progress", bytes: downloadedSize }),
 +    });
 +    const entrypoint = await downloader.download();
 +    send({ kind: "complete", artifact: { entrypoint, files: downloader.filesInfo.map(file => file.filePath) } });
@@ -1381,7 +1428,10 @@ new file mode 100644
 +    const code = error && typeof error === "object" && "statusCode" in error ? error.statusCode : undefined;
 +    const status = typeof code === "number" && Number.isInteger(code) && code >= 100 && code <= 599 ? code : undefined;
 +    send({ kind: "failed", status });
-+  } finally { port.close(); }
++  } finally {
++    bodyBytes.unsubscribe(onBytes);
++    port.close();
++  }
 +}
 +
 +const request = workerData as Request | null;

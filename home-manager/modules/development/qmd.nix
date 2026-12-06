@@ -23,8 +23,8 @@ let
           # Remove when upstream routes by role, isolates and atomically refreshes downloads, and redacts signed URLs.
           ../../../patches/qmd-model-routing.patch
         ];
-        # Workaround: ipull can pad short bodies or write HTTP bytes at the wrong offset.
-        # Remove when the pinned downloader validates response lengths and ranges and safely retries non-range transfers.
+        # Workaround: ipull can pad short bodies, misplace HTTP bytes, or cap transfer progress.
+        # Remove when ipull validates lengths and ranges, safely retries non-range transfers, and QMD uses uncapped progress.
         buildPhase = previousAttrs.buildPhase + ''
           patch --directory=node_modules/ipull --strip=1 --fuzz=0 < ${../../../patches/qmd-ipull-http-length.patch}
         '';

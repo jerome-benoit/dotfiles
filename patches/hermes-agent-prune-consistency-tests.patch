@@ -43,7 +43,7 @@ diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/cont
              messages = staged.scope.get("messages", {})
              for sid in doomed:
                  messages.get("transcripts", {}).pop(sid, None)
-@@ -384,6 +390,31 @@
+@@ -384,6 +390,28 @@
                      row["parent_session_id"] = None
          return PruneResult(count=len(doomed), deleted_ids=tuple(SessionId(sid) for sid in doomed))
  
@@ -59,23 +59,20 @@ diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/cont
 +    def drain_prune_transcripts(self, remove: Callable[[Path, tuple[SessionId, ...]], tuple[SessionId, ...]],
 +                                *, resume_pending: bool = False) -> bool:
 +        # The reference has no deferred prompt store or expiring fences to reclaim.
-+        with self.guard_prune_transcripts() as acquired:
-+            if not acquired:
-+                return False
-+            with authority_state(self._backend, self._scope).transaction() as staged:
-+                pending = staged.scope.get("prune_transcripts", {})
-+                by_directory: dict[Path, list[SessionId]] = {}
-+                for sid, directory in pending.items():
-+                    by_directory.setdefault(self._scope.profile_dir / directory, []).append(sid)
-+                for directory, ids in by_directory.items():
-+                    for sid in remove(directory, tuple(ids)):
-+                        del pending[sid]
-+                return not pending
++        with authority_state(self._backend, self._scope).transaction() as staged:
++            pending = staged.scope.get("prune_transcripts", {})
++            by_directory: dict[Path, list[SessionId]] = {}
++            for sid, directory in pending.items():
++                by_directory.setdefault(self._scope.profile_dir / directory, []).append(sid)
++            for directory, ids in by_directory.items():
++                for sid in remove(directory, tuple(ids)):
++                    del pending[sid]
++            return not pending
 +
      def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
          cutoff = datetime.now(UTC) - GHOST_SESSION_MIN_AGE
          sessions = self._backend.sessions
-@@ -398,7 +429,8 @@
+@@ -398,7 +426,8 @@
              sessions._retire_staged(staged.scope, staged.authority, ghosts, media_root)
          return tuple(SessionId(sid) for sid in ghosts)
  
@@ -85,7 +82,7 @@ diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/cont
          cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
          sessions = self._backend.sessions
          transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
-@@ -421,6 +453,9 @@
+@@ -421,6 +450,9 @@
                  and all(sessions._ledger_idle(staged.authority, x) for x in whole)
              ]
              sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
@@ -138,7 +135,7 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
      scans = []
      watching = [True]
  
-@@ -66,3 +82,182 @@
+@@ -66,3 +82,227 @@
      assert len(scans) == 1
      assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
          [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])
@@ -270,14 +267,24 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
 +    sid = SessionId("stale-cron")
 +    transcript = directory / f"{sid}.jsonl"
 +    transcript.write_text("{}\n", encoding="utf-8")
++    archive = tmp_path / "retired.spillover"
++    archive.write_text("archive", encoding="utf-8")
 +    now = time.time()
 +    seen = []
++
++    def collect(store, _home):
++        if store.sessions.get(sid) is None:
++            archive.unlink(missing_ok=True)
++        return False
++
++    monkeypatch.setattr(session_retention, "collect_retired_media", collect)
 +
 +    def hook(_home, ids, **_kwargs):
 +        if ids:
 +            with open_persistence(scope) as retry_store:
 +                assert retry_prune_cleanup(retry_store, tmp_path)
 +                assert transcript.read_text(encoding="utf-8") == "{}\n"
++                assert archive.read_text(encoding="utf-8") == "archive"
 +                retry_store.state_meta.set("test_hook_write", "ok")
 +            seen.extend(ids)
 +
@@ -303,6 +310,41 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
 +        assert result["reaped_open_empty" if stale_open else "pruned"] == 1
 +        assert store.state_meta.get("test_hook_write") == "ok"
 +        assert seen == [sid]
++        assert not transcript.exists()
++        assert not archive.exists()
++
++
++def test_partial_prune_keeps_original_interrupt_when_notification_fails(tmp_path, monkeypatch):
++    scope = profile_scope(home=tmp_path)
++    directory = tmp_path / "transcripts"
++    directory.mkdir()
++    sid = SessionId("ended")
++    transcript = directory / f"{sid}.jsonl"
++    transcript.write_text("{}\n", encoding="utf-8")
++    interrupt = KeyboardInterrupt()
++    with open_persistence(scope) as store:
++        now = time.time()
++        assert store.maintenance.import_sessions([{
++            "id": sid, "source": "cron", "started_at": now - 100 * 86400,
++            "ended_at": now - 99 * 86400, "messages": [],
++        }]).ok
++        prune = store.maintenance.prune_sessions
++
++        def partial(_maintenance, **kwargs):
++            interrupt.committed_ids = prune(**kwargs).deleted_ids
++            raise interrupt
++
++        def fail_hook(*_args, **_kwargs):
++            raise RuntimeError("notification failed")
++
++        monkeypatch.setattr(type(store.maintenance), "prune_sessions", partial)
++        monkeypatch.setattr(session_retention, "emit_session_deleted", fail_hook)
++        with pytest.raises(KeyboardInterrupt) as raised:
++            session_retention.prune_sessions_and_cleanup(
++                store, tmp_path, media_root=str(tmp_path / "media"), sessions_dir=directory,
++            )
++        assert raised.value is interrupt
++        assert raised.value.committed_ids == (sid,)
 +        assert not transcript.exists()
 +
 +

@@ -1,10 +1,11 @@
 # base: ipull 3.9.5 (npm tarball, pinned by QMD)
 # prerequisites: none; apply to the unpacked dependency, not the QMD source.
-# intent: validate HTTP response bodies and ranges, and prevent unsafe non-range retries.
+# intent: validate HTTP responses, prevent unsafe non-range retries, and expose received bytes to QMD.
 # upstream: https://github.com/ido-pluto/ipull/issues/27
 # upstream: https://github.com/ido-pluto/ipull/issues/28
 # upstream: https://github.com/ido-pluto/ipull/issues/29
-# removal: remove when the pinned downloader validates response lengths and ranges and safely retries non-range transfers.
+# upstream: https://github.com/ido-pluto/ipull/issues/30
+# removal: remove when ipull validates response lengths and ranges, safely retries non-range transfers, and QMD uses uncapped progress.
 diff --git a/dist/download/download-engine/streams/download-engine-fetch-stream/base-download-engine-fetch-stream.js b/dist/download/download-engine/streams/download-engine-fetch-stream/base-download-engine-fetch-stream.js
 --- a/dist/download/download-engine/streams/download-engine-fetch-stream/base-download-engine-fetch-stream.js
 +++ b/dist/download/download-engine/streams/download-engine-fetch-stream/base-download-engine-fetch-stream.js
@@ -22,7 +23,9 @@ diff --git a/dist/download/download-engine/streams/download-engine-fetch-stream/
 diff --git a/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js b/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js
 --- a/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js
 +++ b/dist/download/download-engine/streams/download-engine-fetch-stream/download-engine-fetch-stream-fetch.js
-@@ -2,6 +2,7 @@
+@@ -1,10 +1,13 @@
++import { channel } from "node:diagnostics_channel";
+ import BaseDownloadEngineFetchStream, { MIN_LENGTH_FOR_MORE_INFO_REQUEST } from "./base-download-engine-fetch-stream.js";
  import InvalidContentLengthError from "./errors/invalid-content-length-error.js";
  import SmartChunkSplit from "./utils/smart-chunk-split.js";
  import { parseContentDisposition } from "./utils/content-disposition.js";
@@ -30,7 +33,11 @@ diff --git a/dist/download/download-engine/streams/download-engine-fetch-stream/
  import StatusCodeError from "./errors/status-code-error.js";
  import { parseHttpContentRange } from "./utils/httpRange.js";
  import { browserCheck } from "./utils/browserCheck.js";
-@@ -28,16 +29,34 @@
++const bodyBytes = channel("ipull:fetch:body-bytes");
+ export default class DownloadEngineFetchStreamFetch extends BaseDownloadEngineFetchStream {
+     _fetchDownloadInfoWithHEAD = false;
+     transferAction = "Downloading";
+@@ -28,16 +31,36 @@
          if (response.status < 200 || response.status >= 300) {
              throw new StatusCodeError(this.state.url, response.status, response.statusText, headers);
          }
@@ -58,13 +65,15 @@ diff --git a/dist/download/download-engine/streams/download-engine-fetch-stream/
 +        let received = 0;
 +        return await this.chunkGenerator(callback, async () => {
 +            const chunk = await reader.read();
++            const size = chunk.value?.byteLength ?? 0;
 +            if (expectedContentLength > 0) {
-+                received += chunk.value?.byteLength ?? 0;
++                received += size;
 +                if (received > expectedContentLength || (chunk.done && received !== expectedContentLength)) {
 +                    controller.abort();
 +                    throw new InvalidContentLengthError(expectedContentLength, received);
 +                }
 +            }
++            if (size > 0) bodyBytes.publish(size);
 +            return chunk;
 +        });
      }
