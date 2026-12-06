@@ -6,7 +6,25 @@
 diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/contracts/_reference/housekeeping/maintenance.py
 --- a/tests/contracts/_reference/housekeeping/maintenance.py
 +++ b/tests/contracts/_reference/housekeeping/maintenance.py
-@@ -362,7 +362,7 @@
+@@ -12,7 +12,9 @@
+ import json
+ import math
+ import os
++import threading
+ import time
++from contextlib import contextmanager
+ from datetime import UTC, datetime
+ from pathlib import Path
+ from typing import Any, Callable, Mapping, Optional, Sequence
+@@ -193,6 +195,7 @@
+ 
+     def __init__(self, backend: InMemoryBackend) -> None:
+         self._backend = backend
++        self._prune_transcript_lock = threading.Lock()
+ 
+     # ── storage plumbing ──────────────────────────────────────────────────
+ 
+@@ -362,7 +365,7 @@
              prunable=len(prunable), total=total, prunable_bytes=measured(prunable), total_bytes=measured(list(transcripts)) if measure_total_bytes else None,
          )
  
@@ -15,7 +33,7 @@ diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/cont
          if criteria.include_open:
              raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
          selected = self._whole_lineages(self._selected(self._resolved(older_than_days, criteria), source))
-@@ -375,6 +375,9 @@
+@@ -375,6 +378,9 @@
                  and sessions._ledger_idle(staged.authority, str(record.session_id))
              )
              sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
@@ -25,27 +43,39 @@ diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/cont
              messages = staged.scope.get("messages", {})
              for sid in doomed:
                  messages.get("transcripts", {}).pop(sid, None)
-@@ -384,6 +387,19 @@
+@@ -384,6 +390,31 @@
                      row["parent_session_id"] = None
          return PruneResult(count=len(doomed), deleted_ids=tuple(SessionId(sid) for sid in doomed))
  
++    @contextmanager
++    def guard_prune_transcripts(self):
++        acquired = self._prune_transcript_lock.acquire(blocking=False)
++        try:
++            yield acquired
++        finally:
++            if acquired:
++                self._prune_transcript_lock.release()
++
 +    def drain_prune_transcripts(self, remove: Callable[[Path, tuple[SessionId, ...]], tuple[SessionId, ...]],
 +                                *, resume_pending: bool = False) -> bool:
 +        # The reference has no deferred prompt store or expiring fences to reclaim.
-+        with authority_state(self._backend, self._scope).transaction() as staged:
-+            pending = staged.scope.get("prune_transcripts", {})
-+            by_directory: dict[Path, list[SessionId]] = {}
-+            for sid, directory in pending.items():
-+                by_directory.setdefault(self._scope.profile_dir / directory, []).append(sid)
-+            for directory, ids in by_directory.items():
-+                for sid in remove(directory, tuple(ids)):
-+                    del pending[sid]
-+            return not pending
++        with self.guard_prune_transcripts() as acquired:
++            if not acquired:
++                return False
++            with authority_state(self._backend, self._scope).transaction() as staged:
++                pending = staged.scope.get("prune_transcripts", {})
++                by_directory: dict[Path, list[SessionId]] = {}
++                for sid, directory in pending.items():
++                    by_directory.setdefault(self._scope.profile_dir / directory, []).append(sid)
++                for directory, ids in by_directory.items():
++                    for sid in remove(directory, tuple(ids)):
++                        del pending[sid]
++                return not pending
 +
      def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
          cutoff = datetime.now(UTC) - GHOST_SESSION_MIN_AGE
          sessions = self._backend.sessions
-@@ -398,7 +414,8 @@
+@@ -398,7 +429,8 @@
              sessions._retire_staged(staged.scope, staged.authority, ghosts, media_root)
          return tuple(SessionId(sid) for sid in ghosts)
  
@@ -55,7 +85,7 @@ diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/cont
          cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
          sessions = self._backend.sessions
          transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
-@@ -421,6 +438,9 @@
+@@ -421,6 +453,9 @@
                  and all(sessions._ledger_idle(staged.authority, x) for x in whole)
              ]
              sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
@@ -68,7 +98,7 @@ diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/cont
 diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
 --- a/tests/test_session_retention.py
 +++ b/tests/test_session_retention.py
-@@ -6,11 +6,25 @@
+@@ -6,11 +6,26 @@
  
  from __future__ import annotations
  
@@ -86,6 +116,7 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
 +
 +import pytest
 +
++import session_retention
 +from persistence import SessionArtifacts, SessionId
 +from persistence.core.artifacts import request_dump_filename
 +from persistence.sqlite.conversation._store.retirement import RETIRED_PREFIX
@@ -97,7 +128,7 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
  
  
  def test_remove_session_files_escapes_glob_metacharacters(tmp_path):
-@@ -48,7 +62,8 @@
+@@ -48,7 +63,8 @@
      kept = [f"cron_job{i}_20261130_0900" for i in range(40)]
      for sid in removed + kept:
          (sessions_dir / f"{sid}.jsonl").write_text("{}\n", encoding="utf-8")
@@ -107,7 +138,7 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
      scans = []
      watching = [True]
  
-@@ -66,3 +81,138 @@
+@@ -66,3 +82,182 @@
      assert len(scans) == 1
      assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
          [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])
@@ -229,6 +260,50 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
 +        assert dump.exists()
 +        dump.unlink()
 +        assert not retry_prune_cleanup(store, tmp_path)
++
++
++@pytest.mark.parametrize("stale_open", [False, True])
++def test_prune_hook_can_read_transcript_before_concurrent_replay(tmp_path, monkeypatch, stale_open):
++    scope = profile_scope(home=tmp_path)
++    directory = tmp_path / "transcripts"
++    directory.mkdir()
++    sid = SessionId("stale-cron")
++    transcript = directory / f"{sid}.jsonl"
++    transcript.write_text("{}\n", encoding="utf-8")
++    now = time.time()
++    seen = []
++
++    def hook(_home, ids, **_kwargs):
++        if ids:
++            with open_persistence(scope) as retry_store:
++                assert retry_prune_cleanup(retry_store, tmp_path)
++                assert transcript.read_text(encoding="utf-8") == "{}\n"
++                retry_store.state_meta.set("test_hook_write", "ok")
++            seen.extend(ids)
++
++    monkeypatch.setattr(session_retention, "emit_session_deleted", hook)
++    with open_persistence(scope) as store:
++        assert store.maintenance.import_sessions([{
++            "id": sid, "source": "cron", "started_at": now - 100 * 86400,
++            "ended_at": None if stale_open else now - 99 * 86400, "messages": [],
++        }]).ok
++        if stale_open:
++            with store.maintenance.guard_prune_transcripts() as acquired:
++                assert acquired
++                deferred = run_auto_prune_and_vacuum(
++                    store, None, store_home=tmp_path, media_root=str(tmp_path / "media"),
++                    retention_days=90, sessions_dir=directory,
++                )
++                assert deferred["incomplete"] is True
++                assert store.sessions.get(sid).ended_at is None
++        result = run_auto_prune_and_vacuum(
++            store, None, store_home=tmp_path, media_root=str(tmp_path / "media"),
++            retention_days=90, sessions_dir=directory,
++        )
++        assert result["reaped_open_empty" if stale_open else "pruned"] == 1
++        assert store.state_meta.get("test_hook_write") == "ok"
++        assert seen == [sid]
++        assert not transcript.exists()
 +
 +
 +@pytest.mark.parametrize("sid", ["ordinary", "préfixe\0suffixe"])

@@ -30,7 +30,7 @@ diff --git a/dist/download/download-engine/streams/download-engine-fetch-stream/
  import StatusCodeError from "./errors/status-code-error.js";
  import { parseHttpContentRange } from "./utils/httpRange.js";
  import { browserCheck } from "./utils/browserCheck.js";
-@@ -28,16 +29,31 @@
+@@ -28,16 +29,34 @@
          if (response.status < 200 || response.status >= 300) {
              throw new StatusCodeError(this.state.url, response.status, response.statusText, headers);
          }
@@ -40,9 +40,12 @@ diff --git a/dist/download/download-engine/streams/download-engine-fetch-stream/
 -            throw new InvalidContentLengthError(expectedContentLength, contentLength);
 +        const expectedContentLength = this.state.rangeSupport ? this._endSize - this._startSize : this.state.totalSize;
 +        if (this.state.rangeSupport) {
-+            const range = /^bytes ([0-9]+)-([0-9]+)\/([0-9]+|\*)$/i.exec(response.headers.get("content-range") ?? "");
-+            if (response.status !== 206 || !range || Number(range[1]) !== this._startSize ||
-+                Number(range[2]) !== this._endSize - 1 || (range[3] !== "*" && Number(range[3]) !== this.state.totalSize)) {
++            const contentRange = response.headers.get("content-range");
++            const fullResponse = response.status === 200 && contentRange === null && this._startSize === 0 &&
++                expectedContentLength > 0 && expectedContentLength === this.state.totalSize;
++            const range = contentRange && /^bytes ([0-9]+)-([0-9]+)\/([0-9]+|\*)$/i.exec(contentRange);
++            if (!fullResponse && (response.status !== 206 || !range || Number(range[1]) !== this._startSize ||
++                Number(range[2]) !== this._endSize - 1 || (range[3] !== "*" && Number(range[3]) !== this.state.totalSize))) {
 +                controller.abort();
 +                throw new HttpError("Invalid Content-Range for requested byte range");
 +            }
