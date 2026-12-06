@@ -15,15 +15,15 @@ let
     () {
       emulate -L zsh
       unsetopt XTRACE
-      local token line fallback marker=' # home-manager: gh fallback'
+      local gh_path token line fallback marker=' # home-manager: gh fallback'
       local -i reuse_fallback=0
       if [[ "$1" == interactive ]]; then
         unset GH_CLI_AUTH_TOKEN
       fi
       if [[ "$1" == profile && "''${_hm_gh_nix_ready:-}" == 1 ]]; then
         reuse_fallback=1
-      elif command -v gh >/dev/null 2>&1; then
-        token=$(command gh auth token --hostname github.com 2>/dev/null) || token=
+      elif gh_path=$(builtin whence -p gh); then
+        token=$("$gh_path" auth token --hostname github.com 2>/dev/null) || token=
       elif [[ "$1" == profile ]]; then
         reuse_fallback=1
       elif [[ "$1" == early ]]; then

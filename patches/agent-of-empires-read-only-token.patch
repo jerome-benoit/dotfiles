@@ -1,7 +1,7 @@
 # base: agent-of-empires/agent-of-empires 74b7066d5f6633a70b111511eadfdce47bec4cbf
 # prerequisites: no prior patches.
-# intent: read live daemon tokens without CLI startup and publish serve.url atomically.
-# removal: remove when the pinned AoE exposes a read-only token lookup with atomic publication.
+# intent: read live daemon tokens without CLI startup, stale URLs or partial writes.
+# removal: remove when the pinned AoE supports read-only lookup and safe URL publication across rotation and restart.
 diff --git a/src/main.rs b/src/main.rs
 --- a/src/main.rs
 +++ b/src/main.rs
@@ -175,6 +175,15 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
  /// The verified daemon's recorded launch, which a TUI restart replays.
  pub(crate) fn recorded_launch() -> Option<ServeLaunch> {
      managed_launch(daemon_pid()?).ok()
+@@ -1853,6 +1906,8 @@
+     // Write PID file for non-daemon mode too (so --stop works either way)
+     if let Ok(path) = pid_file_path() {
+         let _lock = lock_serve_state()?;
++        // Never pair the previous daemon's URL with a new PID.
++        launch_file("serve.url")?.remove()?;
+         let _ = std::fs::write(&path, std::process::id().to_string());
+         tracing::debug!(target: "serve.lifecycle", path = %path.display(), pid = std::process::id(), "wrote pid file");
+     }
 diff --git a/src/cli/url.rs b/src/cli/url.rs
 --- a/src/cli/url.rs
 +++ b/src/cli/url.rs
