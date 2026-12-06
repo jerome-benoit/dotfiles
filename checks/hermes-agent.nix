@@ -345,6 +345,7 @@ pkgs.runCommand "check-hermes-agent"
             "test_removing_many_sessions_lists_the_transcript_directory_once",
             "test_retry_acknowledges_impossible_legacy_snapshot",
             "test_retry_keeps_receipt_when_name_error_does_not_prove_an_impossible_leaf",
+            "test_retry_removes_hashed_dump_when_fixed_filename_is_impossible",
             "test_reap_replays_only_profile_local_transcript_cleanup",
         ],
     }

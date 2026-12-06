@@ -68,7 +68,7 @@ diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/cont
 diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
 --- a/tests/test_session_retention.py
 +++ b/tests/test_session_retention.py
-@@ -6,11 +6,18 @@
+@@ -6,11 +6,19 @@
  
  from __future__ import annotations
  
@@ -84,12 +84,13 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
 +import pytest
 +
 +from persistence import SessionArtifacts, SessionId
++from persistence.core.artifacts import request_dump_filename
 +from persistence_assembly import open_persistence, profile_scope
 +from session_retention import remove_session_files, retry_prune_cleanup, run_auto_prune_and_vacuum
  
  
  def test_remove_session_files_escapes_glob_metacharacters(tmp_path):
-@@ -48,7 +55,8 @@
+@@ -48,7 +56,8 @@
      kept = [f"cron_job{i}_20261130_0900" for i in range(40)]
      for sid in removed + kept:
          (sessions_dir / f"{sid}.jsonl").write_text("{}\n", encoding="utf-8")
@@ -99,7 +100,7 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
      scans = []
      watching = [True]
  
-@@ -66,3 +74,77 @@
+@@ -66,3 +75,89 @@
      assert len(scans) == 1
      assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
          [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])
@@ -136,6 +137,18 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
 +
 +    assert SessionArtifacts(tmp_path).remove_for_retry((sid,)) == (sid,)
 +    assert not blocked.exists()
++
++
++def test_retry_removes_hashed_dump_when_fixed_filename_is_impossible(tmp_path):
++    sid = SessionId("session\0from-import")
++    dump = tmp_path / request_dump_filename(sid, "20261130_080001_000001")
++    dump.write_text("{}\n", encoding="utf-8")
++    neighbour = tmp_path / "session.jsonl"
++    neighbour.write_text("{}\n", encoding="utf-8")
++
++    assert SessionArtifacts(tmp_path).remove_for_retry((sid,)) == (sid,)
++    assert not dump.exists()
++    assert neighbour.exists()
 +
 +
 +@pytest.mark.parametrize("external", [False, True])

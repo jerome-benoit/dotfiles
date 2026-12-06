@@ -178,7 +178,7 @@ diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
 diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
 --- a/persistence/core/artifacts.py
 +++ b/persistence/core/artifacts.py
-@@ -7,29 +7,58 @@ Layout includes ``<id>.json`` and ``<id>.jsonl`` (the transcript pair), ``sessio
+@@ -7,29 +7,58 @@
  
  from __future__ import annotations
  
@@ -245,7 +245,13 @@ diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
  
  
  @dataclass(frozen=True, slots=True)
-@@ -42,27 +71,97 @@ class SessionArtifacts:
+@@ -39,30 +68,103 @@
+     transcript_dir: Path
+ 
+     def _fixed_paths(self, sid: str) -> list[Path]:
++        # A NUL cannot occur in a filename. Still match dumps by the original ID.
++        if "\0" in sid:
++            return []
          return [self.transcript_dir / f"{sid}{suffix}" for suffix in TRANSCRIPT_SUFFIXES] + [
              self.transcript_dir / f"session_{sid}.json"]
  
