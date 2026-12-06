@@ -887,7 +887,7 @@ diff --git a/session_retention.py b/session_retention.py
  
  
  def after_sessions_removed(store, store_home, removed_ids: Sequence[str], *, reason: str, primary: Optional[str] = None,
-@@ -109,6 +127,108 @@
+@@ -109,6 +127,111 @@
          remove_session_files(sessions_dir, removed_ids)
  
  
@@ -980,6 +980,9 @@ diff --git a/session_retention.py b/session_retention.py
 +        if committed:
 +            try:
 +                _finish_prune_deletions(store, store_home, committed, transcript_dir)
++            except KeyboardInterrupt as interrupted:
++                interrupted.__dict__["committed_ids"] = committed
++                raise
 +            except Exception:
 +                logger.warning("state.db partial prune cleanup failed", exc_info=True)
 +        raise
@@ -996,7 +999,7 @@ diff --git a/session_retention.py b/session_retention.py
  def archive_sessions(store, store_home, older_than_days: Optional[float] = None, source: Optional[str] = None, *,
                       criteria: PruneCriteria = PruneCriteria()) -> int:
      """Bulk soft-hide with the prune filter surface, archiving each match's lineage as a unit; idempotent. Returns the matches. Unarchived rows only unless ``criteria.archived`` says otherwise. A lineage is matched through its TIP only: an old compression ancestor never qualifies on its own age, or the fan-out would hide an open, recently active continuation."""
-@@ -200,9 +320,13 @@
+@@ -200,9 +323,13 @@
          # Startup-watchdog leases: each long step is I/O-bound (near-zero CPU), which the
          # watchdog's CPU fallback misreads as a parked deadlock; the lease is renewed per step.
          report_startup_progress(900.0, phase="state_db_auto_prune")
@@ -1013,7 +1016,7 @@ diff --git a/session_retention.py b/session_retention.py
          result["pruned"] = pruned = outcome.count
          # Stale open-empty reconciliation before the orphan sweep: an empty row of a fire-driven
          # source holds nothing to resume, so it is deleted outright (past STALE_OPEN_EMPTY_MIN_AGE,
-@@ -214,12 +338,34 @@
+@@ -214,12 +341,37 @@
          # ``reaped`` is bound before it runs: a failure there keeps the freed rows in the count
          # (and in the VACUUM consideration) and still lets the sweep and the throttle stamp run.
          reaped: tuple = ()
@@ -1045,6 +1048,9 @@ diff --git a/session_retention.py b/session_retention.py
 +                reaped = committed
 +                try:
 +                    _finish_prune_deletions(store, store_home, reaped, transcript_dir)
++                except KeyboardInterrupt as interrupted:
++                    interrupted.__dict__["committed_ids"] = committed
++                    raise
 +                except Exception:  # health: allow BLE001 -- preserve the original error
 +                    logger.warning("state.db partial reap cleanup failed", exc_info=True)
 +            if isinstance(exc, KeyboardInterrupt):
@@ -1052,7 +1058,7 @@ diff --git a/session_retention.py b/session_retention.py
              logger.warning("state.db stale open-empty reap failed: %s", exc)
          result["reaped_open_empty"] = reaped_count = len(reaped)
          report_startup_progress(900.0, phase="state_db_auto_sweep")
-@@ -258,8 +404,11 @@
+@@ -258,8 +410,11 @@
                  logger.debug("state.db auto-maintenance: skipping VACUUM, only "
                               "%.1f%% of pages reclaimable (threshold %.0f%%)",
                               ratio * 100.0, min_vacuum_freelist_ratio * 100.0)

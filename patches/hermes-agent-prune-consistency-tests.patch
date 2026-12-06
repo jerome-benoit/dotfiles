@@ -135,7 +135,7 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
      scans = []
      watching = [True]
  
-@@ -66,3 +82,227 @@
+@@ -66,3 +82,277 @@
      assert len(scans) == 1
      assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
          [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])
@@ -346,6 +346,56 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
 +        assert raised.value is interrupt
 +        assert raised.value.committed_ids == (sid,)
 +        assert not transcript.exists()
++
++
++@pytest.mark.parametrize("stale_open", [False, True])
++def test_second_interrupt_during_prune_cleanup_retains_committed_ids(tmp_path, monkeypatch, stale_open):
++    scope = profile_scope(home=tmp_path)
++    directory = tmp_path / "transcripts"
++    directory.mkdir()
++    sid = SessionId("old-cron")
++    transcript = directory / f"{sid}.jsonl"
++    transcript.write_text("{}\n", encoding="utf-8")
++    first, second = KeyboardInterrupt(), KeyboardInterrupt()
++    with open_persistence(scope) as store:
++        now = time.time()
++        assert store.maintenance.import_sessions([{
++            "id": sid, "source": "cron", "started_at": now - 100 * 86400,
++            "ended_at": None if stale_open else now - 99 * 86400, "messages": [],
++        }]).ok
++        method = "prune_stale_open_empty_sessions" if stale_open else "prune_sessions"
++        prune = getattr(store.maintenance, method)
++
++        def partial(_maintenance, **kwargs):
++            result = prune(**kwargs)
++            first.committed_ids = result if stale_open else result.deleted_ids
++            raise first
++
++        def interrupt_cleanup(active_store, _home):
++            if active_store.sessions.get(sid) is None:
++                raise second
++            return False
++
++        with monkeypatch.context() as patch:
++            patch.setattr(type(store.maintenance), method, partial)
++            patch.setattr(session_retention, "collect_retired_media", interrupt_cleanup)
++            with pytest.raises(KeyboardInterrupt) as raised:
++                if stale_open:
++                    run_auto_prune_and_vacuum(
++                        store, None, store_home=tmp_path, media_root=str(tmp_path / "media"),
++                        retention_days=90, sessions_dir=directory,
++                    )
++                else:
++                    session_retention.prune_sessions_and_cleanup(
++                        store, tmp_path, media_root=str(tmp_path / "media"), sessions_dir=directory,
++                    )
++        assert raised.value is second
++        assert raised.value.committed_ids == (sid,)
++        assert transcript.exists()
++
++    with open_persistence(scope) as store:
++        assert not retry_prune_cleanup(store, tmp_path)
++    assert not transcript.exists()
 +
 +
 +@pytest.mark.parametrize("sid", ["ordinary", "préfixe\0suffixe"])
