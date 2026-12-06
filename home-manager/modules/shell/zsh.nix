@@ -11,11 +11,18 @@ let
   distroIds = config.modules.core.distro.ids;
   profileModules = config.modules.core.profile.modules;
   mkSystemPackage = config.modules.core.lib.mkSystemPackage;
-  ghTokenInit = ''
+  ghTokenInit = phase: ''
     () {
       emulate -L zsh
       unsetopt XTRACE
       local token line marker=' # home-manager: gh fallback'
+      if command -v gh >/dev/null 2>&1; then
+        token=$(command gh auth token --hostname github.com 2>/dev/null) || token=
+      fi
+      if [[ "$1" == early && -z "$token" ]]; then
+        return 1
+      fi
+
       local -a nix_config_lines
       local -i changed=0
 
@@ -27,21 +34,20 @@ let
         fi
       done
 
-      if [[ -o interactive ]]; then
+      if [[ "$1" == interactive ]]; then
         unset GH_CLI_AUTH_TOKEN
       fi
-      if command -v gh >/dev/null 2>&1 &&
-         token=$(gh auth token --hostname github.com 2>/dev/null) && [[ -n "$token" ]]; then
+      if [[ -n "$token" ]]; then
         nix_config_lines+=("extra-access-tokens = github.com=$token$marker")
         changed=1
-        if [[ -o interactive ]]; then
+        if [[ "$1" == interactive ]]; then
           export GH_CLI_AUTH_TOKEN="$token"
         fi
       fi
       if (( changed )); then
         export NIX_CONFIG="''${(F)nix_config_lines}"
       fi
-    }
+    } ${phase}
   '';
 in
 {
@@ -230,14 +236,20 @@ in
           fi
         fi
 
-        ${ghTokenInit}
+        ${ghTokenInit "interactive"}
       '';
 
       envExtra = ''
         [[ -f "$HOME/.cargo/env" ]] && . "$HOME/.cargo/env"
 
-        if [[ ! -o interactive ]]; then
-          ${ghTokenInit}
+        if [[ -o login ]]; then
+          unset _hm_gh_nix_ready
+          if ${ghTokenInit "early"}
+          then
+            _hm_gh_nix_ready=1
+          fi
+        elif [[ ! -o interactive ]]; then
+          ${ghTokenInit "nix"}
         fi
       '';
 
@@ -263,6 +275,11 @@ in
           done
           unset profile_script
         fi
+
+        if [[ ! -o interactive && "$_hm_gh_nix_ready" != 1 ]]; then
+          ${ghTokenInit "nix"}
+        fi
+        unset _hm_gh_nix_ready
       '';
     };
   };

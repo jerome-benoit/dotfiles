@@ -5,19 +5,21 @@
 diff --git a/src/main.rs b/src/main.rs
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -95,6 +95,17 @@
+@@ -95,6 +95,19 @@
          }
      }
 
 +    // Shell refresh needs only local daemon state, not CLI config or plugins.
-+    if helper.as_deref() == Some("url")
-+        && a.next().as_deref() == Some("--token-only")
-+        && a.next().is_none()
-+    {
-+        return cli::url::run(cli::url::UrlArgs {
-+            all: false,
-+            token_only: true,
-+        });
++    if helper.as_deref() == Some("url") {
++        let mut tail = std::env::args_os().skip(2);
++        if tail.next().as_deref() == Some(std::ffi::OsStr::new("--token-only"))
++            && tail.next().is_none()
++        {
++            return cli::url::run(cli::url::UrlArgs {
++                all: false,
++                token_only: true,
++            });
++        }
 +    }
 +
      // Only a parse failure loads the plugin registry to graft plugin commands.
