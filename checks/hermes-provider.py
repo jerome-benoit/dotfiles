@@ -107,6 +107,10 @@ else:
         source = Path(temporary) / "broken-provider"
         source.mkdir()
         (source / "__init__.py").touch()
+        nested = source / "readonly"
+        nested.mkdir()
+        (nested / "resource.txt").write_text("immutable resource\n")
+        nested.chmod(0o555)
         (source / "missing-resource").symlink_to("absent")
         source.chmod(0o555)
         original = tree_state(source)
@@ -121,3 +125,4 @@ else:
             assert tree_state(source) == original, "Failed copy mutated its source"
         finally:
             source.chmod(0o755)
+            nested.chmod(0o755)

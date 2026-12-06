@@ -3,19 +3,18 @@
 # intent: require recovery for WebSocket Responses rewrites, honor explicit pass-through, and retain oversized frame boundaries.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622
 # removal: remove each guard or framing fix once the pinned upstream source enforces it.
-diff --git a/proxy/internal/gateway/websocket_route.go b/proxy/internal/gateway/websocket_route.go
-index 5eb64251..4177e4b0 100644
---- a/proxy/internal/gateway/websocket_route.go
-+++ b/proxy/internal/gateway/websocket_route.go
-@@ -75,8 +75,14 @@ func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adap
+diff --git i/proxy/internal/gateway/websocket_route.go w/proxy/internal/gateway/websocket_route.go
+index 5eb6425..b2acf95 100644
+--- i/proxy/internal/gateway/websocket_route.go
++++ w/proxy/internal/gateway/websocket_route.go
+@@ -75,8 +75,13 @@ func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adap
  		providerHeaderError(w, r, err)
  		return
  	}
 +	authHeaders := r.Header
-+	authorization := headers.Get("Authorization")
  	s.applyUpstreamAuthFallback(adapter.Name(), credential, headers)
 -	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc)
-+	if effective := headers.Get("Authorization"); effective != authorization {
++	if effective := headers.Get("Authorization"); effective != authHeaders.Get("Authorization") {
 +		authHeaders = authHeaders.Clone()
 +		authHeaders.Set("Authorization", effective)
 +	}
@@ -23,7 +22,7 @@ index 5eb64251..4177e4b0 100644
  }
  
  // chatGPTWebSocket relays Codex's ChatGPT-subscription /chatgpt/responses
-@@ -105,7 +111,7 @@ func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstre
+@@ -105,7 +110,7 @@ func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstre
  		return
  	}
  	headers := chatGPTRequestHeaders(r.Header)
@@ -32,7 +31,7 @@ index 5eb64251..4177e4b0 100644
  }
  
  func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
-@@ -127,7 +133,7 @@ func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
+@@ -127,7 +132,7 @@ func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
  	return true
  }
  
@@ -41,7 +40,7 @@ index 5eb64251..4177e4b0 100644
  	for _, name := range []string{"Content-Type", "Content-Length", "Content-Encoding", "Accept-Encoding"} {
  		headers.Del(name)
  	}
-@@ -143,6 +149,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
+@@ -143,6 +148,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
  	if transport == nil {
  		transport = http.DefaultTransport
  	}
@@ -49,7 +48,7 @@ index 5eb64251..4177e4b0 100644
  	var responseBody io.ReadCloser
  	defer func() {
  		// Also closes a 101 response when hijacking the client fails, before the
-@@ -175,10 +182,10 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
+@@ -175,10 +181,10 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
  				}
  				// Intercept uncompressed RFC 6455 client response.create frames for
  				// OpenAI/Codex Responses WebSocket routes when compression is active.
@@ -62,10 +61,10 @@ index 5eb64251..4177e4b0 100644
  				}
  				resp.Body = websocketDuplexBody{duplex}
  			}
-diff --git a/proxy/internal/gateway/websocket_route_test.go b/proxy/internal/gateway/websocket_route_test.go
-index 675ee188..189d7cc2 100644
---- a/proxy/internal/gateway/websocket_route_test.go
-+++ b/proxy/internal/gateway/websocket_route_test.go
+diff --git i/proxy/internal/gateway/websocket_route_test.go w/proxy/internal/gateway/websocket_route_test.go
+index 675ee18..189d7cc 100644
+--- i/proxy/internal/gateway/websocket_route_test.go
++++ w/proxy/internal/gateway/websocket_route_test.go
 @@ -103,7 +103,8 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
  		t.Run(path, func(t *testing.T) {
  			captureDir := t.TempDir()
@@ -185,10 +184,10 @@ index 675ee188..189d7cc2 100644
  func TestResponsesWebSocketClientCloseAndServerShutdown(t *testing.T) {
  	for _, closeServer := range []bool{false, true} {
  		t.Run(fmt.Sprintf("server_close=%v", closeServer), func(t *testing.T) {
-diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gateway/websocket_transform.go
-index bbfceba2..20477387 100644
---- a/proxy/internal/gateway/websocket_transform.go
-+++ b/proxy/internal/gateway/websocket_transform.go
+diff --git i/proxy/internal/gateway/websocket_transform.go w/proxy/internal/gateway/websocket_transform.go
+index bbfceba..c215881 100644
+--- i/proxy/internal/gateway/websocket_transform.go
++++ w/proxy/internal/gateway/websocket_transform.go
 @@ -5,6 +5,7 @@ import (
  	"crypto/rand"
  	"encoding/binary"
@@ -281,13 +280,22 @@ index bbfceba2..20477387 100644
  }
  
  func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte, bool) {
-@@ -124,6 +148,17 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -124,6 +148,26 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  	if !ok || typ != "response.create" {
  		return nil, false
  	}
-+	if previous, _ := jsonsplice.StringField(payload, root, "previous_response_id"); previous != "" && hasUnpairedWSOutput(payload, root) {
++	previous, _ := jsonsplice.StringField(payload, root, "previous_response_id")
++	_, conversation := jsonsplice.Field(payload, root, "conversation")
++	if (previous != "" || conversation) && hasUnpairedWSOutput(payload, root) {
 +		// The call may be in the stored turn; the delta cannot rule out CCR output.
 +		return nil, false
++	}
++	if _, explicit := jsonsplice.Field(payload, root, "tool_choice"); explicit {
++		choice, ok := jsonsplice.StringField(payload, root, "tool_choice")
++		// A restricted choice does not prove that the retrieval tool is callable.
++		if !ok || (choice != "auto" && choice != "required") {
++			return nil, false
++		}
 +	}
 +	if w.authMode == AuthModeSubscription || w.authMode == AuthModeOAuth {
 +		if !w.srv.liveZoneCompressionAllowed(wsOpenAIAdapter, payload) {
@@ -299,7 +307,7 @@ index bbfceba2..20477387 100644
  	model, _ := jsonsplice.StringField(payload, root, "model")
  	meta := providers.RequestMetadata{
  		Provider: "openai",
-@@ -150,6 +185,33 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -150,6 +194,33 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  	return transform.Body, true
  }
  
@@ -333,10 +341,10 @@ index bbfceba2..20477387 100644
  func parseWSFrameHeader(buf []byte) (frameLen int64, headerLen int, fin bool, rsv byte, opcode byte, masked bool, maskKey [4]byte, payloadLen int64, needMore bool) {
  	if len(buf) < 2 {
  		return 0, 0, false, 0, 0, false, maskKey, 0, true
-diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal/gateway/websocket_transform_test.go
-index ed282769..0610e97c 100644
---- a/proxy/internal/gateway/websocket_transform_test.go
-+++ b/proxy/internal/gateway/websocket_transform_test.go
+diff --git i/proxy/internal/gateway/websocket_transform_test.go w/proxy/internal/gateway/websocket_transform_test.go
+index ed28276..8629559 100644
+--- i/proxy/internal/gateway/websocket_transform_test.go
++++ w/proxy/internal/gateway/websocket_transform_test.go
 @@ -45,8 +45,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	defer store.Close()
  
@@ -358,7 +366,7 @@ index ed282769..0610e97c 100644
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +97,127 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -96,10 +97,154 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -372,6 +380,22 @@ index ed282769..0610e97c 100644
 +					"type": "response.create", "model": "gpt-5.4", "previous_response_id": "resp_prior",
 +					"input": []any{result},
 +				}
++				t.Run("conversation", func(t *testing.T) {
++					payload, err := json.Marshal(map[string]any{
++						"type": "response.create", "model": "gpt-5.4", "conversation": "conv_prior",
++						"input": []any{result},
++					})
++					if err != nil {
++						t.Fatal(err)
++					}
++					frame := encodeMaskedWSTextFrame(payload)
++					if _, err := rw.Write(frame); err != nil {
++						t.Fatal(err)
++					}
++					if !bytes.Equal(sink.written.Bytes(), frame) {
++						t.Fatal("stored conversation changed the unpaired tool output")
++					}
++				})
 +				for _, paired := range []bool{false, true} {
 +					if paired {
 +						request["input"] = []any{
@@ -420,6 +444,17 @@ index ed282769..0610e97c 100644
 +				}
 +				if !bytes.Equal(sink.written.Bytes(), frame) {
 +					t.Fatal("frame without MCP proof changed after an eligible frame")
++				}
++				for _, choice := range []string{`"none"`, `{"type":"function","name":"a_tool"}`} {
++					restricted := append([]byte(`{"tool_choice":`+choice+`,`), withTool[1:]...)
++					restrictedFrame := encodeMaskedWSTextFrame(restricted)
++					sink.written.Reset()
++					if _, err := rw.Write(restrictedFrame); err != nil {
++						t.Fatal(err)
++					}
++					if !bytes.Equal(sink.written.Bytes(), restrictedFrame) {
++						t.Fatalf("frame was rewritten with restricted tool choice %s", choice)
++					}
 +				}
 +			})
 +		}
@@ -487,7 +522,7 @@ index ed282769..0610e97c 100644
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +228,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -110,7 +255,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
