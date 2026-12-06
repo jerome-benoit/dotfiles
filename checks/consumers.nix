@@ -15,9 +15,6 @@ let
         if previous.lib.isDerivation plugin then
           plugin.overrideAttrs (previousAttrs: {
             buildInputs = (previousAttrs.buildInputs or [ ]) ++ [ previous.bash ];
-            postInstall = (previousAttrs.postInstall or "") + ''
-              patchShebangs --host "$out"
-            '';
           })
         else
           plugin
