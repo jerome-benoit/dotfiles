@@ -44,10 +44,6 @@ hmp  # personal
 make switch SPEC=work
 ```
 
-After switching from the previous Zsh configuration, start a terminal from a
-fresh login session. A subshell of the old session can inherit its GitHub entry
-in `NIX_CONFIG`; the new configuration preserves unmarked entries.
-
 ### Private configuration and credentials
 
 Managed via [SOPS](https://github.com/getsops/sops). Impure Nix evaluation reads decrypted private configuration; sops-nix decrypts runtime credentials.
