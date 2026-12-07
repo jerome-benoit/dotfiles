@@ -75,7 +75,7 @@ index 5eb6425..fb983cd 100644
  				resp.Body = websocketDuplexBody{duplex}
  			}
 diff --git i/proxy/internal/gateway/websocket_route_test.go w/proxy/internal/gateway/websocket_route_test.go
-index 675ee18..abb8caa 100644
+index 675ee18..9cb789b 100644
 --- i/proxy/internal/gateway/websocket_route_test.go
 +++ w/proxy/internal/gateway/websocket_route_test.go
 @@ -103,7 +103,8 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
@@ -117,7 +117,7 @@ index 675ee18..abb8caa 100644
  }
  
 +func TestResponsesWebSocketDirectAuthPolicy(t *testing.T) {
-+	frame := encodeMaskedWSTextFrame([]byte(`{"type":"response.create","model":"gpt-5.4","input":"unchanged","tools":[{"type":"function","name":"z_tool","parameters":{"type":"object"}},{"type":"function","name":"a_tool","parameters":{"type":"object"}}]}`))
++	frame := encodeMaskedWSTextFrame([]byte(`{"type":"response.create","model":"gpt-5.4","input":"unchanged","tools":[{"type":"function","name":"z_tool","parameters":{"type":"object"}},{"type":"function","name":"a_tool","parameters":{"type":"object"}},{"type":"function","name":"mcp__caveman__caveman_retrieve","parameters":{"type":"object"}}]}`))
 +	for _, tc := range []struct {
 +		name, path, key, mode, fallbackKey, bearerScheme string
 +		apiKey                                           bool
@@ -211,7 +211,7 @@ index 675ee18..abb8caa 100644
  	for _, closeServer := range []bool{false, true} {
  		t.Run(fmt.Sprintf("server_close=%v", closeServer), func(t *testing.T) {
 diff --git i/proxy/internal/gateway/websocket_transform.go w/proxy/internal/gateway/websocket_transform.go
-index bbfceba..c215881 100644
+index bbfceba..fe4cd90 100644
 --- i/proxy/internal/gateway/websocket_transform.go
 +++ w/proxy/internal/gateway/websocket_transform.go
 @@ -5,6 +5,7 @@ import (
@@ -306,7 +306,7 @@ index bbfceba..c215881 100644
  }
  
  func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte, bool) {
-@@ -124,6 +148,26 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -124,6 +148,30 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  	if !ok || typ != "response.create" {
  		return nil, false
  	}
@@ -323,6 +323,10 @@ index bbfceba..c215881 100644
 +			return nil, false
 +		}
 +	}
++	// A declared catalogue takes precedence over out-of-band recovery.
++	if w.srv.recoveryViaMCP && wsDeclaresToolCatalogue(payload, root) && !hasMcpRetrieveTool(payload) {
++		return nil, false
++	}
 +	if w.authMode == AuthModeSubscription || w.authMode == AuthModeOAuth {
 +		if !w.srv.liveZoneCompressionAllowed(wsOpenAIAdapter, payload) {
 +			return nil, false
@@ -333,10 +337,27 @@ index bbfceba..c215881 100644
  	model, _ := jsonsplice.StringField(payload, root, "model")
  	meta := providers.RequestMetadata{
  		Provider: "openai",
-@@ -150,6 +194,33 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -150,6 +198,50 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  	return transform.Body, true
  }
  
++func wsDeclaresToolCatalogue(payload []byte, root jsonsplice.Span) bool {
++	if _, ok := jsonsplice.Field(payload, root, "tools"); ok {
++		return true
++	}
++	input, ok := jsonsplice.Field(payload, root, "input")
++	if !ok {
++		return false
++	}
++	items, _ := jsonsplice.Elements(payload, input)
++	for _, item := range items {
++		if kind, _ := jsonsplice.StringField(payload, item, "type"); kind == "additional_tools" {
++			return true
++		}
++	}
++	return false
++}
++
 +func hasUnpairedWSOutput(payload []byte, root jsonsplice.Span) bool {
 +	input, ok := jsonsplice.Field(payload, root, "input")
 +	if !ok {
@@ -368,7 +389,7 @@ index bbfceba..c215881 100644
  	if len(buf) < 2 {
  		return 0, 0, false, 0, 0, false, maskKey, 0, true
 diff --git i/proxy/internal/gateway/websocket_transform_test.go w/proxy/internal/gateway/websocket_transform_test.go
-index ed28276..8629559 100644
+index ed28276..f5e44c8 100644
 --- i/proxy/internal/gateway/websocket_transform_test.go
 +++ w/proxy/internal/gateway/websocket_transform_test.go
 @@ -45,8 +45,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
@@ -383,7 +404,14 @@ index ed28276..8629559 100644
  	})
  
  	var logLines strings.Builder
-@@ -72,7 +73,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -68,11 +69,14 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+ 			map[string]any{"type": "function_call_output", "call_id": "call_1", "output": logLines.String()},
+ 		},
+ 	}
++	withoutTool, _ := json.Marshal(reqObj)
++	reqObj["tools"] = append(reqObj["tools"].([]any),
++		map[string]any{"type": "function", "name": "mcp__caveman__caveman_retrieve", "parameters": map[string]any{"type": "object"}})
+ 	rawPayload, _ := json.Marshal(reqObj)
  	frame := encodeMaskedWSTextFrame(rawPayload)
  
  	sink := &memReadWriteCloser{}
@@ -392,7 +420,7 @@ index ed28276..8629559 100644
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +97,154 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -96,10 +100,174 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -452,27 +480,43 @@ index ed28276..8629559 100644
 +	t.Run("direct frames require their own recovery proof", func(t *testing.T) {
 +		gateway := New(Config{Compressor: srv.compressor})
 +		defer gateway.Close()
-+		withTool := bytes.Replace(rawPayload, []byte(`"tools":[`),
-+			[]byte(`"tools":[{"type":"function","name":"mcp__caveman__caveman_retrieve","parameters":{"type":"object"}},`), 1)
++		withoutToolFrame := encodeMaskedWSTextFrame(withoutTool)
++		nested, err := json.Marshal(map[string]any{
++			"type": "response.create", "model": "gpt-5.4",
++			"input": append(reqObj["input"].([]any), map[string]any{"type": "additional_tools", "tools": []any{}}),
++		})
++		if err != nil {
++			t.Fatal(err)
++		}
 +		for _, path := range []string{"/v1/responses", "/openai/v1/responses"} {
 +			t.Run(path, func(t *testing.T) {
 +				sink := &memReadWriteCloser{}
 +				rw := newWSClientFrameRewriter(sink, gateway, path, "", true, AuthModePAYG)
-+				if _, err := rw.Write(encodeMaskedWSTextFrame(withTool)); err != nil {
++				if _, err := rw.Write(frame); err != nil {
 +					t.Fatal(err)
 +				}
 +				if !strings.Contains(decodeMaskedWSTextFrame(t, sink.written.Bytes()), "<<ccr:") {
 +					t.Fatal("request-provided MCP proof did not enable compression")
 +				}
 +				sink.written.Reset()
-+				if _, err := rw.Write(frame); err != nil {
++				if _, err := rw.Write(withoutToolFrame); err != nil {
 +					t.Fatal(err)
 +				}
-+				if !bytes.Equal(sink.written.Bytes(), frame) {
++				if !bytes.Equal(sink.written.Bytes(), withoutToolFrame) {
 +					t.Fatal("frame without MCP proof changed after an eligible frame")
 +				}
++				for _, declared := range [][]byte{withoutToolFrame, encodeMaskedWSTextFrame(nested)} {
++					sink.written.Reset()
++					configured := newWSClientFrameRewriter(sink, srv, path, "", true, AuthModePAYG)
++					if _, err := configured.Write(declared); err != nil {
++						t.Fatal(err)
++					}
++					if !bytes.Equal(sink.written.Bytes(), declared) {
++						t.Fatal("configured MCP overrode a catalogue without retrieval")
++					}
++				}
 +				for _, choice := range []string{`"none"`, `{"type":"function","name":"a_tool"}`} {
-+					restricted := append([]byte(`{"tool_choice":`+choice+`,`), withTool[1:]...)
++					restricted := append([]byte(`{"tool_choice":`+choice+`,`), rawPayload[1:]...)
 +					restrictedFrame := encodeMaskedWSTextFrame(restricted)
 +					sink.written.Reset()
 +					if _, err := rw.Write(restrictedFrame); err != nil {
@@ -526,14 +570,18 @@ index ed28276..8629559 100644
 +				defer gateway.Close()
 +				sink := &memReadWriteCloser{}
 +				rw := newWSClientFrameRewriter(sink, gateway, "/chatgpt/responses", "ws-sub", true, AuthModeSubscription)
-+				if _, err := rw.Write(frame); err != nil {
++				requestFrame := frame
++				if !tc.recovery {
++					requestFrame = encodeMaskedWSTextFrame(withoutTool)
++				}
++				if _, err := rw.Write(requestFrame); err != nil {
 +					t.Fatal(err)
 +				}
 +				if tc.allow {
 +					if !strings.Contains(decodeMaskedWSTextFrame(t, sink.written.Bytes()), "<<ccr:") {
 +						t.Fatal("eligible subscription frame did not compress")
 +					}
-+				} else if !bytes.Equal(sink.written.Bytes(), frame) {
++				} else if !bytes.Equal(sink.written.Bytes(), requestFrame) {
 +					t.Fatal("ineligible subscription frame changed")
 +				}
 +			})
@@ -548,7 +596,7 @@ index ed28276..8629559 100644
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +255,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -110,7 +278,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
