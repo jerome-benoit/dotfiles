@@ -65,7 +65,7 @@ index eb572f4..0f8f939 100644
  
  // OpenCode prefers opencode.jsonc over opencode.json when both exist.
 diff --git i/packages/cli/src/index.ts w/packages/cli/src/index.ts
-index 7fc9be3..9a9fa18 100644
+index 7fc9be3..420d122 100644
 --- i/packages/cli/src/index.ts
 +++ w/packages/cli/src/index.ts
 @@ -4495,7 +4495,7 @@ export function syncAutoEntries(): void {
@@ -116,7 +116,7 @@ index 7fc9be3..9a9fa18 100644
      } catch (error) {
        for (const item of current) {
          try { writeNativeRestoration(item.file, item.bytes); } catch { /* original error remains authority */ }
-@@ -12864,7 +12874,17 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
+@@ -12864,7 +12874,18 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
      if (majors.length !== 1) return false;
      return (majors[0]! >= 2) === installedV2;
    })();
@@ -124,8 +124,9 @@ index 7fc9be3..9a9fa18 100644
 +  let opencodeRootError: string | undefined;
 +  const opencodeRootCurrent = agent !== "opencode" || !journal || (() => {
 +    try {
-+      const plugin = opencodeNativePluginPath();
-+      return journal.operations.some((operation) => operation.kind === "opencode-plugin" && operation.file === plugin);
++      const activeRoot = nativeRealPath(opencodeConfigDir());
++      const registered = journal.operations.find((operation) => operation.kind === "opencode-plugin");
++      return Boolean(registered && nativeRealPath(dirname(dirname(registered.file))) === activeRoot);
 +    } catch (error) {
 +      opencodeRootError = (error as Error).message;
 +      return false;
@@ -135,7 +136,7 @@ index 7fc9be3..9a9fa18 100644
      ? Object.entries(opencodeNativeRoutes(gatewayURL())).every(([providerID, route]) => (routeOperation?.owned?.routes as Record<string, unknown> | undefined)?.[providerID] === route)
      // Claude journals one route per profile; each has to be the current one.
      : agent === "pi" ? piBundleCurrent : Boolean(routeOperation) && journal!.operations.every((operation) => operation.kind !== routeKind || operation.owned?.route === expectedRoute));
-@@ -12872,22 +12892,24 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
+@@ -12872,22 +12893,24 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
    // Recovery is real only when a current caveman-mcp is resolvable AND the
    // command the host will actually launch still exists. Both the component
    // below and this verdict read the one term, so they cannot disagree.
@@ -164,7 +165,7 @@ index 7fc9be3..9a9fa18 100644
      const routed = Object.keys((routeOperation?.owned?.routes as Record<string, unknown> | undefined) ?? {});
      const unrouted = opencodeUnroutedActiveProvider(routed, gatewayURL());
      if (unrouted?.mount) {
-@@ -12932,14 +12954,14 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
+@@ -12932,14 +12955,14 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
    const components: NativeComponents = {
      routing: routeHealthy && proxyHealthy && (agent === "claude" ? fileText.includes("ANTHROPIC_BASE_URL") : agent === "codex" ? fileText.includes("model_providers.caveman") : agent === "hermes" ? hermesRouteOwned(hermesRouteFileText, routeOperation?.owned) : agent === "gemini" ? fileText.includes(GEMINI_NATIVE_ENV_BEGIN) : agent === "opencode" ? fileText.includes("caveman:native-opencode") : agent === "pi" ? fileText.includes("caveman:native-pi") : fileText.includes(AIDER_NATIVE_ROUTE_BEGIN)),
      // A plugin the host cannot load runs no hooks, whatever its bytes hash to.
@@ -181,27 +182,27 @@ index 7fc9be3..9a9fa18 100644
      shared_runtime: proxyHealthy,
    };
    const versionStatus = nativeVersionStatus(host.version, profile.tested_agent_version);
-@@ -13033,6 +13055,7 @@ async function nativeDoctor(argv: string[]) {
-     print({ ...result, repair: result.components.shared_runtime ? "caveman start" : "caveman setup --install", trust: "no host lifecycle hooks" });
-     return;
-   }
-+  if (fix && target === "opencode") opencodeConfigDir();
+@@ -13036,6 +13059,7 @@ async function nativeDoctor(argv: string[]) {
    const before = nativeIntegrationStatus(target);
    let fixResult: "not_needed" | "enabled" | "repaired" | "recovered" | "started" | undefined;
    if (fix) {
-@@ -19704,6 +19727,11 @@ function opencodeShrinkPluginSourceBoth(): string {
++    if (target === "opencode" && before.available) opencodeConfigDir();
+     if (!before.available && before.transaction_pending) {
+       withIntegrationLock(target, () => recoverPendingNativeInstallUnlocked(target));
+       fixResult = "recovered";
+@@ -19704,6 +19728,11 @@ function opencodeShrinkPluginSourceBoth(): string {
  function installShrinkPluginOpencode(): boolean {
    registrationPath();
    const path = opencodePluginPath();
 +  const installed = recordedOpenCodeShrinkPath();
-+  if (installed && installed !== path && existsSync(installed)) {
++  if (installed && installed !== path && fileBytes(installed)?.includes("caveman:shrink-plugin")) {
 +    console.error(`${mark("warn")} OpenCode Shrink is installed at ${installed}; uninstall it before changing roots`);
 +    return false;
 +  }
    try {
      mkdirSync(dirname(path), { recursive: true });
      writeFileSync(path, opencodePluginSource());
-@@ -19714,14 +19742,19 @@ function installShrinkPluginOpencode(): boolean {
+@@ -19714,14 +19743,19 @@ function installShrinkPluginOpencode(): boolean {
    }
  }
  function removeShrinkPluginOpencode(): boolean {
@@ -228,7 +229,7 @@ index 7fc9be3..9a9fa18 100644
  }
  
  // ── hard tier: Hermes plugin ─────────────────────────────────────────────────
-@@ -20071,6 +20104,12 @@ function removeShrinkPluginOpenClaw(): boolean {
+@@ -20071,6 +20105,12 @@ function removeShrinkPluginOpenClaw(): boolean {
  function shrinkHookMarkerPath(agentId: string): string {
    return join(cavemanHome(), "hooks", `${agentId}.json`);
  }
@@ -241,7 +242,7 @@ index 7fc9be3..9a9fa18 100644
  function shrinkHookInstalled(agentId: string): boolean {
    if (agentId === "hermes") {
      try { if (hermesNamedPluginMembership(readFileSync(hermesConfigPath(), "utf8"), HERMES_PLUGIN_NAME) !== "enabled") return false; }
-@@ -20081,7 +20120,8 @@ function shrinkHookInstalled(agentId: string): boolean {
+@@ -20081,7 +20121,8 @@ function shrinkHookInstalled(agentId: string): boolean {
  function writeShrinkHookMarker(agentId: string) {
    const p = shrinkHookMarkerPath(agentId);
    mkdirSync(dirname(p), { recursive: true });
@@ -251,7 +252,7 @@ index 7fc9be3..9a9fa18 100644
  }
  
  // directiveMarkerPath / installedDirectiveIds: the local record of which wrap
-@@ -20265,7 +20305,9 @@ function hooksCmd(rest: string[]) {
+@@ -20265,7 +20306,9 @@ function hooksCmd(rest: string[]) {
        continue;
      }
      const removed = removeShrinkHookForAgent(a);
@@ -326,7 +327,7 @@ index 584322c..41b8621 100644
  });
  
 diff --git i/packages/cli/tests/native-enable.runtime.mjs w/packages/cli/tests/native-enable.runtime.mjs
-index 2908b7a..ea37ed4 100644
+index 2908b7a..e1143e5 100644
 --- i/packages/cli/tests/native-enable.runtime.mjs
 +++ w/packages/cli/tests/native-enable.runtime.mjs
 @@ -12,6 +12,7 @@ import { isolatedCliEnv } from "./_cli.mjs";
@@ -376,7 +377,7 @@ index 2908b7a..ea37ed4 100644
  const fs = require("node:fs");
  const input = fs.readFileSync(0, "utf8");
  if (process.env.CAVE_NATIVE_CAPTURE && input) fs.appendFileSync(process.env.CAVE_NATIVE_CAPTURE, Buffer.from(input).toString("base64") + "\\n");
-@@ -4527,6 +4528,133 @@ test("enable opencode writes where OpenCode reads: XDG_CONFIG_HOME and opencode.
+@@ -4527,6 +4528,164 @@ test("enable opencode writes where OpenCode reads: XDG_CONFIG_HOME and opencode.
    assert.equal(readFileSync(configPath, "utf8"), original);
  });
  
@@ -424,6 +425,14 @@ index 2908b7a..ea37ed4 100644
 +    const plugin = (root, name) => join(root, "xdg", "opencode", "plugins", `caveman-${name}.js`);
 +    const enabled = await run(["enable", "opencode"], env, undefined, first);
 +    assert.equal(enabled.code, 0, enabled.stderr);
++    const alias = join(fx.home, "root-alias");
++    symlinkSync(join(first, "xdg", "opencode"), alias, "dir");
++    const aliasEnv = { ...env, OPENCODE_CONFIG_DIR: alias };
++    const aliasDoctor = await run(["doctor", "opencode"], aliasEnv);
++    assert.equal(aliasDoctor.code, 0, aliasDoctor.stderr);
++    assert.equal(JSON.parse(aliasDoctor.stdout).components.lifecycle_hooks, true);
++    const aliasEnable = await run(["enable", "opencode"], aliasEnv);
++    assert.equal(aliasEnable.code, 0, aliasEnable.stderr);
 +    const installed = await run(["hooks", "install", "opencode"], env, undefined, first);
 +    assert.equal(installed.code, 0, installed.stderr);
 +    assert.ok(existsSync(plugin(first, "shrink")));
@@ -472,6 +481,29 @@ index 2908b7a..ea37ed4 100644
 +    const moved = await run(["hooks", "uninstall", "opencode"], env, undefined, second);
 +    assert.equal(moved.code, 0, moved.stderr);
 +    assert.equal(existsSync(plugin(second, "shrink")), false);
++
++    const recorded = await run(["hooks", "install", "opencode"], env, undefined, first);
++    assert.equal(recorded.code, 0, recorded.stderr);
++    const blocked = await run(["hooks", "install", "opencode"], env, undefined, second);
++    assert.notEqual(blocked.code, 0);
++    assert.match(blocked.stderr, /uninstall it before changing roots/);
++    writeFileSync(plugin(first, "shrink"), "export const Foreign = {};\n");
++    const foreign = await run(["hooks", "install", "opencode"], env, undefined, second);
++    assert.equal(foreign.code, 0, foreign.stderr);
++    assert.equal(readFileSync(plugin(first, "shrink"), "utf8"), "export const Foreign = {};\n");
++    assert.match(readFileSync(plugin(second, "shrink"), "utf8"), /caveman:shrink-plugin/);
++
++    const integrations = join(fx.home, ".caveman", "integrations");
++    const pending = join(integrations, ".pending-opencode.json");
++    renameSync(join(integrations, "opencode.json"), pending);
++    unlinkSync(join(fx.home, "bin", "opencode"));
++    const recovered = await run(["doctor", "opencode", "--fix"], {
++      ...env, PATH: join(fx.home, "bin"), OPENCODE_CONFIG_DIR: "relative",
++    }, undefined, second);
++    assert.equal(recovered.code, 1, recovered.stderr);
++    assert.equal(JSON.parse(recovered.stdout).fix.result, "recovered");
++    assert.equal(existsSync(pending), false);
++    assert.equal(existsSync(plugin(second, "native")), false);
 +  } finally {
 +    rmSync(fx.home, { recursive: true, force: true });
 +  }
