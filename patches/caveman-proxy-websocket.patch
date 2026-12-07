@@ -4,10 +4,10 @@
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622
 # removal: verify direct-route classification, tool-choice recovery, both continuation forms, and pass-through and framing separately against the pin.
 diff --git i/proxy/internal/gateway/websocket_route.go w/proxy/internal/gateway/websocket_route.go
-index 5eb6425..e211a42 100644
+index 5eb6425..30f373e 100644
 --- i/proxy/internal/gateway/websocket_route.go
 +++ w/proxy/internal/gateway/websocket_route.go
-@@ -75,8 +75,24 @@ func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adap
+@@ -75,8 +75,25 @@ func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adap
  		providerHeaderError(w, r, err)
  		return
  	}
@@ -19,11 +19,12 @@ index 5eb6425..e211a42 100644
 +	effectiveAuthorization := headers.Get("Authorization")
 +	classificationAuthorization := effectiveAuthorization
 +	if effectiveAuthorization == mappedAuthorization && credential.Key != "" &&
-+		effectiveAuthorization == "Bearer "+credential.Key &&
-+		(effectiveAuthorization != incomingAuthorization || credential.Key == strings.TrimSpace(r.Header.Get("X-API-Key"))) &&
-+		classifyCredential(credential) == AuthModeUnknown {
-+		// Classify an opaque API key by its source, even if the caller also sent a bearer.
-+		classificationAuthorization = ""
++		effectiveAuthorization == "Bearer "+credential.Key {
++		selectedAPIKey := credential.Scheme == "" && credential.Key == strings.TrimSpace(r.Header.Get("X-API-Key"))
++		if selectedAPIKey || (effectiveAuthorization != incomingAuthorization && classifyCredential(credential) == AuthModeUnknown) {
++			// A mapped Bearer header does not change the resolved credential's source.
++			classificationAuthorization = ""
++		}
 +	}
 +	if classificationAuthorization != incomingAuthorization {
 +		authHeaders = authHeaders.Clone()
@@ -33,7 +34,7 @@ index 5eb6425..e211a42 100644
  }
  
  // chatGPTWebSocket relays Codex's ChatGPT-subscription /chatgpt/responses
-@@ -105,7 +121,7 @@ func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstre
+@@ -105,7 +122,7 @@ func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstre
  		return
  	}
  	headers := chatGPTRequestHeaders(r.Header)
@@ -42,7 +43,7 @@ index 5eb6425..e211a42 100644
  }
  
  func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
-@@ -127,7 +143,7 @@ func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
+@@ -127,7 +144,7 @@ func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
  	return true
  }
  
@@ -51,7 +52,7 @@ index 5eb6425..e211a42 100644
  	for _, name := range []string{"Content-Type", "Content-Length", "Content-Encoding", "Accept-Encoding"} {
  		headers.Del(name)
  	}
-@@ -143,6 +159,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
+@@ -143,6 +160,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
  	if transport == nil {
  		transport = http.DefaultTransport
  	}
@@ -59,7 +60,7 @@ index 5eb6425..e211a42 100644
  	var responseBody io.ReadCloser
  	defer func() {
  		// Also closes a 101 response when hijacking the client fails, before the
-@@ -175,10 +192,10 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
+@@ -175,10 +193,10 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
  				}
  				// Intercept uncompressed RFC 6455 client response.create frames for
  				// OpenAI/Codex Responses WebSocket routes when compression is active.
@@ -73,7 +74,7 @@ index 5eb6425..e211a42 100644
  				resp.Body = websocketDuplexBody{duplex}
  			}
 diff --git i/proxy/internal/gateway/websocket_route_test.go w/proxy/internal/gateway/websocket_route_test.go
-index 675ee18..05d2be7 100644
+index 675ee18..abb8caa 100644
 --- i/proxy/internal/gateway/websocket_route_test.go
 +++ w/proxy/internal/gateway/websocket_route_test.go
 @@ -103,7 +103,8 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
@@ -110,7 +111,7 @@ index 675ee18..05d2be7 100644
  			conn, reader, resp := dialWebSocket(t, req)
  			if resp.StatusCode != 101 || resp.Header.Get("Sec-WebSocket-Accept") != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" || resp.Header.Get("Sec-WebSocket-Protocol") != "responses" || resp.Header.Get("X-Request-Id") != "upstream-ws" || resp.Header.Get("X-Cave-Private") != "" {
  				t.Fatalf("invalid relayed handshake: %d %v", resp.StatusCode, resp.Header)
-@@ -183,6 +188,96 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
+@@ -183,6 +188,97 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
  	}
  }
  
@@ -123,6 +124,7 @@ index 675ee18..05d2be7 100644
 +	}{
 +		{"payg", "/v1/responses", "sk-byok", "off", "", "", false, true},
 +		{"opaque API key", "/v1/responses", "opaque-key", "off", "", "", true, true},
++		{"custom API key", "/v1/responses", "custom.key.value", "off", "", "", true, true},
 +		{"opaque API key with Bearer", "/v1/responses", "opaque-key", "off", "", "Bearer", true, true},
 +		{"opaque API key with bearer", "/v1/responses", "opaque-key", "off", "", "bearer", true, true},
 +		{"opaque configured key", "/v1/responses", "opaque-key", "off", "", "", false, true},
