@@ -75,20 +75,56 @@ index 5eb6425..fb983cd 100644
  				resp.Body = websocketDuplexBody{duplex}
  			}
 diff --git i/proxy/internal/gateway/websocket_route_test.go w/proxy/internal/gateway/websocket_route_test.go
-index 675ee18..9cb789b 100644
+index 675ee18..18b57c3 100644
 --- i/proxy/internal/gateway/websocket_route_test.go
 +++ w/proxy/internal/gateway/websocket_route_test.go
-@@ -103,7 +103,8 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
- 		t.Run(path, func(t *testing.T) {
+@@ -99,11 +99,20 @@ func waitWebSocketDone(t *testing.T, done <-chan struct{}) {
+ }
+ 
+ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
+-	for _, path := range []string{"/v1/responses", "/openai/v1/responses", "/w/codex/openai/v1/responses"} {
+-		t.Run(path, func(t *testing.T) {
++	for _, tc := range []struct {
++		path, name  string
++		passThrough bool
++	}{
++		{"/v1/responses", "direct pass-through", true},
++		{"/openai/v1/responses", "provider pass-through", true},
++		{"/w/codex/openai/v1/responses", "wedge pass-through", true},
++		{"/v1/responses", "direct rewrite", false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
  			captureDir := t.TempDir()
  			t.Setenv("CAVE_CAPTURE_DIR", captureDir)
 -			requestFrame := maskedWebSocketFrame(1, `{"type":"response.create","input":"unchanged"}`)
 +			// A rewrite with tool canonicalization enabled would reverse this ordering.
-+			requestFrame := encodeMaskedWSTextFrame([]byte(`{"type":"response.create","model":"gpt-5.4","input":"unchanged","tools":[{"type":"function","name":"z_tool","parameters":{"type":"object"}},{"type":"function","name":"a_tool","parameters":{"type":"object"}}]}`))
++			requestFrame := encodeMaskedWSTextFrame([]byte(`{"type":"response.create","model":"gpt-5.4","input":"unchanged","tools":[{"type":"function","name":"z_tool","parameters":{"type":"object"}},{"type":"function","name":"a_tool","parameters":{"type":"object"}},{"type":"function","name":"mcp__caveman__caveman_retrieve","parameters":{"type":"object"}}]}`))
  			// Fragmented text, a ping, binary bytes, and a close frame all stay opaque.
  			responseFrames := []byte{0x01, 2, 'o', 'k', 0x80, 1, '!', 0x89, 1, '?', 0x82, 3, 0, 255, 1, 0x88, 2, 3, 232}
  			backendDone := make(chan struct{})
-@@ -144,6 +145,8 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
+@@ -128,10 +137,19 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
+ 				}
+ 				defer conn.Close()
+ 				got := make([]byte, len(requestFrame))
+-				if _, err := io.ReadFull(rw, got); err != nil || !bytes.Equal(got, requestFrame) {
+-					t.Errorf("client frame changed: %x err=%v", got, err)
++				if _, err := io.ReadFull(rw, got); err != nil {
++					t.Errorf("cannot read client frame: %v", err)
+ 					return
+ 				}
++				if tc.passThrough && !bytes.Equal(got, requestFrame) {
++					t.Errorf("client frame changed: %x", got)
++				} else if !tc.passThrough {
++					payload := decodeMaskedWSTextFrame(t, got)
++					first, last := strings.Index(payload, `"a_tool"`), strings.Index(payload, `"z_tool"`)
++					if first < 0 || last < 0 || first >= last {
++						t.Error("eligible frame was not canonicalized without the pass-through header")
++					}
++				}
+ 				_, _ = conn.Write(responseFrames)
+ 			}))
+ 			defer upstream.Close()
+@@ -144,6 +162,8 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
  			})})
  			comp, sink := &liveZoneCompressor{}, &captureSink{}
  			srv.compressor, srv.sink = comp, sink
@@ -97,11 +133,16 @@ index 675ee18..9cb789b 100644
  			defer srv.Close()
  			handlerDone := make(chan struct{})
  			frontend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-@@ -153,12 +156,14 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
+@@ -151,14 +171,18 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
+ 				srv.Handler().ServeHTTP(w, r)
+ 			}))
  			defer frontend.Close()
- 			req := websocketRequest(t, frontend.URL+path+"?test=a%2Fb")
+-			req := websocketRequest(t, frontend.URL+path+"?test=a%2Fb")
++			req := websocketRequest(t, frontend.URL+tc.path+"?test=a%2Fb")
  			req.Header.Set("Connection", "Upgrade, X-Secret-Hop, Authorization")
-+			req.Header.Set("X-Cave-Transforms", "caveman.pass-through.v1")
++			if tc.passThrough {
++				req.Header.Set("X-Cave-Transforms", "caveman.pass-through.v1")
++			}
  			for _, name := range []string{"OpenAI-Organization", "OpenAI-Project", "OpenAI-Beta", "Sec-WebSocket-Protocol"} {
  				req.Header.Set(name, "responses")
  			}
@@ -112,7 +153,15 @@ index 675ee18..9cb789b 100644
  			conn, reader, resp := dialWebSocket(t, req)
  			if resp.StatusCode != 101 || resp.Header.Get("Sec-WebSocket-Accept") != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" || resp.Header.Get("Sec-WebSocket-Protocol") != "responses" || resp.Header.Get("X-Request-Id") != "upstream-ws" || resp.Header.Get("X-Cave-Private") != "" {
  				t.Fatalf("invalid relayed handshake: %d %v", resp.StatusCode, resp.Header)
-@@ -183,6 +188,97 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
+@@ -176,13 +200,104 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
+ 			waitWebSocketDone(t, backendDone)
+ 			waitWebSocketDone(t, handlerDone)
+ 			files, err := os.ReadDir(captureDir)
+-			if err != nil || len(files) != 0 || comp.calls != 0 || len(sink.rows) != 0 || roundTrips.Load() != 1 || srv.inflight.Load() != 0 {
++			if tc.passThrough && (err != nil || len(files) != 0 || comp.calls != 0 || len(sink.rows) != 0 || roundTrips.Load() != 1 || srv.inflight.Load() != 0) {
+ 				t.Fatalf("WebSocket entered capture/transform/accounting/retry path: files=%d calls=%d rows=%d trips=%d inflight=%d err=%v", len(files), comp.calls, len(sink.rows), roundTrips.Load(), srv.inflight.Load(), err)
+ 			}
+ 		})
  	}
  }
  
