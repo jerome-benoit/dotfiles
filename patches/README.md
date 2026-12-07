@@ -61,6 +61,15 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 | [`qmd-model-routing.patch`](qmd-model-routing.patch)                                             | **Partial** — [qmd #1172](https://github.com/tobi/qmd/issues/1172) (open) tracks HTTP GGUF pulls routed as remote embeddings. [qmd PR #1169](https://github.com/tobi/qmd/pull/1169) introduced HTTP(S) Decisions endpoints; explicit URI syntax remains local policy.                                                                                                                                                                                                                                                                                                                                             | Remove when pull routes models by role, reports the accepted Decisions syntax, isolates and atomically refreshes HTTP(S) models, and redacts signed URLs.                                                                                                                                                                    |
 | [`qmd-rerank-candidate-cache.patch`](qmd-rerank-candidate-cache.patch)                           | **Tracked** — [qmd #1171](https://github.com/tobi/qmd/issues/1171) (open).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Remove when warm and cold batch and choice calls preserve the same ordered candidates.                                                                                                                                                                                                                                       |
 
+For the Caveman patches above, the linked upstream work does not cover every
+local change:
+
+- CLI config root: keep the OpenCode diagnostics, native migration and Shrink
+  uninstall fixes until the pin handles active and recorded roots correctly.
+- WebSocket proxy: keep direct-route credential classification, stored
+  conversation handling and the tool-choice recovery guard until the pin
+  covers each case. The framing and subscription proposals are not substitutes.
+
 ## Inline workarounds
 
 ### [`checks/consumers.nix`](../checks/consumers.nix)

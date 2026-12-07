@@ -1,8 +1,8 @@
 # base: JuliusBrussee/caveman c1b12c1771c2314a7f2ea0ec7d503f50e323f6c4
 # prerequisites: caveman-opencode-shrink-workdir.patch
-# intent: require a raw absolute OpenCode root with the managed installer precedence.
+# intent: enforce the OpenCode root policy and keep diagnosis, native migration, and Shrink uninstall aligned with the active or recorded root.
 # upstream: https://github.com/JuliusBrussee/caveman/pull/1507; absolute-root refusal is local policy.
-# removal: remove when the pinned CLI enforces the raw absolute-root contract.
+# removal: retire each fix when the pin enforces the root contract, reports capabilities for the active root, and restores or removes artifacts at their recorded paths.
 diff --git i/packages/cli/src/codemode.ts w/packages/cli/src/codemode.ts
 index e9883c4..8b637fd 100644
 --- i/packages/cli/src/codemode.ts
@@ -65,7 +65,7 @@ index eb572f4..0f8f939 100644
  
  // OpenCode prefers opencode.jsonc over opencode.json when both exist.
 diff --git i/packages/cli/src/index.ts w/packages/cli/src/index.ts
-index 7fc9be3..f78eb20 100644
+index 7fc9be3..9a9fa18 100644
 --- i/packages/cli/src/index.ts
 +++ w/packages/cli/src/index.ts
 @@ -4495,7 +4495,7 @@ export function syncAutoEntries(): void {
@@ -96,33 +96,100 @@ index 7fc9be3..f78eb20 100644
    if (optOut) setNativeOptOut(target, true);
    if (quiet) return true;
    const name = findAgent(target)?.display_name ?? target;
-@@ -12864,6 +12865,8 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
+@@ -12670,10 +12671,19 @@ function repairNativeAgent(target: NativeAgent, { quiet = false }: { quiet?: boo
+     const mcpBinary = target === "aider" ? undefined : nativeMcpBinaryRequired();
+     nativeProxyBinaryRequired(gw);
+     const journalBytes = readFileSync(nativeJournalPath(target));
++    const previousOpenCodeConfig = target === "opencode"
++      ? journal.operations.find((operation) => operation.kind === "opencode-config")?.file
++      : undefined;
++    const previousOpenCodePath = previousOpenCodeConfig && nativeRealPath(previousOpenCodeConfig);
+     const current = restoreNativeJournalFiles(journal);
+     try {
+       const mutations = nativeMutationsFor(target, gw, mcpBinary);
++      const activeOpenCodeConfig = previousOpenCodePath
++        ? mutations.find((mutation) => mutation.kind === "opencode-config")?.file
++        : undefined;
++      const movedOpenCodeConfig = activeOpenCodeConfig && nativeRealPath(activeOpenCodeConfig) !== previousOpenCodePath;
+       applyNativeMutations(target, profile, mutations);
++      if (movedOpenCodeConfig) clearAutoModelChoice(target, journal);
+     } catch (error) {
+       for (const item of current) {
+         try { writeNativeRestoration(item.file, item.bytes); } catch { /* original error remains authority */ }
+@@ -12864,7 +12874,17 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
      if (majors.length !== 1) return false;
      return (majors[0]! >= 2) === installedV2;
    })();
-+  const opencodeRootCurrent = agent !== "opencode" || !journal ||
-+    journal.operations.some((operation) => operation.kind === "opencode-plugin" && operation.file === opencodeNativePluginPath());
-   const routeHealthy = ownedHealthy && (agent === "opencode"
+-  const routeHealthy = ownedHealthy && (agent === "opencode"
++  let opencodeRootError: string | undefined;
++  const opencodeRootCurrent = agent !== "opencode" || !journal || (() => {
++    try {
++      const plugin = opencodeNativePluginPath();
++      return journal.operations.some((operation) => operation.kind === "opencode-plugin" && operation.file === plugin);
++    } catch (error) {
++      opencodeRootError = (error as Error).message;
++      return false;
++    }
++  })();
++  const routeHealthy = opencodeRootCurrent && ownedHealthy && (agent === "opencode"
      ? Object.entries(opencodeNativeRoutes(gatewayURL())).every(([providerID, route]) => (routeOperation?.owned?.routes as Record<string, unknown> | undefined)?.[providerID] === route)
      // Claude journals one route per profile; each has to be the current one.
-@@ -12874,7 +12877,7 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
+     : agent === "pi" ? piBundleCurrent : Boolean(routeOperation) && journal!.operations.every((operation) => operation.kind !== routeKind || operation.owned?.route === expectedRoute));
+@@ -12872,22 +12892,24 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
+   // Recovery is real only when a current caveman-mcp is resolvable AND the
+   // command the host will actually launch still exists. Both the component
    // below and this verdict read the one term, so they cannot disagree.
-   const mcpLaunchable = Boolean(mcp?.probe.current) && journaledMcpTargetsExist(journal);
+-  const mcpLaunchable = Boolean(mcp?.probe.current) && journaledMcpTargetsExist(journal);
++  const mcpLaunchable = opencodeRootCurrent && Boolean(mcp?.probe.current) && journaledMcpTargetsExist(journal);
    const recoveryHealthy = agent === "aider" || mcpLaunchable;
 -  const state = !available ? "unavailable" : transactionPending ? "degraded" : !installed ? "available" : !packCurrent || !ownedHealthy || !routeHealthy || !proxyHealthy || !recoveryHealthy || !opencodePluginApiCurrent || unwiredProfiles.length > 0 ? "degraded" : "installed";
 +  const state = !available ? "unavailable" : transactionPending ? "degraded" : !installed ? "available" : !packCurrent || !ownedHealthy || !routeHealthy || !proxyHealthy || !recoveryHealthy || !opencodePluginApiCurrent || !opencodeRootCurrent || unwiredProfiles.length > 0 ? "degraded" : "installed";
  	const coreSupported = agent === "aider" ? ownedHealthy : ownedHealthy && Boolean(NATIVE_PACK.core);
    // Codex runs none of the hooks until the user trusts them; Core rides on them.
    const hooksTrusted = agent !== "codex" || !installed || codexHooksTrusted();
-@@ -12882,6 +12885,7 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
+ 	const coreActive = agent === "aider"
  	  ? ownedHealthy
- 	  : coreSupported && hooksTrusted && nativeCoreRuntimeState().active;
+-	  : coreSupported && hooksTrusted && nativeCoreRuntimeState().active;
++	  : opencodeRootCurrent && coreSupported && hooksTrusted && nativeCoreRuntimeState().active;
    const warnings: string[] = [];
-+  if (!opencodeRootCurrent) warnings.push("OpenCode's active config root differs from the native installation; run `caveman doctor opencode --fix` to move it");
++  if (opencodeRootError) warnings.push(opencodeRootError);
++  else if (!opencodeRootCurrent) warnings.push("OpenCode's active config root differs from the native installation; run `caveman doctor opencode --fix` to move it");
    if (host.error === "version_probe_timeout") warnings.push(`could not read the ${profile.display_name} version: \`${binOf(profile)} --version\` did not answer in time`);
    if (agent === "gemini" && installed) {
      const shadow = geminiRouteShadow();
-@@ -19704,6 +19708,11 @@ function opencodeShrinkPluginSourceBoth(): string {
+     if (shadow) warnings.push(shadow);
+   }
+-  if (agent === "opencode" && installed) {
++  if (agent === "opencode" && installed && opencodeRootCurrent) {
+     const routed = Object.keys((routeOperation?.owned?.routes as Record<string, unknown> | undefined) ?? {});
+     const unrouted = opencodeUnroutedActiveProvider(routed, gatewayURL());
+     if (unrouted?.mount) {
+@@ -12932,14 +12954,14 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
+   const components: NativeComponents = {
+     routing: routeHealthy && proxyHealthy && (agent === "claude" ? fileText.includes("ANTHROPIC_BASE_URL") : agent === "codex" ? fileText.includes("model_providers.caveman") : agent === "hermes" ? hermesRouteOwned(hermesRouteFileText, routeOperation?.owned) : agent === "gemini" ? fileText.includes(GEMINI_NATIVE_ENV_BEGIN) : agent === "opencode" ? fileText.includes("caveman:native-opencode") : agent === "pi" ? fileText.includes("caveman:native-pi") : fileText.includes(AIDER_NATIVE_ROUTE_BEGIN)),
+     // A plugin the host cannot load runs no hooks, whatever its bytes hash to.
+-    lifecycle_hooks: agent !== "aider" && ownedHealthy && opencodePluginApiCurrent && hooksTrusted && hermesPluginLoadable,
++    lifecycle_hooks: agent !== "aider" && opencodeRootCurrent && ownedHealthy && opencodePluginApiCurrent && hooksTrusted && hermesPluginLoadable,
+     // Core rides on those hooks, the way it rides on Codex trusting them.
+     core: coreActive && hermesPluginLoadable,
+     mcp_recovery: agent !== "aider" && ownedHealthy && mcpLaunchable && hermesMcpPresent,
+     // Codex is false for the same reason hermes is: no command rewrite happens.
+     // Since #1037 shrinkHook declines every Codex tool event, so Codex gets no
+     // shrink-hook entry; an older install's entry reads degraded until --fix.
+-    tool_rewrite: agent !== "aider" && ownedHealthy && (agent === "hermes" || agent === "codex" ? false : agent === "pi" ? fileText.includes("caveman:native-pi") : fileText.includes("shrink-hook")),
++    tool_rewrite: agent !== "aider" && opencodeRootCurrent && ownedHealthy && (agent === "hermes" || agent === "codex" ? false : agent === "pi" ? fileText.includes("caveman:native-pi") : fileText.includes("shrink-hook")),
+     shared_runtime: proxyHealthy,
+   };
+   const versionStatus = nativeVersionStatus(host.version, profile.tested_agent_version);
+@@ -13033,6 +13055,7 @@ async function nativeDoctor(argv: string[]) {
+     print({ ...result, repair: result.components.shared_runtime ? "caveman start" : "caveman setup --install", trust: "no host lifecycle hooks" });
+     return;
+   }
++  if (fix && target === "opencode") opencodeConfigDir();
+   const before = nativeIntegrationStatus(target);
+   let fixResult: "not_needed" | "enabled" | "repaired" | "recovered" | "started" | undefined;
+   if (fix) {
+@@ -19704,6 +19727,11 @@ function opencodeShrinkPluginSourceBoth(): string {
  function installShrinkPluginOpencode(): boolean {
    registrationPath();
    const path = opencodePluginPath();
@@ -134,16 +201,34 @@ index 7fc9be3..f78eb20 100644
    try {
      mkdirSync(dirname(path), { recursive: true });
      writeFileSync(path, opencodePluginSource());
-@@ -19714,7 +19723,7 @@ function installShrinkPluginOpencode(): boolean {
+@@ -19714,14 +19742,19 @@ function installShrinkPluginOpencode(): boolean {
    }
  }
  function removeShrinkPluginOpencode(): boolean {
 -  const path = opencodePluginPath();
-+  const path = recordedOpenCodeShrinkPath() ?? opencodePluginPath();
-   try {
-     if (!readFileSync(path, "utf8").includes("caveman:shrink-plugin")) return false; // not ours — leave it
-     unlinkSync(path);
-@@ -20071,6 +20080,12 @@ function removeShrinkPluginOpenClaw(): boolean {
+-  try {
+-    if (!readFileSync(path, "utf8").includes("caveman:shrink-plugin")) return false; // not ours — leave it
+-    unlinkSync(path);
+-    return true;
+-  } catch {
+-    return false;
++  const recorded = recordedOpenCodeShrinkPath();
++  let path = recorded ?? opencodePluginPath();
++  let bytes = fileBytes(path);
++  if (!bytes && recorded) {
++    const active = opencodePluginPath();
++    if (active !== path) {
++      path = active;
++      bytes = fileBytes(path);
++    }
+   }
++  if (!bytes?.includes("caveman:shrink-plugin")) return false; // not ours — leave it
++  unlinkSync(path);
++  return true;
+ }
+ 
+ // ── hard tier: Hermes plugin ─────────────────────────────────────────────────
+@@ -20071,6 +20104,12 @@ function removeShrinkPluginOpenClaw(): boolean {
  function shrinkHookMarkerPath(agentId: string): string {
    return join(cavemanHome(), "hooks", `${agentId}.json`);
  }
@@ -156,7 +241,7 @@ index 7fc9be3..f78eb20 100644
  function shrinkHookInstalled(agentId: string): boolean {
    if (agentId === "hermes") {
      try { if (hermesNamedPluginMembership(readFileSync(hermesConfigPath(), "utf8"), HERMES_PLUGIN_NAME) !== "enabled") return false; }
-@@ -20081,7 +20096,8 @@ function shrinkHookInstalled(agentId: string): boolean {
+@@ -20081,7 +20120,8 @@ function shrinkHookInstalled(agentId: string): boolean {
  function writeShrinkHookMarker(agentId: string) {
    const p = shrinkHookMarkerPath(agentId);
    mkdirSync(dirname(p), { recursive: true });
@@ -166,7 +251,7 @@ index 7fc9be3..f78eb20 100644
  }
  
  // directiveMarkerPath / installedDirectiveIds: the local record of which wrap
-@@ -20265,7 +20281,9 @@ function hooksCmd(rest: string[]) {
+@@ -20265,7 +20305,9 @@ function hooksCmd(rest: string[]) {
        continue;
      }
      const removed = removeShrinkHookForAgent(a);
@@ -241,7 +326,7 @@ index 584322c..41b8621 100644
  });
  
 diff --git i/packages/cli/tests/native-enable.runtime.mjs w/packages/cli/tests/native-enable.runtime.mjs
-index 2908b7a..76a119a 100644
+index 2908b7a..ea37ed4 100644
 --- i/packages/cli/tests/native-enable.runtime.mjs
 +++ w/packages/cli/tests/native-enable.runtime.mjs
 @@ -12,6 +12,7 @@ import { isolatedCliEnv } from "./_cli.mjs";
@@ -291,7 +376,7 @@ index 2908b7a..76a119a 100644
  const fs = require("node:fs");
  const input = fs.readFileSync(0, "utf8");
  if (process.env.CAVE_NATIVE_CAPTURE && input) fs.appendFileSync(process.env.CAVE_NATIVE_CAPTURE, Buffer.from(input).toString("base64") + "\\n");
-@@ -4527,6 +4528,96 @@ test("enable opencode writes where OpenCode reads: XDG_CONFIG_HOME and opencode.
+@@ -4527,6 +4528,133 @@ test("enable opencode writes where OpenCode reads: XDG_CONFIG_HOME and opencode.
    assert.equal(readFileSync(configPath, "utf8"), original);
  });
  
@@ -342,14 +427,51 @@ index 2908b7a..76a119a 100644
 +    const installed = await run(["hooks", "install", "opencode"], env, undefined, first);
 +    assert.equal(installed.code, 0, installed.stderr);
 +    assert.ok(existsSync(plugin(first, "shrink")));
++    const oldConfig = join(first, "xdg", "opencode", "opencode.json");
++    const old = JSON.parse(readFileSync(oldConfig, "utf8"));
++    writeFileSync(oldConfig, JSON.stringify({ ...old, model: "openai/caveman-auto" }));
++
++    const status = await run(["status", "--json"], { ...env, OPENCODE_CONFIG_DIR: "relative" }, undefined, second);
++    assert.equal(status.code, 0, status.stderr);
++    const invalid = await run(["doctor", "opencode"], { ...env, OPENCODE_CONFIG_DIR: "relative" }, undefined, second);
++    assert.equal(invalid.code, 1, invalid.stderr);
++    assert.match(JSON.parse(invalid.stdout).warnings.join("\n"), /config root must be absolute/);
++    const invalidFix = await run(["doctor", "opencode", "--fix"], { ...env, OPENCODE_CONFIG_DIR: "relative" }, undefined, second);
++    assert.notEqual(invalidFix.code, 0);
++    assert.ok(existsSync(plugin(first, "native")));
++    const drift = await run(["doctor", "opencode"], env, undefined, second);
++    assert.equal(drift.code, 1, drift.stderr);
++    const { state, components } = JSON.parse(drift.stdout);
++    assert.equal(state, "degraded");
++    for (const component of ["routing", "lifecycle_hooks", "core", "mcp_recovery", "tool_rewrite"]) {
++      assert.equal(components[component], false, component);
++    }
 +
 +    const doctor = await run(["doctor", "opencode", "--fix"], env, undefined, second);
 +    assert.equal(doctor.code, 0, doctor.stderr);
 +    assert.equal(existsSync(plugin(first, "native")), false);
 +    assert.ok(existsSync(plugin(second, "native")));
++    assert.equal(JSON.parse(readFileSync(oldConfig, "utf8")).model, undefined);
++    if (process.getuid?.() !== 0) {
++      chmodSync(plugin(first, "shrink"), 0o000);
++      try {
++        const denied = await run(["hooks", "uninstall", "opencode"], env, undefined, second);
++        assert.notEqual(denied.code, 0);
++        assert.match(denied.stderr, /EACCES|EPERM/);
++      } finally {
++        chmodSync(plugin(first, "shrink"), 0o600);
++      }
++    }
 +    const removed = await run(["hooks", "uninstall", "opencode"], env, undefined, second);
 +    assert.equal(removed.code, 0, removed.stderr);
 +    assert.equal(existsSync(plugin(first, "shrink")), false);
++
++    const reinstalled = await run(["hooks", "install", "opencode"], env, undefined, first);
++    assert.equal(reinstalled.code, 0, reinstalled.stderr);
++    renameSync(plugin(first, "shrink"), plugin(second, "shrink"));
++    const moved = await run(["hooks", "uninstall", "opencode"], env, undefined, second);
++    assert.equal(moved.code, 0, moved.stderr);
++    assert.equal(existsSync(plugin(second, "shrink")), false);
 +  } finally {
 +    rmSync(fx.home, { recursive: true, force: true });
 +  }
