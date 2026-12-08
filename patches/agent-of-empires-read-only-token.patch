@@ -1,34 +1,12 @@
-# base: agent-of-empires/agent-of-empires 59ae2f6e1224592572774c8de4fc543ad8d2ceec
+# base: agent-of-empires/agent-of-empires a6b32ffbd7dad4bcdae5f50aaebdd8cb200985aa
 # prerequisites: no prior patches.
 # intent: read live daemon tokens without CLI startup, stale URLs or partial writes.
 # removal: remove when the pinned AoE supports read-only lookup and safe URL publication across rotation and restart.
-diff --git a/src/main.rs b/src/main.rs
---- a/src/main.rs
-+++ b/src/main.rs
-@@ -92,6 +92,19 @@
-                 ),
-             );
-             return Ok(());
-+        }
-+    }
-+
-+    // Shell refresh needs only local daemon state, not CLI config or plugins.
-+    if helper.as_deref() == Some("url") {
-+        let mut tail = std::env::args_os().skip(2);
-+        if tail.next().as_deref() == Some(std::ffi::OsStr::new("--token-only"))
-+            && tail.next().is_none()
-+        {
-+            return cli::url::run(cli::url::UrlArgs {
-+                all: false,
-+                token_only: true,
-+            });
-         }
-     }
- 
 diff --git a/src/cli/serve.rs b/src/cli/serve.rs
+index b80ee67..d4bb097 100644
 --- a/src/cli/serve.rs
 +++ b/src/cli/serve.rs
-@@ -901,14 +901,26 @@
+@@ -901,14 +901,26 @@ fn launch_file(name: &str) -> Result<crate::session::ResolvedDataFile> {
          .bind_file(std::ffi::OsStr::new(name))
  }
  
@@ -58,7 +36,7 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
      serde_json::from_str(&raw).context("Invalid daemon launch record")
  }
  
-@@ -1206,10 +1218,7 @@
+@@ -1206,10 +1218,7 @@ pub(crate) fn loopback_url(urls: &[ServeUrl]) -> Option<String> {
  /// empty. The primary URL gets `label: None` for rendering; alternates
  /// carry their label.
  pub fn read_serve_urls() -> Vec<ServeUrl> {
@@ -70,7 +48,7 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
          return Vec::new();
      };
      let mut out: Vec<ServeUrl> = Vec::new();
-@@ -1378,7 +1387,10 @@
+@@ -1378,7 +1387,10 @@ fn serve_subcommand_index(args: &[&[u8]]) -> Option<usize> {
  }
  
  fn command_is_aoe_serve(command: &[u8]) -> bool {
@@ -82,7 +60,7 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
      let Some(executable) = args.first() else {
          return false;
      };
-@@ -1386,7 +1398,7 @@
+@@ -1386,7 +1398,7 @@ fn command_is_aoe_serve(command: &[u8]) -> bool {
          .rsplit(|byte| *byte == b'/')
          .next()
          .unwrap_or(executable);
@@ -91,7 +69,7 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
  }
  
  /// Whether `args` is `<any executable> [globals] serve --daemon-child`, the argv
-@@ -1408,9 +1420,17 @@
+@@ -1408,9 +1420,17 @@ fn renamed_daemon_evidence(launch: Option<&ServeLaunch>, pid: u32, instance_is_l
  /// evidence, else `Indeterminate`, so a stale PID is never signalled and its
  /// launch state is never deleted.
  fn classify_renamed_daemon(pid: u32, args: &[&[u8]]) -> Option<DaemonProcessIdentity> {
@@ -110,7 +88,7 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
          if renamed_daemon_evidence(launch.as_ref(), pid, live) {
              DaemonProcessIdentity::Verified
          } else {
-@@ -1568,6 +1588,10 @@
+@@ -1568,6 +1588,10 @@ pub(crate) enum DaemonStatus {
  }
  
  pub(crate) fn daemon_status() -> DaemonStatus {
@@ -121,7 +99,7 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
      daemon_status_with(
          |pid| {
              classify_daemon_probe(nix::sys::signal::kill(
-@@ -1575,7 +1599,7 @@
+@@ -1575,7 +1599,7 @@ pub(crate) fn daemon_status() -> DaemonStatus {
                  None,
              ))
          },
@@ -130,7 +108,7 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
      )
  }
  
-@@ -1583,7 +1607,7 @@
+@@ -1583,7 +1607,7 @@ fn daemon_status_with(
      probe: impl FnOnce(i32) -> DaemonProbeDisposition,
      inspect: impl FnOnce(i32) -> DaemonProcessIdentity,
  ) -> DaemonStatus {
@@ -139,12 +117,10 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
          Ok(Some(pid)) => pid,
          Ok(None) => return DaemonStatus::Absent,
          Err(_) => return DaemonStatus::Unverified,
-@@ -1616,6 +1640,35 @@
-         DaemonStatus::Verified(pid) => Some(pid),
-         DaemonStatus::Absent | DaemonStatus::Unverified => None,
+@@ -1618,6 +1642,35 @@ pub fn daemon_pid() -> Option<u32> {
      }
-+}
-+
+ }
+ 
 +#[cfg(target_os = "macos")]
 +pub(super) fn token_daemon_pid() -> Option<u32> {
 +    let status = probe_daemon_status(|pid| {
@@ -172,10 +148,12 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
 +#[cfg(not(target_os = "macos"))]
 +pub(super) fn token_daemon_pid() -> Option<u32> {
 +    daemon_pid()
- }
- 
++}
++
  /// The verified daemon's recorded launch, which a TUI restart replays.
-@@ -1929,6 +1982,8 @@
+ pub(crate) fn recorded_launch() -> Option<ServeLaunch> {
+     managed_launch(daemon_pid()?).ok()
+@@ -1929,6 +1982,8 @@ pub async fn run(profile: &str, mut args: ServeArgs, startup: Option<ServeStartu
      // Write PID file for non-daemon mode too (so --stop works either way)
      if let Ok(path) = pid_file_path() {
          let _lock = lock_serve_state()?;
@@ -185,6 +163,7 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
          tracing::debug!(target: "serve.lifecycle", path = %path.display(), pid = std::process::id(), "wrote pid file");
      }
 diff --git a/src/cli/url.rs b/src/cli/url.rs
+index be1aa67..cae54b4 100644
 --- a/src/cli/url.rs
 +++ b/src/cli/url.rs
 @@ -3,7 +3,7 @@
@@ -196,7 +175,7 @@ diff --git a/src/cli/url.rs b/src/cli/url.rs
  
  #[derive(Args)]
  pub struct UrlArgs {
-@@ -23,7 +23,12 @@
+@@ -23,7 +23,12 @@ pub struct UrlArgs {
  
  #[tracing::instrument(target = "cli.serve", skip_all)]
  pub fn run(args: UrlArgs) -> Result<()> {
@@ -210,10 +189,35 @@ diff --git a/src/cli/url.rs b/src/cli/url.rs
          bail!(
              "No aoe serve daemon is running.\n\
               Start one with: aoe serve"
+diff --git a/src/main.rs b/src/main.rs
+index a331f5f..39b2412 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -95,6 +95,19 @@ fn main() -> Result<()> {
+         }
+     }
+ 
++    // Shell refresh needs only local daemon state, not CLI config or plugins.
++    if helper.as_deref() == Some("url") {
++        let mut tail = std::env::args_os().skip(2);
++        if tail.next().as_deref() == Some(std::ffi::OsStr::new("--token-only"))
++            && tail.next().is_none()
++        {
++            return cli::url::run(cli::url::UrlArgs {
++                all: false,
++                token_only: true,
++            });
++        }
++    }
++
+     // Only a parse failure loads the plugin registry to graft plugin commands.
+     let mut cli = match Cli::try_parse() {
+         Ok(cli) => cli,
 diff --git a/src/server/startup.rs b/src/server/startup.rs
+index b98919e..ba74fce 100644
 --- a/src/server/startup.rs
 +++ b/src/server/startup.rs
-@@ -152,11 +152,7 @@
+@@ -216,11 +216,7 @@ impl RemoteServeUrl {
                      }
                  }
                  PublishStep::Url => {
@@ -226,13 +230,10 @@ diff --git a/src/server/startup.rs b/src/server/startup.rs
                  }
              }
          }
-@@ -178,6 +174,23 @@
-             }
-             self.publish(&tokens).await;
-         }
-+    }
-+}
-+
+@@ -245,6 +241,23 @@ impl RemoteServeUrl {
+     }
+ }
+ 
 +async fn publish_serve_url(app_dir: &std::path::Path, contents: String) {
 +    let app_dir = app_dir.to_path_buf();
 +    match tokio::task::spawn_blocking(move || {
@@ -247,10 +248,13 @@ diff --git a/src/server/startup.rs b/src/server/startup.rs
 +            tracing::error!(target: "auth.token", %error, "failed to publish serve.url")
 +        }
 +        Err(error) => tracing::error!(target: "auth.token", %error, "serve.url writer failed"),
-     }
- }
- 
-@@ -1017,7 +1030,7 @@
++    }
++}
++
+ /// Sleep until the retention sweep started at `swept_at` is due again, waking
+ /// at least every [`SWEEP_RECHECK`](crate::session::trash::SWEEP_RECHECK) to
+ /// re-read `interval`: a shortened window comes from the TUI or a hand edit as
+@@ -1086,7 +1099,7 @@ pub(crate) async fn start_server(
                  contents.push_str(url);
                  contents.push('\n');
              }

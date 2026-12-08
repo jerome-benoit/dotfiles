@@ -1,4 +1,4 @@
-# base: JuliusBrussee/caveman c1b12c1771c2314a7f2ea0ec7d503f50e323f6c4
+# base: JuliusBrussee/caveman c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97
 # prerequisites: none
 # intent: classify direct WebSocket credentials by provenance, require callable recovery, protect stored continuations, and preserve pass-through and frame boundaries.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622

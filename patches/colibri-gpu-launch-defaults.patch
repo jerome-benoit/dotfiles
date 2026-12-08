@@ -1,13 +1,14 @@
-# base: JustVugg/colibri 2a89b1db88c2dac71d365c11385522da45e2e3b3
+# base: JustVugg/colibri 3f367b9bd0b426db1856948c0df94219e1b1a0b7
 # prerequisites: none
 # intent: choose backend-specific launcher defaults after resolving the effective backend.
 # upstream: https://github.com/JustVugg/colibri/pull/3204 (introduced the CUDA cache recipe)
 # issues: https://github.com/JustVugg/colibri/issues/3235 (backend order); https://github.com/JustVugg/colibri/pull/3238#issuecomment-7414268359 (tier opt-outs and profile precedence); https://github.com/JustVugg/colibri/issues/3244 (V4 cache sizing); https://github.com/JustVugg/colibri/issues/3246 (strict V4 environment validation).
 # removal: require backend selection before defaults, profile precedence, tier opt-outs, engine-owned V4 cache sizing, strict V4 validation, and unchanged OpenMP team and probe defaults. Keep the launcher regressions wired into the package check.
 diff --git a/c/coli b/c/coli
+index e1fb15a..02c15ed 100755
 --- a/c/coli
 +++ b/c/coli
-@@ -649,46 +649,6 @@
+@@ -651,46 +651,6 @@ def env_for_engine(a, arch, plan=None):
              if sys.platform != "win32":
                  env.setdefault("OMP_PROC_BIND", "close")
                  env.setdefault("OMP_PLACES", "cores")
@@ -54,7 +55,7 @@ diff --git a/c/coli b/c/coli
      env["NGEN"] = str(ngen_for(a, family=arch))
      if a.temp is not None: env["COLI_TEMP"] = str(a.temp)
      # SNAP is how every engine but GLM learns its model directory. env_for()
-@@ -784,7 +744,8 @@
+@@ -786,7 +746,8 @@ def env_for_engine(a, arch, plan=None):
              env["COLI_CUDA"] = "1"
              if gpu != "auto":
                  env["COLI_GPUS"] = gpu
@@ -64,7 +65,7 @@ diff --git a/c/coli b/c/coli
      if vram and gpu != "none":
          vulkan_tier_hint = "a Vulkan build sizes its expert tier with COLI_VK_TIER_GB"
          if arch == "deepseek_v4":
-@@ -798,6 +759,7 @@
+@@ -800,6 +761,7 @@ def env_for_engine(a, arch, plan=None):
                        else "the engine binary is CPU-only"))
          env["COLI_CUDA"] = "1"
          env["CUDA_EXPERT_GB"] = str(vram)
@@ -72,7 +73,7 @@ diff --git a/c/coli b/c/coli
      if getattr(a, "auto_tier", False) and family.modality in ("image", "decision"):
          # The tier plan places experts and KV state; an image or decision model
          # has neither, and build_plan would stop on "no safetensors shards".
-@@ -824,6 +786,14 @@
+@@ -826,6 +788,14 @@ def env_for_engine(a, arch, plan=None):
              env=environment_for_plan(plan,env,cuda_enabled=cuda_on)
          except (OSError,ValueError,json.JSONDecodeError) as error:
              sys.exit(f"{C.yel}invalid resource plan:{C.r} {error}")
@@ -87,7 +88,7 @@ diff --git a/c/coli b/c/coli
          # Outside the try on purpose: this only prints, and a display helper
          # that stumbled inside it would be reported as "invalid resource plan"
          # and take the launch down with it.
-@@ -840,12 +810,32 @@
+@@ -842,12 +812,32 @@ def env_for_engine(a, arch, plan=None):
          if not getattr(a, "no_tune_profile", False):
              from autotune import load_profile
              profile=load_profile(plan,a.model,engine_for(a.model))
@@ -127,9 +128,10 @@ diff --git a/c/coli b/c/coli
      # auto-tier write COLI_CUDA=1 after proving the build; without this copy
      # the flag was accepted and the experts still stayed on the CPU.
 diff --git a/c/coli_env.h b/c/coli_env.h
+index c2336f5..ba86761 100644
 --- a/c/coli_env.h
 +++ b/c/coli_env.h
-@@ -476,7 +476,7 @@
+@@ -477,7 +477,7 @@ static const ColiEnvVar coli_env_table[] = {
      {"COLI_VK_HYBRID_GATE", CE_STR, CE_OLMOE | CE_QWEN | CE_QWEN38, 0, NULL},
      {"COLI_VK_HYBRID_PCIE", CE_FLOAT, CE_COLIBRI | CE_KIMI | CE_INKLING | CE_OLMOE | CE_DSV4 | CE_QWEN | CE_GLM53 | CE_QWEN38 | CE_DSV41 | CE_QWENIMAGE | CE_MIMO | CE_LAYA | CE_GLINER, 0, NULL},
      {"COLI_VK_HYBRID_SCHED", CE_STR, CE_COLIBRI | CE_KIMI | CE_INKLING | CE_OLMOE | CE_DSV4 | CE_QWEN | CE_GLM53 | CE_QWEN38 | CE_DSV41 | CE_QWENIMAGE | CE_MIMO | CE_LAYA | CE_GLINER, 0, NULL},
@@ -138,7 +140,7 @@ diff --git a/c/coli_env.h b/c/coli_env.h
      {"COLI_VK_HYBRID_THREADS", CE_INT, CE_COLIBRI | CE_KIMI | CE_INKLING | CE_OLMOE | CE_DSV4 | CE_QWEN | CE_GLM53 | CE_QWEN38 | CE_DSV41 | CE_QWENIMAGE | CE_MIMO | CE_LAYA | CE_GLINER, 0, NULL},
      {"COLI_VK_HYB_CHECK", CE_STR, CE_OLMOE | CE_INKLING | CE_QWEN | CE_QWEN38, 0, NULL},
      {"COLI_VK_HYB_GATE_DEBUG", CE_STR, CE_OLMOE | CE_QWEN | CE_QWEN38, 0, NULL},
-@@ -827,8 +827,8 @@
+@@ -828,8 +828,8 @@ static const ColiEnvVar coli_env_table[] = {
      {"NUCLEUS",                          CE_FLOAT , CE_COLIBRI | CE_OLMOE                           , 0             , NULL},
      {"N_NEW",                            CE_STR   , CE_QWEN | CE_QWEN38                             , 0             , NULL},
      {"OMP_NUM_THREADS", CE_STR, CE_COLIBRI | CE_DSV4 | CE_DSV41 | CE_GLM53 | CE_INKLING | CE_KIMI | CE_OLMOE | CE_QWEN | CE_QWEN38 | CE_MIMO | CE_LAYA | CE_GLINER, 0, NULL},
@@ -149,7 +151,7 @@ diff --git a/c/coli_env.h b/c/coli_env.h
      {"OPENAI",                           CE_STR   , CE_QWEN | CE_QWEN38                             , 0             , NULL},
      {"ORACLE_STRICT", CE_BOOL, CE_COLIBRI, 0, NULL},
      {"ORACLE_TF_MAX_MISMATCHES",          CE_INT   , CE_COLIBRI | CE_QWEN, 0             , NULL},
-@@ -1069,10 +1069,13 @@
+@@ -1071,10 +1071,13 @@ static const ColiEnvVar coli_env_table[] = {
      {"V4_MOE_BATCH_PROF", CE_INT, CE_DSV4, 0, NULL},
      {"V4_MOE_REFILL_GROUP",              CE_STR   , CE_DSV4                                         , 0             , NULL},
      {"V4_MTP",                           CE_BOOL  , CE_DSV4                                         , 0             , NULL},
@@ -164,9 +166,10 @@ diff --git a/c/coli_env.h b/c/coli_env.h
      {"V4_NGRAM",                         CE_BOOL  , CE_DSV4                                         , 0             , NULL},
      {"V4_NGRAM_PARTIAL_KEEP",            CE_BOOL  , CE_DSV4                                         , 0             , NULL},
 diff --git a/c/tests/test_env_registry.c b/c/tests/test_env_registry.c
+index 23510bb..a673363 100644
 --- a/c/tests/test_env_registry.c
 +++ b/c/tests/test_env_registry.c
-@@ -47,6 +47,25 @@
+@@ -47,6 +47,25 @@ int main(void) {
      assert(!(coli_env_find("NGEN")->engines & CE_QWEN) && !(coli_env_find("SERVE_BATCH")->engines & CE_QWEN));
      assert(!coli_env_find("COLI_SERVE_PORT") && coli_env_launcher_only("COLI_SERVE_PORT"));
      unsetenv("COLI_ENV_STRICT");
@@ -193,9 +196,10 @@ diff --git a/c/tests/test_env_registry.c b/c/tests/test_env_registry.c
      setenv("NGEN", "512", 1); setenv("SERVE_BATCH", "1", 1); setenv("COLI_SERVE_PORT", "8000", 1);
      assert(coli_env_check(CE_QWEN, "qwen36") == base);
 diff --git a/c/tests/test_v4_cli.py b/c/tests/test_v4_cli.py
+index 39c2353..2d17c49 100644
 --- a/c/tests/test_v4_cli.py
 +++ b/c/tests/test_v4_cli.py
-@@ -35,6 +35,141 @@
+@@ -35,6 +35,141 @@ class V4CliTest(unittest.TestCase):
          (root / "tokenizer.json").write_text("{}", encoding="utf-8")
          return directory, root
  

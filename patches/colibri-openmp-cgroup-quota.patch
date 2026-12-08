@@ -1,13 +1,16 @@
-# base: JustVugg/colibri 2a89b1db88c2dac71d365c11385522da45e2e3b3
+# base: JustVugg/colibri 3f367b9bd0b426db1856948c0df94219e1b1a0b7
 # prerequisites: none
 # intent: test OpenMP sizing with explicit finite and unlimited cgroup fixtures.
 # upstream: https://github.com/JustVugg/colibri/issues/3038 (runtime fix in the base)
 # issues: https://github.com/JustVugg/colibri/issues/3243 (test isolation)
 # removal: remove when upstream tests finite and unlimited quotas independently of the host and fails on fixture setup errors.
 diff --git a/c/tests/test_omp_tune.c b/c/tests/test_omp_tune.c
+index 2c98ab8..64ed871 100644
 --- a/c/tests/test_omp_tune.c
 +++ b/c/tests/test_omp_tune.c
-@@ -73,48 +73,45 @@
+@@ -71,39 +71,38 @@ static int test_windows_hybrid_records(void)
+ #endif
+ 
  #ifdef _OPENMP
 -static int test_cgroup_cpu_quota_bound(void)
 +static int test_team_size(const char *quota, const char *label, int want)
@@ -61,8 +64,7 @@ diff --git a/c/tests/test_omp_tune.c b/c/tests/test_omp_tune.c
  
      unsetenv("COLIBRI_CGROUP_ROOT");
      unsetenv("COLIBRI_PROC_CGROUP");
-     remove(max_path);
-     remove(proc_path);
+@@ -112,8 +111,6 @@ static int test_cgroup_cpu_quota_bound(void)
      rmdir(base);
      return fail;
  }
@@ -71,9 +73,7 @@ diff --git a/c/tests/test_omp_tune.c b/c/tests/test_omp_tune.c
  #endif
  
  /* Apple Silicon's tiers (coli_apple_team): every tier but the efficiency ones by name, the
-  * last one taken for efficiency when a name is missing. A pure function, checked on any OS. */
-@@ -227,25 +224,16 @@ int main(void)
-     fail |= test_windows_variable_records();
+@@ -228,23 +225,14 @@ int main(void)
      fail |= test_windows_hybrid_records();
  #endif
  
@@ -99,4 +99,3 @@ diff --git a/c/tests/test_omp_tune.c b/c/tests/test_omp_tune.c
  
      int sentinel = logical > 1 ? logical - 1 : 1;
      omp_set_num_threads(sentinel);
-     setenv("OMP_NUM_THREADS", "7", 1);

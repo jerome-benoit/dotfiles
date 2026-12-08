@@ -1,12 +1,13 @@
-# base: NousResearch/hermes-agent 7e39facb66f32a81d68f943ab3c033ee5f9909de
+# base: NousResearch/hermes-agent 86d67aef2540590c4bf9ab9a79d359ded11d89fb
 # prerequisites: hermes-agent-prune-consistency.patch (Python service)
 # intent: report partial pruning and keep the dashboard dialog open for retry.
 # upstream: none (dashboard counterpart of the carried prune fix).
 # removal: remove when the dashboard reports incomplete pruning without closing the retry dialog.
-diff --git a/web/src/lib/api.ts b/web/src/lib/api.ts
---- a/web/src/lib/api.ts
-+++ b/web/src/lib/api.ts
-@@ -530,7 +530,7 @@
+diff --git i/web/src/lib/api.ts w/web/src/lib/api.ts
+index ae2678e..1757e39 100644
+--- i/web/src/lib/api.ts
++++ w/web/src/lib/api.ts
+@@ -518,7 +518,7 @@ export const api = {
      source?: string,
      profile = getManagementProfile(),
    ) =>
@@ -15,9 +16,10 @@ diff --git a/web/src/lib/api.ts b/web/src/lib/api.ts
        "/api/sessions/prune",
        {
          method: "POST",
-diff --git a/web/src/lib/session-prune.ts b/web/src/lib/session-prune.ts
---- a/web/src/lib/session-prune.ts
-+++ b/web/src/lib/session-prune.ts
+diff --git i/web/src/lib/session-prune.ts w/web/src/lib/session-prune.ts
+index 5d45139..62ccbcb 100644
+--- i/web/src/lib/session-prune.ts
++++ w/web/src/lib/session-prune.ts
 @@ -1,11 +1,14 @@
  interface SessionPruneResult {
    removed: number
@@ -36,10 +38,11 @@ diff --git a/web/src/lib/session-prune.ts b/web/src/lib/session-prune.ts
 +  const retry = result.incomplete ? `${skipped ? '' : '.'} Prune incomplete; retry to finish.` : ''
 +  return removed + skipped + retry
  }
-diff --git a/web/src/pages/SessionsPage.tsx b/web/src/pages/SessionsPage.tsx
---- a/web/src/pages/SessionsPage.tsx
-+++ b/web/src/pages/SessionsPage.tsx
-@@ -1460,8 +1460,8 @@
+diff --git i/web/src/pages/SessionsPage.tsx w/web/src/pages/SessionsPage.tsx
+index 1b18164..94c8d6e 100644
+--- i/web/src/pages/SessionsPage.tsx
++++ w/web/src/pages/SessionsPage.tsx
+@@ -1460,8 +1460,8 @@ export default function SessionsPage() {
      setPruning(true);
      try {
        const resp = await api.pruneSessions(days);

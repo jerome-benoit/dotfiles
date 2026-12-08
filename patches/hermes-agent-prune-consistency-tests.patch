@@ -1,12 +1,26 @@
-# base: NousResearch/hermes-agent 7e39facb66f32a81d68f943ab3c033ee5f9909de
+# base: NousResearch/hermes-agent 86d67aef2540590c4bf9ab9a79d359ded11d89fb
 # prerequisites: none (applied to the check source, not the wheel)
 # intent: verify prune and request-dump cleanup against the patched Python package.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/164679 partially addresses the runtime behavior.
 # removal: keep the regressions active until equivalent upstream tests run against the installed package.
-diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/contracts/_reference/housekeeping/maintenance.py
---- a/tests/contracts/_reference/housekeeping/maintenance.py
-+++ b/tests/contracts/_reference/housekeeping/maintenance.py
-@@ -12,7 +12,9 @@
+diff --git i/tests/agent/test_run_agent.py w/tests/agent/test_run_agent.py
+index 3c23226..c73cf02 100644
+--- i/tests/agent/test_run_agent.py
++++ w/tests/agent/test_run_agent.py
+@@ -485,7 +485,7 @@ class TestSessionFilenameSafety:
+         # The sanitizer is the chokepoint: every session-ID-derived artifact
+         # path goes through it, so it must always yield a single, traversal-free
+         # path segment while leaving legitimate IDs untouched.
+-        from agent.session_persistence import _safe_session_filename_component as f
++        from persistence.core.artifacts import safe_session_filename_component as f
+         for raw in ("../../etc/passwd", "/abs/path", "..\\win\\trav", "a/b/c"):
+             out = f(raw)
+             assert "/" not in out and "\\" not in out and ".." not in out, out
+diff --git i/tests/contracts/_reference/housekeeping/maintenance.py w/tests/contracts/_reference/housekeeping/maintenance.py
+index f06ee8e..6fc55ff 100644
+--- i/tests/contracts/_reference/housekeeping/maintenance.py
++++ w/tests/contracts/_reference/housekeeping/maintenance.py
+@@ -12,7 +12,9 @@ import hashlib
  import json
  import math
  import os
@@ -16,7 +30,7 @@ diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/cont
  from datetime import UTC, datetime
  from pathlib import Path
  from typing import Any, Callable, Mapping, Optional, Sequence
-@@ -193,6 +195,7 @@
+@@ -193,6 +195,7 @@ class InMemoryMaintenance:
  
      def __init__(self, backend: InMemoryBackend) -> None:
          self._backend = backend
@@ -24,7 +38,7 @@ diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/cont
  
      # ── storage plumbing ──────────────────────────────────────────────────
  
-@@ -362,7 +365,7 @@
+@@ -345,7 +348,7 @@ class InMemoryMaintenance:
              prunable=len(prunable), total=total, prunable_bytes=measured(prunable), total_bytes=measured(list(transcripts)) if measure_total_bytes else None,
          )
  
@@ -33,7 +47,7 @@ diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/cont
          if criteria.include_open:
              raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
          selected = self._whole_lineages(self._selected(self._resolved(older_than_days, criteria), source))
-@@ -375,6 +378,9 @@
+@@ -358,6 +361,9 @@ class InMemoryMaintenance:
                  and sessions._ledger_idle(staged.authority, str(record.session_id))
              )
              sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
@@ -43,7 +57,7 @@ diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/cont
              messages = staged.scope.get("messages", {})
              for sid in doomed:
                  messages.get("transcripts", {}).pop(sid, None)
-@@ -384,6 +390,28 @@
+@@ -367,6 +373,28 @@ class InMemoryMaintenance:
                      row["parent_session_id"] = None
          return PruneResult(count=len(doomed), deleted_ids=tuple(SessionId(sid) for sid in doomed))
  
@@ -72,7 +86,7 @@ diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/cont
      def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
          cutoff = datetime.now(UTC) - GHOST_SESSION_MIN_AGE
          sessions = self._backend.sessions
-@@ -398,7 +426,8 @@
+@@ -381,7 +409,8 @@ class InMemoryMaintenance:
              sessions._retire_staged(staged.scope, staged.authority, ghosts, media_root)
          return tuple(SessionId(sid) for sid in ghosts)
  
@@ -82,7 +96,7 @@ diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/cont
          cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
          sessions = self._backend.sessions
          transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
-@@ -421,6 +450,9 @@
+@@ -404,6 +433,9 @@ class InMemoryMaintenance:
                  and all(sessions._ledger_idle(staged.authority, x) for x in whole)
              ]
              sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
@@ -92,10 +106,187 @@ diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/cont
              for row in staged.scope.get("sessions", {}).values():
                  if row["parent_session_id"] in doomed:
                      row["parent_session_id"] = None
-diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
---- a/tests/test_session_retention.py
-+++ b/tests/test_session_retention.py
-@@ -6,11 +6,26 @@
+diff --git i/tests/contracts/housekeeping/test_session_retention.py w/tests/contracts/housekeeping/test_session_retention.py
+index 66f3c60..fbd20f8 100644
+--- i/tests/contracts/housekeeping/test_session_retention.py
++++ w/tests/contracts/housekeeping/test_session_retention.py
+@@ -362,15 +362,17 @@ def test_run_auto_prune_survives_a_failing_cleanup_after_the_reap(backend, scope
+     store = backend.open(scope_a)
+     _seed(store, _cron_open("s-dead-cron", NOW - 3 * DAY), _payload("s-open-cli", NOW - 100 * DAY))
+ 
+-    def _boom(_sessions_dir, _session_id):
+-        raise OSError("transcript unlink boom")
++    def _boom(_store_home, ids, **_kwargs):
++        if ids:
++            raise OSError("delete notification failed")
+ 
+-    monkeypatch.setattr(session_retention, "remove_session_files", _boom)
++    monkeypatch.setattr(session_retention, "emit_session_deleted", _boom)
+     result = _prune(store, scope_a, _Admin(), retention_days=90)
+-    # CONTRACT: the reap's post-delete cleanup failing still counts the freed row, and the orphan sweep and throttle stamp after it run.
+-    assert result == {"skipped": False, "pruned": 0, "reaped_open_empty": 1, "closed": 1, "vacuumed": False, "freelist_ratio": 0.0}
++    # A post-commit failure keeps the count and does not starve the sweep.
++    # The next maintenance pass must not be throttled.
++    assert result == {"skipped": False, "pruned": 0, "reaped_open_empty": 1, "closed": 1, "vacuumed": False, "freelist_ratio": 0.0, "incomplete": True}
+     assert store.sessions.get(SessionId("s-open-cli")).end_reason == "startup_orphan_reap"
+-    assert store.state_meta.get("last_auto_prune") is not None
++    assert store.state_meta.get("last_auto_prune") is None
+ 
+ 
+ # ── collect_retired_media and collect_retired_spillover ──────────────────────
+diff --git i/tests/gateway/test_session_prune_cleanup.py w/tests/gateway/test_session_prune_cleanup.py
+index 872f7dd..3e26d08 100644
+--- i/tests/gateway/test_session_prune_cleanup.py
++++ w/tests/gateway/test_session_prune_cleanup.py
+@@ -3,6 +3,9 @@ even when the post-delete cleanup raises, and still runs that cleanup when nothi
+ 
+ from __future__ import annotations
+ 
++import asyncio
++from contextlib import contextmanager
++from pathlib import Path
+ from types import SimpleNamespace
+ 
+ import pytest
+@@ -19,55 +22,64 @@ class _Maintenance:
+             raise self._error
+         return self._outcome
+ 
++    @contextmanager
++    def guard_prune_transcripts(self):
++        yield True
+ 
+-def _owner(monkeypatch, maintenance, cleanup_error=None):
++    def drain_prune_transcripts(self, _remove, **_kwargs):
++        return True
++
++
++def _owner(monkeypatch, tmp_path, maintenance, cleanup_error=None):
+     import gateway.session_ingress_media as media
+     import gateway.session_mutations as mutations
+     import session_retention
+ 
+-    calls = SimpleNamespace(cleanup=[], retired=[])
++    calls = SimpleNamespace(cleanup=[], retired=[], media=0)
+ 
+-    def cleanup(_store, _home, ids, **_kwargs):
+-        calls.cleanup.append(list(ids))
++    def cleanup(_store, _home):
++        calls.media += 1
+         if cleanup_error is not None:
+             raise cleanup_error
++        return False
+ 
+-    monkeypatch.setattr(session_retention, "after_sessions_removed", cleanup)
++    monkeypatch.setattr(session_retention, "collect_retired_media", cleanup)
++    monkeypatch.setattr(session_retention, "emit_session_deleted",
++                        lambda _home, ids, **_kwargs: calls.cleanup.append(list(ids)))
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+     monkeypatch.setattr(mutations, "retire_live_sessions", lambda _authority, ids: calls.retired.append(list(ids)))
+     monkeypatch.setattr(media, "native_inputs_root", lambda: "/media")
+-    store = SimpleNamespace(maintenance=maintenance, scope=SimpleNamespace(profile_dir="/profile"))
++    store = SimpleNamespace(maintenance=maintenance, scope=SimpleNamespace(profile_dir=Path(tmp_path)))
+     return SimpleNamespace(persistence=store), calls
+ 
+ 
+-@pytest.mark.asyncio
+-async def test_cleanup_error_after_a_clean_prune_still_retires_the_deleted_ids(monkeypatch):
++def test_cleanup_error_after_a_clean_prune_still_retires_the_deleted_ids(monkeypatch, tmp_path):
+     from gateway.session_prune import _apply
+-    authority, calls = _owner(monkeypatch, _Maintenance(PruneResult(count=2, deleted_ids=("a", "b"))),
++    authority, calls = _owner(monkeypatch, tmp_path, _Maintenance(PruneResult(count=2, deleted_ids=("a", "b"))),
+                               cleanup_error=RuntimeError("media collection failed"))
+     with pytest.raises(RuntimeError, match="media collection failed"):
+-        await _apply(authority, {"older_than_days": 30}, None)
++        asyncio.run(_apply(authority, {"older_than_days": 30}, None))
+     assert calls.cleanup == [["a", "b"]]
+     assert calls.retired == [["a", "b"]]
+ 
+ 
+-@pytest.mark.asyncio
+-async def test_cleanup_error_after_a_partial_prune_still_retires_the_committed_ids(monkeypatch):
++def test_cleanup_error_after_a_partial_prune_still_retires_the_committed_ids(monkeypatch, tmp_path):
+     from gateway.session_prune import _apply
+     partial = RuntimeError("database is locked")
+     partial.committed_ids = ("a",)
+-    authority, calls = _owner(monkeypatch, _Maintenance(error=partial),
++    authority, calls = _owner(monkeypatch, tmp_path, _Maintenance(error=partial),
+                               cleanup_error=RuntimeError("media collection failed"))
+-    with pytest.raises(RuntimeError, match="media collection failed"):
+-        await _apply(authority, {"older_than_days": 30}, None)
++    with pytest.raises(RuntimeError, match="database is locked") as raised:
++        asyncio.run(_apply(authority, {"older_than_days": 30}, None))
++    assert raised.value is partial
+     assert calls.cleanup == [["a"]]
+     assert calls.retired == [["a"]]
+ 
+ 
+-@pytest.mark.asyncio
+-async def test_a_prune_that_deleted_nothing_still_collects_retired_media(monkeypatch):
+-    """``after_sessions_removed`` collects retired media even with no removed ids (its docstring),
+-    as every other prune caller (CLI, dashboard, auto-maintenance) runs it."""
++def test_a_prune_that_deleted_nothing_still_collects_retired_media(monkeypatch, tmp_path):
++    """An empty selection must still replay the profile's deferred media cleanup."""
+     from gateway.session_prune import _apply
+-    authority, calls = _owner(monkeypatch, _Maintenance(PruneResult(count=0, deleted_ids=())))
+-    assert await _apply(authority, {"older_than_days": 30}, None) == {"deleted": 0}
++    authority, calls = _owner(monkeypatch, tmp_path, _Maintenance(PruneResult(count=0, deleted_ids=())))
++    assert asyncio.run(_apply(authority, {"older_than_days": 30}, None)) == {"deleted": 0}
+     assert calls.cleanup == [[]]
++    assert calls.media == 1
+diff --git i/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py w/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
+index 28632a1..2508752 100644
+--- i/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
++++ w/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
+@@ -7,7 +7,21 @@ from __future__ import annotations
+ import json
+ import time
+ 
++import pytest
++
++from persistence.sqlite import SQLiteBackend
+ from persistence.sqlite.conversation._store.local import POLICY_PREFIX
++from persistence_assembly import profile_scope
++
++
++@pytest.fixture
++def store(tmp_path):
++    scope = profile_scope(home=tmp_path)
++    backend = SQLiteBackend({scope.hermes_home_key: tmp_path / "state.db"})
++    try:
++        yield backend.open(scope)
++    finally:
++        backend.close()
+ 
+ 
+ def _ghost(sid, old, **extra):
+@@ -25,8 +39,7 @@ def _alive(store, *ids):
+     return {sid: store.sessions.get(sid) is not None for sid in ids}
+ 
+ 
+-def test_ghost_sweep_keeps_the_reset_ancestor_of_a_kept_compression_segment(backend, scope_a, tmp_path):
+-    store = backend.open(scope_a)
++def test_ghost_sweep_keeps_the_reset_ancestor_of_a_kept_compression_segment(store, tmp_path):
+     old = time.time() - 3 * 86400
+     assert store.maintenance.import_sessions([
+         _ghost("conv-root", old),
+@@ -43,10 +56,9 @@ def test_ghost_sweep_keeps_the_reset_ancestor_of_a_kept_compression_segment(back
+ 
+ 
+ def test_ghost_sweep_keeps_a_compression_parent_whose_continuation_the_conversation_rule_kept(
+-        backend, scope_a, tmp_path):
++        store, tmp_path):
+     """Needs a second ``filter_quiet`` pass: keeping ``conv-root`` (its conversation's other segment
+     is kept) leaves ``comp-parent`` with a surviving continuation."""
+-    store = backend.open(scope_a)
+     old = time.time() - 3 * 86400
+     assert store.maintenance.import_sessions([
+         _ghost("comp-parent", old, end_reason="compression"),
+diff --git i/tests/test_session_retention.py w/tests/test_session_retention.py
+index 0f88008..c716b84 100644
+--- i/tests/test_session_retention.py
++++ w/tests/test_session_retention.py
+@@ -6,11 +6,26 @@ a PATTERN: its own dumps were left behind and another session's could be matched
  
  from __future__ import annotations
  
@@ -104,13 +295,12 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
  import os
 +import sqlite3
  import sys
--
--from persistence import SessionArtifacts
--from session_retention import remove_session_files
 +import time
 +from pathlib import Path
 +from contextlib import closing
-+
+ 
+-from persistence import SessionArtifacts
+-from session_retention import remove_session_files
 +import pytest
 +
 +import session_retention
@@ -125,7 +315,7 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
  
  
  def test_remove_session_files_escapes_glob_metacharacters(tmp_path):
-@@ -48,7 +63,8 @@
+@@ -48,7 +63,8 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
      kept = [f"cron_job{i}_20261130_0900" for i in range(40)]
      for sid in removed + kept:
          (sessions_dir / f"{sid}.jsonl").write_text("{}\n", encoding="utf-8")
@@ -135,7 +325,7 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
      scans = []
      watching = [True]
  
-@@ -66,3 +82,277 @@
+@@ -66,3 +82,277 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
      assert len(scans) == 1
      assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
          [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])
@@ -413,188 +603,3 @@ diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
 +        assert {key for key, in conn.execute("SELECT key FROM state_meta")} == {fence, receipt}
 +        acknowledge_prune_transcripts(conn, (sid,))
 +        assert not conn.execute("SELECT key FROM state_meta").fetchall()
-diff --git a/tests/agent/test_run_agent.py b/tests/agent/test_run_agent.py
---- a/tests/agent/test_run_agent.py
-+++ b/tests/agent/test_run_agent.py
-@@ -485,7 +485,7 @@ class TestSessionFilenameSafety:
-         # The sanitizer is the chokepoint: every session-ID-derived artifact
-         # path goes through it, so it must always yield a single, traversal-free
-         # path segment while leaving legitimate IDs untouched.
--        from agent.session_persistence import _safe_session_filename_component as f
-+        from persistence.core.artifacts import safe_session_filename_component as f
-         for raw in ("../../etc/passwd", "/abs/path", "..\\win\\trav", "a/b/c"):
-             out = f(raw)
-             assert "/" not in out and "\\" not in out and ".." not in out, out
-diff --git a/tests/contracts/housekeeping/test_session_retention.py b/tests/contracts/housekeeping/test_session_retention.py
---- a/tests/contracts/housekeeping/test_session_retention.py
-+++ b/tests/contracts/housekeeping/test_session_retention.py
-@@ -362,15 +362,17 @@
-     store = backend.open(scope_a)
-     _seed(store, _cron_open("s-dead-cron", NOW - 3 * DAY), _payload("s-open-cli", NOW - 100 * DAY))
- 
--    def _boom(_sessions_dir, _session_id):
--        raise OSError("transcript unlink boom")
-+    def _boom(_store_home, ids, **_kwargs):
-+        if ids:
-+            raise OSError("delete notification failed")
- 
--    monkeypatch.setattr(session_retention, "remove_session_files", _boom)
-+    monkeypatch.setattr(session_retention, "emit_session_deleted", _boom)
-     result = _prune(store, scope_a, _Admin(), retention_days=90)
--    # CONTRACT: the reap's post-delete cleanup failing still counts the freed row, and the orphan sweep and throttle stamp after it run.
-+    # A post-commit failure keeps the count and does not starve the sweep.
-+    # The next maintenance pass must not be throttled.
--    assert result == {"skipped": False, "pruned": 0, "reaped_open_empty": 1, "closed": 1, "vacuumed": False, "freelist_ratio": 0.0}
-+    assert result == {"skipped": False, "pruned": 0, "reaped_open_empty": 1, "closed": 1, "vacuumed": False, "freelist_ratio": 0.0, "incomplete": True}
-     assert store.sessions.get(SessionId("s-open-cli")).end_reason == "startup_orphan_reap"
--    assert store.state_meta.get("last_auto_prune") is not None
-+    assert store.state_meta.get("last_auto_prune") is None
- 
- 
- # ── collect_retired_media and collect_retired_spillover ──────────────────────
-diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_session_prune_cleanup.py
---- a/tests/gateway/test_session_prune_cleanup.py
-+++ b/tests/gateway/test_session_prune_cleanup.py
-@@ -3,6 +3,9 @@
- 
- from __future__ import annotations
- 
-+import asyncio
-+from contextlib import contextmanager
-+from pathlib import Path
- from types import SimpleNamespace
- 
- import pytest
-@@ -19,55 +22,64 @@
-             raise self._error
-         return self._outcome
- 
-+    @contextmanager
-+    def guard_prune_transcripts(self):
-+        yield True
- 
--def _owner(monkeypatch, maintenance, cleanup_error=None):
-+    def drain_prune_transcripts(self, _remove, **_kwargs):
-+        return True
-+
-+
-+def _owner(monkeypatch, tmp_path, maintenance, cleanup_error=None):
-     import gateway.session_ingress_media as media
-     import gateway.session_mutations as mutations
-     import session_retention
- 
--    calls = SimpleNamespace(cleanup=[], retired=[])
-+    calls = SimpleNamespace(cleanup=[], retired=[], media=0)
- 
--    def cleanup(_store, _home, ids, **_kwargs):
--        calls.cleanup.append(list(ids))
-+    def cleanup(_store, _home):
-+        calls.media += 1
-         if cleanup_error is not None:
-             raise cleanup_error
-+        return False
- 
--    monkeypatch.setattr(session_retention, "after_sessions_removed", cleanup)
-+    monkeypatch.setattr(session_retention, "collect_retired_media", cleanup)
-+    monkeypatch.setattr(session_retention, "emit_session_deleted",
-+                        lambda _home, ids, **_kwargs: calls.cleanup.append(list(ids)))
-+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-     monkeypatch.setattr(mutations, "retire_live_sessions", lambda _authority, ids: calls.retired.append(list(ids)))
-     monkeypatch.setattr(media, "native_inputs_root", lambda: "/media")
--    store = SimpleNamespace(maintenance=maintenance, scope=SimpleNamespace(profile_dir="/profile"))
-+    store = SimpleNamespace(maintenance=maintenance, scope=SimpleNamespace(profile_dir=Path(tmp_path)))
-     return SimpleNamespace(persistence=store), calls
- 
- 
--@pytest.mark.asyncio
--async def test_cleanup_error_after_a_clean_prune_still_retires_the_deleted_ids(monkeypatch):
-+def test_cleanup_error_after_a_clean_prune_still_retires_the_deleted_ids(monkeypatch, tmp_path):
-     from gateway.session_prune import _apply
--    authority, calls = _owner(monkeypatch, _Maintenance(PruneResult(count=2, deleted_ids=("a", "b"))),
-+    authority, calls = _owner(monkeypatch, tmp_path, _Maintenance(PruneResult(count=2, deleted_ids=("a", "b"))),
-                               cleanup_error=RuntimeError("media collection failed"))
-     with pytest.raises(RuntimeError, match="media collection failed"):
--        await _apply(authority, {"older_than_days": 30}, None)
-+        asyncio.run(_apply(authority, {"older_than_days": 30}, None))
-     assert calls.cleanup == [["a", "b"]]
-     assert calls.retired == [["a", "b"]]
- 
- 
--@pytest.mark.asyncio
--async def test_cleanup_error_after_a_partial_prune_still_retires_the_committed_ids(monkeypatch):
-+def test_cleanup_error_after_a_partial_prune_still_retires_the_committed_ids(monkeypatch, tmp_path):
-     from gateway.session_prune import _apply
-     partial = RuntimeError("database is locked")
-     partial.committed_ids = ("a",)
--    authority, calls = _owner(monkeypatch, _Maintenance(error=partial),
-+    authority, calls = _owner(monkeypatch, tmp_path, _Maintenance(error=partial),
-                               cleanup_error=RuntimeError("media collection failed"))
--    with pytest.raises(RuntimeError, match="media collection failed"):
--        await _apply(authority, {"older_than_days": 30}, None)
-+    with pytest.raises(RuntimeError, match="database is locked") as raised:
-+        asyncio.run(_apply(authority, {"older_than_days": 30}, None))
-+    assert raised.value is partial
-     assert calls.cleanup == [["a"]]
-     assert calls.retired == [["a"]]
- 
- 
--@pytest.mark.asyncio
--async def test_a_prune_that_deleted_nothing_still_collects_retired_media(monkeypatch):
--    """``after_sessions_removed`` collects retired media even with no removed ids (its docstring),
--    as every other prune caller (CLI, dashboard, auto-maintenance) runs it."""
-+def test_a_prune_that_deleted_nothing_still_collects_retired_media(monkeypatch, tmp_path):
-+    """An empty selection must still replay the profile's deferred media cleanup."""
-     from gateway.session_prune import _apply
--    authority, calls = _owner(monkeypatch, _Maintenance(PruneResult(count=0, deleted_ids=())))
--    assert await _apply(authority, {"older_than_days": 30}, None) == {"deleted": 0}
-+    authority, calls = _owner(monkeypatch, tmp_path, _Maintenance(PruneResult(count=0, deleted_ids=())))
-+    assert asyncio.run(_apply(authority, {"older_than_days": 30}, None)) == {"deleted": 0}
-     assert calls.cleanup == [[]]
-+    assert calls.media == 1
-diff --git a/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py b/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
---- a/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
-+++ b/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
-@@ -7,7 +7,21 @@
- import json
- import time
- 
-+import pytest
-+
-+from persistence.sqlite import SQLiteBackend
- from persistence.sqlite.conversation._store.local import POLICY_PREFIX
-+from persistence_assembly import profile_scope
-+
-+
-+@pytest.fixture
-+def store(tmp_path):
-+    scope = profile_scope(home=tmp_path)
-+    backend = SQLiteBackend({scope.hermes_home_key: tmp_path / "state.db"})
-+    try:
-+        yield backend.open(scope)
-+    finally:
-+        backend.close()
- 
- 
- def _ghost(sid, old, **extra):
-@@ -25,8 +39,7 @@
-     return {sid: store.sessions.get(sid) is not None for sid in ids}
- 
- 
--def test_ghost_sweep_keeps_the_reset_ancestor_of_a_kept_compression_segment(backend, scope_a, tmp_path):
--    store = backend.open(scope_a)
-+def test_ghost_sweep_keeps_the_reset_ancestor_of_a_kept_compression_segment(store, tmp_path):
-     old = time.time() - 3 * 86400
-     assert store.maintenance.import_sessions([
-         _ghost("conv-root", old),
-@@ -43,10 +56,9 @@
- 
- 
- def test_ghost_sweep_keeps_a_compression_parent_whose_continuation_the_conversation_rule_kept(
--        backend, scope_a, tmp_path):
-+        store, tmp_path):
-     """Needs a second ``filter_quiet`` pass: keeping ``conv-root`` (its conversation's other segment
-     is kept) leaves ``comp-parent`` with a surviving continuation."""
--    store = backend.open(scope_a)
-     old = time.time() - 3 * 86400
-     assert store.maintenance.import_sessions([
-         _ghost("comp-parent", old, end_reason="compression"),
