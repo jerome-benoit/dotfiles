@@ -3,42 +3,68 @@
 # intent: classify direct WebSocket credentials by provenance, require callable recovery, protect stored continuations, and preserve pass-through and frame boundaries.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622
 # removal: verify direct-route classification, tool-choice recovery, both continuation forms, and pass-through and framing separately against the pin.
+diff --git i/proxy/internal/gateway/authmode.go w/proxy/internal/gateway/authmode.go
+index efb30d2..7a4518f 100644
+--- i/proxy/internal/gateway/authmode.go
++++ w/proxy/internal/gateway/authmode.go
+@@ -16,6 +16,8 @@ const (
+ 	AuthModeUnknown      AuthMode = "unknown"
+ )
+ 
++const openAIHeaderAPIKey = "openai_api_key"
++
+ var subscriptionUserAgentPrefixes = []string{
+ 	"claude-cli/",
+ 	"claude-code/",
+@@ -102,7 +104,7 @@ func classifyCredentialAuthKind(credential providers.Credential) (AuthMode, bool
+ 	switch strings.ToLower(strings.TrimSpace(credential.AuthKind)) {
+ 	case "":
+ 		return AuthModeUnknown, false
+-	case "bedrock_api_key", "aws_access_keys":
++	case "bedrock_api_key", "aws_access_keys", openAIHeaderAPIKey:
+ 		return AuthModePAYG, true
+ 	default:
+ 		return AuthModeUnknown, true
+diff --git i/proxy/internal/gateway/server_test.go w/proxy/internal/gateway/server_test.go
+index 9795627..7185b71 100644
+--- i/proxy/internal/gateway/server_test.go
++++ w/proxy/internal/gateway/server_test.go
+@@ -43,10 +43,10 @@ func (a stubAuth) Authenticate(ctx context.Context, r *http.Request) (RequestCon
+ 	return a.rc, nil
+ }
+ 
+-type stubCreds struct{ key string }
++type stubCreds struct{ key, scheme, authKind string }
+ 
+ func (c stubCreds) Resolve(provider string, r *http.Request) providers.Credential {
+-	return providers.Credential{Mode: "ephemeral_header", Key: c.key}
++	return providers.Credential{Mode: "ephemeral_header", Key: c.key, Scheme: c.scheme, AuthKind: c.authKind}
+ }
+ 
+ type captureSink struct {
 diff --git i/proxy/internal/gateway/websocket_route.go w/proxy/internal/gateway/websocket_route.go
-index 5eb6425..741ec37 100644
+index 5eb6425..99e3425 100644
 --- i/proxy/internal/gateway/websocket_route.go
 +++ w/proxy/internal/gateway/websocket_route.go
-@@ -75,8 +75,29 @@ func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adap
+@@ -75,8 +75,16 @@ func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adap
  		providerHeaderError(w, r, err)
  		return
  	}
-+	authHeaders := r.Header
 +	mappedAuthorization := headers.Get("Authorization")
  	s.applyUpstreamAuthFallback(adapter.Name(), credential, headers)
 -	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc)
-+	incomingAuthorization := authHeaders.Get("Authorization")
 +	effectiveAuthorization := headers.Get("Authorization")
-+	classificationAuthorization := effectiveAuthorization
-+	if effectiveAuthorization == mappedAuthorization && credential.Key != "" &&
-+		effectiveAuthorization == "Bearer "+credential.Key {
-+		mode := classifyCredential(credential)
-+		scheme, token, _ := strings.Cut(strings.TrimSpace(incomingAuthorization), " ")
-+		incomingBearerMatches := strings.EqualFold(scheme, "Bearer") && strings.TrimSpace(token) == credential.Key
-+		selectedAPIKey := mode != AuthModeSubscription && !(mode == AuthModeOAuth && incomingBearerMatches) &&
-+			credential.Scheme == "" && credential.Key == strings.TrimSpace(r.Header.Get("X-API-Key"))
-+		if selectedAPIKey || (!incomingBearerMatches && mode == AuthModeUnknown) {
-+			// A mapped Bearer header does not change the resolved credential's source.
-+			classificationAuthorization = ""
-+		}
++	if effectiveAuthorization != mappedAuthorization {
++		// The fallback replaced the resolved principal. Use only its wire credential.
++		scheme, token, _ := strings.Cut(effectiveAuthorization, " ")
++		credential = providers.Credential{Key: strings.TrimSpace(token), Scheme: scheme}
 +	}
-+	if classificationAuthorization != incomingAuthorization {
-+		authHeaders = authHeaders.Clone()
-+		authHeaders.Set("Authorization", classificationAuthorization)
-+	}
-+	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc, ClassifyResolvedAuthMode(authHeaders, credential))
++	mode := classifyCredential(credential)
++	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc, mode)
  }
  
  // chatGPTWebSocket relays Codex's ChatGPT-subscription /chatgpt/responses
-@@ -105,7 +126,7 @@ func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstre
+@@ -105,7 +113,7 @@ func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstre
  		return
  	}
  	headers := chatGPTRequestHeaders(r.Header)
@@ -47,7 +73,7 @@ index 5eb6425..741ec37 100644
  }
  
  func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
-@@ -127,7 +148,7 @@ func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
+@@ -127,7 +135,7 @@ func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
  	return true
  }
  
@@ -56,7 +82,7 @@ index 5eb6425..741ec37 100644
  	for _, name := range []string{"Content-Type", "Content-Length", "Content-Encoding", "Accept-Encoding"} {
  		headers.Del(name)
  	}
-@@ -143,6 +164,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
+@@ -143,6 +151,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
  	if transport == nil {
  		transport = http.DefaultTransport
  	}
@@ -64,7 +90,7 @@ index 5eb6425..741ec37 100644
  	var responseBody io.ReadCloser
  	defer func() {
  		// Also closes a 101 response when hijacking the client fails, before the
-@@ -175,10 +197,10 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
+@@ -175,10 +184,10 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
  				}
  				// Intercept uncompressed RFC 6455 client response.create frames for
  				// OpenAI/Codex Responses WebSocket routes when compression is active.
@@ -78,7 +104,7 @@ index 5eb6425..741ec37 100644
  				resp.Body = websocketDuplexBody{duplex}
  			}
 diff --git i/proxy/internal/gateway/websocket_route_test.go w/proxy/internal/gateway/websocket_route_test.go
-index 675ee18..0245bd9 100644
+index 675ee18..8ed3e84 100644
 --- i/proxy/internal/gateway/websocket_route_test.go
 +++ w/proxy/internal/gateway/websocket_route_test.go
 @@ -99,11 +99,20 @@ func waitWebSocketDone(t *testing.T, done <-chan struct{}) {
@@ -156,7 +182,7 @@ index 675ee18..0245bd9 100644
  			conn, reader, resp := dialWebSocket(t, req)
  			if resp.StatusCode != 101 || resp.Header.Get("Sec-WebSocket-Accept") != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" || resp.Header.Get("Sec-WebSocket-Protocol") != "responses" || resp.Header.Get("X-Request-Id") != "upstream-ws" || resp.Header.Get("X-Cave-Private") != "" {
  				t.Fatalf("invalid relayed handshake: %d %v", resp.StatusCode, resp.Header)
-@@ -176,13 +200,109 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
+@@ -176,13 +200,117 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
  			waitWebSocketDone(t, backendDone)
  			waitWebSocketDone(t, handlerDone)
  			files, err := os.ReadDir(captureDir)
@@ -171,27 +197,34 @@ index 675ee18..0245bd9 100644
 +func TestResponsesWebSocketDirectAuthPolicy(t *testing.T) {
 +	frame := encodeMaskedWSTextFrame([]byte(`{"type":"response.create","model":"gpt-5.4","input":"unchanged","tools":[{"type":"function","name":"z_tool","parameters":{"type":"object"}},{"type":"function","name":"a_tool","parameters":{"type":"object"}},{"type":"function","name":"mcp__caveman__caveman_retrieve","parameters":{"type":"object"}}]}`))
 +	for _, tc := range []struct {
-+		name, path, key, mode, fallbackKey, bearerScheme string
-+		apiKey                                           bool
-+		rewrite                                          bool
++		name, path, key, mode, fallbackKey, authorization string
++		apiKey, rewrite                                   bool
 +	}{
 +		{"payg", "/v1/responses", "sk-byok", "off", "", "", false, true},
 +		{"opaque API key", "/v1/responses", "opaque-key", "off", "", "", true, true},
 +		{"custom API key", "/v1/responses", "custom.key.value", "off", "", "", true, true},
-+		{"opaque API key with Bearer", "/v1/responses", "opaque-key", "off", "", "Bearer", true, true},
-+		{"opaque API key with bearer", "/v1/responses", "opaque-key", "off", "", "bearer", true, true},
++		{"opaque API key with Bearer", "/v1/responses", "opaque-key", "off", "", "Bearer opaque-key", true, true},
++		{"opaque API key with bearer", "/v1/responses", "opaque-key", "off", "", "bearer opaque-key", true, true},
 +		{"opaque configured key", "/v1/responses", "opaque-key", "off", "", "", false, true},
-+		{"opaque bearer without API key", "/v1/responses", "opaque-key", "off", "", "Bearer", false, false},
++		{"opaque bearer without API key", "/v1/responses", "opaque-key", "off", "", "Bearer opaque-key", false, false},
++		{"opaque lowercase bearer without API key", "/v1/responses", "opaque-key", "off", "", "bearer opaque-key", false, false},
 +		{"oauth off", "/v1/responses", "ya29.test", "off", "", "", false, false},
-+		{"oauth with duplicate key header", "/v1/responses", "ya29.test", "off", "", "bearer", true, false},
-+		{"oauth with duplicate key header and live zone", "/v1/responses", "ya29.test", "live_zone", "", "Bearer", true, true},
++		{"API key with matching OAuth-shaped bearer", "/v1/responses", "ya29.test", "off", "", "bearer ya29.test", true, true},
++		{"API key with different OAuth-shaped bearer", "/v1/responses", "ya29.selected", "off", "", "Bearer ya29.other", true, true},
++		{"OAuth live zone", "/v1/responses", "ya29.test", "live_zone", "", "Bearer ya29.test", false, true},
 +		{"subscription off", "/openai/v1/responses", "sess-test", "off", "", "", false, false},
 +		{"subscription live zone", "/openai/v1/responses", "sess-test", "live_zone", "", "", false, true},
 +		{"payg fallback", "/v1/responses", placeholderToken, "off", "sk-fallback", "", false, true},
 +		{"oauth fallback off", "/openai/v1/responses", placeholderToken, "off", "ya29.fallback", "", false, false},
 +	} {
 +		t.Run(tc.name, func(t *testing.T) {
-+			var creds CredentialResolver = stubCreds{key: tc.key}
++			stub := stubCreds{key: tc.key}
++			if tc.apiKey {
++				stub.authKind = openAIHeaderAPIKey
++			} else if tc.authorization != "" {
++				stub.scheme = "bearer"
++			}
++			var creds CredentialResolver = stub
 +			if tc.fallbackKey != "" {
 +				t.Setenv("OPENAI_API_KEY", tc.fallbackKey)
 +				creds = passthroughTestCreds{}
@@ -230,9 +263,10 @@ index 675ee18..0245bd9 100644
 +			req := websocketRequest(t, frontend.URL+tc.path)
 +			if tc.apiKey {
 +				req.Header.Set("X-API-Key", tc.key)
++				req.Header.Set("User-Agent", "codex-cli/test")
 +			}
-+			if tc.bearerScheme != "" {
-+				req.Header.Set("Authorization", tc.bearerScheme+" "+tc.key)
++			if tc.authorization != "" {
++				req.Header.Set("Authorization", tc.authorization)
 +			}
 +			if tc.fallbackKey != "" {
 +				req.Header.Set("Authorization", "Bearer "+tc.key)
@@ -662,3 +696,49 @@ index ed28276..f5e44c8 100644
  	if _, err := pingRW.Write(pingFrame); err != nil {
  		t.Fatalf("write ping: %v", err)
  	}
+diff --git i/proxy/internal/standalone/compat_duplicate_credential_test.go w/proxy/internal/standalone/compat_duplicate_credential_test.go
+index 279afaf..922d425 100644
+--- i/proxy/internal/standalone/compat_duplicate_credential_test.go
++++ w/proxy/internal/standalone/compat_duplicate_credential_test.go
+@@ -118,3 +118,24 @@ func TestDuplicateCredentialDoesNotChangeResolvedAuthMode(t *testing.T) {
+ 		t.Fatalf("preserving the bearer scheme changed the auth mode: %v -> %v", without, with)
+ 	}
+ }
++
++func TestOpenAISelectedCredentialDeterminesAuthMode(t *testing.T) {
++	for _, bearer := range []string{"ya29.selected", "ya29.other"} {
++		t.Run(bearer, func(t *testing.T) {
++			r := httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
++			r.Header.Set("User-Agent", "codex-cli/test")
++			r.Header.Set("Authorization", "Bearer "+bearer)
++			r.Header.Set("X-API-Key", "ya29.selected")
++			credential := (Creds{}).Resolve("openai", r)
++			if credential.Key != "ya29.selected" || gateway.ClassifyResolvedAuthMode(r.Header, credential) != gateway.AuthModePAYG {
++				t.Fatal("authentication policy did not follow the selected OpenAI API key")
++			}
++			r.Header.Del("X-API-Key")
++			r.Header.Del("User-Agent")
++			credential = (Creds{}).Resolve("openai", r)
++			if credential.Key != bearer || gateway.ClassifyResolvedAuthMode(r.Header, credential) != gateway.AuthModeOAuth {
++				t.Fatal("bearer-only authentication was not preserved")
++			}
++		})
++	}
++}
+diff --git i/proxy/internal/standalone/standalone.go w/proxy/internal/standalone/standalone.go
+index 12c380c..c77b051 100644
+--- i/proxy/internal/standalone/standalone.go
++++ w/proxy/internal/standalone/standalone.go
+@@ -202,8 +202,11 @@ func (c Creds) Resolve(provider string, r *http.Request) providers.Credential {
+ 	}
+ 	if k := key; k != "" {
+ 		credential := providers.Credential{Mode: "ephemeral_header", Key: k, AuthFallbackEnv: fallbackEnv}
+-		if provider == "bedrock" {
++		switch provider {
++		case "bedrock":
+ 			credential.AuthKind = "bedrock_api_key"
++		case "openai":
++			credential.AuthKind = "openai_api_key"
+ 		}
+ 		// One credential can arrive twice. A pi provider with `authHeader: true`
+ 		// sends its key as `Authorization: Bearer <key>` AND as `x-api-key:
