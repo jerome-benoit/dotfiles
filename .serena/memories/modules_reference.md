@@ -130,7 +130,7 @@ Shell configuration with oh-my-zsh:
 - Base plugins: colorize, screen, docker, python, poetry, rust, deno, volta, node, npm, etc.
 - Dynamic plugins based on: profile modules, distro, platform
 - Custom init: `_hm_switch`, editor/SSH setup, DVM support and permission-checked secrets loading
-- Load the Cargo environment and refresh the shell-managed GitHub fallback for Nix without replacing explicit access tokens. Interactive Zsh also exports `GH_CLI_AUTH_TOKEN` after shell initialization. Commands inherit it; use this shell only with trusted programs.
+- Load the Cargo environment and refresh the GitHub fallback for Nix without replacing explicit access tokens. Export `GH_CLI_AUTH_TOKEN` from `gh` in interactive and non-interactive Zsh, including `zsh -c`. Use the configured GitHub CLI package if `gh` is not on `PATH`. Use trusted commands: child processes inherit the token.
 - Profile: Volta setup, PATH configuration, .zprofile.d scripts sourcing
 
 ### fzf.nix
@@ -231,7 +231,7 @@ Agent of Empires session manager:
 - Package from `inputs.agent-of-empires.packages.${system}`; `enableWeb` selects `aoe-with-web` instead of `default`
 - Default tool: `opencode`; default theme: `tokyo-night-storm`
 - Shell completions: bash, fish, zsh
-- With the default patched package, interactive Zsh reads `AOE_SERVER_TOKEN` at startup and before each interactive command line, not between commands on that line. It unsets the variable when the daemon has no token. Commands inherit it; use this shell only with trusted programs.
+- With the default patched package, interactive Zsh exports `AOE_SERVER_TOKEN` at startup and refreshes it before each command line. For a trusted non-interactive launch, set `AOE_EXPORT_SERVER_TOKEN=1` on the Zsh invocation, including `zsh -c`. Zsh consumes the request and reads the token once. Child processes inherit the token, but a new non-interactive Zsh clears it unless that launch opts in and resolves a token.
 - Seed `config.toml` only when no file or symlink exists; dry runs leave files and directories unchanged.
 - Prefer the declared future XDG session environment during activation. Without a declared export, follow the native environment and existing-directory precedence, including Darwin's legacy fallback.
 

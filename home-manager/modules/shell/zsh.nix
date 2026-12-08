@@ -17,22 +17,20 @@ let
       unsetopt XTRACE
       local gh_path token line fallback marker=' # home-manager: gh fallback'
       local -i reuse_fallback=0
-      if [[ "$1" == interactive ]]; then
+      if [[ "$1" != early && "$1" != profile ]]; then
         unset GH_CLI_AUTH_TOKEN
       fi
-      if [[ "$1" == profile && "''${_hm_gh_nix_ready:-}" == 1 ]]; then
+      if [[ "$1" == profile ]]; then
         reuse_fallback=1
-      elif gh_path=$(builtin whence -p gh); then
+      elif gh_path=$(builtin whence -p gh)${lib.optionalString config.programs.gh.enable " || { [[ \"$1\" != early ]] && gh_path=${lib.escapeShellArg (lib.getExe' config.programs.gh.package "gh")}; }"}; then
         token=$("$gh_path" auth token --hostname github.com 2>/dev/null) || token=
-      elif [[ "$1" == profile ]]; then
+        if [[ "$1" == early && -z "$token" ]]; then
+          reuse_fallback=1
+        fi
+      elif [[ "$1" == early || "$1" == login ]]; then
         reuse_fallback=1
-      elif [[ "$1" == early ]]; then
-        return 1
       else
         return 0
-      fi
-      if [[ "$1" == early && -z "$token" ]]; then
-        return 1
       fi
 
       local -a nix_config_lines
@@ -49,10 +47,19 @@ let
         fi
       done
 
+      if [[ "$1" == profile && "''${_hm_gh_nix_fallback:-}" != refreshed ]] &&
+        [[ -n "$fallback" || -z "''${_hm_gh_nix_fallback:-}" ]] &&
+        gh_path=$(builtin whence -p gh); then
+        token=$("$gh_path" auth token --hostname github.com 2>/dev/null) || token=
+      fi
+
       if [[ -n "$token" ]]; then
-        fallback="extra-access-tokens = github.com=$token$marker"
-        changed=1
-        if [[ "$1" == interactive ]]; then
+        # Respect login configuration that removed the initial fallback.
+        if [[ "$1" != login || -z "''${_hm_gh_nix_fallback:-}" ]] || (( changed )); then
+          fallback="extra-access-tokens = github.com=$token$marker"
+          changed=1
+        fi
+        if [[ "$1" != early && "$1" != profile ]]; then
           export GH_CLI_AUTH_TOKEN="$token"
         fi
       fi
@@ -61,6 +68,13 @@ let
       fi
       if (( changed )); then
         export NIX_CONFIG="''${(F)nix_config_lines}"
+        if [[ "$1" == early || "$1" == profile ]]; then
+          if [[ -n "$token" ]]; then
+            _hm_gh_nix_fallback=refreshed
+          elif [[ -z "''${_hm_gh_nix_fallback:-}" ]]; then
+            _hm_gh_nix_fallback=inherited
+          fi
+        fi
       fi
     } ${phase}
   '';
@@ -71,6 +85,19 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    home.file = lib.mkIf config.programs.zsh.enable {
+      # envExtra precedes Home Manager's Zsh session variables.
+      "${config.lib.zsh.dotDirRel or "."}/.zshenv".text = lib.mkAfter ''
+        if [[ ! -o interactive && ! -o login ]]; then
+          ${ghTokenInit "nix"}
+        fi
+      '';
+      # Give explicit profile credentials priority before login hooks run.
+      "${config.lib.zsh.dotDirRel or "."}/.zprofile".text = lib.mkAfter ''
+        ${ghTokenInit "profile"}
+      '';
+    };
+
     programs.zsh = {
       enable = true;
       package = mkSystemPackage "zsh" { };
@@ -258,13 +285,8 @@ in
         [[ -f "$HOME/.cargo/env" ]] && . "$HOME/.cargo/env"
 
         if [[ -o login ]]; then
-          unset _hm_gh_nix_ready
-          if ${ghTokenInit "early"}
-          then
-            _hm_gh_nix_ready=1
-          fi
-        elif [[ ! -o interactive ]]; then
-          ${ghTokenInit "nix"}
+          unset _hm_gh_nix_fallback
+          ${ghTokenInit "early"}
         fi
       '';
 
@@ -290,11 +312,13 @@ in
           done
           unset profile_script
         fi
+      '';
 
+      loginExtra = lib.mkAfter ''
         if [[ ! -o interactive ]]; then
-          ${ghTokenInit "profile"}
+          ${ghTokenInit "login"}
         fi
-        unset _hm_gh_nix_ready
+        unset _hm_gh_nix_fallback
       '';
     };
   };
