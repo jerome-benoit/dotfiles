@@ -65,7 +65,7 @@ index eb572f4..0f8f939 100644
  
  // OpenCode prefers opencode.jsonc over opencode.json when both exist.
 diff --git i/packages/cli/src/index.ts w/packages/cli/src/index.ts
-index 7fc9be3..dd00351 100644
+index 7fc9be3..8a58bb9 100644
 --- i/packages/cli/src/index.ts
 +++ w/packages/cli/src/index.ts
 @@ -18,6 +18,7 @@ import {
@@ -126,9 +126,9 @@ index 7fc9be3..dd00351 100644
 +  const documents = readOpenCodeLegacyDefaults(opencodeGlobalConfigFiles(global, false, true));
 +  // Only a journaled selection can be removed from XDG after the move.
 +  for (let i = documents.length - 1; i >= 0; --i) {
-+    const { file, root } = documents[i]!;
++    const { file, bytes, root } = documents[i]!;
 +    if (!Object.hasOwn(root, "model")) continue;
-+    if (file !== previous.file) return;
++    if (file !== previous.file || parseJsonFileObject(file, bytes).model !== root.model) return;
 +    break;
 +  }
 +  const inherited = mergeOpenCodeV1Documents(documents);
@@ -160,7 +160,7 @@ index 7fc9be3..dd00351 100644
    try {
      if (agent === "claude") {
        for (const dir of claudeProfileRoots()) {
-@@ -4507,10 +4556,81 @@ function clearAutoModelChoice(agent: NativeAgent): void {
+@@ -4507,10 +4556,80 @@ function clearAutoModelChoice(agent: NativeAgent): void {
          } catch { /* this profile only; the others still lose the choice */ }
        }
      } else if (agent === "opencode") {
@@ -190,15 +190,14 @@ index 7fc9be3..dd00351 100644
 +      const explicit = process.env.OPENCODE_CONFIG;
 +      if (explicit) {
 +        const path = resolve(explicit);
-+        const target = nativeRealPath(path);
-+        const bytes = fileBytes(path);
-+        if (bytes) {
-+          readOnlyTargets.add(target);
-+          const document = { file: path, bytes, root: parseOpenCodeConfig(path, bytes, v2) };
++        readOnlyTargets.add(nativeRealPath(path));
++        const [document] = readOpenCodeDocuments([path], v2);
++        if (document) {
 +          if (v2 || (inGlobalRoot && !reloadsGlobal) || scopeUnknown) documents.push(document);
 +          else documents.unshift(document);
 +        }
 +      }
++      if (documents.some(({ unresolved }) => unresolved)) return;
 +      const merged = v2 ? undefined : mergeOpenCodeV1Documents([...inherited, ...documents]);
 +      for (let i = documents.length - 1; i >= 0; --i) {
 +        const { file, root, bytes } = documents[i]!;
@@ -246,7 +245,7 @@ index 7fc9be3..dd00351 100644
      } else if (agent === "codex") {
        // Codex's /model writes a top-level `model = "…"` to config.toml.
        const path = join(codexHomeDir(), "config.toml");
-@@ -4525,6 +4645,9 @@ function clearAutoModelChoice(agent: NativeAgent): void {
+@@ -4525,6 +4644,9 @@ function clearAutoModelChoice(agent: NativeAgent): void {
        if (at >= 0) atomicWriteFile(path, Buffer.from(lines.filter((_, i) => i !== at).join("\n")));
      }
    } catch {
@@ -256,7 +255,7 @@ index 7fc9be3..dd00351 100644
      // Best effort: the files are the user's; a parse failure leaves them alone.
    }
  }
-@@ -4974,6 +5097,7 @@ type OffStateID =
+@@ -4974,6 +5096,7 @@ type OffStateID =
    | "invalid-mode"
    | "user-record"
    | "mcp-missing"
@@ -264,7 +263,7 @@ index 7fc9be3..dd00351 100644
    | "mem-missing"
    | "zdr"
    | "stale-binary"
-@@ -5045,6 +5169,9 @@ export const OFF_STATES = {
+@@ -5045,6 +5168,9 @@ export const OFF_STATES = {
      line: "MCP recovery missing — streaming turns and Claude Pro/Max sessions pass through uncompressed (non-streaming API-key traffic still compresses)",
      fix: "caveman tools mcp install <agent>",
    },
@@ -274,7 +273,7 @@ index 7fc9be3..dd00351 100644
    // Same technical consequence as mcpMissing, different cause: nothing is
    // missing, the operator asked for the smaller prefix. Two remedies, because the
    // two doors are not the same machine:
-@@ -5109,6 +5236,7 @@ const OFF_STATE_PRECEDENCE: OffStateID[] = [
+@@ -5109,6 +5235,7 @@ const OFF_STATE_PRECEDENCE: OffStateID[] = [
    "user-record",
    "recovery-store",
    "mcp-missing",
@@ -282,7 +281,7 @@ index 7fc9be3..dd00351 100644
    "mem-missing",
    "zdr",
    "stale-binary",
-@@ -6962,11 +7090,12 @@ async function spawnWrapped(
+@@ -6962,11 +7089,12 @@ async function spawnWrapped(
    const codemodeServers: Record<string, CodemodeServerConfig> = codemodeEnabled
      ? discoverCodemodeServers(process.cwd(), homedir(), process.env, trustWorkspaceMcp)
      : {};
@@ -296,7 +295,7 @@ index 7fc9be3..dd00351 100644
    const delegateAlreadyInstalled = Boolean(!direct && agent && mcpServerInstalled(agent.id, "caveman-delegate"));
    const ephemeralDelegateMcp = !direct && agent && (agent.id === "claude" || agent.id === "codex")
      && !opts.minimal && opts.delegate && !delegateAlreadyInstalled
-@@ -7119,10 +7248,9 @@ async function spawnWrapped(
+@@ -7119,10 +7247,9 @@ async function spawnWrapped(
      if (invalidMode !== undefined) states.push(OFF_STATES.invalidMode(invalidMode));
      if (gate?.reason === "user-record") states.push(fixedOffState("user-record", OFF_STATES.userRecord));
      if (!codexSubscription && wrapRecoveryEligible(opts) && agent && !mcpRecovery && !staleMcpBinary) {
@@ -310,7 +309,7 @@ index 7fc9be3..dd00351 100644
      }
      if (!resolveGoBin("cavemem", "CAVEMEM_BIN")) states.push(fixedOffState("mem-missing", OFF_STATES.memMissing));
      if (entitlement?.telemetry_level === "zdr") states.push(fixedOffState("zdr", OFF_STATES.zdr));
-@@ -7143,7 +7271,7 @@ async function spawnWrapped(
+@@ -7143,7 +7270,7 @@ async function spawnWrapped(
      if (subscriptionCompressionActive) {
        process.stderr.write(dim("→ subscription logins (Claude Pro/Max) compress locally too — live zone only; compressed turns are re-sent byte-identically so the provider cache stays warm\n"));
        process.stderr.write(dim(`→ ${SUBSCRIPTION_TOKENS_ONLY_NOTE}\n`));
@@ -319,7 +318,7 @@ index 7fc9be3..dd00351 100644
        // !staleMcpBinary for the same reason the off-state above carries it: a
        // stale binary is not a missing tool, and naming the wrong remedy is worse
        // than naming none.
-@@ -7775,6 +7903,47 @@ function stripTrailingCommas(s: string): string {
+@@ -7775,6 +7902,47 @@ function stripTrailingCommas(s: string): string {
    return out;
  }
  
@@ -367,7 +366,7 @@ index 7fc9be3..dd00351 100644
  function parseJsonc(raw: string): unknown {
    // Windows PowerShell 5.1 saves UTF-8 with a BOM, which JSON.parse rejects.
    raw = raw.replace(/^\uFEFF/, "");
-@@ -10208,7 +10377,9 @@ function opencodeUnroutedActiveProvider(
+@@ -10208,7 +10376,9 @@ function opencodeUnroutedActiveProvider(
  }
  
  function opencodeNativeMutations(gw: string, mcpBinary: string, plan = false): NativeMutation[] {
@@ -378,7 +377,7 @@ index 7fc9be3..dd00351 100644
    const before = fileBytes(configPath);
    const root = parseJsonFileObject(configPath, before);
    if (root.provider !== undefined && (typeof root.provider !== "object" || root.provider === null || Array.isArray(root.provider))) {
-@@ -10269,7 +10440,7 @@ function opencodeNativeMutations(gw: string, mcpBinary: string, plan = false): N
+@@ -10269,7 +10439,7 @@ function opencodeNativeMutations(gw: string, mcpBinary: string, plan = false): N
    }
    root.mcp = mcp;
  
@@ -387,7 +386,7 @@ index 7fc9be3..dd00351 100644
    const pluginBefore = fileBytes(pluginPath);
    if (pluginBefore && !pluginBefore.toString("utf8").includes("caveman:native-opencode")) {
      throw new Error(`${pluginPath} already exists and is not Caveman-owned; refusing to overwrite it`);
-@@ -11739,9 +11910,14 @@ function applyNativeMutations(agent: NativeAgent, profile: AgentProfile, mutatio
+@@ -11739,9 +11909,14 @@ function applyNativeMutations(agent: NativeAgent, profile: AgentProfile, mutatio
    mkdirSync(base, { recursive: true, mode: 0o700 });
    const written: NativeMutation[] = [];
    try {
@@ -402,7 +401,7 @@ index 7fc9be3..dd00351 100644
        return {
          file: mutation.file,
          kind: mutation.kind,
-@@ -11749,7 +11925,7 @@ function applyNativeMutations(agent: NativeAgent, profile: AgentProfile, mutatio
+@@ -11749,7 +11924,7 @@ function applyNativeMutations(agent: NativeAgent, profile: AgentProfile, mutatio
          before_exists: mutation.before !== null,
          before_sha256: mutation.before ? bytesHash(mutation.before) : null,
          after_sha256: bytesHash(mutation.after),
@@ -411,7 +410,7 @@ index 7fc9be3..dd00351 100644
        };
      });
      const journal: NativeJournal = {
-@@ -11757,7 +11933,7 @@ function applyNativeMutations(agent: NativeAgent, profile: AgentProfile, mutatio
+@@ -11757,7 +11932,7 @@ function applyNativeMutations(agent: NativeAgent, profile: AgentProfile, mutatio
        agent,
        pack_version: NATIVE_PACK.version,
        installed_at: new Date().toISOString(),
@@ -420,7 +419,7 @@ index 7fc9be3..dd00351 100644
        operations,
      };
      // Durable before first host write. A later enable/doctor can recover a
-@@ -12012,6 +12188,8 @@ function enableNative(argv: string[], { quiet = false }: { quiet?: boolean } = {
+@@ -12012,6 +12187,8 @@ function enableNative(argv: string[], { quiet = false }: { quiet?: boolean } = {
          // voice skills ride along with an explicit `caveman enable` only.
          // A Claude profile the journal does not cover is re-wired the same way,
          // and so is a Gemini install that predates the auth pin.
@@ -429,7 +428,7 @@ index 7fc9be3..dd00351 100644
          if (agentStaleRoute(agent) || existing.unwired_profiles.length > 0 || geminiAuthUndecided(agent)) {
            if (!quiet) installNativeVoiceSkills(agent);
            return "stale" as const;
-@@ -12397,6 +12575,24 @@ function nativeRealPath(file: string): string {
+@@ -12397,6 +12574,24 @@ function nativeRealPath(file: string): string {
      return resolve(file);
    }
  }
@@ -454,7 +453,7 @@ index 7fc9be3..dd00351 100644
  
  // Every directory that may be a Claude Code profile, the active one first.
  function claudeProfileCandidates(): string[] {
-@@ -12644,7 +12840,7 @@ function disableNativeAgent(target: NativeAgent, { quiet = false, allClaudeProfi
+@@ -12644,7 +12839,7 @@ function disableNativeAgent(target: NativeAgent, { quiet = false, allClaudeProfi
      return false;
    }
    if (disabled.journal) cleanupNativeAgentFiles(target, disabled.journal);
@@ -463,7 +462,7 @@ index 7fc9be3..dd00351 100644
    if (optOut) setNativeOptOut(target, true);
    if (quiet) return true;
    const name = findAgent(target)?.display_name ?? target;
-@@ -12670,10 +12866,28 @@ function repairNativeAgent(target: NativeAgent, { quiet = false }: { quiet?: boo
+@@ -12670,10 +12865,28 @@ function repairNativeAgent(target: NativeAgent, { quiet = false }: { quiet?: boo
      const mcpBinary = target === "aider" ? undefined : nativeMcpBinaryRequired();
      nativeProxyBinaryRequired(gw);
      const journalBytes = readFileSync(nativeJournalPath(target));
@@ -492,7 +491,7 @@ index 7fc9be3..dd00351 100644
      } catch (error) {
        for (const item of current) {
          try { writeNativeRestoration(item.file, item.bytes); } catch { /* original error remains authority */ }
-@@ -12864,30 +13078,78 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
+@@ -12864,30 +13077,82 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
      if (majors.length !== 1) return false;
      return (majors[0]! >= 2) === installedV2;
    })();
@@ -501,6 +500,7 @@ index 7fc9be3..dd00351 100644
 +  let opencodeRootError: string | undefined;
 +  let opencodeConfig: ReturnType<typeof nativeOpencodeActiveConfig>;
 +  let opencodeDestinationBlock: string | undefined;
++  let opencodeHooksInGlobalRoot = false;
 +  const openCodeOperation = agent === "opencode" ? journal?.operations.find((operation) => operation.kind === "opencode-config") : undefined;
 +  const inputBlock = agent === "opencode" ? openCodeRepairInputBlock(openCodeOperation !== undefined) : undefined;
 +  const customOpenCodeConfig = inputBlock === OPENCODE_REPAIR_UNVERIFIED;
@@ -511,7 +511,9 @@ index 7fc9be3..dd00351 100644
 +      const registered = journal.operations.find((operation) => operation.kind === "opencode-plugin");
 +      if (!registered || !openCodeOperation) return false;
 +      opencodeConfig = nativeOpencodeActiveConfig(openCodeOperation, host.version, journal.detected_agent_version, dir);
-+      if (nativeRealPath(dirname(dirname(registered.file))) !== nativeRealPath(dir)) {
++      const pluginRoot = nativeRealPath(dirname(dirname(registered.file)));
++      if (pluginRoot !== nativeRealPath(dir)) {
++        opencodeHooksInGlobalRoot = opencodeConfig?.v2 === false && pluginRoot === opencodeLegacyGlobalRoot();
 +        opencodeDestinationBlock = opencodeDestinationMcpBlock(openCodeOperation, host.version, journal.detected_agent_version, dir);
 +        return false;
 +      }
@@ -546,13 +548,14 @@ index 7fc9be3..dd00351 100644
    const recoveryHealthy = agent === "aider" || mcpLaunchable;
 -  const state = !available ? "unavailable" : transactionPending ? "degraded" : !installed ? "available" : !packCurrent || !ownedHealthy || !routeHealthy || !proxyHealthy || !recoveryHealthy || !opencodePluginApiCurrent || unwiredProfiles.length > 0 ? "degraded" : "installed";
 +  const state = !available ? "unavailable" : transactionPending ? "degraded" : !installed ? "available" : !packCurrent || !ownedHealthy || !routeHealthy || !proxyHealthy || !recoveryHealthy || !opencodePluginApiCurrent || !opencodeRootCurrent || unwiredProfiles.length > 0 ? "degraded" : "installed";
++  const opencodeHooksCurrent = opencodeRootCurrent || opencodeHooksInGlobalRoot;
  	const coreSupported = agent === "aider" ? ownedHealthy : ownedHealthy && Boolean(NATIVE_PACK.core);
    // Codex runs none of the hooks until the user trusts them; Core rides on them.
    const hooksTrusted = agent !== "codex" || !installed || codexHooksTrusted();
  	const coreActive = agent === "aider"
  	  ? ownedHealthy
 -	  : coreSupported && hooksTrusted && nativeCoreRuntimeState().active;
-+	  : opencodeRootCurrent && coreSupported && hooksTrusted && nativeCoreRuntimeState().active;
++	  : opencodeHooksCurrent && coreSupported && hooksTrusted && nativeCoreRuntimeState().active;
    const warnings: string[] = [];
 +  if (invalidOpenCodeRoot) warnings.push(OPENCODE_ROOT_INVALID);
 +  else if (opencodeRootError) warnings.push(opencodeRootError);
@@ -577,12 +580,12 @@ index 7fc9be3..dd00351 100644
      const routed = Object.keys((routeOperation?.owned?.routes as Record<string, unknown> | undefined) ?? {});
      const unrouted = opencodeUnroutedActiveProvider(routed, gatewayURL());
      if (unrouted?.mount) {
-@@ -12932,14 +13194,14 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
+@@ -12932,14 +13197,14 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
    const components: NativeComponents = {
      routing: routeHealthy && proxyHealthy && (agent === "claude" ? fileText.includes("ANTHROPIC_BASE_URL") : agent === "codex" ? fileText.includes("model_providers.caveman") : agent === "hermes" ? hermesRouteOwned(hermesRouteFileText, routeOperation?.owned) : agent === "gemini" ? fileText.includes(GEMINI_NATIVE_ENV_BEGIN) : agent === "opencode" ? fileText.includes("caveman:native-opencode") : agent === "pi" ? fileText.includes("caveman:native-pi") : fileText.includes(AIDER_NATIVE_ROUTE_BEGIN)),
      // A plugin the host cannot load runs no hooks, whatever its bytes hash to.
 -    lifecycle_hooks: agent !== "aider" && ownedHealthy && opencodePluginApiCurrent && hooksTrusted && hermesPluginLoadable,
-+    lifecycle_hooks: agent !== "aider" && opencodeRootCurrent && ownedHealthy && opencodePluginApiCurrent && hooksTrusted && hermesPluginLoadable,
++    lifecycle_hooks: agent !== "aider" && opencodeHooksCurrent && ownedHealthy && opencodePluginApiCurrent && hooksTrusted && hermesPluginLoadable,
      // Core rides on those hooks, the way it rides on Codex trusting them.
      core: coreActive && hermesPluginLoadable,
      mcp_recovery: agent !== "aider" && ownedHealthy && mcpLaunchable && hermesMcpPresent,
@@ -590,11 +593,11 @@ index 7fc9be3..dd00351 100644
      // Since #1037 shrinkHook declines every Codex tool event, so Codex gets no
      // shrink-hook entry; an older install's entry reads degraded until --fix.
 -    tool_rewrite: agent !== "aider" && ownedHealthy && (agent === "hermes" || agent === "codex" ? false : agent === "pi" ? fileText.includes("caveman:native-pi") : fileText.includes("shrink-hook")),
-+    tool_rewrite: agent !== "aider" && opencodeRootCurrent && ownedHealthy && (agent === "hermes" || agent === "codex" ? false : agent === "pi" ? fileText.includes("caveman:native-pi") : fileText.includes("shrink-hook")),
++    tool_rewrite: agent !== "aider" && opencodeHooksCurrent && ownedHealthy && (agent === "hermes" || agent === "codex" ? false : agent === "pi" ? fileText.includes("caveman:native-pi") : fileText.includes("shrink-hook")),
      shared_runtime: proxyHealthy,
    };
    const versionStatus = nativeVersionStatus(host.version, profile.tested_agent_version);
-@@ -12972,6 +13234,10 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
+@@ -12972,6 +13237,10 @@ function nativeIntegrationStatus(agent: NativeAgent, { probe = true }: { probe?:
      coding_policy: coreActive ? agent === "aider" ? "core-static" : nativeProfile() : "off",
      installed,
      transaction_pending: transactionPending,
@@ -605,7 +608,7 @@ index 7fc9be3..dd00351 100644
      pack_version: packVersion,
      expected_pack_version: expectedPackVersion,
      pack_current: packCurrent,
-@@ -13023,6 +13289,22 @@ function genericIntegrationStatus(runtimeReachable: boolean) {
+@@ -13023,6 +13292,22 @@ function genericIntegrationStatus(runtimeReachable: boolean) {
    };
  }
  
@@ -628,7 +631,7 @@ index 7fc9be3..dd00351 100644
  async function nativeDoctor(argv: string[]) {
    const fix = argv.includes("--fix");
    const target = argv.find((arg) => arg !== "--fix");
-@@ -13036,6 +13318,14 @@ async function nativeDoctor(argv: string[]) {
+@@ -13036,6 +13321,14 @@ async function nativeDoctor(argv: string[]) {
    const before = nativeIntegrationStatus(target);
    let fixResult: "not_needed" | "enabled" | "repaired" | "recovered" | "started" | undefined;
    if (fix) {
@@ -643,7 +646,7 @@ index 7fc9be3..dd00351 100644
      if (!before.available && before.transaction_pending) {
        withIntegrationLock(target, () => recoverPendingNativeInstallUnlocked(target));
        fixResult = "recovered";
-@@ -13066,7 +13356,7 @@ async function nativeDoctor(argv: string[]) {
+@@ -13066,7 +13359,7 @@ async function nativeDoctor(argv: string[]) {
      result.components.routing = false;
      result.components.shared_runtime = false;
      result.capabilities = nativeCapabilityReport(target, result.components, result.version_status);
@@ -652,7 +655,7 @@ index 7fc9be3..dd00351 100644
    }
    const untrusted = target === "codex" && result.installed && !codexHooksTrusted();
    if (untrusted) result.warnings.push(CODEX_TRUST_ASK);
-@@ -13075,7 +13365,8 @@ async function nativeDoctor(argv: string[]) {
+@@ -13075,7 +13368,8 @@ async function nativeDoctor(argv: string[]) {
    if (own) result.warnings.push(own);
    print({
      ...result,
@@ -662,7 +665,7 @@ index 7fc9be3..dd00351 100644
        trust: target === "codex" && result.installed ? untrusted ? "not trusted yet · open /hooks in Codex" : "trusted in Codex /hooks"
          : target === "gemini" && result.installed ? `with folder trust on, Gemini CLI skips ${join(geminiConfigDir(), ".env")} in a folder you have not trusted, so its requests there go direct; trust the folder with /permissions`
          : "native host policy",
-@@ -15128,41 +15419,331 @@ function mcpServerInstalled(agentId: string, serverName: string): boolean {
+@@ -15128,41 +15422,354 @@ function mcpServerInstalled(agentId: string, serverName: string): boolean {
      return false;
    }
  }
@@ -706,7 +709,7 @@ index 7fc9be3..dd00351 100644
 +}
 +
 +function readOpenCodeDocuments(files: string[], v2: boolean, restored?: OpenCodeRestoredFile) {
-+  const documents: { file: string; bytes: Buffer; root: Record<string, unknown> }[] = [];
++  const documents: { file: string; bytes: Buffer; root: Record<string, unknown>; unresolved?: true }[] = [];
 +  for (const file of files) {
 +    const bytes = openCodeConfigBytes(file, restored);
 +    if (!bytes) continue;
@@ -715,6 +718,15 @@ index 7fc9be3..dd00351 100644
 +    } catch (error) {
 +      // V2 discards rejected documents without discarding the other layers.
 +      if (!v2) throw error;
++      const text = bytes.toString("utf8");
++      const withoutReferences = text.replace(/\{file:[^}]+\}/gu, "null");
++      if (text === withoutReferences) continue;
++      try {
++        // A bare file reference may supply a JSON value before OpenCode parses.
++        // The replacement only tests syntax; never use it as effective config.
++        parseOpenCodeConfig(file, Buffer.from(withoutReferences), true);
++        documents.push({ file, bytes, root: {}, unresolved: true });
++      } catch { /* Rejected even with a syntactically valid reference value. */ }
 +    }
 +  }
 +  return documents;
@@ -747,6 +759,7 @@ index 7fc9be3..dd00351 100644
 +  const provider = objectValue(root.providers)[id];
 +  if (!isPlainObject(provider) || (provider.name !== undefined && typeof provider.name !== "string") ||
 +      (provider.package !== undefined && typeof provider.package !== "string")) return undefined;
++  if (provider.headers !== undefined && !isOpenCodeStringMap(provider.headers)) return undefined;
 +  const env = provider.env;
 +  if (env !== undefined && (!Array.isArray(env) || !env.every((item) => typeof item === "string"))) return undefined;
 +  const models = provider.models;
@@ -763,17 +776,28 @@ index 7fc9be3..dd00351 100644
 +  return value;
 +}
 +
++function isOpenCodeStringMap(value: unknown): boolean {
++  return isPlainObject(value) && Object.values(value).every((item) => typeof item === "string");
++}
++
 +function normalizeOpenCodeV2Mcp(entry: unknown, legacy: boolean): Record<string, unknown> | undefined {
 +  const server = objectValue(entry);
 +  if (server.type === "local") {
 +    if (!Array.isArray(server.command) || !server.command.every((part) => typeof part === "string")) return undefined;
 +    if (server.cwd !== undefined && typeof server.cwd !== "string") return undefined;
-+    const env = server.environment;
-+    if (env !== undefined && (!isPlainObject(env) || !Object.values(env).every((value) => typeof value === "string"))) return undefined;
++    if (server.environment !== undefined && !isOpenCodeStringMap(server.environment)) return undefined;
 +  } else {
 +    if (server.type !== "remote" || typeof server.url !== "string") return undefined;
-+    const headers = server.headers;
-+    if (headers !== undefined && (!isPlainObject(headers) || !Object.values(headers).every((value) => typeof value === "string"))) return undefined;
++    if (server.headers !== undefined && !isOpenCodeStringMap(server.headers)) return undefined;
++    const oauth = server.oauth;
++    if (oauth !== undefined && oauth !== false) {
++      if (!isPlainObject(oauth)) return undefined;
++      const strings = legacy ? ["clientId", "clientSecret", "scope", "redirectUri"]
++        : ["client_id", "client_secret", "scope", "redirect_uri", "auth_server_metadata_url"];
++      if (strings.some((key) => oauth[key] !== undefined && typeof oauth[key] !== "string")) return undefined;
++      const port = legacy ? oauth.callbackPort : oauth.callback_port;
++      if (port !== undefined && (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535)) return undefined;
++    }
 +  }
 +  if (!legacy && server.protocol !== undefined &&
 +      server.protocol !== "legacy" && server.protocol !== "auto" && server.protocol !== "2026-07-28") return undefined;
@@ -868,7 +892,7 @@ index 7fc9be3..dd00351 100644
 +    let mcpFromOverlay = false;
 +    for (let i = documents.length - 1; i >= 0; --i) {
 +      const document = documents[i]!;
-+      mcp = server(document.root);
++      mcp = document.unresolved ? null : server(document.root);
 +      if (mcp !== undefined) {
 +        mcpFromOverlay = nativeRealPath(document.file) !== registered;
 +        break;
@@ -881,13 +905,15 @@ index 7fc9be3..dd00351 100644
 +      mcpFromOverlay,
 +      baseUrl: (id: string) => {
 +        for (let i = documents.length - 1; i >= 0; --i) {
-+          const root = documents[i]!.root;
++          const document = documents[i]!;
++          if (document.unresolved) return { value: null, fromOverlay: nativeRealPath(document.file) !== registered };
++          const { root } = document;
 +          const native = openCodeV2Provider(root, id);
 +          const value = native
 +            ? objectValue(native.settings).baseURL
 +            : objectValue(objectValue(objectValue(root.provider)[id]).options).baseURL;
 +          if (typeof value === "string") {
-+            return { value: openCodeComparableBaseUrl(value), fromOverlay: nativeRealPath(documents[i]!.file) !== registered };
++            return { value: openCodeComparableBaseUrl(value), fromOverlay: nativeRealPath(document.file) !== registered };
 +          }
 +        }
 +        return { value: undefined, fromOverlay: false };
@@ -1014,7 +1040,7 @@ index 7fc9be3..dd00351 100644
  // configFileOverlayHasMcp asks whether the PROFILE would inject this MCP server
  // through its config-file overlay. It only understands the `config-file` arm: a
  // `config-env-content` profile that ever grows an mcp block would read false here
-@@ -15199,7 +15780,7 @@ function queueStaleMcpBinary(probe: VersionedBinaryProbe): void {
+@@ -15199,7 +15806,7 @@ function queueStaleMcpBinary(probe: VersionedBinaryProbe): void {
  // that is — the proxy would otherwise either elide bytes nothing can expand, or
  // pass through while the agent still pays for tools it isn't allowed to use.
  // (honesty rule: no-placeholder)
@@ -1023,7 +1049,7 @@ index 7fc9be3..dd00351 100644
    if (!wrapRecoveryEligible(opts) || !agent) return false;
    if (agent.id === "pi") {
      const compatibility = probeMcpBinary();
-@@ -15218,7 +15799,8 @@ function wrapMcpRecoveryAvailable(agent: AgentProfile | undefined, opts: WrapOpt
+@@ -15218,7 +15825,8 @@ function wrapMcpRecoveryAvailable(agent: AgentProfile | undefined, opts: WrapOpt
    // still merges it — under marker-only/false the overlay is stripped, so
    // counting it here would tell the proxy about a tool this launch removed.
    const overlayInjects = opts.mcpMode === "auto" && configFileOverlayHasCavemanMcp(agent);
@@ -1033,7 +1059,7 @@ index 7fc9be3..dd00351 100644
    const compatibility = probeMcpBinary();
    if (!compatibility) return false;
    if (!compatibility.probe.current) {
-@@ -19619,13 +20201,15 @@ function opencodePluginSource(): string {
+@@ -19619,13 +20227,15 @@ function opencodePluginSource(): string {
    return majors[0]! < 2 ? opencodeShrinkPluginSourceV1() : opencodeShrinkPluginSourceV2();
  }
  
@@ -1050,7 +1076,7 @@ index 7fc9be3..dd00351 100644
  // Routes opencode's noisy bash output through \`caveman shrink\` (byte-exact, recover
  // with \`caveman retrieve\`). Remove with \`caveman hooks uninstall opencode\`.
  import { execFileSync } from "node:child_process";
-@@ -19701,9 +20285,31 @@ function opencodeShrinkPluginSourceV2(): string {
+@@ -19701,9 +20311,31 @@ function opencodeShrinkPluginSourceV2(): string {
  function opencodeShrinkPluginSourceBoth(): string {
    return `${opencodeShrinkPluginPreamble()}${opencodeShrinkPluginHookMapV1()}${opencodeShrinkPluginDefinitionV2("  server: CavemanShrink,\n")}`;
  }
@@ -1061,7 +1087,7 @@ index 7fc9be3..dd00351 100644
 +    bytes = readFileSync(path);
 +  } catch (error) {
 +    const code = (error as NodeJS.ErrnoException).code;
-+    if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR") return false;
++    if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR" || code === "ELOOP") return false;
 +    throw error;
 +  }
 +  const offset = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
@@ -1082,7 +1108,7 @@ index 7fc9be3..dd00351 100644
    try {
      mkdirSync(dirname(path), { recursive: true });
      writeFileSync(path, opencodePluginSource());
-@@ -19713,15 +20319,40 @@ function installShrinkPluginOpencode(): boolean {
+@@ -19713,15 +20345,40 @@ function installShrinkPluginOpencode(): boolean {
      return false;
    }
  }
@@ -1131,7 +1157,7 @@ index 7fc9be3..dd00351 100644
  }
  
  // ── hard tier: Hermes plugin ─────────────────────────────────────────────────
-@@ -20071,6 +20702,12 @@ function removeShrinkPluginOpenClaw(): boolean {
+@@ -20071,6 +20728,12 @@ function removeShrinkPluginOpenClaw(): boolean {
  function shrinkHookMarkerPath(agentId: string): string {
    return join(cavemanHome(), "hooks", `${agentId}.json`);
  }
@@ -1144,7 +1170,7 @@ index 7fc9be3..dd00351 100644
  function shrinkHookInstalled(agentId: string): boolean {
    if (agentId === "hermes") {
      try { if (hermesNamedPluginMembership(readFileSync(hermesConfigPath(), "utf8"), HERMES_PLUGIN_NAME) !== "enabled") return false; }
-@@ -20081,7 +20718,12 @@ function shrinkHookInstalled(agentId: string): boolean {
+@@ -20081,7 +20744,12 @@ function shrinkHookInstalled(agentId: string): boolean {
  function writeShrinkHookMarker(agentId: string) {
    const p = shrinkHookMarkerPath(agentId);
    mkdirSync(dirname(p), { recursive: true });
@@ -1158,7 +1184,7 @@ index 7fc9be3..dd00351 100644
  }
  
  // directiveMarkerPath / installedDirectiveIds: the local record of which wrap
-@@ -20265,7 +20907,9 @@ function hooksCmd(rest: string[]) {
+@@ -20265,7 +20933,9 @@ function hooksCmd(rest: string[]) {
        continue;
      }
      const removed = removeShrinkHookForAgent(a);
@@ -1169,7 +1195,7 @@ index 7fc9be3..dd00351 100644
      process.stderr.write(`${mark(removed ? "ok" : "warn")} ${a.display_name}: ${removed ? "command-output hook removed" : "no caveman hook found"}\n`);
    }
  }
-@@ -22501,12 +23145,16 @@ async function status(argv: string[]) {
+@@ -22501,12 +23171,16 @@ async function status(argv: string[]) {
    if (mcpCompatibility && !mcpCompatibility.probe.current) {
      states.push(OFF_STATES.staleBinary("caveman-mcp", mcpCompatibility.probe.version, cliVersion()));
    } else if (!anyMcpInstalled()) {
@@ -1192,7 +1218,7 @@ index 7fc9be3..dd00351 100644
    }
    if (!resolveGoBin("cavemem", "CAVEMEM_BIN")) states.push(fixedOffState("mem-missing", OFF_STATES.memMissing));
    if (entitlement?.telemetry_level === "zdr") states.push(fixedOffState("zdr", OFF_STATES.zdr));
-@@ -22592,14 +23240,15 @@ async function status(argv: string[]) {
+@@ -22592,14 +23266,15 @@ async function status(argv: string[]) {
    };
    const degraded = native.filter((integration) => integration.state === "degraded").map((integration) => integration.agent);
    if (runtimeState === "down" || runtimeState === "other") degraded.push(...wired.filter((agent) => !degraded.includes(agent)));
@@ -1342,7 +1368,7 @@ index 5e37a65..99dfab7 100644
    const root = mkdtempSync(join(tmpdir(), "caveman-multi-cm-"));
    const home = join(root, "home");
 diff --git i/packages/cli/tests/hooks.runtime.mjs w/packages/cli/tests/hooks.runtime.mjs
-index 584322c..9a8f938 100644
+index 584322c..f0a4b18 100644
 --- i/packages/cli/tests/hooks.runtime.mjs
 +++ w/packages/cli/tests/hooks.runtime.mjs
 @@ -1,7 +1,7 @@
@@ -1350,11 +1376,11 @@ index 584322c..9a8f938 100644
  import assert from "node:assert";
  import { spawn, spawnSync } from "node:child_process";
 -import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, symlinkSync, chmodSync } from "node:fs";
-+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, existsSync, symlinkSync, chmodSync, rmSync } from "node:fs";
++import { mkdtempSync, writeFileSync, readFileSync, readlinkSync, mkdirSync, existsSync, symlinkSync, chmodSync, rmSync } from "node:fs";
  import { tmpdir } from "node:os";
  import { delimiter, dirname, join } from "node:path";
  import { fileURLToPath, pathToFileURL } from "node:url";
-@@ -1229,9 +1229,58 @@ test("hooks install opencode honors OPENCODE_CONFIG_DIR", async () => {
+@@ -1229,9 +1229,63 @@ test("hooks install opencode honors OPENCODE_CONFIG_DIR", async () => {
    assert.ok(!existsSync(chosen), "uninstall must remove the plugin from the selected root");
  });
  
@@ -1363,6 +1389,7 @@ index 584322c..9a8f938 100644
 +    ["install", "file-parent"], ["uninstall", "file-parent"],
 +    ["install", "directory"], ["uninstall", "directory"],
 +    ["install", "linked-directory"], ["uninstall", "linked-directory"],
++    ["install", "loop"], ["uninstall", "loop"],
 +  ]) {
 +    const fx = opencodeFixture("opencode 2.2.5");
 +    try {
@@ -1378,6 +1405,9 @@ index 584322c..9a8f938 100644
 +      if (oldEntry === "file-parent") {
 +        rmSync(dirname(oldPlugin), { recursive: true });
 +        sentinel = dirname(oldPlugin);
++      } else if (oldEntry === "loop") {
++        rmSync(oldPlugin);
++        symlinkSync(oldPlugin, oldPlugin);
 +      } else {
 +        rmSync(oldPlugin);
 +        const directory = oldEntry === "directory" ? oldPlugin : join(old, "foreign-directory");
@@ -1385,14 +1415,15 @@ index 584322c..9a8f938 100644
 +        if (oldEntry === "linked-directory") symlinkSync(directory, oldPlugin, "dir");
 +        sentinel = join(directory, "user.txt");
 +      }
-+      writeFileSync(sentinel, "keep this file\n");
++      if (sentinel) writeFileSync(sentinel, "keep this file\n");
 +      if (action === "uninstall") {
 +        mkdirSync(dirname(chosen), { recursive: true });
 +        writeFileSync(chosen, plugin);
 +      }
 +      const changed = await runCli(["hooks", action, "opencode"], { ...fx.env, OPENCODE_CONFIG_DIR: selected });
 +      assert.equal(changed.code, 0, changed.stderr);
-+      assert.equal(readFileSync(sentinel, "utf8"), "keep this file\n");
++      if (sentinel) assert.equal(readFileSync(sentinel, "utf8"), "keep this file\n");
++      else assert.equal(readlinkSync(oldPlugin), oldPlugin);
 +      if (action === "install") {
 +        assert.deepEqual(readFileSync(chosen), plugin);
 +        assert.equal(JSON.parse(readFileSync(marker, "utf8")).plugin, chosen);
@@ -1491,7 +1522,7 @@ index 7929a8a..2e1691b 100644
    const fx = modulesFixture({ agents: ["claude", "codex"] });
    const wired = (agent) => existsSync(join(fx.env.CAVEMAN_HOME, "integrations", `${agent}.json`));
 diff --git i/packages/cli/tests/native-enable.runtime.mjs w/packages/cli/tests/native-enable.runtime.mjs
-index 2908b7a..ac63cfc 100644
+index 2908b7a..3972a13 100644
 --- i/packages/cli/tests/native-enable.runtime.mjs
 +++ w/packages/cli/tests/native-enable.runtime.mjs
 @@ -12,6 +12,7 @@ import { isolatedCliEnv } from "./_cli.mjs";
@@ -1541,7 +1572,7 @@ index 2908b7a..ac63cfc 100644
  const fs = require("node:fs");
  const input = fs.readFileSync(0, "utf8");
  if (process.env.CAVE_NATIVE_CAPTURE && input) fs.appendFileSync(process.env.CAVE_NATIVE_CAPTURE, Buffer.from(input).toString("base64") + "\\n");
-@@ -2948,6 +2949,21 @@ test("status recognizes native OpenCode MCP recovery without a legacy marker", a
+@@ -2948,10 +2949,26 @@ test("status recognizes native OpenCode MCP recovery without a legacy marker", a
    const status = await run(["status"], fx.env);
    assert.equal(status.code, 0, status.stderr);
    assert.doesNotMatch(status.stdout + status.stderr, /MCP recovery missing/);
@@ -1563,7 +1594,12 @@ index 2908b7a..ac63cfc 100644
  });
  
  test("enable/status/disable opencode preserves and routes OpenCode 2.x V2 providers and mcp.servers", async () => {
-@@ -2992,6 +3008,78 @@ test("enable/status/disable opencode preserves and routes OpenCode 2.x V2 provid
+   const fx = fixture({ opencodeVersion: "opencode v2.0.22" });
++  signedInRouting(fx);
+   const configDir = join(fx.home, ".config", "opencode");
+   mkdirSync(configDir, { recursive: true });
+   const configPath = join(configDir, "opencode.json");
+@@ -2992,11 +3009,101 @@ test("enable/status/disable opencode preserves and routes OpenCode 2.x V2 provid
    const report = JSON.parse(doctor.stdout);
    assert.equal(report.state, "installed");
    assert.equal(report.components.mcp_recovery, true);
@@ -1586,6 +1622,9 @@ index 2908b7a..ac63cfc 100644
 +    JSON.stringify({ mcp: { servers: { caveman: { type: "local", command, disabled: true, pool: "{file:pool-setting}" } } } }),
 +    JSON.stringify({ mcp: { servers: { caveman: { type: "remote", url: "https://mcp.example.invalid", disabled: true, pool: "false" } } } }),
 +    JSON.stringify({ mcp: { servers: { caveman: { type: "remote", url: "https://mcp.example.invalid", disabled: true, headers: { "X-Test": 123 } } } } }),
++    JSON.stringify({ mcp: { servers: { caveman: { type: "remote", url: "https://mcp.example.invalid", disabled: true, oauth: true } } } }),
++    JSON.stringify({ mcp: { servers: { caveman: { type: "remote", url: "https://mcp.example.invalid", disabled: true, oauth: { callback_port: 0 } } } } }),
++    JSON.stringify({ mcp: { caveman: { type: "remote", url: "https://mcp.example.invalid", enabled: false, oauth: true } } }),
 +    JSON.stringify({ mcp: { servers: { caveman: { type: "local", command, environment: {} } } } }),
 +    JSON.stringify({ mcp: { servers: { caveman: { type: "local", command: ["{env:CAVE_TEST_MCP}", ...command.slice(1)] } } } }),
 +    JSON.stringify({ mcp: { servers: { caveman: { type: "local", command, ignored: true } } } }),
@@ -1597,6 +1636,7 @@ index 2908b7a..ac63cfc 100644
 +    JSON.stringify({ providers: { openai: { name: 123, settings: { baseURL: "https://ignored.example.invalid/v1" } } } }),
 +    JSON.stringify({ providers: { openai: { env: false, settings: { baseURL: "https://ignored.example.invalid/v1" } } } }),
 +    JSON.stringify({ providers: { openai: { package: 123, settings: { baseURL: "https://ignored.example.invalid/v1" } } } }),
++    JSON.stringify({ providers: { openai: { headers: { "X-Test": 123 }, settings: { baseURL: "https://ignored.example.invalid/v1" } } } }),
 +    JSON.stringify({ mcp: { servers: { caveman: { type: "local", command: ["other-mcp"], cwd: false } } } }),
 +    JSON.stringify({ mcp: { servers: { caveman: { type: "local", command, timeout: { execution: 5000 } } } } }),
 +    JSON.stringify({ providers: { openai: { settings: { baseURL: "{env:CAVE_TEST_ROUTE}" } } } }),
@@ -1626,8 +1666,19 @@ index 2908b7a..ac63cfc 100644
 +  assert.match(refused.stderr, /route or recovery override could not be verified/);
 +  assert.equal(readFileSync(overlay, "utf8"), indirectRoute);
 +  assert.deepEqual(JSON.parse(readFileSync(configPath, "utf8")), installed);
++  writeFileSync(join(configDir, "mcp-disabled.txt"), "true\n");
++  const indirectMcp = JSON.stringify({ mcp: { servers: { caveman: { type: "local", command, disabled: "REFERENCE" } } } })
++    .replace('"REFERENCE"', "{file:mcp-disabled.txt}");
++  writeFileSync(overlay, indirectMcp);
++  const uncertain = await run(["doctor", "opencode"], fx.env);
++  assert.equal(uncertain.code, 1, uncertain.stderr);
++  const uncertainReport = JSON.parse(uncertain.stdout);
++  assert.equal(uncertainReport.components.mcp_recovery, false);
++  assert.equal(uncertainReport.opencode_mcp_unverified, true);
++  assert.equal(uncertainReport.repair, null);
++  assert.equal(readFileSync(overlay, "utf8"), indirectMcp);
 +  for (const caveman of [
-+    { type: "remote", url: "https://mcp.example.invalid", disabled: true, headers: { "X-Test": "valid" } },
++    { type: "remote", url: "https://mcp.example.invalid", disabled: true, oauth: false, headers: { "X-Test": "valid" } },
 +    { type: "local", command, protocol: "legacy" },
 +  ]) {
 +    writeFileSync(overlay, JSON.stringify({ mcp: { servers: { caveman } } }));
@@ -1641,11 +1692,23 @@ index 2908b7a..ac63cfc 100644
 +  unlinkSync(overlay);
  
    installed.providers.openai.settings.later = 1;
++  assert.ok(installed.providers.openai.models["caveman-auto"]);
++  installed.model = "openai/caveman-auto";
    writeFileSync(configPath, JSON.stringify(installed, null, 2) + "\n");
-@@ -3006,6 +3094,145 @@ test("enable/status/disable opencode preserves and routes OpenCode 2.x V2 provid
+-
+-  const disabled = await run(["disable", "opencode"], fx.env);
++  const malformedOverride = join(fx.home, "malformed-opencode.json");
++  writeFileSync(malformedOverride, "{\n");
++  const disabled = await run(["disable", "opencode"], { ...fx.env, OPENCODE_CONFIG: malformedOverride });
+   assert.equal(disabled.code, 0, disabled.stderr);
+   const restored = JSON.parse(readFileSync(configPath, "utf8"));
+   assert.equal(restored.providers.openai.settings.baseURL, "http://127.0.0.1:9999/w/opencode/openai/v1");
+@@ -3006,6 +3113,147 @@ test("enable/status/disable opencode preserves and routes OpenCode 2.x V2 provid
    assert.equal(restored.providers.custom.settings.baseURL, "https://custom.example");
    assert.equal(restored.mcp.servers.shadcn.disabled, false);
    assert.equal(restored.mcp.servers.caveman, undefined);
++  assert.equal(restored.model, undefined);
++  assert.equal(readFileSync(malformedOverride, "utf8"), "{\n");
 +
 +  writeFileSync(configPath, JSON.stringify({ providers: { openai: {} } }));
 +  const mixed = await run(["enable", "opencode"], fx.env);
@@ -1788,7 +1851,7 @@ index 2908b7a..ac63cfc 100644
  });
  
  test("routedOpenCodeArgs injects --standalone for OpenCode 2.x interactive and run launches only", async () => {
-@@ -4527,6 +4754,561 @@ test("enable opencode writes where OpenCode reads: XDG_CONFIG_HOME and opencode.
+@@ -4527,6 +4775,577 @@ test("enable opencode writes where OpenCode reads: XDG_CONFIG_HOME and opencode.
    assert.equal(readFileSync(configPath, "utf8"), original);
  });
  
@@ -1904,7 +1967,8 @@ index 2908b7a..ac63cfc 100644
 +    mkdirSync(extraRoot);
 +    const inheritedMcp = await run(["doctor", "opencode"], { ...env, OPENCODE_CONFIG_DIR: extraRoot }, undefined, first);
 +    const inheritedReport = JSON.parse(inheritedMcp.stdout);
-+    assert.equal(inheritedReport.components.lifecycle_hooks, false);
++    assert.equal(inheritedReport.state, "degraded");
++    assert.equal(inheritedReport.components.lifecycle_hooks, true);
 +    assert.equal(inheritedReport.components.mcp_recovery, true);
 +    const aliasEnable = await run(["enable", "opencode"], aliasEnv);
 +    assert.equal(aliasEnable.code, 0, aliasEnable.stderr);
@@ -2204,6 +2268,21 @@ index 2908b7a..ac63cfc 100644
 +    assert.equal(disabledExplicit.code, 0, disabledExplicit.stderr);
 +    assert.equal(existsSync(join(explicitRoot, "opencode.json")), false);
 +    assert.deepEqual(JSON.parse(readFileSync(globalConfig, "utf8")), oldGlobal);
++    const interpolated = { ...env, CAVE_TEST_MODEL: "openai/caveman-auto" };
++    const movedEnv = { ...interpolated, OPENCODE_CONFIG_DIR: explicitRoot };
++    const dynamicAgain = await run(["enable", "opencode"], interpolated, undefined, second);
++    assert.equal(dynamicAgain.code, 0, dynamicAgain.stderr);
++    const dynamicGlobal = JSON.parse(readFileSync(globalConfig, "utf8"));
++    dynamicGlobal.model = "{env:CAVE_TEST_MODEL}";
++    writeFileSync(globalConfig, JSON.stringify(dynamicGlobal));
++    const migratedDynamic = await run(["doctor", "opencode", "--fix"], movedEnv, undefined, second);
++    assert.equal(migratedDynamic.code, 0, migratedDynamic.stderr);
++    assert.equal(JSON.parse(readFileSync(join(explicitRoot, "opencode.json"), "utf8")).model, undefined);
++    assert.equal(JSON.parse(readFileSync(globalConfig, "utf8")).model, "{env:CAVE_TEST_MODEL}");
++    const offDynamic = await run(["disable", "opencode"], movedEnv, undefined, second);
++    assert.equal(offDynamic.code, 0, offDynamic.stderr);
++    assert.equal(JSON.parse(readFileSync(globalConfig, "utf8")).model, "{env:CAVE_TEST_MODEL}");
++    writeFileSync(globalConfig, JSON.stringify(oldGlobal));
 +    const beforeRecovery = await run(["enable", "opencode"], env, undefined, second);
 +    assert.equal(beforeRecovery.code, 0, beforeRecovery.stderr);
 +    renameSync(join(integrations, "opencode.json"), pending);

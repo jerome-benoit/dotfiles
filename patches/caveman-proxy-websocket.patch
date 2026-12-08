@@ -4,10 +4,10 @@
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622
 # removal: verify direct-route classification, tool-choice recovery, both continuation forms, and pass-through and framing separately against the pin.
 diff --git i/proxy/internal/gateway/websocket_route.go w/proxy/internal/gateway/websocket_route.go
-index 5eb6425..fb983cd 100644
+index 5eb6425..741ec37 100644
 --- i/proxy/internal/gateway/websocket_route.go
 +++ w/proxy/internal/gateway/websocket_route.go
-@@ -75,8 +75,26 @@ func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adap
+@@ -75,8 +75,29 @@ func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adap
  		providerHeaderError(w, r, err)
  		return
  	}
@@ -21,8 +21,11 @@ index 5eb6425..fb983cd 100644
 +	if effectiveAuthorization == mappedAuthorization && credential.Key != "" &&
 +		effectiveAuthorization == "Bearer "+credential.Key {
 +		mode := classifyCredential(credential)
-+		selectedAPIKey := mode != AuthModeSubscription && credential.Scheme == "" && credential.Key == strings.TrimSpace(r.Header.Get("X-API-Key"))
-+		if selectedAPIKey || (effectiveAuthorization != incomingAuthorization && mode == AuthModeUnknown) {
++		scheme, token, _ := strings.Cut(strings.TrimSpace(incomingAuthorization), " ")
++		incomingBearerMatches := strings.EqualFold(scheme, "Bearer") && strings.TrimSpace(token) == credential.Key
++		selectedAPIKey := mode != AuthModeSubscription && !(mode == AuthModeOAuth && incomingBearerMatches) &&
++			credential.Scheme == "" && credential.Key == strings.TrimSpace(r.Header.Get("X-API-Key"))
++		if selectedAPIKey || (!incomingBearerMatches && mode == AuthModeUnknown) {
 +			// A mapped Bearer header does not change the resolved credential's source.
 +			classificationAuthorization = ""
 +		}
@@ -35,7 +38,7 @@ index 5eb6425..fb983cd 100644
  }
  
  // chatGPTWebSocket relays Codex's ChatGPT-subscription /chatgpt/responses
-@@ -105,7 +123,7 @@ func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstre
+@@ -105,7 +126,7 @@ func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstre
  		return
  	}
  	headers := chatGPTRequestHeaders(r.Header)
@@ -44,7 +47,7 @@ index 5eb6425..fb983cd 100644
  }
  
  func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
-@@ -127,7 +145,7 @@ func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
+@@ -127,7 +148,7 @@ func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
  	return true
  }
  
@@ -53,7 +56,7 @@ index 5eb6425..fb983cd 100644
  	for _, name := range []string{"Content-Type", "Content-Length", "Content-Encoding", "Accept-Encoding"} {
  		headers.Del(name)
  	}
-@@ -143,6 +161,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
+@@ -143,6 +164,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
  	if transport == nil {
  		transport = http.DefaultTransport
  	}
@@ -61,7 +64,7 @@ index 5eb6425..fb983cd 100644
  	var responseBody io.ReadCloser
  	defer func() {
  		// Also closes a 101 response when hijacking the client fails, before the
-@@ -175,10 +194,10 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
+@@ -175,10 +197,10 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
  				}
  				// Intercept uncompressed RFC 6455 client response.create frames for
  				// OpenAI/Codex Responses WebSocket routes when compression is active.
@@ -75,7 +78,7 @@ index 5eb6425..fb983cd 100644
  				resp.Body = websocketDuplexBody{duplex}
  			}
 diff --git i/proxy/internal/gateway/websocket_route_test.go w/proxy/internal/gateway/websocket_route_test.go
-index 675ee18..18b57c3 100644
+index 675ee18..0245bd9 100644
 --- i/proxy/internal/gateway/websocket_route_test.go
 +++ w/proxy/internal/gateway/websocket_route_test.go
 @@ -99,11 +99,20 @@ func waitWebSocketDone(t *testing.T, done <-chan struct{}) {
@@ -153,7 +156,7 @@ index 675ee18..18b57c3 100644
  			conn, reader, resp := dialWebSocket(t, req)
  			if resp.StatusCode != 101 || resp.Header.Get("Sec-WebSocket-Accept") != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" || resp.Header.Get("Sec-WebSocket-Protocol") != "responses" || resp.Header.Get("X-Request-Id") != "upstream-ws" || resp.Header.Get("X-Cave-Private") != "" {
  				t.Fatalf("invalid relayed handshake: %d %v", resp.StatusCode, resp.Header)
-@@ -176,13 +200,104 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
+@@ -176,13 +200,109 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
  			waitWebSocketDone(t, backendDone)
  			waitWebSocketDone(t, handlerDone)
  			files, err := os.ReadDir(captureDir)
@@ -180,6 +183,8 @@ index 675ee18..18b57c3 100644
 +		{"opaque configured key", "/v1/responses", "opaque-key", "off", "", "", false, true},
 +		{"opaque bearer without API key", "/v1/responses", "opaque-key", "off", "", "Bearer", false, false},
 +		{"oauth off", "/v1/responses", "ya29.test", "off", "", "", false, false},
++		{"oauth with duplicate key header", "/v1/responses", "ya29.test", "off", "", "bearer", true, false},
++		{"oauth with duplicate key header and live zone", "/v1/responses", "ya29.test", "live_zone", "", "Bearer", true, true},
 +		{"subscription off", "/openai/v1/responses", "sess-test", "off", "", "", false, false},
 +		{"subscription live zone", "/openai/v1/responses", "sess-test", "live_zone", "", "", false, true},
 +		{"payg fallback", "/v1/responses", placeholderToken, "off", "sk-fallback", "", false, true},
@@ -195,6 +200,9 @@ index 675ee18..18b57c3 100644
 +			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 +				if tc.fallbackKey != "" && r.Header.Get("Authorization") != "Bearer "+tc.fallbackKey {
 +					t.Error("upstream did not receive the fallback credential")
++				}
++				if tc.apiKey && r.Header.Get("Authorization") != "Bearer "+tc.key {
++					t.Error("upstream did not receive the selected API credential")
 +				}
 +				conn, rw := upgradeWebSocket(t, w, r)
 +				if conn == nil {
