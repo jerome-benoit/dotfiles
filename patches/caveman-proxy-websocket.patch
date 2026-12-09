@@ -219,7 +219,7 @@ index 979a76a..343496e 100644
  
  // A stamped request that never reaches the compressor forwards its exact wire
 diff --git i/proxy/internal/gateway/compress_test.go w/proxy/internal/gateway/compress_test.go
-index 2d3b010..9a6c20f 100644
+index 2d3b010..6416164 100644
 --- i/proxy/internal/gateway/compress_test.go
 +++ w/proxy/internal/gateway/compress_test.go
 @@ -17,6 +17,7 @@ import (
@@ -230,7 +230,7 @@ index 2d3b010..9a6c20f 100644
  )
  
  // stubCompressor is a test Compressor seam. With out set it shrinks every segment
-@@ -530,6 +531,108 @@ func TestCompressModeResponsesRetrieveRoundTrip(t *testing.T) {
+@@ -530,6 +531,112 @@ func TestCompressModeResponsesRetrieveRoundTrip(t *testing.T) {
  	}
  }
  
@@ -292,6 +292,7 @@ index 2d3b010..9a6c20f 100644
 +	const definition = `{"name":"caveman_caveman_retrieve","input_schema":{"type":"object"}}`
 +	const remove = `{"role":"system","content":[{"type":"tool_removal","tool":{"type":"tool_reference","name":"caveman_caveman_retrieve"}}]}`
 +	const add = `{"role":"system","content":[{"type":"tool_addition","tool":{"type":"tool_definition","definition":` + definition + `}}]}`
++	deferred := strings.Replace(add, `"input_schema":`, `"defer_loading":true,"input_schema":`, 1)
 +	const reply = `{"role":"assistant","content":[{"type":"text","text":"Done."}]}`
 +	input := `{"role":"user","content":[{"type":"text","text":` +
 +		strconv.Quote(strings.Repeat("the quick brown fox jumps over the lazy dog and keeps running. ", 20)) + `}]}`
@@ -301,6 +302,9 @@ index 2d3b010..9a6c20f 100644
 +	}{
 +		{"initial catalogue", "", `{"type":"auto"}`, true},
 +		{"removed", "," + remove, `{"type":"auto"}`, false},
++		{"replaced by deferred", "," + deferred, `{"type":"auto"}`, false},
++		{"re-added deferred", "," + remove + "," + reply + "," + input + "," + deferred, `{"type":"auto"}`, false},
++		{"replaced by active", "," + deferred + "," + reply + "," + input + "," + add, `{"type":"auto"}`, true},
 +		{"re-added", "," + remove + "," + reply + "," + input + "," + add, `{"type":"auto"}`, true},
 +		{"re-added but disabled", "," + remove + "," + reply + "," + input + "," + add, `{"type":"none"}`, false},
 +	} {
@@ -496,7 +500,7 @@ index 0c56ed9..3a52834 100644
  	default:
  		if authMode != AuthModeSubscription {
 diff --git i/proxy/internal/gateway/retrieve_tool.go w/proxy/internal/gateway/retrieve_tool.go
-index d8defa7..86a903e 100644
+index d8defa7..f56dcbd 100644
 --- i/proxy/internal/gateway/retrieve_tool.go
 +++ w/proxy/internal/gateway/retrieve_tool.go
 @@ -167,24 +167,37 @@ func geminiAllowsInjectedRetrieveTool(body []byte, root gatewayJSONSpan) bool {
@@ -584,7 +588,7 @@ index d8defa7..86a903e 100644
 +				if updated == nil {
 +					updated = make(map[string]bool)
 +				}
-+				updated[name] = kind == "tool_addition"
++				updated[name] = kind == "tool_addition" && toolDefinitionLoaded(source)
 +			}
 +		}
 +	}
@@ -609,24 +613,29 @@ index d8defa7..86a903e 100644
  type gatewayJSONSpan struct {
  	start int
  	end   int
-@@ -421,12 +486,15 @@ func providerUsesOpenAITools(provider string) bool {
+@@ -421,12 +486,20 @@ func providerUsesOpenAITools(provider string) bool {
  	}
  }
  
 -func toolNameInList(tools []any, match func(string) bool) bool {
++func toolDefinitionLoaded(tool map[string]any) bool {
++	deferred, ok := tool["defer_loading"]
++	return !ok || deferred == false
++}
++
 +func toolNameInList(tools []any, match func(string) bool, currentOnly bool) bool {
  	for _, t := range tools {
  		tm, _ := t.(map[string]any)
  		if tm == nil {
  			continue
  		}
-+		if deferred, ok := tm["defer_loading"]; currentOnly && ok && deferred != false {
++		if currentOnly && !toolDefinitionLoaded(tm) {
 +			continue
 +		}
  		if n, _ := tm["name"].(string); match(n) {
  			return true
  		}
-@@ -442,8 +510,8 @@ func toolNameInList(tools []any, match func(string) bool) bool {
+@@ -442,8 +515,8 @@ func toolNameInList(tools []any, match func(string) bool) bool {
  			ns, _ := tm["name"].(string)
  			members, _ := tm["tools"].([]any)
  			if ns != "" && toolNameInList(members, func(n string) bool {
@@ -751,7 +760,7 @@ index cdda11d..954360d 100644
  
  // toolSchemaCacheScope returns the suffix the strip/shrink contributes to a
 diff --git i/proxy/internal/gateway/websocket_route.go w/proxy/internal/gateway/websocket_route.go
-index 5eb6425..b220182 100644
+index 5eb6425..e38dfa3 100644
 --- i/proxy/internal/gateway/websocket_route.go
 +++ w/proxy/internal/gateway/websocket_route.go
 @@ -47,7 +47,7 @@ func hasUpgradeToken(headers http.Header) bool {
@@ -777,12 +786,12 @@ index 5eb6425..b220182 100644
 +		credential = providers.Credential{Key: strings.TrimSpace(token), Scheme: scheme}
 +	}
 +	mode := classifyCredential(credential)
-+	if credential.Scheme == "api_key" && !isPlaceholderProviderKey(credential.Key) {
-+		// A duplicate OAuth or subscription Bearer describes the selected
-+		// principal; a different Bearer must not reclassify the API key.
++	if credential.Scheme == "api_key" && !isPlaceholderProviderKey(credential.Key) && mode != AuthModeSubscription {
++		// Explicit API-key provenance disambiguates opaque keys. It does not
++		// turn a known subscription credential into PAYG.
 +		scheme, token, _ := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
 +		sameBearer := strings.EqualFold(scheme, "Bearer") && strings.TrimSpace(token) == credential.Key
-+		if !sameBearer || (mode != AuthModeOAuth && mode != AuthModeSubscription) {
++		if !sameBearer || mode != AuthModeOAuth {
 +			mode = AuthModePAYG
 +		}
 +	}
@@ -839,7 +848,7 @@ index 5eb6425..b220182 100644
  				resp.Body = websocketDuplexBody{duplex}
  			}
 diff --git i/proxy/internal/gateway/websocket_route_test.go w/proxy/internal/gateway/websocket_route_test.go
-index 675ee18..68f268f 100644
+index 675ee18..7cb60a6 100644
 --- i/proxy/internal/gateway/websocket_route_test.go
 +++ w/proxy/internal/gateway/websocket_route_test.go
 @@ -99,11 +99,20 @@ func waitWebSocketDone(t *testing.T, done <-chan struct{}) {
@@ -917,7 +926,7 @@ index 675ee18..68f268f 100644
  			conn, reader, resp := dialWebSocket(t, req)
  			if resp.StatusCode != 101 || resp.Header.Get("Sec-WebSocket-Accept") != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" || resp.Header.Get("Sec-WebSocket-Protocol") != "responses" || resp.Header.Get("X-Request-Id") != "upstream-ws" || resp.Header.Get("X-Cave-Private") != "" {
  				t.Fatalf("invalid relayed handshake: %d %v", resp.StatusCode, resp.Header)
-@@ -176,13 +200,119 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
+@@ -176,13 +200,122 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
  			waitWebSocketDone(t, backendDone)
  			waitWebSocketDone(t, handlerDone)
  			files, err := os.ReadDir(captureDir)
@@ -947,6 +956,9 @@ index 675ee18..68f268f 100644
 +		{"duplicated OAuth off", "/v1/responses", "ya29.test", "off", "", "bearer ya29.test", true, false},
 +		{"duplicated OAuth live zone", "/v1/responses", "ya29.test", "live_zone", "", "Bearer ya29.test", true, true},
 +		{"duplicated subscription off", "/v1/responses", "sess-test", "off", "", "Bearer sess-test", true, false},
++		{"subscription key without duplicate Bearer", "/v1/responses", "sess-test", "off", "", "", true, false},
++		{"subscription key with unrelated Bearer", "/v1/responses", "sess-test", "off", "", "Bearer sk-other", true, false},
++		{"subscription key live zone", "/v1/responses", "sess-test", "live_zone", "", "", true, true},
 +		{"API key with different OAuth-shaped bearer", "/v1/responses", "ya29.selected", "off", "", "Bearer ya29.other", true, true},
 +		{"OAuth live zone", "/v1/responses", "ya29.test", "live_zone", "", "Bearer ya29.test", false, true},
 +		{"subscription off", "/openai/v1/responses", "sess-test", "off", "", "", false, false},
@@ -1038,7 +1050,7 @@ index 675ee18..68f268f 100644
  func TestResponsesWebSocketClientCloseAndServerShutdown(t *testing.T) {
  	for _, closeServer := range []bool{false, true} {
  		t.Run(fmt.Sprintf("server_close=%v", closeServer), func(t *testing.T) {
-@@ -439,7 +569,11 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
+@@ -439,7 +572,11 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
  	defer upstream.Close()
  
  	srv := New(Config{
@@ -1051,7 +1063,7 @@ index 675ee18..68f268f 100644
  		ChatGPTUpstream: upstream.URL,
  		HTTPClient:      upstream.Client(),
  	})
-@@ -473,15 +607,15 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
+@@ -473,15 +610,15 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
  	if !ok {
  		t.Fatal("response body is not duplex")
  	}
@@ -1070,7 +1082,7 @@ index 675ee18..68f268f 100644
  		t.Fatalf("echoed %q, want %q", got, payload)
  	}
  	if seenAuth != "Bearer chatgpt-oauth-token" || seenAccount != "acct_codex_ws" || seenAgent != "" {
-@@ -492,13 +626,14 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
+@@ -492,13 +629,14 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
  	// and /w/opencode/openai/v1/responses) ChatGPT OAuth WebSocket upgrades must
  	// also route to the ChatGPT upstream instead of 404ing or hitting OpenAI PAYG.
  	for _, tc := range []struct {
@@ -1089,7 +1101,7 @@ index 675ee18..68f268f 100644
  	} {
  		t.Run(tc.name, func(t *testing.T) {
  			seenAuth, seenAccount, seenAgent = "", "", ""
-@@ -517,6 +652,32 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
+@@ -517,6 +655,32 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
  			if seenAuth != "Bearer chatgpt-oauth-token" || seenAccount != "acct_"+tc.agent || seenAgent != "" {
  				t.Fatalf("%s upstream headers auth=%q account=%q agent=%q", tc.path, seenAuth, seenAccount, seenAgent)
  			}
