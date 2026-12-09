@@ -113,6 +113,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 - **block-scaled cuBLASLt requires CUDA 12.8.** Local — [colibri PR #1896](https://github.com/JustVugg/colibri/pull/1896) (merged `a2ba7b13`), [colibri #2648](https://github.com/JustVugg/colibri/issues/2648) (closed), [colibri PR #2659](https://github.com/JustVugg/colibri/pull/2659) (merged `91a1f8a2`). Remove when upstream automatically disables tensor cores on older toolkits.
 - **The launcher applies tier defaults before backend selection, and strict V4 validation rejects launcher settings.** See [`colibri-gpu-launch-defaults.patch`](colibri-gpu-launch-defaults.patch).
+- **Strict Qwen38 validation rejects `COLI_CUDA_VISION`.** [colibri PR #3282](https://github.com/JustVugg/colibri/pull/3282) adds the CUDA vision path. Remove the [registry correction](colibri-gpu-launch-defaults.patch) when the pin accepts the opt-out for both Qwen engines.
 - **upstream OpenMP sizing tests depend on the host CPU quota.** See [`colibri-openmp-cgroup-quota.patch`](colibri-openmp-cgroup-quota.patch).
 - **test-c is only sandbox-validated on x86_64 Linux.** Local — —. Remove when the remaining supported platforms pass their sandbox checks.
 
