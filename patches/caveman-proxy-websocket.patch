@@ -3,48 +3,33 @@
 # intent: classify direct WebSocket credentials by provenance, require callable recovery, protect stored continuations, and preserve pass-through and frame boundaries.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622
 # removal: verify direct-route classification, tool-choice recovery, both continuation forms, and pass-through and framing separately against the pin.
-diff --git i/proxy/internal/gateway/retrieve_tool.go w/proxy/internal/gateway/retrieve_tool.go
-index d8defa7..d7c6200 100644
---- i/proxy/internal/gateway/retrieve_tool.go
-+++ w/proxy/internal/gateway/retrieve_tool.go
-@@ -173,9 +173,11 @@ func hasRetrieveTool(body []byte) bool {
- // hasMcpRetrieveTool accepts only a namespaced MCP spelling. Bare
- // caveman_retrieve may be an unrelated caller tool and cannot prove recovery.
- func hasMcpRetrieveTool(body []byte) bool {
--	return requestToolMatches(body, func(name string) bool {
--		return name != retrieveToolName && providers.IsRecoveryToolName(name)
--	})
-+	return requestToolMatches(body, isMcpRetrieveToolName)
-+}
-+
-+func isMcpRetrieveToolName(name string) bool {
-+	return name != retrieveToolName && providers.IsRecoveryToolName(name)
- }
- 
- func requestToolMatches(body []byte, match func(string) bool) bool {
-@@ -187,12 +189,19 @@ func requestToolMatches(body []byte, match func(string) bool) bool {
- 	if toolNameInList(tools, match) {
- 		return true
- 	}
--	// Codex (Desktop and newer CLI builds) declares its catalog in an input[]
--	// item {"type":"additional_tools","tools":[...]} instead of top-level tools.
-+	// Codex can declare tools in an input item, either as a catalogue or as
-+	// the result of a deferred client tool search.
- 	input, _ := root["input"].([]any)
- 	for _, item := range input {
- 		im, _ := item.(map[string]any)
--		if im == nil || im["type"] != "additional_tools" {
-+		kind, _ := im["type"].(string)
-+		switch kind {
-+		case "tool_search_output":
-+			if im["status"] != "completed" || im["execution"] != "client" {
-+				continue
-+			}
-+		case "additional_tools":
-+		default:
- 			continue
- 		}
- 		if tools, _ := im["tools"].([]any); toolNameInList(tools, match) {
+diff --git i/proxy/internal/gateway/chatgpt_test.go w/proxy/internal/gateway/chatgpt_test.go
+index 979a76a..4e5b0a0 100644
+--- i/proxy/internal/gateway/chatgpt_test.go
++++ w/proxy/internal/gateway/chatgpt_test.go
+@@ -1359,14 +1359,15 @@ func TestChatGPTInBodyRecoveryToolOpensCompression(t *testing.T) {
+ // namespace must not, wherever it appears.
+ func TestChatGPTUnprovenRecoveryToolsStayExact(t *testing.T) {
+ 	live := strings.Repeat("must stay exact ", 40)
+-	for _, tools := range []string{
+-		`[{"type":"function","name":"caveman_retrieve"}]`,
+-		`[{"type":"namespace","name":"functions","tools":[{"type":"function","name":"caveman_retrieve"}]}]`,
+-		`[{"type":"namespace","name":"mcp__other","tools":[{"type":"function","name":"caveman_retrieve"}]}]`,
+-		`[{"type":"namespace","name":"functions","tools":[{"type":"function","name":"mcp__caveman__caveman_retrieve"}]}]`,
++	for _, item := range []string{
++		`{"type":"additional_tools","role":"developer","tools":[{"type":"function","name":"caveman_retrieve"}]}`,
++		`{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"functions","tools":[{"type":"function","name":"caveman_retrieve"}]}]}`,
++		`{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"mcp__other","tools":[{"type":"function","name":"caveman_retrieve"}]}]}`,
++		`{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"functions","tools":[{"type":"function","name":"mcp__caveman__caveman_retrieve"}]}]}`,
++		`{"type":"tool_search_output","call_id":"search_1","status":"completed","execution":"client","tools":[{"type":"namespace","name":"mcp__caveman","tools":[{"type":"function","name":"caveman_retrieve"}]}]}`,
+ 	} {
+-		t.Run(tools, func(t *testing.T) {
+-			body := []byte(`{"model":"gpt-5.5","input":[{"type":"additional_tools","role":"developer","tools":` + tools + `},{"type":"message","role":"user","content":[{"type":"input_text","text":"` + live + `"}]}]}`)
++		t.Run(item, func(t *testing.T) {
++			body := []byte(`{"model":"gpt-5.5","tool_choice":"none","input":[` + item + `,{"type":"message","role":"user","content":[{"type":"input_text","text":"` + live + `"}]}]}`)
+ 			rt := &captureTransport{responses: []string{`{"id":"resp"}`}}
+ 			srv, sink, logs := chatgptCompressServer(rt, false)
+ 			req := httptest.NewRequest(http.MethodPost, "/chatgpt/responses", bytes.NewReader(body))
 diff --git i/proxy/internal/gateway/server_test.go w/proxy/internal/gateway/server_test.go
 index 9795627..68d4887 100644
 --- i/proxy/internal/gateway/server_test.go
@@ -325,7 +310,7 @@ index 675ee18..fce5c3d 100644
  	for _, closeServer := range []bool{false, true} {
  		t.Run(fmt.Sprintf("server_close=%v", closeServer), func(t *testing.T) {
 diff --git i/proxy/internal/gateway/websocket_transform.go w/proxy/internal/gateway/websocket_transform.go
-index bbfceba..ae60d30 100644
+index bbfceba..582974c 100644
 --- i/proxy/internal/gateway/websocket_transform.go
 +++ w/proxy/internal/gateway/websocket_transform.go
 @@ -5,6 +5,7 @@ import (
@@ -439,25 +424,27 @@ index bbfceba..ae60d30 100644
  	model, _ := jsonsplice.StringField(payload, root, "model")
  	meta := providers.RequestMetadata{
  		Provider: "openai",
-@@ -150,6 +186,96 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -150,6 +186,155 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  	return transform.Body, true
  }
  
 +// The catalogue declares which tools exist; tool_choice can narrow that set.
 +func wsRecoveryCallable(payload []byte, root jsonsplice.Span, outOfBand bool) bool {
-+	choice, explicit := jsonsplice.Field(payload, root, "tool_choice")
-+	if !explicit {
-+		return (outOfBand && !wsDeclaresToolCatalogue(payload, root)) || hasMcpRetrieveTool(payload)
++	acceptsRecovery := func(match func(string) bool) bool {
++		return wsResponseFunctionMatches(payload, root, func(name string) bool {
++			return name != retrieveToolName && providers.IsRecoveryToolName(name) && match(name)
++		})
 +	}
-+	if name, ok := jsonsplice.StringField(payload, root, "tool_choice"); ok {
-+		return (name == "auto" || name == "required") &&
-+			((outOfBand && !wsDeclaresToolCatalogue(payload, root)) || hasMcpRetrieveTool(payload))
++	choice, explicit := jsonsplice.Field(payload, root, "tool_choice")
++	name, _ := jsonsplice.StringField(payload, root, "tool_choice")
++	if !explicit || name == "auto" || name == "required" {
++		return (outOfBand && !wsDeclaresToolCatalogue(payload, root)) || acceptsRecovery(func(string) bool { return true })
 +	}
 +	kind, _ := jsonsplice.StringField(payload, choice, "type")
 +	switch kind {
 +	case "function":
 +		name, _ := jsonsplice.StringField(payload, choice, "name")
-+		return isMcpRetrieveToolName(name) && requestToolMatches(payload, func(declared string) bool { return declared == name })
++		return acceptsRecovery(func(declared string) bool { return declared == name })
 +	case "allowed_tools":
 +		mode, _ := jsonsplice.StringField(payload, choice, "mode")
 +		if mode != "auto" && mode != "required" {
@@ -471,10 +458,7 @@ index bbfceba..ae60d30 100644
 +		if !ok {
 +			return false
 +		}
-+		return requestToolMatches(payload, func(declared string) bool {
-+			if !isMcpRetrieveToolName(declared) {
-+				return false
-+			}
++		return acceptsRecovery(func(declared string) bool {
 +			for _, tool := range allowed {
 +				kind, _ := jsonsplice.StringField(payload, tool, "type")
 +				name, _ := jsonsplice.StringField(payload, tool, "name")
@@ -487,6 +471,66 @@ index bbfceba..ae60d30 100644
 +	default:
 +		return false
 +	}
++}
++
++// Responses has its own function catalogue. Keep deferred client search
++// evidence local to this gate, where the request's tool choice is checked.
++func wsResponseFunctionMatches(payload []byte, root jsonsplice.Span, match func(string) bool) bool {
++	functionMatches := func(tool jsonsplice.Span, namespace string) bool {
++		kind, _ := jsonsplice.StringField(payload, tool, "type")
++		name, _ := jsonsplice.StringField(payload, tool, "name")
++		// Codex dispatches the namespace and member separately. A different
++		// pair with the same flattened spelling is not the retrieval function.
++		return kind == "function" && name != "" && (namespace == "" || name == retrieveToolName) && match(namespace+name)
++	}
++	scan := func(tools jsonsplice.Span) bool {
++		items, _ := jsonsplice.Elements(payload, tools)
++		for _, tool := range items {
++			if functionMatches(tool, "") {
++				return true
++			}
++			kind, _ := jsonsplice.StringField(payload, tool, "type")
++			if kind != "namespace" {
++				continue
++			}
++			name, _ := jsonsplice.StringField(payload, tool, "name")
++			if name == "" {
++				continue
++			}
++			members, _ := jsonsplice.Field(payload, tool, "tools")
++			memberItems, _ := jsonsplice.Elements(payload, members)
++			namespace := name + "__"
++			for _, member := range memberItems {
++				if functionMatches(member, namespace) {
++					return true
++				}
++			}
++		}
++		return false
++	}
++	if tools, ok := jsonsplice.Field(payload, root, "tools"); ok && scan(tools) {
++		return true
++	}
++	input, _ := jsonsplice.Field(payload, root, "input")
++	items, _ := jsonsplice.Elements(payload, input)
++	for _, item := range items {
++		kind, _ := jsonsplice.StringField(payload, item, "type")
++		switch kind {
++		case "tool_search_output":
++			status, _ := jsonsplice.StringField(payload, item, "status")
++			execution, _ := jsonsplice.StringField(payload, item, "execution")
++			if status != "completed" || execution != "client" {
++				continue
++			}
++		case "additional_tools":
++		default:
++			continue
++		}
++		if tools, ok := jsonsplice.Field(payload, item, "tools"); ok && scan(tools) {
++			return true
++		}
++	}
++	return false
 +}
 +
 +func wsDeclaresToolCatalogue(payload []byte, root jsonsplice.Span) bool {
@@ -537,7 +581,7 @@ index bbfceba..ae60d30 100644
  	if len(buf) < 2 {
  		return 0, 0, false, 0, 0, false, maskKey, 0, true
 diff --git i/proxy/internal/gateway/websocket_transform_test.go w/proxy/internal/gateway/websocket_transform_test.go
-index ed28276..213e0b9 100644
+index ed28276..38f245c 100644
 --- i/proxy/internal/gateway/websocket_transform_test.go
 +++ w/proxy/internal/gateway/websocket_transform_test.go
 @@ -45,8 +45,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
@@ -568,7 +612,7 @@ index ed28276..213e0b9 100644
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +100,227 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -96,10 +100,236 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -709,6 +753,15 @@ index ed28276..213e0b9 100644
 +					{namespaced, `{"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"mcp__caveman__caveman_retrieve"}]}`, true},
 +					{loaded, `"auto"`, true},
 +					{loaded, `"none"`, false},
++					{loaded, `{"type":"function","name":"mcp__caveman__caveman_retrieve"}`, true},
++					{loaded, `{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"other"}]}`, false},
++					{search("completed", "client", []any{map[string]any{
++						"type": "namespace", "name": "mcp__caveman__caveman_retrieve", "tools": []any{},
++					}}), `"auto"`, false},
++					{search("completed", "client", []any{map[string]any{
++						"type": "namespace", "name": "mcp",
++						"tools": []any{map[string]any{"type": "function", "name": "caveman__caveman_retrieve"}},
++					}}), `"auto"`, false},
 +					{search("in_progress", "client", discovered), `"auto"`, false},
 +					{search("completed", "server", discovered), `"auto"`, false},
 +					{search("completed", "client", []any{}), `"auto"`, false},
@@ -797,7 +850,7 @@ index ed28276..213e0b9 100644
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +331,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -110,7 +340,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
