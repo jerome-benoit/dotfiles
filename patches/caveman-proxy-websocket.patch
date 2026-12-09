@@ -3,6 +3,25 @@
 # intent: classify direct WebSocket credentials by provenance, require callable recovery, protect stored continuations, and preserve pass-through and frame boundaries.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622
 # removal: verify direct-route classification, tool-choice recovery, both continuation forms, and pass-through and framing separately against the pin.
+diff --git i/proxy/internal/gateway/retrieve_tool.go w/proxy/internal/gateway/retrieve_tool.go
+index d8defa7..1e27f08 100644
+--- i/proxy/internal/gateway/retrieve_tool.go
++++ w/proxy/internal/gateway/retrieve_tool.go
+@@ -173,9 +173,11 @@ func hasRetrieveTool(body []byte) bool {
+ // hasMcpRetrieveTool accepts only a namespaced MCP spelling. Bare
+ // caveman_retrieve may be an unrelated caller tool and cannot prove recovery.
+ func hasMcpRetrieveTool(body []byte) bool {
+-	return requestToolMatches(body, func(name string) bool {
+-		return name != retrieveToolName && providers.IsRecoveryToolName(name)
+-	})
++	return requestToolMatches(body, isMcpRetrieveToolName)
++}
++
++func isMcpRetrieveToolName(name string) bool {
++	return name != retrieveToolName && providers.IsRecoveryToolName(name)
+ }
+ 
+ func requestToolMatches(body []byte, match func(string) bool) bool {
 diff --git i/proxy/internal/gateway/server_test.go w/proxy/internal/gateway/server_test.go
 index 9795627..68d4887 100644
 --- i/proxy/internal/gateway/server_test.go
@@ -283,7 +302,7 @@ index 675ee18..fce5c3d 100644
  	for _, closeServer := range []bool{false, true} {
  		t.Run(fmt.Sprintf("server_close=%v", closeServer), func(t *testing.T) {
 diff --git i/proxy/internal/gateway/websocket_transform.go w/proxy/internal/gateway/websocket_transform.go
-index bbfceba..fe4cd90 100644
+index bbfceba..ae60d30 100644
 --- i/proxy/internal/gateway/websocket_transform.go
 +++ w/proxy/internal/gateway/websocket_transform.go
 @@ -5,6 +5,7 @@ import (
@@ -378,7 +397,7 @@ index bbfceba..fe4cd90 100644
  }
  
  func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte, bool) {
-@@ -124,6 +148,30 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -124,6 +148,18 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  	if !ok || typ != "response.create" {
  		return nil, false
  	}
@@ -388,31 +407,65 @@ index bbfceba..fe4cd90 100644
 +		// The call may be in the stored turn; the delta cannot rule out CCR output.
 +		return nil, false
 +	}
-+	if _, explicit := jsonsplice.Field(payload, root, "tool_choice"); explicit {
-+		choice, ok := jsonsplice.StringField(payload, root, "tool_choice")
-+		// A restricted choice does not prove that the retrieval tool is callable.
-+		if !ok || (choice != "auto" && choice != "required") {
-+			return nil, false
-+		}
-+	}
-+	// A declared catalogue takes precedence over out-of-band recovery.
-+	if w.srv.recoveryViaMCP && wsDeclaresToolCatalogue(payload, root) && !hasMcpRetrieveTool(payload) {
++	if !wsRecoveryCallable(payload, root, w.srv.recoveryViaMCP) {
 +		return nil, false
 +	}
-+	if w.authMode == AuthModeSubscription || w.authMode == AuthModeOAuth {
-+		if !w.srv.liveZoneCompressionAllowed(wsOpenAIAdapter, payload) {
-+			return nil, false
-+		}
-+	} else if !w.srv.mcpRecoveryAvailable(payload) {
++	if (w.authMode == AuthModeSubscription || w.authMode == AuthModeOAuth) && !w.srv.liveZoneConfigured(wsOpenAIAdapter) {
 +		return nil, false
 +	}
  	model, _ := jsonsplice.StringField(payload, root, "model")
  	meta := providers.RequestMetadata{
  		Provider: "openai",
-@@ -150,6 +198,50 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -150,6 +186,96 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  	return transform.Body, true
  }
  
++// The catalogue declares which tools exist; tool_choice can narrow that set.
++func wsRecoveryCallable(payload []byte, root jsonsplice.Span, outOfBand bool) bool {
++	choice, explicit := jsonsplice.Field(payload, root, "tool_choice")
++	if !explicit {
++		return (outOfBand && !wsDeclaresToolCatalogue(payload, root)) || hasMcpRetrieveTool(payload)
++	}
++	if name, ok := jsonsplice.StringField(payload, root, "tool_choice"); ok {
++		return (name == "auto" || name == "required") &&
++			((outOfBand && !wsDeclaresToolCatalogue(payload, root)) || hasMcpRetrieveTool(payload))
++	}
++	kind, _ := jsonsplice.StringField(payload, choice, "type")
++	switch kind {
++	case "function":
++		name, _ := jsonsplice.StringField(payload, choice, "name")
++		return isMcpRetrieveToolName(name) && requestToolMatches(payload, func(declared string) bool { return declared == name })
++	case "allowed_tools":
++		mode, _ := jsonsplice.StringField(payload, choice, "mode")
++		if mode != "auto" && mode != "required" {
++			return false
++		}
++		tools, ok := jsonsplice.Field(payload, choice, "tools")
++		if !ok {
++			return false
++		}
++		allowed, ok := jsonsplice.Elements(payload, tools)
++		if !ok {
++			return false
++		}
++		return requestToolMatches(payload, func(declared string) bool {
++			if !isMcpRetrieveToolName(declared) {
++				return false
++			}
++			for _, tool := range allowed {
++				kind, _ := jsonsplice.StringField(payload, tool, "type")
++				name, _ := jsonsplice.StringField(payload, tool, "name")
++				if kind == "function" && name == declared {
++					return true
++				}
++			}
++			return false
++		})
++	default:
++		return false
++	}
++}
++
 +func wsDeclaresToolCatalogue(payload []byte, root jsonsplice.Span) bool {
 +	if _, ok := jsonsplice.Field(payload, root, "tools"); ok {
 +		return true
@@ -461,7 +514,7 @@ index bbfceba..fe4cd90 100644
  	if len(buf) < 2 {
  		return 0, 0, false, 0, 0, false, maskKey, 0, true
 diff --git i/proxy/internal/gateway/websocket_transform_test.go w/proxy/internal/gateway/websocket_transform_test.go
-index ed28276..f5e44c8 100644
+index ed28276..2107170 100644
 --- i/proxy/internal/gateway/websocket_transform_test.go
 +++ w/proxy/internal/gateway/websocket_transform_test.go
 @@ -45,8 +45,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
@@ -492,7 +545,7 @@ index ed28276..f5e44c8 100644
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +100,174 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -96,10 +100,203 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -587,15 +640,44 @@ index ed28276..f5e44c8 100644
 +						t.Fatal("configured MCP overrode a catalogue without retrieval")
 +					}
 +				}
-+				for _, choice := range []string{`"none"`, `{"type":"function","name":"a_tool"}`} {
-+					restricted := append([]byte(`{"tool_choice":`+choice+`,`), rawPayload[1:]...)
-+					restrictedFrame := encodeMaskedWSTextFrame(restricted)
++				namespaced, err := json.Marshal(map[string]any{
++					"type": "response.create", "model": "gpt-5.4",
++					"input": append(reqObj["input"].([]any), map[string]any{
++						"type": "additional_tools",
++						"tools": []any{map[string]any{
++							"type": "namespace", "name": "mcp__caveman",
++							"tools": []any{map[string]any{"type": "function", "name": "caveman_retrieve"}},
++						}},
++					}),
++				})
++				if err != nil {
++					t.Fatal(err)
++				}
++				for _, tc := range []struct {
++					body       []byte
++					choice     string
++					compressed bool
++				}{
++					{rawPayload, `"none"`, false},
++					{rawPayload, `{"type":"function","name":"a_tool"}`, false},
++					{rawPayload, `{"type":"function","name":"mcp__caveman__other_retrieve"}`, false},
++					{rawPayload, `{"type":"function","name":"mcp__caveman__caveman_retrieve"}`, true},
++					{withoutTool, `{"type":"function","name":"mcp__caveman__caveman_retrieve"}`, false},
++					{rawPayload, `{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"a_tool"}]}`, false},
++					{namespaced, `{"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"mcp__caveman__caveman_retrieve"}]}`, true},
++				} {
++					body := append([]byte(`{"tool_choice":`+tc.choice+`,`), tc.body[1:]...)
++					request := encodeMaskedWSTextFrame(body)
 +					sink.written.Reset()
-+					if _, err := rw.Write(restrictedFrame); err != nil {
++					if _, err := rw.Write(request); err != nil {
 +						t.Fatal(err)
 +					}
-+					if !bytes.Equal(sink.written.Bytes(), restrictedFrame) {
-+						t.Fatalf("frame was rewritten with restricted tool choice %s", choice)
++					if tc.compressed {
++						if !strings.Contains(decodeMaskedWSTextFrame(t, sink.written.Bytes()), "<<ccr:") {
++							t.Fatalf("callable recovery did not enable compression: %s", tc.choice)
++						}
++					} else if !bytes.Equal(sink.written.Bytes(), request) {
++						t.Fatalf("frame was rewritten without callable recovery: %s", tc.choice)
 +					}
 +				}
 +			})
@@ -668,7 +750,7 @@ index ed28276..f5e44c8 100644
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +278,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -110,7 +307,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
