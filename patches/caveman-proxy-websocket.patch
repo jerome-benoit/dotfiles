@@ -1,9 +1,3 @@
-# base: JuliusBrussee/caveman c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97
-# prerequisites: none
-# intent: classify direct WebSocket credentials by provenance, require callable recovery, protect stored continuations, and preserve pass-through and frame boundaries.
-# compatibility: pass through ambiguous Responses catalogues and stored continuations with unpaired tool outputs.
-# upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622
-# removal: verify direct-route classification, tool-choice recovery, both continuation forms, and pass-through and framing separately against the pin.
 diff --git i/proxy/cmd/caveman-proxy/main.go w/proxy/cmd/caveman-proxy/main.go
 index 69f5795..90f1a24 100644
 --- i/proxy/cmd/caveman-proxy/main.go
@@ -480,7 +474,7 @@ index cdda11d..954360d 100644
  
  // toolSchemaCacheScope returns the suffix the strip/shrink contributes to a
 diff --git i/proxy/internal/gateway/websocket_route.go w/proxy/internal/gateway/websocket_route.go
-index 5eb6425..9de2562 100644
+index 5eb6425..b220182 100644
 --- i/proxy/internal/gateway/websocket_route.go
 +++ w/proxy/internal/gateway/websocket_route.go
 @@ -47,7 +47,7 @@ func hasUpgradeToken(headers http.Header) bool {
@@ -492,7 +486,7 @@ index 5eb6425..9de2562 100644
  	if !validateWebSocketOpening(w, r) {
  		return
  	}
-@@ -75,14 +75,25 @@ func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adap
+@@ -75,14 +75,31 @@ func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adap
  		providerHeaderError(w, r, err)
  		return
  	}
@@ -507,7 +501,13 @@ index 5eb6425..9de2562 100644
 +	}
 +	mode := classifyCredential(credential)
 +	if credential.Scheme == "api_key" && !isPlaceholderProviderKey(credential.Key) {
-+		mode = AuthModePAYG
++		// A duplicate OAuth or subscription Bearer describes the selected
++		// principal; a different Bearer must not reclassify the API key.
++		scheme, token, _ := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
++		sameBearer := strings.EqualFold(scheme, "Bearer") && strings.TrimSpace(token) == credential.Key
++		if !sameBearer || (mode != AuthModeOAuth && mode != AuthModeSubscription) {
++			mode = AuthModePAYG
++		}
 +	}
 +	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc, mode, scope)
  }
@@ -520,7 +520,7 @@ index 5eb6425..9de2562 100644
  	if !validateWebSocketOpening(w, r) {
  		return
  	}
-@@ -105,7 +116,7 @@ func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstre
+@@ -105,7 +122,7 @@ func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstre
  		return
  	}
  	headers := chatGPTRequestHeaders(r.Header)
@@ -529,7 +529,7 @@ index 5eb6425..9de2562 100644
  }
  
  func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
-@@ -127,7 +138,7 @@ func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
+@@ -127,7 +144,7 @@ func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
  	return true
  }
  
@@ -538,7 +538,7 @@ index 5eb6425..9de2562 100644
  	for _, name := range []string{"Content-Type", "Content-Length", "Content-Encoding", "Accept-Encoding"} {
  		headers.Del(name)
  	}
-@@ -143,6 +154,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
+@@ -143,6 +160,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
  	if transport == nil {
  		transport = http.DefaultTransport
  	}
@@ -546,7 +546,7 @@ index 5eb6425..9de2562 100644
  	var responseBody io.ReadCloser
  	defer func() {
  		// Also closes a 101 response when hijacking the client fails, before the
-@@ -175,10 +187,12 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
+@@ -175,10 +193,12 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
  				}
  				// Intercept uncompressed RFC 6455 client response.create frames for
  				// OpenAI/Codex Responses WebSocket routes when compression is active.
@@ -562,7 +562,7 @@ index 5eb6425..9de2562 100644
  				resp.Body = websocketDuplexBody{duplex}
  			}
 diff --git i/proxy/internal/gateway/websocket_route_test.go w/proxy/internal/gateway/websocket_route_test.go
-index 675ee18..6640050 100644
+index 675ee18..68f268f 100644
 --- i/proxy/internal/gateway/websocket_route_test.go
 +++ w/proxy/internal/gateway/websocket_route_test.go
 @@ -99,11 +99,20 @@ func waitWebSocketDone(t *testing.T, done <-chan struct{}) {
@@ -640,7 +640,7 @@ index 675ee18..6640050 100644
  			conn, reader, resp := dialWebSocket(t, req)
  			if resp.StatusCode != 101 || resp.Header.Get("Sec-WebSocket-Accept") != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" || resp.Header.Get("Sec-WebSocket-Protocol") != "responses" || resp.Header.Get("X-Request-Id") != "upstream-ws" || resp.Header.Get("X-Cave-Private") != "" {
  				t.Fatalf("invalid relayed handshake: %d %v", resp.StatusCode, resp.Header)
-@@ -176,13 +200,117 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
+@@ -176,13 +200,119 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
  			waitWebSocketDone(t, backendDone)
  			waitWebSocketDone(t, handlerDone)
  			files, err := os.ReadDir(captureDir)
@@ -667,7 +667,9 @@ index 675ee18..6640050 100644
 +		{"opaque bearer without API key", "/v1/responses", "opaque-key", "off", "", "Bearer opaque-key", false, false},
 +		{"opaque lowercase bearer without API key", "/v1/responses", "opaque-key", "off", "", "bearer opaque-key", false, false},
 +		{"oauth off", "/v1/responses", "ya29.test", "off", "", "", false, false},
-+		{"API key with matching OAuth-shaped bearer", "/v1/responses", "ya29.test", "off", "", "bearer ya29.test", true, true},
++		{"duplicated OAuth off", "/v1/responses", "ya29.test", "off", "", "bearer ya29.test", true, false},
++		{"duplicated OAuth live zone", "/v1/responses", "ya29.test", "live_zone", "", "Bearer ya29.test", true, true},
++		{"duplicated subscription off", "/v1/responses", "sess-test", "off", "", "Bearer sess-test", true, false},
 +		{"API key with different OAuth-shaped bearer", "/v1/responses", "ya29.selected", "off", "", "Bearer ya29.other", true, true},
 +		{"OAuth live zone", "/v1/responses", "ya29.test", "live_zone", "", "Bearer ya29.test", false, true},
 +		{"subscription off", "/openai/v1/responses", "sess-test", "off", "", "", false, false},
@@ -759,7 +761,7 @@ index 675ee18..6640050 100644
  func TestResponsesWebSocketClientCloseAndServerShutdown(t *testing.T) {
  	for _, closeServer := range []bool{false, true} {
  		t.Run(fmt.Sprintf("server_close=%v", closeServer), func(t *testing.T) {
-@@ -439,7 +567,11 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
+@@ -439,7 +569,11 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
  	defer upstream.Close()
  
  	srv := New(Config{
@@ -772,7 +774,7 @@ index 675ee18..6640050 100644
  		ChatGPTUpstream: upstream.URL,
  		HTTPClient:      upstream.Client(),
  	})
-@@ -473,15 +605,15 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
+@@ -473,15 +607,15 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
  	if !ok {
  		t.Fatal("response body is not duplex")
  	}
@@ -791,7 +793,7 @@ index 675ee18..6640050 100644
  		t.Fatalf("echoed %q, want %q", got, payload)
  	}
  	if seenAuth != "Bearer chatgpt-oauth-token" || seenAccount != "acct_codex_ws" || seenAgent != "" {
-@@ -492,13 +624,14 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
+@@ -492,13 +626,14 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
  	// and /w/opencode/openai/v1/responses) ChatGPT OAuth WebSocket upgrades must
  	// also route to the ChatGPT upstream instead of 404ing or hitting OpenAI PAYG.
  	for _, tc := range []struct {
@@ -810,7 +812,7 @@ index 675ee18..6640050 100644
  	} {
  		t.Run(tc.name, func(t *testing.T) {
  			seenAuth, seenAccount, seenAgent = "", "", ""
-@@ -517,6 +650,32 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
+@@ -517,6 +652,32 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
  			if seenAuth != "Bearer chatgpt-oauth-token" || seenAccount != "acct_"+tc.agent || seenAgent != "" {
  				t.Fatalf("%s upstream headers auth=%q account=%q agent=%q", tc.path, seenAuth, seenAccount, seenAgent)
  			}

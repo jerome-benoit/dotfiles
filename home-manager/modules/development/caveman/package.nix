@@ -82,6 +82,7 @@ let
     ];
     strictDeps = true;
     doCheck = true;
+    __darwinAllowLocalNetworking = stdenvNoCC.hostPlatform.isDarwin;
     inherit pnpmWorkspaces;
     pnpmDeps = fetchPnpmDeps {
       pname = "caveman";
@@ -128,7 +129,7 @@ let
       node --test --test-name-pattern='^OpenCode (Code Mode keeps the literal config root|V2 Code Mode discovers)' ./packages/cli/tests/codemode.runtime.mjs
       CAVEMAN_TEST_SHELL=${lib.getExe bash} \
         node --test --test-name-pattern='^(disable opencode (restores relative XDG|clears Auto only)|doctor (and Shrink follow their OpenCode install roots|refuses an OpenCode 2 migration into its restored config target|flags an opencode install that predates the opencode-go route|repairs missing OpenCode 1 MCP)|enable/status/disable opencode preserves and routes OpenCode 2)' ./packages/cli/tests/native-enable.runtime.mjs
-      node --test --test-name-pattern='^wrap opencode reuses only a proven request-scoped proxy' ./packages/cli/tests/wrap.runtime.mjs
+      node --test --test-name-pattern='^wrap opencode routes compression only with request-scoped recovery proof' ./packages/cli/tests/wrap.runtime.mjs
       runHook postCheck
     '';
 
