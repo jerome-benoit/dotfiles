@@ -49,6 +49,8 @@ let
     postCheck = ''
       checkFlags=(-count=1 -run '^(TestWebSocketResponsesFrameCompressionAndPassthrough|TestResponsesWebSocket.*|TestChatGPTResponsesWebSocketRelayAndOriginGuard)$')
       buildGoDir test ./proxy/internal/gateway
+      checkFlags=(-count=1 -run '^TestOpenAISelectedCredentialPreservesProvenance$')
+      buildGoDir test ./proxy/internal/standalone
       checkFlags=(-count=1 -run '^Test(StructuredHTTPStatusAnnotation|AnnotateOmittedLogAndCode)$')
       buildGoDir test ./engine/trim2
     '';
