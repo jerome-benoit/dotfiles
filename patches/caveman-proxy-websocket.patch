@@ -1,830 +1,47 @@
 # base: JuliusBrussee/caveman c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97
 # prerequisites: none
-# intent: preserve Responses pass-through and frame boundaries, and require callable recovery on OpenCode HTTP and WebSocket requests.
-# compatibility: pass through ambiguous Responses catalogues and stored continuations with unpaired tool outputs.
-# upstream: https://github.com/JuliusBrussee/caveman/pull/1638 (subscription gate); https://github.com/JuliusBrussee/caveman/pull/1637 (framing).
-# issues: https://github.com/JuliusBrussee/caveman/issues/1621; https://github.com/JuliusBrussee/caveman/issues/1622.
-# removal: verify framing, subscription provenance, both continuation forms, and OpenCode Compress and Pixel recovery separately.
-diff --git i/proxy/cmd/caveman-proxy/main.go w/proxy/cmd/caveman-proxy/main.go
-index 69f5795..90f1a24 100644
---- i/proxy/cmd/caveman-proxy/main.go
-+++ w/proxy/cmd/caveman-proxy/main.go
-@@ -378,6 +378,7 @@ func runServe(logger *slog.Logger) {
- 	// Publish active gate inputs so a later wrap can prove a reused proxy matches
- 	// its requested recovery contract before making a compression claim.
- 	state.RecoveryViaMCP = env.String("CAVEMAN_RECOVERY", "") == "mcp"
-+	state.OpenCodeRequestRecovery = true
- 	state.CompatUpstreams = compatUpstreams(cfg)
- 	state.ProviderUpstreams = standalone.ProviderUpstreams(cfg)
- 	state.CompatForwardHeaders = make(map[string][]string)
-diff --git i/proxy/cmd/caveman-proxy/status_test.go w/proxy/cmd/caveman-proxy/status_test.go
-index b167d0f..ce406ab 100644
---- i/proxy/cmd/caveman-proxy/status_test.go
-+++ w/proxy/cmd/caveman-proxy/status_test.go
-@@ -196,6 +196,7 @@ func TestRunStatusRequiresThisListenerGeneration(t *testing.T) {
- 				state.InstanceToken = listenerToken
- 			}
- 			state.ProviderUpstreams = map[string]string{"openai": "https://api.openai.com"}
-+			state.OpenCodeRequestRecovery = true
- 			if err := runstate.Write(home, state); err != nil {
- 				t.Fatal(err)
- 			}
-@@ -210,10 +211,11 @@ func TestRunStatusRequiresThisListenerGeneration(t *testing.T) {
- 				t.Fatal(err)
- 			}
- 			if matching {
--				if got.Owner != "start" || got.InstanceToken != listenerToken || got.ProviderUpstreams["openai"] != "https://api.openai.com" {
-+				if got.Owner != "start" || got.InstanceToken != listenerToken ||
-+					got.ProviderUpstreams["openai"] != "https://api.openai.com" || !got.OpenCodeRequestRecovery {
- 					t.Fatalf("matching listener did not publish its route: %s", out)
- 				}
--			} else if got.Owner != "unknown" || got.InstanceToken != "" || len(got.ProviderUpstreams) != 0 {
-+			} else if got.Owner != "unknown" || got.InstanceToken != "" || len(got.ProviderUpstreams) != 0 || got.OpenCodeRequestRecovery {
- 				t.Fatalf("stale listener identity authorized routing: %s", out)
- 			}
- 		})
-diff --git i/proxy/internal/gateway/chatgpt.go w/proxy/internal/gateway/chatgpt.go
-index 46ded50..177d1e0 100644
---- i/proxy/internal/gateway/chatgpt.go
-+++ w/proxy/internal/gateway/chatgpt.go
-@@ -98,6 +98,10 @@ func (s *Server) prepareChatGPTSession(r *http.Request, evidence requestEvidence
- //     counts with TotalCostUSD 0 — subscription traffic has no per-token
- //     price, and pricing it at API rates would be a fake number.
- func (s *Server) chatgpt(w http.ResponseWriter, r *http.Request) {
-+	s.chatgptForRoute(w, r, defaultRecovery)
-+}
-+
-+func (s *Server) chatgptForRoute(w http.ResponseWriter, r *http.Request, scope recoveryScope) {
- 	start := time.Now()
- 	requestID := id.NewUUIDv7()
- 	traceID := traceIDFrom(r)
-@@ -128,7 +132,7 @@ func (s *Server) chatgpt(w http.ResponseWriter, r *http.Request) {
- 	}
- 	if r.Method == http.MethodGet && r.URL.RawPath == "" && suffix == "/responses" &&
- 		strings.EqualFold(r.Header.Get("Upgrade"), "websocket") && hasUpgradeToken(r.Header) {
--		s.chatGPTWebSocket(w, r, upstreamURL, requestID, rc)
-+		s.chatGPTWebSocket(w, r, upstreamURL, requestID, rc, scope)
- 		return
- 	}
- 	if r.Method == http.MethodGet && suffix == "/models" && s.autoOffered() {
-@@ -146,7 +150,7 @@ func (s *Server) chatgpt(w http.ResponseWriter, r *http.Request) {
- 			io.Closer
- 		}{io.MultiReader(bytes.NewReader(head), original), original}
- 		if namesAutoHead(head, r.Header.Get("Content-Encoding")) {
--			s.chatGPTAutoDoor(w, r, rc, requestID, traceID, upstreamURL, suffix, start, evidence)
-+			s.chatGPTAutoDoor(w, r, rc, requestID, traceID, upstreamURL, suffix, start, evidence, scope)
- 			return
- 		}
- 	}
-@@ -219,7 +223,7 @@ func (s *Server) chatgpt(w http.ResponseWriter, r *http.Request) {
- 				skipReason = "body_over_limit"
- 			case decodeErr != nil:
- 				skipReason = "content_encoding_unsupported"
--			case !s.mcpRecoveryAvailable(logicalBody):
-+			case !s.mcpRecoveryAvailable(logicalBody, scope):
- 				skipReason = "recovery_unproven"
- 			case inspectErr != nil:
- 				skipReason = "inspect_failed"
-diff --git i/proxy/internal/gateway/chatgpt_auto.go w/proxy/internal/gateway/chatgpt_auto.go
-index 5c47f87..0f3136a 100644
---- i/proxy/internal/gateway/chatgpt_auto.go
-+++ w/proxy/internal/gateway/chatgpt_auto.go
-@@ -161,7 +161,7 @@ func chatGPTAutoBody(captured []byte, contentEncoding string) (body []byte, tooL
- // rate-limit 429 and a 401 or 403, which are returned. A 5xx on a moved model
- // is returned and rejects the decision. The agent reads the Auto id it sent
- // as the model.
--func (s *Server) chatGPTAuto(w http.ResponseWriter, r *http.Request, rc RequestContext, requestID, traceID, upstreamURL, suffix string, start time.Time, evidence requestEvidence, body []byte) {
-+func (s *Server) chatGPTAuto(w http.ResponseWriter, r *http.Request, rc RequestContext, requestID, traceID, upstreamURL, suffix string, start time.Time, evidence requestEvidence, body []byte, scope recoveryScope) {
- 	fallback := autoFallback["openai"]
- 	asked, ok := setModel(body, fallback)
- 	if !ok {
-@@ -207,7 +207,11 @@ func (s *Server) chatGPTAuto(w http.ResponseWriter, r *http.Request, rc RequestC
- 	transform := providers.TransformResult{Body: asked, OptimizerIDs: []string{}}
- 	var comp *compressionOutcome
- 	lockedRoutes, planAllowed := compiledPlanRoutes(r.Header)
--	eligible := turn && rc.RuntimeMode == "compress" && s.compressor != nil && s.liveZoneCompressionAllowed(adapter, nil) && planAllowed && inspectErr == nil
-+	var recoveryBody []byte
-+	if scope == openCodeResponsesRecovery {
-+		recoveryBody = asked
-+	}
-+	eligible := turn && rc.RuntimeMode == "compress" && s.compressor != nil && s.liveZoneCompressionAllowed(adapter, recoveryBody, scope) && planAllowed && inspectErr == nil
- 	// As in chatgpt.go: a conversation pinned raw goes out as sent.
- 	if eligible && !s.rawPinned(adapter, meta, asked) && s.cacheEpochAllows(r, adapter, meta, asked, evidence.SessionID) {
- 		comp = s.compressRequest(adapter, asked, meta, &transform, requestID, lockedRoutes)
-@@ -548,7 +552,7 @@ func namesAutoHead(head []byte, encoding string) bool {
- // fits CAVE_MAX_REQUEST_BYTES and decodes whole goes through chatGPTAuto; a
- // bigger one streams on gpt-6.1-sol, unrouted, with only its model changed.
- // The turn never fails for its size, and the literal id never goes upstream.
--func (s *Server) chatGPTAutoDoor(w http.ResponseWriter, r *http.Request, rc RequestContext, requestID, traceID, upstreamURL, suffix string, start time.Time, evidence requestEvidence) {
-+func (s *Server) chatGPTAutoDoor(w http.ResponseWriter, r *http.Request, rc RequestContext, requestID, traceID, upstreamURL, suffix string, start time.Time, evidence requestEvidence, scope recoveryScope) {
- 	encoding := r.Header.Get("Content-Encoding")
- 	maxBytes := env.Int("CAVE_MAX_REQUEST_BYTES", 33554432)
- 	raw, err := io.ReadAll(io.LimitReader(r.Body, int64(maxBytes)+1))
-@@ -558,7 +562,7 @@ func (s *Server) chatGPTAutoDoor(w http.ResponseWriter, r *http.Request, rc Requ
- 		if ok {
- 			r = r.Clone(r.Context())
- 			r.Header.Del("Content-Encoding")
--			s.chatGPTAuto(w, r, rc, requestID, traceID, upstreamURL, suffix, start, evidence, body)
-+			s.chatGPTAuto(w, r, rc, requestID, traceID, upstreamURL, suffix, start, evidence, body, scope)
- 			return
- 		}
- 		if !tooLarge {
-diff --git i/proxy/internal/gateway/chatgpt_test.go w/proxy/internal/gateway/chatgpt_test.go
-index 979a76a..343496e 100644
---- i/proxy/internal/gateway/chatgpt_test.go
-+++ w/proxy/internal/gateway/chatgpt_test.go
-@@ -1359,14 +1359,15 @@ func TestChatGPTInBodyRecoveryToolOpensCompression(t *testing.T) {
- // namespace must not, wherever it appears.
- func TestChatGPTUnprovenRecoveryToolsStayExact(t *testing.T) {
- 	live := strings.Repeat("must stay exact ", 40)
--	for _, tools := range []string{
--		`[{"type":"function","name":"caveman_retrieve"}]`,
--		`[{"type":"namespace","name":"functions","tools":[{"type":"function","name":"caveman_retrieve"}]}]`,
--		`[{"type":"namespace","name":"mcp__other","tools":[{"type":"function","name":"caveman_retrieve"}]}]`,
--		`[{"type":"namespace","name":"functions","tools":[{"type":"function","name":"mcp__caveman__caveman_retrieve"}]}]`,
-+	for _, item := range []string{
-+		`{"type":"additional_tools","role":"developer","tools":[{"type":"function","name":"caveman_retrieve"}]}`,
-+		`{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"functions","tools":[{"type":"function","name":"caveman_retrieve"}]}]}`,
-+		`{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"mcp__other","tools":[{"type":"function","name":"caveman_retrieve"}]}]}`,
-+		`{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"functions","tools":[{"type":"function","name":"mcp__caveman__caveman_retrieve"}]}]}`,
-+		`{"type":"tool_search_output","call_id":"search_1","status":"completed","execution":"client","tools":[{"type":"namespace","name":"mcp__caveman","tools":[{"type":"function","name":"caveman_retrieve"}]}]}`,
- 	} {
--		t.Run(tools, func(t *testing.T) {
--			body := []byte(`{"model":"gpt-5.5","input":[{"type":"additional_tools","role":"developer","tools":` + tools + `},{"type":"message","role":"user","content":[{"type":"input_text","text":"` + live + `"}]}]}`)
-+		t.Run(item, func(t *testing.T) {
-+			body := []byte(`{"model":"gpt-5.5","tool_choice":"none","input":[` + item + `,{"type":"message","role":"user","content":[{"type":"input_text","text":"` + live + `"}]}]}`)
- 			rt := &captureTransport{responses: []string{`{"id":"resp"}`}}
- 			srv, sink, logs := chatgptCompressServer(rt, false)
- 			req := httptest.NewRequest(http.MethodPost, "/chatgpt/responses", bytes.NewReader(body))
-@@ -1384,6 +1385,61 @@ func TestChatGPTUnprovenRecoveryToolsStayExact(t *testing.T) {
- 			}
- 		})
- 	}
-+	const tool = `{"type":"function","name":"caveman_caveman_retrieve","parameters":{"type":"object"}}`
-+	const retrieveName = "caveman_caveman_retrieve"
-+	const tools = `"tools":[` + tool + `],`
-+	const lead = `{"type":"additional_tools","role":"developer","tools":[` + tool + `]},`
-+	const withdrawn = `{"type":"message","role":"developer","content":"These tools are no longer available. Do not call them: ` + retrieveName + `."},`
-+	liveOutput := `{"type":"function_call_output","call_id":"call_1","output":"` + live + `"}`
-+	user := `{"type":"message","role":"user","content":[{"type":"input_text","text":"` + live + `"}]}`
-+	for _, tt := range []struct {
-+		name, fields, input string
-+		recoverable         bool
-+	}{
-+		{"shared proxy stamp only", "", user, false},
-+		{"disabled tool", tools + `"tool_choice":"none",`, user, false},
-+		{"deferred tool", `"tools":[` + strings.Replace(tool, `"type":"function"`, `"type":"function","defer_loading":true`, 1) + `],`, user, false},
-+		{"homonymous custom tool", `"tools":[{"type":"custom","name":"` + retrieveName + `"}],`, user, false},
-+		{"direct OpenCode tool", tools, user, true},
-+		{"selected function", tools + `"tool_choice":{"type":"function","name":"` + retrieveName + `"},`, user, true},
-+		{"permitted function", tools + `"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"` + retrieveName + `"}]},`, user, true},
-+		{"excluded function", tools + `"tool_choice":{"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"other"}]},`, user, false},
-+		{"leading catalogue", "", lead + user, true},
-+		{"late declaration", "", user + `,` + strings.TrimSuffix(lead, ","), false},
-+		{"withdrawn declaration", "", lead + withdrawn + user, false},
-+		{"continued catalogue", `"previous_response_id":"resp_1",`, lead + user, false},
-+		{"unpaired output with previous response", tools + `"previous_response_id":"resp_1",`, liveOutput, false},
-+		{"unpaired output with conversation", tools + `"conversation":"conv_1",`, liveOutput, false},
-+		{"paired ordinary output", tools + `"conversation":"conv_1",`, `{"type":"function_call","call_id":"call_1","name":"read","arguments":"{}"},` + liveOutput, true},
-+		{"paired recovered output", tools + `"conversation":"conv_1",`, `{"type":"function_call","call_id":"call_1","name":"` + retrieveName + `","arguments":"{}"},` + liveOutput, false},
-+	} {
-+		t.Run(tt.name, func(t *testing.T) {
-+			for _, model := range []string{"gpt-5.5", AutoModel} {
-+				t.Run(model, func(t *testing.T) {
-+					body := []byte(`{"model":"` + model + `",` + tt.fields + `"input":[` + tt.input + `]}`)
-+					rt := &captureTransport{responses: []string{`{"id":"resp"}`}}
-+					srv, _, _ := chatgptCompressServer(rt, true)
-+					defer srv.Close()
-+					req := httptest.NewRequest(http.MethodPost, "/w/opencode/openai/v1/responses", bytes.NewReader(body))
-+					req.Header.Set("ChatGPT-Account-ID", "acct")
-+					rec := httptest.NewRecorder()
-+					srv.Handler().ServeHTTP(rec, req)
-+					if rec.Code != http.StatusOK || len(rt.bodies) != 1 {
-+						t.Fatalf("status=%d upstream requests=%d", rec.Code, len(rt.bodies))
-+					}
-+					if compressed := bytes.Contains(rt.bodies[0], []byte("<<ccr:")); compressed != tt.recoverable {
-+						t.Fatalf("HTTP recovery enabled=%t, want %t; body=%s", compressed, tt.recoverable, rt.bodies[0])
-+					}
-+					ws := newWSClientFrameRewriter(nil, srv, "/responses", "", false, AuthModeSubscription)
-+					ws.scope = openCodeResponsesRecovery
-+					frameBody := append([]byte(`{"type":"response.create",`), body[1:]...)
-+					if forwarded, changed := ws.transformCreatePayload(frameBody); changed != tt.recoverable {
-+						t.Fatalf("WebSocket rewrite=%t, want %t; body=%s", changed, tt.recoverable, forwarded)
-+					}
-+				})
-+			}
-+		})
-+	}
- }
- 
- // A stamped request that never reaches the compressor forwards its exact wire
-diff --git i/proxy/internal/gateway/compress_test.go w/proxy/internal/gateway/compress_test.go
-index 2d3b010..6416164 100644
---- i/proxy/internal/gateway/compress_test.go
-+++ w/proxy/internal/gateway/compress_test.go
-@@ -17,6 +17,7 @@ import (
- 	"github.com/JuliusBrussee/caveman/proxy/providers/anthropic"
- 	"github.com/JuliusBrussee/caveman/proxy/providers/gemini"
- 	"github.com/JuliusBrussee/caveman/proxy/providers/openai"
-+	"github.com/JuliusBrussee/caveman/proxy/providers/openaicompat"
- )
- 
- // stubCompressor is a test Compressor seam. With out set it shrinks every segment
-@@ -530,6 +531,112 @@ func TestCompressModeResponsesRetrieveRoundTrip(t *testing.T) {
- 	}
- }
- 
-+func TestOpenCodePAYGResponsesRequireCurrentRecovery(t *testing.T) {
-+	const catalog = `"tools":[{"type":"function","name":"caveman_caveman_retrieve","parameters":{"type":"object"}}],`
-+	const allowed = catalog + `"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"caveman_caveman_retrieve"}]},`
-+	const excluded = catalog + `"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"other_tool"}]},`
-+	named, err := openaicompat.NewNamed("configured", "https://compatible.example")
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	adapters := []providers.Adapter{openai.New("https://api.openai.com"), named, openaicompat.New("https://compatible.example")}
-+	input := strconv.Quote(strings.Repeat("the quick brown fox jumps over the lazy dog and keeps running. ", 20))
-+	for _, tc := range []struct {
-+		name, path, fields string
-+		compress           bool
-+	}{
-+		{"missing tool", "/v1/responses", "", false},
-+		{"disabled tool", "/v1/responses", catalog + `"tool_choice":"none",`, false},
-+		{"callable tool", "/v1/responses", catalog + `"tool_choice":"auto",`, true},
-+		{"named compat allows recovery", "/compat/configured/v1/responses", allowed, true},
-+		{"named compat excludes recovery", "/compat/configured/v1/responses", excluded, false},
-+		{"default compat allows recovery", "/compat/v1/responses", allowed, true},
-+		{"default compat excludes recovery", "/compat/v1/responses", excluded, false},
-+	} {
-+		t.Run(tc.name, func(t *testing.T) {
-+			for _, stamp := range []bool{false, true} {
-+				tr := &captureTransport{responses: []string{responsesFinalResp}}
-+				srv := New(Config{
-+					Adapters:       adapters,
-+					Auth:           stubAuth{rc: RequestContext{Label: "local", RuntimeMode: "compress"}},
-+					Creds:          stubCreds{key: "sk-byok"},
-+					Compressor:     &stubCompressor{out: []byte("SHORT"), before: 200, after: 4, handle: "ccr_fixture"},
-+					HTTPClient:     &http.Client{Transport: tr},
-+					RecoveryViaMCP: stamp,
-+				})
-+				defer srv.Close()
-+				body := `{"model":"gpt-5.5","stream":false,` + tc.fields +
-+					`"input":[{"role":"user","content":[{"type":"input_text","text":` + input + `}]}]}`
-+				req := httptest.NewRequest(http.MethodPost, "/w/opencode"+tc.path, strings.NewReader(body))
-+				rec := httptest.NewRecorder()
-+				srv.Handler().ServeHTTP(rec, req)
-+				if rec.Code != http.StatusOK || len(tr.bodies) != 1 {
-+					t.Fatalf("global MCP=%t: status=%d, upstream calls=%d", stamp, rec.Code, len(tr.bodies))
-+				}
-+				wire := string(tr.bodies[0])
-+				if !tc.compress && wire != body {
-+					t.Fatalf("global MCP=%t: request changed without callable recovery: %s", stamp, wire)
-+				}
-+				if tc.compress && (!strings.Contains(wire, "<<ccr:") || strings.Contains(wire, `"name":"caveman_retrieve"`)) {
-+					t.Fatalf("global MCP=%t: expected a marker without an injected server tool: %s", stamp, wire)
-+				}
-+			}
-+		})
-+	}
-+}
-+
-+func TestOpenCodeAnthropicRespectsToolUpdates(t *testing.T) {
-+	const definition = `{"name":"caveman_caveman_retrieve","input_schema":{"type":"object"}}`
-+	const remove = `{"role":"system","content":[{"type":"tool_removal","tool":{"type":"tool_reference","name":"caveman_caveman_retrieve"}}]}`
-+	const add = `{"role":"system","content":[{"type":"tool_addition","tool":{"type":"tool_definition","definition":` + definition + `}}]}`
-+	deferred := strings.Replace(add, `"input_schema":`, `"defer_loading":true,"input_schema":`, 1)
-+	const reply = `{"role":"assistant","content":[{"type":"text","text":"Done."}]}`
-+	input := `{"role":"user","content":[{"type":"text","text":` +
-+		strconv.Quote(strings.Repeat("the quick brown fox jumps over the lazy dog and keeps running. ", 20)) + `}]}`
-+	for _, tc := range []struct {
-+		name, updates, choice string
-+		compress              bool
-+	}{
-+		{"initial catalogue", "", `{"type":"auto"}`, true},
-+		{"removed", "," + remove, `{"type":"auto"}`, false},
-+		{"replaced by deferred", "," + deferred, `{"type":"auto"}`, false},
-+		{"re-added deferred", "," + remove + "," + reply + "," + input + "," + deferred, `{"type":"auto"}`, false},
-+		{"replaced by active", "," + deferred + "," + reply + "," + input + "," + add, `{"type":"auto"}`, true},
-+		{"re-added", "," + remove + "," + reply + "," + input + "," + add, `{"type":"auto"}`, true},
-+		{"re-added but disabled", "," + remove + "," + reply + "," + input + "," + add, `{"type":"none"}`, false},
-+	} {
-+		t.Run(tc.name, func(t *testing.T) {
-+			for _, stamp := range []bool{false, true} {
-+				tr := &captureTransport{responses: []string{`{"id":"msg","type":"message","role":"assistant","model":"claude-opus-5","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":5}}`}}
-+				srv := New(Config{
-+					Adapters:       []providers.Adapter{anthropic.New("https://api.anthropic.com")},
-+					Auth:           stubAuth{rc: RequestContext{Label: "local", RuntimeMode: "compress"}},
-+					Creds:          stubCreds{key: "sk-ant-api-fixture"},
-+					Compressor:     &stubCompressor{out: []byte("SHORT"), before: 200, after: 4, handle: "ccr_fixture"},
-+					HTTPClient:     &http.Client{Transport: tr},
-+					RecoveryViaMCP: stamp,
-+				})
-+				defer srv.Close()
-+				body := `{"model":"claude-opus-5","max_tokens":20,"tools":[` + definition +
-+					`],"tool_choice":` + tc.choice + `,"messages":[` + input + tc.updates + `]}`
-+				req := httptest.NewRequest(http.MethodPost, "/w/opencode/anthropic/v1/messages", strings.NewReader(body))
-+				rec := httptest.NewRecorder()
-+				srv.Handler().ServeHTTP(rec, req)
-+				if rec.Code != http.StatusOK || len(tr.bodies) != 1 {
-+					t.Fatalf("global MCP=%t: status=%d, upstream calls=%d", stamp, rec.Code, len(tr.bodies))
-+				}
-+				wire := string(tr.bodies[0])
-+				if !tc.compress && wire != body {
-+					t.Fatalf("global MCP=%t: request changed without callable recovery: %s", stamp, wire)
-+				}
-+				if tc.compress && !strings.Contains(wire, "<<ccr:") {
-+					t.Fatalf("global MCP=%t: expected a marker with callable recovery: %s", stamp, wire)
-+				}
-+			}
-+		})
-+	}
-+}
-+
- const geminiRetrieveCallResp = `{"candidates":[{"content":{"role":"model","parts":[{"thoughtSignature":"sig"},{"functionCall":{"id":"call_gemini","name":"caveman_retrieve","args":{"handle":"ccr_test123","query":"lazy dog"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":500,"candidatesTokenCount":10,"totalTokenCount":510}}`
- 
- const geminiFinalResp = `{"candidates":[{"content":{"role":"model","parts":[{"text":"done"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":20,"totalTokenCount":1020}}`
-diff --git i/proxy/internal/gateway/pixel_test.go w/proxy/internal/gateway/pixel_test.go
-index 6f34963..58ecebb 100644
---- i/proxy/internal/gateway/pixel_test.go
-+++ w/proxy/internal/gateway/pixel_test.go
-@@ -356,6 +356,43 @@ func TestPixelModeOpenAIResponsesStringInput(t *testing.T) {
- 	}
- }
- 
-+func TestOpenCodePixelRequiresCurrentRecovery(t *testing.T) {
-+	t.Setenv("CAVE_PIXEL_MODELS", "")
-+	const tools = `,"tools":[{"type":"function","name":"caveman_caveman_retrieve","parameters":{"type":"object"}}]`
-+	for _, tc := range []struct {
-+		name, fields    string
-+		global, renders bool
-+	}{
-+		{"missing tool", "", true, false},
-+		{"disabled tool", tools + `,"tool_choice":"none"`, true, false},
-+		{"callable tool", tools, false, true},
-+	} {
-+		t.Run(tc.name, func(t *testing.T) {
-+			body := []byte(`{"model":"gpt-5.6","input":"` + strings.Repeat("OpenCode session tool output.\\n", 2600) + `"` + tc.fields + `}`)
-+			upstream, got := capturePixelUpstream(t, openAIPixelResponse())
-+			defer upstream.Close()
-+			comp := &pixelStoreCompressor{handle: "ccr_pixel"}
-+			srv := newPixelTestServer(t, upstream.URL, "pixel", openai.New(upstream.URL), &captureSink{}, comp, tc.global)
-+			defer srv.Close()
-+			req := httptest.NewRequest(http.MethodPost, "/w/opencode/openai/v1/responses", bytes.NewReader(body))
-+			rec := httptest.NewRecorder()
-+			srv.Handler().ServeHTTP(rec, req)
-+			if rec.Code != http.StatusOK {
-+				t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
-+			}
-+			if tc.renders {
-+				if !bytes.Contains(*got, []byte(`"type":"input_image"`)) ||
-+					rec.Header().Get("x-cave-optimization") != pixelOptimizerID ||
-+					rec.Header().Get("x-caveman-recovery-handle") != "ccr_pixel" || !bytes.Equal(comp.original, body) {
-+					t.Fatal("callable recovery did not enable a recoverable render")
-+				}
-+			} else if !bytes.Equal(*got, body) || rec.Header().Get("x-caveman-recovery-handle") != "" || comp.storeCalls != 0 {
-+				t.Fatal("Pixel modified a request without callable recovery")
-+			}
-+		})
-+	}
-+}
-+
- func TestPixelModeOpenAIResponsesUserAndToolOutput(t *testing.T) {
- 	t.Setenv("CAVE_PIXEL_MODELS", "")
- 	body := []byte(`{"model":"gpt-5.6","input":[` +
-diff --git i/proxy/internal/gateway/proxy.go w/proxy/internal/gateway/proxy.go
-index 0c56ed9..3a52834 100644
---- i/proxy/internal/gateway/proxy.go
-+++ w/proxy/internal/gateway/proxy.go
-@@ -151,14 +151,25 @@ func isPiChatGPTSubscription(r *http.Request, verifiedAgentPath bool) bool {
- 
- func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
- 	piChatGPTPath := r.URL.Path == "/w/pi/codex/responses" && r.URL.RawPath == "" && r.URL.RawQuery == ""
-+	scope := defaultRecovery
-+	if strings.HasPrefix(r.URL.Path, "/w/opencode/") {
-+		scope = openCodeRecovery
-+	}
- 	if !normalizeAgentPath(r) {
- 		httpx.Error(w, r, http.StatusNotFound, "cave_route_not_found", "Proxy path is not recognized.")
- 		return
- 	}
--	if isOpenCodeChatGPTSubscription(r) || isPiChatGPTSubscription(r, piChatGPTPath) {
-+	piSubscription := isPiChatGPTSubscription(r, piChatGPTPath)
-+	openCodeSubscription := isOpenCodeChatGPTSubscription(r)
-+	if piSubscription || openCodeSubscription {
-+		if piSubscription {
-+			scope = piRecovery
-+		} else {
-+			scope = openCodeResponsesRecovery
-+		}
- 		r.URL.Path = "/chatgpt/responses"
- 		r.URL.RawPath = ""
--		s.chatgpt(w, r)
-+		s.chatgptForRoute(w, r, scope)
- 		return
- 	}
- 	start := time.Now()
-@@ -191,7 +202,10 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
- 		return
- 	}
- 	if adapter := s.matchResponsesWebSocket(r); adapter != nil {
--		s.responsesWebSocket(w, r, adapter, requestID, rc)
-+		if scope == openCodeRecovery {
-+			scope = openCodeResponsesRecovery
-+		}
-+		s.responsesWebSocket(w, r, adapter, requestID, rc, scope)
- 		return
- 	}
- 	adapter := s.matchAdapter(r)
-@@ -200,6 +214,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
- 		httpx.Error(w, r, http.StatusNotFound, "cave_route_not_found", "Proxy path is not recognized.")
- 		return
- 	}
-+	if scope == openCodeRecovery && providerUsesResponsesTools(adapter.Name(), r.URL.Path) {
-+		scope = openCodeResponsesRecovery
-+	}
- 	credential := s.creds.Resolve(adapter.Name(), r)
- 	authMode := ClassifyResolvedAuthMode(r.Header, credential)
- 	// Attribute the row to the wrapped agent (e.g. `caveman wrap opencode` sets
-@@ -234,7 +251,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
- 	rawHash := sha256.Sum256(body)
- 	// Decide after reading: standalone clients prove recovery with their request's
- 	// namespaced caveman retrieve tool; wrap may prove it out of band.
--	nonPAYGLiveZone := (authMode == AuthModeSubscription || authMode == AuthModeOAuth) && s.liveZoneCompressionAllowed(adapter, body)
-+	nonPAYGLiveZone := (authMode == AuthModeSubscription || authMode == AuthModeOAuth) && s.liveZoneCompressionAllowed(adapter, body, scope)
- 	subscriptionPassthrough := authMode == AuthModeSubscription && !nonPAYGLiveZone
- 	evidence := requestEvidenceFromHeaders(r.Header)
- 	evidence.originalBody = body
-@@ -452,7 +469,10 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
- 			// thread:create (so server-side retrieve turns break client continuation).
- 			// MCP recovery still compresses both create and continue via markers.
- 			anthropicThread, _ := anthropicThreadType(body)
--			serverRetrieve := authMode == AuthModePAYG && !s.recoveryViaMCP && !hasRetrieveTool(body) && serverRetrieveSupported(meta.Provider, meta.Endpoint) && !(meta.Provider == "anthropic" && anthropicThread)
-+			// A tool injected by the proxy is not proof that OpenCode can
-+			// recover: the host may forbid tool calls on the current turn.
-+			serverRetrieve := authMode == AuthModePAYG && !scope.requiresRequestRecovery() && !s.recoveryViaMCP &&
-+				!hasRetrieveTool(body) && serverRetrieveSupported(meta.Provider, meta.Endpoint) && !(meta.Provider == "anthropic" && anthropicThread)
- 			if serverRetrieve {
- 				if _, canRetrieve := s.compressor.(Retriever); !canRetrieve {
- 					serverRetrieve = false
-@@ -465,10 +485,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
- 			// stream after compressed turns is the one bust this path cannot avoid.
- 			serverRetrieveAllowed := serverRetrieve && !meta.Stream && !s.heldRawByStream(adapter, meta, body)
- 			// Marker-only compression needs a recovery path the caller can actually reach.
--			// PAYG keeps its pre-existing MCP-recovery rule; subscription and OAuth go
--			// exclusively through the live-zone predicate above (which itself requires MCP
--			// recovery), so neither can ever compress with no way back to the elided bytes.
--			markerOnlyAllowed := (s.mcpRecoveryAvailable(body) && authMode != AuthModeOAuth && authMode != AuthModeSubscription) || nonPAYGLiveZone
-+			// Subscription and OAuth use the stricter live-zone predicate.
-+			// OpenCode's MCP proof is scoped to the current request in every mode.
-+			markerOnlyAllowed := nonPAYGLiveZone || (authMode != AuthModeOAuth && authMode != AuthModeSubscription && s.mcpRecoveryAvailable(body, scope))
- 			// Plain streaming requests with MCP disabled (and any request where
- 			// neither MCP recovery nor server-side retrieve is permitted) stay
- 			// byte-identical pass-through — never inject prompt_cache_key or
-@@ -528,7 +547,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
- 			// the bytes actually going upstream, and it is skipped under a compiled
- 			// Cave Build, whose transform set is locked to what evals approved. No
- 			// epoch gate: a pure function of the catalog must not flip per request.
--			if len(lockedRoutes) == 0 && s.toolSchemaStripApplies(adapter, body) {
-+			if len(lockedRoutes) == 0 && s.toolSchemaStripApplies(adapter, body, scope) {
- 				if !s.ledger.LeverAllowed(evidence.SessionID, leverToolSchemaStrip) {
- 					stripFrozen = true // the harm tripwire's deliberate rollover (see stripToolSchema)
- 				} else if stripped, handle, ok := s.stripToolSchema(transform.Body, meta, requestID); ok {
-@@ -591,6 +610,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
- 		if s.rawPinned(adapter, meta, body) {
- 			break // the provider cached this conversation as text (raw_pin.go)
- 		}
-+		if scope.requiresRequestRecovery() && !s.mcpRecoveryAvailable(body, scope) {
-+			break
-+		}
- 		comp = s.pixelRequest(body, meta, &transform, requestID)
- 	default:
- 		if authMode != AuthModeSubscription {
-diff --git i/proxy/internal/gateway/retrieve_tool.go w/proxy/internal/gateway/retrieve_tool.go
-index d8defa7..f56dcbd 100644
---- i/proxy/internal/gateway/retrieve_tool.go
-+++ w/proxy/internal/gateway/retrieve_tool.go
-@@ -167,24 +167,37 @@ func geminiAllowsInjectedRetrieveTool(body []byte, root gatewayJSONSpan) bool {
- }
- 
- func hasRetrieveTool(body []byte) bool {
--	return requestToolMatches(body, func(name string) bool { return name == retrieveToolName })
-+	return requestToolMatches(body, false, func(name string) bool { return name == retrieveToolName })
- }
- 
- // hasMcpRetrieveTool accepts only a namespaced MCP spelling. Bare
- // caveman_retrieve may be an unrelated caller tool and cannot prove recovery.
--func hasMcpRetrieveTool(body []byte) bool {
--	return requestToolMatches(body, func(name string) bool {
-+func hasMcpRetrieveTool(body []byte, currentOnly bool) bool {
-+	return requestToolMatches(body, currentOnly, func(name string) bool {
- 		return name != retrieveToolName && providers.IsRecoveryToolName(name)
- 	})
- }
- 
--func requestToolMatches(body []byte, match func(string) bool) bool {
-+func requestToolMatches(body []byte, currentOnly bool, match func(string) bool) bool {
- 	var root map[string]any
- 	if json.Unmarshal(body, &root) != nil {
- 		return false
- 	}
- 	tools, _ := root["tools"].([]any)
--	if toolNameInList(tools, match) {
-+	if currentOnly {
-+		// The mounted host must offer recovery now, not merely in input history.
-+		var selectable bool
-+		switch choice := root["tool_choice"].(type) {
-+		case nil:
-+			selectable = true
-+		case string:
-+			selectable = choice == "auto" || choice == "required"
-+		case map[string]any:
-+			selectable = choice["type"] == "auto" || choice["type"] == "any"
-+		}
-+		return selectable && currentRequestToolMatches(root, tools, match)
-+	}
-+	if toolNameInList(tools, match, false) {
- 		return true
- 	}
- 	// Codex (Desktop and newer CLI builds) declares its catalog in an input[]
-@@ -195,13 +208,65 @@ func requestToolMatches(body []byte, match func(string) bool) bool {
- 		if im == nil || im["type"] != "additional_tools" {
- 			continue
- 		}
--		if tools, _ := im["tools"].([]any); toolNameInList(tools, match) {
-+		if tools, _ := im["tools"].([]any); toolNameInList(tools, match, false) {
- 			return true
- 		}
- 	}
- 	return false
- }
- 
-+// Anthropic preserves the initial tools for prefix caching and applies system
-+// tool updates in message order. Keep the final state of only the relevant tools.
-+func currentRequestToolMatches(root map[string]any, tools []any, match func(string) bool) bool {
-+	var updated map[string]bool
-+	messages, _ := root["messages"].([]any)
-+	for _, entry := range messages {
-+		message, _ := entry.(map[string]any)
-+		if message["role"] != "system" {
-+			continue
-+		}
-+		content, _ := message["content"].([]any)
-+		for _, raw := range content {
-+			update, _ := raw.(map[string]any)
-+			tool, _ := update["tool"].(map[string]any)
-+			kind, _ := update["type"].(string)
-+			var source map[string]any
-+			switch kind {
-+			case "tool_addition":
-+				if tool["type"] == "tool_definition" {
-+					source, _ = tool["definition"].(map[string]any)
-+				}
-+			case "tool_removal":
-+				if tool["type"] == "tool_reference" {
-+					source = tool
-+				}
-+			}
-+			if name, _ := source["name"].(string); match(name) {
-+				if updated == nil {
-+					updated = make(map[string]bool)
-+				}
-+				updated[name] = kind == "tool_addition" && toolDefinitionLoaded(source)
-+			}
-+		}
-+	}
-+	if updated == nil {
-+		return toolNameInList(tools, match, true)
-+	}
-+	for _, active := range updated {
-+		if active {
-+			return true
-+		}
-+	}
-+	return toolNameInList(tools, func(name string) bool {
-+		_, overridden := updated[name]
-+		return !overridden && match(name)
-+	}, true)
-+}
-+
-+func recoveryNamespacePrefix(name string) string {
-+	return strings.TrimSuffix(name, "__") + "__"
-+}
-+
- type gatewayJSONSpan struct {
- 	start int
- 	end   int
-@@ -421,12 +486,20 @@ func providerUsesOpenAITools(provider string) bool {
- 	}
- }
- 
--func toolNameInList(tools []any, match func(string) bool) bool {
-+func toolDefinitionLoaded(tool map[string]any) bool {
-+	deferred, ok := tool["defer_loading"]
-+	return !ok || deferred == false
-+}
-+
-+func toolNameInList(tools []any, match func(string) bool, currentOnly bool) bool {
- 	for _, t := range tools {
- 		tm, _ := t.(map[string]any)
- 		if tm == nil {
- 			continue
- 		}
-+		if currentOnly && !toolDefinitionLoaded(tm) {
-+			continue
-+		}
- 		if n, _ := tm["name"].(string); match(n) {
- 			return true
- 		}
-@@ -442,8 +515,8 @@ func toolNameInList(tools []any, match func(string) bool) bool {
- 			ns, _ := tm["name"].(string)
- 			members, _ := tm["tools"].([]any)
- 			if ns != "" && toolNameInList(members, func(n string) bool {
--				return n != "" && match(strings.TrimSuffix(ns, "__")+"__"+n)
--			}) {
-+				return n != "" && match(recoveryNamespacePrefix(ns)+n)
-+			}, currentOnly) {
- 				return true
- 			}
- 		}
-diff --git i/proxy/internal/gateway/server.go w/proxy/internal/gateway/server.go
-index cbdf66a..c08e840 100644
---- i/proxy/internal/gateway/server.go
-+++ w/proxy/internal/gateway/server.go
-@@ -29,6 +29,7 @@ import (
- 
- 	"github.com/JuliusBrussee/caveman/proxy/internal/identity"
- 	"github.com/JuliusBrussee/caveman/proxy/providers"
-+	"github.com/JuliusBrussee/caveman/proxy/providers/jsonsplice"
- 	"github.com/JuliusBrussee/caveman/shared/platform/cacheguard"
- 	"github.com/JuliusBrussee/caveman/shared/platform/env"
- 	"github.com/JuliusBrussee/caveman/shared/platform/httpx"
-@@ -493,8 +494,8 @@ type Server struct {
- // This is a LOCAL-wrap-only capability. The managed gateway's lossless+stealth
- // rule for non-PAYG traffic is unchanged. Subscription rows it produces are
- // tokens-only: the row's dollar fields stay zero (see record()).
--func (s *Server) liveZoneCompressionAllowed(adapter providers.Adapter, body []byte) bool {
--	return s.liveZoneConfigured(adapter) && s.mcpRecoveryAvailable(body)
-+func (s *Server) liveZoneCompressionAllowed(adapter providers.Adapter, body []byte, scope recoveryScope) bool {
-+	return s.liveZoneConfigured(adapter) && s.mcpRecoveryAvailable(body, scope)
- }
- 
- // liveZoneConfigured is every live-zone condition except the recovery proof,
-@@ -511,10 +512,31 @@ func (s *Server) liveZoneConfigured(adapter providers.Adapter) bool {
- 	return s.prefixStabilized(adapter)
- }
- 
-+type recoveryScope uint8
-+
-+const (
-+	defaultRecovery recoveryScope = iota
-+	openCodeRecovery
-+	piRecovery
-+	openCodeResponsesRecovery
-+)
-+
-+func (scope recoveryScope) requiresRequestRecovery() bool {
-+	return scope == openCodeRecovery || scope == openCodeResponsesRecovery
-+}
-+
-+func (s *Server) outOfBandRecovery(scope recoveryScope) bool {
-+	return !scope.requiresRequestRecovery() && s.recoveryViaMCP
-+}
-+
- // mcpRecoveryAvailable binds recoverability to caller: either wrap verified it
- // out of band, or request itself carries namespaced Caveman MCP retrieve tool.
--func (s *Server) mcpRecoveryAvailable(body []byte) bool {
--	return s.recoveryViaMCP || hasMcpRetrieveTool(body)
-+func (s *Server) mcpRecoveryAvailable(body []byte, scope recoveryScope) bool {
-+	if scope == openCodeResponsesRecovery {
-+		root, ok := jsonsplice.Root(body)
-+		return ok && responsesRecoveryCallable(body, root, false, scope)
-+	}
-+	return s.outOfBandRecovery(scope) || hasMcpRetrieveTool(body, scope == openCodeRecovery)
- }
- 
- // prefixStabilized reports whether this server + adapter pair can keep a
-@@ -578,7 +600,7 @@ type Config struct {
- 	EpochCompact string
- 	// EpochClock overrides time.Now for epoch TTL checks (tests only).
- 	EpochClock func() time.Time
--	HTTPClient     *http.Client
-+	HTTPClient *http.Client
- 	// SessionMarkerKey validates local native-hook correlation markers. Valid
- 	// markers are stripped before provider inspection and forwarding.
- 	SessionMarkerKey []byte
-diff --git i/proxy/internal/gateway/server_test.go w/proxy/internal/gateway/server_test.go
-index 9795627..68d4887 100644
---- i/proxy/internal/gateway/server_test.go
-+++ w/proxy/internal/gateway/server_test.go
-@@ -43,10 +43,10 @@ func (a stubAuth) Authenticate(ctx context.Context, r *http.Request) (RequestCon
- 	return a.rc, nil
- }
- 
--type stubCreds struct{ key string }
-+type stubCreds struct{ key, scheme string }
- 
- func (c stubCreds) Resolve(provider string, r *http.Request) providers.Credential {
--	return providers.Credential{Mode: "ephemeral_header", Key: c.key}
-+	return providers.Credential{Mode: "ephemeral_header", Key: c.key, Scheme: c.scheme}
- }
- 
- type captureSink struct {
-diff --git i/proxy/internal/gateway/toolschema_strip.go w/proxy/internal/gateway/toolschema_strip.go
-index cdda11d..954360d 100644
---- i/proxy/internal/gateway/toolschema_strip.go
-+++ w/proxy/internal/gateway/toolschema_strip.go
-@@ -50,14 +50,8 @@ func (s *Server) toolSchemaOptimizerID() string {
- 	return toolSchemaStripOptimizerID
- }
- 
--// toolSchemaStripAllowed reports whether the configured tool-schema rewrite may run.
--func (s *Server) toolSchemaStripAllowed(adapter providers.Adapter, body []byte, sessionID string) bool {
--	return s.toolSchemaStripApplies(adapter, body) && s.ledger.LeverAllowed(sessionID, leverToolSchemaStrip)
--}
--
--// toolSchemaStripApplies is toolSchemaStripAllowed without the ledger: the
--// rewrite would run here if the session's harm tripwire had not frozen it.
--func (s *Server) toolSchemaStripApplies(adapter providers.Adapter, body []byte) bool {
-+// toolSchemaStripApplies checks the rewrite's prerequisites before the harm tripwire.
-+func (s *Server) toolSchemaStripApplies(adapter providers.Adapter, body []byte, scope recoveryScope) bool {
- 	if s.compressor == nil {
- 		return false
- 	}
-@@ -73,7 +67,7 @@ func (s *Server) toolSchemaStripApplies(adapter providers.Adapter, body []byte)
- 	default:
- 		return false
- 	}
--	return s.liveZoneCompressionAllowed(adapter, body)
-+	return s.liveZoneCompressionAllowed(adapter, body, scope)
- }
- 
- // toolSchemaCacheScope returns the suffix the strip/shrink contributes to a
-diff --git i/proxy/internal/gateway/websocket_route.go w/proxy/internal/gateway/websocket_route.go
-index 5eb6425..e38dfa3 100644
---- i/proxy/internal/gateway/websocket_route.go
-+++ w/proxy/internal/gateway/websocket_route.go
-@@ -47,7 +47,7 @@ func hasUpgradeToken(headers http.Header) bool {
- // ReverseProxy uses the configured transport directly: SSRF dial guards, outbound
- // proxies, TLS roots, and handshake bounds remain in force; redirects are not
- // followed. Its upgrade copier propagates cancellation and either peer's close.
--func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adapter providers.Adapter, requestID string, rc RequestContext) {
-+func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adapter providers.Adapter, requestID string, rc RequestContext, scope recoveryScope) {
- 	if !validateWebSocketOpening(w, r) {
- 		return
- 	}
-@@ -75,14 +75,31 @@ func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adap
+# intent: require recovery for WebSocket Responses rewrites, honor explicit pass-through, and retain oversized frame boundaries.
+# upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622
+# removal: remove each guard or framing fix once the pinned upstream source enforces it.
+diff --git a/proxy/internal/gateway/websocket_route.go b/proxy/internal/gateway/websocket_route.go
+index 5eb64251..4177e4b0 100644
+--- a/proxy/internal/gateway/websocket_route.go
++++ b/proxy/internal/gateway/websocket_route.go
+@@ -75,8 +75,14 @@ func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adap
  		providerHeaderError(w, r, err)
  		return
  	}
-+	mappedAuthorization := headers.Get("Authorization")
++	authHeaders := r.Header
++	authorization := headers.Get("Authorization")
  	s.applyUpstreamAuthFallback(adapter.Name(), credential, headers)
 -	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc)
-+	effectiveAuthorization := headers.Get("Authorization")
-+	if effectiveAuthorization != mappedAuthorization {
-+		// The fallback replaced the resolved principal. Use only its wire credential.
-+		scheme, token, _ := strings.Cut(effectiveAuthorization, " ")
-+		credential = providers.Credential{Key: strings.TrimSpace(token), Scheme: scheme}
++	if effective := headers.Get("Authorization"); effective != authorization {
++		authHeaders = authHeaders.Clone()
++		authHeaders.Set("Authorization", effective)
 +	}
-+	mode := classifyCredential(credential)
-+	if credential.Scheme == "api_key" && !isPlaceholderProviderKey(credential.Key) && mode != AuthModeSubscription {
-+		// Explicit API-key provenance disambiguates opaque keys. It does not
-+		// turn a known subscription credential into PAYG.
-+		scheme, token, _ := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
-+		sameBearer := strings.EqualFold(scheme, "Bearer") && strings.TrimSpace(token) == credential.Key
-+		if !sameBearer || mode != AuthModeOAuth {
-+			mode = AuthModePAYG
-+		}
-+	}
-+	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc, mode, scope)
++	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc, ClassifyResolvedAuthMode(authHeaders, credential))
  }
  
  // chatGPTWebSocket relays Codex's ChatGPT-subscription /chatgpt/responses
- // WebSocket upgrades while preserving the caller's OAuth headers and enforcing
- // the same browser-origin, handshake, SSRF, and shutdown invariants (#1053).
--func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstreamURL, requestID string, rc RequestContext) {
-+func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstreamURL, requestID string, rc RequestContext, scope recoveryScope) {
- 	if !validateWebSocketOpening(w, r) {
- 		return
- 	}
-@@ -105,7 +122,7 @@ func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstre
+@@ -105,7 +111,7 @@ func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstre
  		return
  	}
  	headers := chatGPTRequestHeaders(r.Header)
 -	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc)
-+	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc, AuthModeSubscription, scope)
++	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc, AuthModeSubscription)
  }
  
  func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
-@@ -127,7 +144,7 @@ func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
+@@ -127,7 +133,7 @@ func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
  	return true
  }
  
 -func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx context.Context, upstream *url.URL, headers http.Header, requestID string, rc RequestContext) {
-+func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx context.Context, upstream *url.URL, headers http.Header, requestID string, rc RequestContext, authMode AuthMode, scope recoveryScope) {
++func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx context.Context, upstream *url.URL, headers http.Header, requestID string, rc RequestContext, authMode AuthMode) {
  	for _, name := range []string{"Content-Type", "Content-Length", "Content-Encoding", "Accept-Encoding"} {
  		headers.Del(name)
  	}
-@@ -143,6 +160,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
+@@ -143,6 +149,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
  	if transport == nil {
  		transport = http.DefaultTransport
  	}
@@ -832,7 +49,7 @@ index 5eb6425..e38dfa3 100644
  	var responseBody io.ReadCloser
  	defer func() {
  		// Also closes a 101 response when hijacking the client fails, before the
-@@ -175,10 +193,12 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
+@@ -175,10 +182,10 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
  				}
  				// Intercept uncompressed RFC 6455 client response.create frames for
  				// OpenAI/Codex Responses WebSocket routes when compression is active.
@@ -841,63 +58,25 @@ index 5eb6425..e38dfa3 100644
  					canonical := rc.Optimizers[providers.CanonicalToolOrderOptimizerID]
  					sessionID := boundedEvidenceToken(r.Header.Get("x-cave-session"), 256)
 -					duplex = newWSClientFrameRewriter(duplex, s, r.URL.Path, sessionID, canonical)
-+					rewriter := newWSClientFrameRewriter(duplex, s, r.URL.Path, sessionID, canonical, authMode)
-+					rewriter.scope = scope
-+					duplex = rewriter
++					duplex = newWSClientFrameRewriter(duplex, s, r.URL.Path, sessionID, canonical, authMode)
  				}
  				resp.Body = websocketDuplexBody{duplex}
  			}
-diff --git i/proxy/internal/gateway/websocket_route_test.go w/proxy/internal/gateway/websocket_route_test.go
-index 675ee18..7cb60a6 100644
---- i/proxy/internal/gateway/websocket_route_test.go
-+++ w/proxy/internal/gateway/websocket_route_test.go
-@@ -99,11 +99,20 @@ func waitWebSocketDone(t *testing.T, done <-chan struct{}) {
- }
- 
- func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
--	for _, path := range []string{"/v1/responses", "/openai/v1/responses", "/w/codex/openai/v1/responses"} {
--		t.Run(path, func(t *testing.T) {
-+	for _, tc := range []struct {
-+		path, name  string
-+		passThrough bool
-+	}{
-+		{"/v1/responses", "direct pass-through", true},
-+		{"/openai/v1/responses", "provider pass-through", true},
-+		{"/w/codex/openai/v1/responses", "wedge pass-through", true},
-+		{"/v1/responses", "direct rewrite", false},
-+	} {
-+		t.Run(tc.name, func(t *testing.T) {
+diff --git a/proxy/internal/gateway/websocket_route_test.go b/proxy/internal/gateway/websocket_route_test.go
+index 675ee188..189d7cc2 100644
+--- a/proxy/internal/gateway/websocket_route_test.go
++++ b/proxy/internal/gateway/websocket_route_test.go
+@@ -103,7 +103,8 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
+ 		t.Run(path, func(t *testing.T) {
  			captureDir := t.TempDir()
  			t.Setenv("CAVE_CAPTURE_DIR", captureDir)
 -			requestFrame := maskedWebSocketFrame(1, `{"type":"response.create","input":"unchanged"}`)
 +			// A rewrite with tool canonicalization enabled would reverse this ordering.
-+			requestFrame := encodeMaskedWSTextFrame([]byte(`{"type":"response.create","model":"gpt-5.4","input":"unchanged","tools":[{"type":"function","name":"z_tool","parameters":{"type":"object"}},{"type":"function","name":"a_tool","parameters":{"type":"object"}},{"type":"function","name":"mcp__caveman__caveman_retrieve","parameters":{"type":"object"}}]}`))
++			requestFrame := encodeMaskedWSTextFrame([]byte(`{"type":"response.create","model":"gpt-5.4","input":"unchanged","tools":[{"type":"function","name":"z_tool","parameters":{"type":"object"}},{"type":"function","name":"a_tool","parameters":{"type":"object"}}]}`))
  			// Fragmented text, a ping, binary bytes, and a close frame all stay opaque.
  			responseFrames := []byte{0x01, 2, 'o', 'k', 0x80, 1, '!', 0x89, 1, '?', 0x82, 3, 0, 255, 1, 0x88, 2, 3, 232}
  			backendDone := make(chan struct{})
-@@ -128,10 +137,19 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
- 				}
- 				defer conn.Close()
- 				got := make([]byte, len(requestFrame))
--				if _, err := io.ReadFull(rw, got); err != nil || !bytes.Equal(got, requestFrame) {
--					t.Errorf("client frame changed: %x err=%v", got, err)
-+				if _, err := io.ReadFull(rw, got); err != nil {
-+					t.Errorf("cannot read client frame: %v", err)
- 					return
- 				}
-+				if tc.passThrough && !bytes.Equal(got, requestFrame) {
-+					t.Errorf("client frame changed: %x", got)
-+				} else if !tc.passThrough {
-+					payload := decodeMaskedWSTextFrame(t, got)
-+					first, last := strings.Index(payload, `"a_tool"`), strings.Index(payload, `"z_tool"`)
-+					if first < 0 || last < 0 || first >= last {
-+						t.Error("eligible frame was not canonicalized without the pass-through header")
-+					}
-+				}
- 				_, _ = conn.Write(responseFrames)
- 			}))
- 			defer upstream.Close()
-@@ -144,6 +162,8 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
+@@ -144,6 +145,8 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
  			})})
  			comp, sink := &liveZoneCompressor{}, &captureSink{}
  			srv.compressor, srv.sink = comp, sink
@@ -906,16 +85,11 @@ index 675ee18..7cb60a6 100644
  			defer srv.Close()
  			handlerDone := make(chan struct{})
  			frontend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-@@ -151,14 +171,18 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
- 				srv.Handler().ServeHTTP(w, r)
- 			}))
+@@ -153,12 +156,14 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
  			defer frontend.Close()
--			req := websocketRequest(t, frontend.URL+path+"?test=a%2Fb")
-+			req := websocketRequest(t, frontend.URL+tc.path+"?test=a%2Fb")
+ 			req := websocketRequest(t, frontend.URL+path+"?test=a%2Fb")
  			req.Header.Set("Connection", "Upgrade, X-Secret-Hop, Authorization")
-+			if tc.passThrough {
-+				req.Header.Set("X-Cave-Transforms", "caveman.pass-through.v1")
-+			}
++			req.Header.Set("X-Cave-Transforms", "caveman.pass-through.v1")
  			for _, name := range []string{"OpenAI-Organization", "OpenAI-Project", "OpenAI-Beta", "Sec-WebSocket-Protocol"} {
  				req.Header.Set(name, "responses")
  			}
@@ -926,54 +100,25 @@ index 675ee18..7cb60a6 100644
  			conn, reader, resp := dialWebSocket(t, req)
  			if resp.StatusCode != 101 || resp.Header.Get("Sec-WebSocket-Accept") != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" || resp.Header.Get("Sec-WebSocket-Protocol") != "responses" || resp.Header.Get("X-Request-Id") != "upstream-ws" || resp.Header.Get("X-Cave-Private") != "" {
  				t.Fatalf("invalid relayed handshake: %d %v", resp.StatusCode, resp.Header)
-@@ -176,13 +200,122 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
- 			waitWebSocketDone(t, backendDone)
- 			waitWebSocketDone(t, handlerDone)
- 			files, err := os.ReadDir(captureDir)
--			if err != nil || len(files) != 0 || comp.calls != 0 || len(sink.rows) != 0 || roundTrips.Load() != 1 || srv.inflight.Load() != 0 {
-+			if tc.passThrough && (err != nil || len(files) != 0 || comp.calls != 0 || len(sink.rows) != 0 || roundTrips.Load() != 1 || srv.inflight.Load() != 0) {
- 				t.Fatalf("WebSocket entered capture/transform/accounting/retry path: files=%d calls=%d rows=%d trips=%d inflight=%d err=%v", len(files), comp.calls, len(sink.rows), roundTrips.Load(), srv.inflight.Load(), err)
- 			}
- 		})
+@@ -183,6 +188,84 @@ func TestResponsesWebSocketTransparentDuplex(t *testing.T) {
  	}
  }
  
 +func TestResponsesWebSocketDirectAuthPolicy(t *testing.T) {
-+	frame := encodeMaskedWSTextFrame([]byte(`{"type":"response.create","model":"gpt-5.4","input":"unchanged","tools":[{"type":"function","name":"z_tool","parameters":{"type":"object"}},{"type":"function","name":"a_tool","parameters":{"type":"object"}},{"type":"function","name":"mcp__caveman__caveman_retrieve","parameters":{"type":"object"}}]}`))
++	frame := encodeMaskedWSTextFrame([]byte(`{"type":"response.create","model":"gpt-5.4","input":"unchanged","tools":[{"type":"function","name":"z_tool","parameters":{"type":"object"}},{"type":"function","name":"a_tool","parameters":{"type":"object"}}]}`))
 +	for _, tc := range []struct {
-+		name, path, key, mode, fallbackKey, authorization string
-+		apiKey, rewrite                                   bool
++		name, path, key, mode, fallbackKey string
++		rewrite                            bool
 +	}{
-+		{"payg", "/v1/responses", "sk-byok", "off", "", "", false, true},
-+		{"opaque API key", "/v1/responses", "opaque-key", "off", "", "", true, true},
-+		{"custom API key", "/v1/responses", "custom.key.value", "off", "", "", true, true},
-+		{"opaque API key with Bearer", "/v1/responses", "opaque-key", "off", "", "Bearer opaque-key", true, true},
-+		{"opaque API key with bearer", "/v1/responses", "opaque-key", "off", "", "bearer opaque-key", true, true},
-+		{"opaque configured key", "/v1/responses", "opaque-key", "off", "", "", false, true},
-+		{"opaque bearer without API key", "/v1/responses", "opaque-key", "off", "", "Bearer opaque-key", false, false},
-+		{"opaque lowercase bearer without API key", "/v1/responses", "opaque-key", "off", "", "bearer opaque-key", false, false},
-+		{"oauth off", "/v1/responses", "ya29.test", "off", "", "", false, false},
-+		{"duplicated OAuth off", "/v1/responses", "ya29.test", "off", "", "bearer ya29.test", true, false},
-+		{"duplicated OAuth live zone", "/v1/responses", "ya29.test", "live_zone", "", "Bearer ya29.test", true, true},
-+		{"duplicated subscription off", "/v1/responses", "sess-test", "off", "", "Bearer sess-test", true, false},
-+		{"subscription key without duplicate Bearer", "/v1/responses", "sess-test", "off", "", "", true, false},
-+		{"subscription key with unrelated Bearer", "/v1/responses", "sess-test", "off", "", "Bearer sk-other", true, false},
-+		{"subscription key live zone", "/v1/responses", "sess-test", "live_zone", "", "", true, true},
-+		{"API key with different OAuth-shaped bearer", "/v1/responses", "ya29.selected", "off", "", "Bearer ya29.other", true, true},
-+		{"OAuth live zone", "/v1/responses", "ya29.test", "live_zone", "", "Bearer ya29.test", false, true},
-+		{"subscription off", "/openai/v1/responses", "sess-test", "off", "", "", false, false},
-+		{"subscription live zone", "/openai/v1/responses", "sess-test", "live_zone", "", "", false, true},
-+		{"payg fallback", "/v1/responses", placeholderToken, "off", "sk-fallback", "", false, true},
-+		{"oauth fallback off", "/openai/v1/responses", placeholderToken, "off", "ya29.fallback", "", false, false},
++		{"payg", "/v1/responses", "sk-byok", "off", "", true},
++		{"oauth off", "/v1/responses", "ya29.test", "off", "", false},
++		{"subscription off", "/openai/v1/responses", "sess-test", "off", "", false},
++		{"subscription live zone", "/openai/v1/responses", "sess-test", "live_zone", "", true},
++		{"payg fallback", "/v1/responses", placeholderToken, "off", "sk-fallback", true},
++		{"oauth fallback off", "/openai/v1/responses", placeholderToken, "off", "ya29.fallback", false},
 +	} {
 +		t.Run(tc.name, func(t *testing.T) {
-+			stub := stubCreds{key: tc.key}
-+			if tc.apiKey {
-+				stub.scheme = "api_key"
-+			} else if tc.authorization != "" {
-+				stub.scheme = "bearer"
-+			}
-+			var creds CredentialResolver = stub
++			var creds CredentialResolver = stubCreds{key: tc.key}
 +			if tc.fallbackKey != "" {
 +				t.Setenv("OPENAI_API_KEY", tc.fallbackKey)
 +				creds = passthroughTestCreds{}
@@ -982,9 +127,6 @@ index 675ee18..7cb60a6 100644
 +			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 +				if tc.fallbackKey != "" && r.Header.Get("Authorization") != "Bearer "+tc.fallbackKey {
 +					t.Error("upstream did not receive the fallback credential")
-+				}
-+				if tc.apiKey && r.Header.Get("Authorization") != "Bearer "+tc.key {
-+					t.Error("upstream did not receive the selected API credential")
 +				}
 +				conn, rw := upgradeWebSocket(t, w, r)
 +				if conn == nil {
@@ -1010,13 +152,6 @@ index 675ee18..7cb60a6 100644
 +			frontend := httptest.NewServer(srv.Handler())
 +			defer frontend.Close()
 +			req := websocketRequest(t, frontend.URL+tc.path)
-+			if tc.apiKey {
-+				req.Header.Set("X-API-Key", tc.key)
-+				req.Header.Set("User-Agent", "codex-cli/test")
-+			}
-+			if tc.authorization != "" {
-+				req.Header.Set("Authorization", tc.authorization)
-+			}
 +			if tc.fallbackKey != "" {
 +				req.Header.Set("Authorization", "Bearer "+tc.key)
 +			}
@@ -1050,94 +185,10 @@ index 675ee18..7cb60a6 100644
  func TestResponsesWebSocketClientCloseAndServerShutdown(t *testing.T) {
  	for _, closeServer := range []bool{false, true} {
  		t.Run(fmt.Sprintf("server_close=%v", closeServer), func(t *testing.T) {
-@@ -439,7 +572,11 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
- 	defer upstream.Close()
- 
- 	srv := New(Config{
--		Auth:            stubAuth{rc: RequestContext{Label: "local", RuntimeMode: "compress"}},
-+		Auth: stubAuth{rc: RequestContext{Label: "local", RuntimeMode: "compress",
-+			Optimizers: map[string]bool{providers.CanonicalToolOrderOptimizerID: true}}},
-+		Compressor:      &liveZoneCompressor{},
-+		PrefixCache:     newMemPrefixCache(),
-+		RecoveryViaMCP:  true,
- 		ChatGPTUpstream: upstream.URL,
- 		HTTPClient:      upstream.Client(),
- 	})
-@@ -473,15 +610,15 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
- 	if !ok {
- 		t.Fatal("response body is not duplex")
- 	}
--	const payload = "codex-ws-frame"
--	if _, err := io.WriteString(duplex, payload); err != nil {
-+	payload := maskedWebSocketFrame(1, "codex-ws-frame")
-+	if _, err := duplex.Write(payload); err != nil {
- 		t.Fatalf("write frame: %v", err)
- 	}
- 	got := make([]byte, len(payload))
- 	if _, err := io.ReadFull(duplex, got); err != nil {
- 		t.Fatalf("read frame: %v", err)
- 	}
--	if string(got) != payload {
-+	if !bytes.Equal(got, payload) {
- 		t.Fatalf("echoed %q, want %q", got, payload)
- 	}
- 	if seenAuth != "Bearer chatgpt-oauth-token" || seenAccount != "acct_codex_ws" || seenAgent != "" {
-@@ -492,13 +629,14 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
- 	// and /w/opencode/openai/v1/responses) ChatGPT OAuth WebSocket upgrades must
- 	// also route to the ChatGPT upstream instead of 404ing or hitting OpenAI PAYG.
- 	for _, tc := range []struct {
--		name  string
--		path  string
--		agent string
-+		name, path, agent, recoveryTool string
-+		rewrite                         bool
- 	}{
--		{name: "pi codex ws", path: "/w/pi/codex/responses", agent: "pi"},
-+		{name: "pi codex ws", path: "/w/pi/codex/responses", agent: "pi", rewrite: true},
-+		{name: "pi label on direct route", path: "/chatgpt/responses", agent: "pi"},
- 		{name: "opencode wrap ws", path: "/w/opencode/v1/responses", agent: "opencode"},
- 		{name: "opencode native ws", path: "/w/opencode/openai/v1/responses", agent: "opencode"},
-+		{name: "opencode native ws with current recovery", path: "/w/opencode/openai/v1/responses", agent: "opencode", recoveryTool: "caveman_caveman_retrieve", rewrite: true},
- 	} {
- 		t.Run(tc.name, func(t *testing.T) {
- 			seenAuth, seenAccount, seenAgent = "", "", ""
-@@ -517,6 +655,32 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
- 			if seenAuth != "Bearer chatgpt-oauth-token" || seenAccount != "acct_"+tc.agent || seenAgent != "" {
- 				t.Fatalf("%s upstream headers auth=%q account=%q agent=%q", tc.path, seenAuth, seenAccount, seenAgent)
- 			}
-+			recoveryTool := tc.recoveryTool
-+			if recoveryTool == "" {
-+				recoveryTool = "caveman_retrieve"
-+			}
-+			frame := encodeMaskedWSTextFrame([]byte(`{"type":"response.create","model":"gpt-5.4","input":"unchanged","tools":[{"type":"function","name":"z_tool","parameters":{"type":"object"}},{"type":"function","name":"a_tool","parameters":{"type":"object"}},{"type":"function","name":"` + recoveryTool + `","parameters":{"type":"object"}}]}`))
-+			stream, ok := res.Body.(io.ReadWriteCloser)
-+			if !ok {
-+				t.Fatal("response body is not duplex")
-+			}
-+			if _, err := stream.Write(frame); err != nil {
-+				t.Fatal(err)
-+			}
-+			wire := make([]byte, len(frame))
-+			if _, err := io.ReadFull(stream, wire); err != nil {
-+				t.Fatal(err)
-+			}
-+			if !tc.rewrite {
-+				if !bytes.Equal(wire, frame) {
-+					t.Fatal("bare recovery tool enabled rewriting off the native Pi route")
-+				}
-+				return
-+			}
-+			body := decodeMaskedWSTextFrame(t, wire)
-+			if strings.Index(body, `"a_tool"`) >= strings.Index(body, `"z_tool"`) {
-+				t.Fatal("verified recovery did not enable canonical tool order")
-+			}
- 		})
- 	}
- }
-diff --git i/proxy/internal/gateway/websocket_transform.go w/proxy/internal/gateway/websocket_transform.go
-index bbfceba..a4cdd39 100644
---- i/proxy/internal/gateway/websocket_transform.go
-+++ w/proxy/internal/gateway/websocket_transform.go
+diff --git a/proxy/internal/gateway/websocket_transform.go b/proxy/internal/gateway/websocket_transform.go
+index bbfceba2..20477387 100644
+--- a/proxy/internal/gateway/websocket_transform.go
++++ b/proxy/internal/gateway/websocket_transform.go
 @@ -5,6 +5,7 @@ import (
  	"crypto/rand"
  	"encoding/binary"
@@ -1146,12 +197,11 @@ index bbfceba..a4cdd39 100644
  	"io"
  	"strings"
  	"sync"
-@@ -32,10 +33,13 @@ type wsClientFrameRewriter struct {
+@@ -32,10 +33,12 @@ type wsClientFrameRewriter struct {
  	endpoint   string
  	sessionID  string
  	canonical  bool
 +	authMode   AuthMode
-+	scope      recoveryScope
  	maxPayload int
  
 -	mu  sync.Mutex
@@ -1162,17 +212,15 @@ index bbfceba..a4cdd39 100644
  }
  
  func newWSClientFrameRewriter(
-@@ -44,7 +48,8 @@ func newWSClientFrameRewriter(
+@@ -44,6 +47,7 @@ func newWSClientFrameRewriter(
  	endpoint string,
  	sessionID string,
  	canonical bool,
--) io.ReadWriteCloser {
 +	authMode AuthMode,
-+) *wsClientFrameRewriter {
+ ) io.ReadWriteCloser {
  	maxBytes := env.Int("CAVE_MAX_REQUEST_BYTES", 33554432)
  	if maxBytes <= 0 {
- 		maxBytes = 16 << 20
-@@ -55,6 +60,7 @@ func newWSClientFrameRewriter(
+@@ -55,6 +59,7 @@ func newWSClientFrameRewriter(
  		endpoint:        endpoint,
  		sessionID:       sessionID,
  		canonical:       canonical,
@@ -1180,7 +228,7 @@ index bbfceba..a4cdd39 100644
  		maxPayload:      maxBytes,
  	}
  }
-@@ -66,20 +72,39 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
+@@ -66,20 +71,39 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
  	w.mu.Lock()
  	defer w.mu.Unlock()
  
@@ -1224,7 +272,7 @@ index bbfceba..a4cdd39 100644
  		}
  		if int64(len(w.buf)) < frameLen {
  			break
-@@ -109,7 +134,7 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
+@@ -109,7 +133,7 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
  		}
  		w.buf = w.buf[:remaining]
  	}
@@ -1233,162 +281,29 @@ index bbfceba..a4cdd39 100644
  }
  
  func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte, bool) {
-@@ -124,6 +149,12 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -124,6 +148,17 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  	if !ok || typ != "response.create" {
  		return nil, false
  	}
-+	if !responsesRecoveryCallable(payload, root, w.srv.outOfBandRecovery(w.scope), w.scope) {
++	if previous, _ := jsonsplice.StringField(payload, root, "previous_response_id"); previous != "" && hasUnpairedWSOutput(payload, root) {
++		// The call may be in the stored turn; the delta cannot rule out CCR output.
 +		return nil, false
 +	}
-+	if (w.authMode == AuthModeSubscription || w.authMode == AuthModeOAuth) && !w.srv.liveZoneConfigured(wsOpenAIAdapter) {
++	if w.authMode == AuthModeSubscription || w.authMode == AuthModeOAuth {
++		if !w.srv.liveZoneCompressionAllowed(wsOpenAIAdapter, payload) {
++			return nil, false
++		}
++	} else if !w.srv.mcpRecoveryAvailable(payload) {
 +		return nil, false
 +	}
  	model, _ := jsonsplice.StringField(payload, root, "model")
  	meta := providers.RequestMetadata{
  		Provider: "openai",
-@@ -150,6 +181,171 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -150,6 +185,33 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  	return transform.Body, true
  }
  
-+// The catalogue declares which tools exist; tool_choice can narrow that set.
-+func responsesRecoveryCallable(payload []byte, root jsonsplice.Span, outOfBand bool, scope recoveryScope) bool {
-+	stored := responsesHasStoredContext(payload, root)
-+	if stored && hasUnpairedResponsesOutput(payload, root) {
-+		// The stored turn may contain the missing call and identify it as recovery.
-+		return false
-+	}
-+	tools, present := jsonsplice.Field(payload, root, "tools")
-+	if scope == openCodeResponsesRecovery || !present {
-+		var verified bool
-+		tools, verified = initialResponsesCatalogue(payload, root, tools, stored)
-+		if !verified {
-+			return false
-+		}
-+		present = tools.End > tools.Start
-+	}
-+	acceptsRecovery := func(match func(string) bool) bool {
-+		return responsesFunctionMatches(payload, tools, func(name string) bool {
-+			if name == retrieveToolName {
-+				// Pi declares its native recovery extension under the bare name.
-+				return scope == piRecovery && outOfBand && match(name)
-+			}
-+			return providers.IsRecoveryToolName(name) && match(name)
-+		})
-+	}
-+	choice, explicit := jsonsplice.Field(payload, root, "tool_choice")
-+	name, _ := jsonsplice.StringField(payload, root, "tool_choice")
-+	if !explicit || name == "auto" || name == "required" {
-+		return (outOfBand && !present) || acceptsRecovery(func(string) bool { return true })
-+	}
-+	kind, _ := jsonsplice.StringField(payload, choice, "type")
-+	switch kind {
-+	case "function":
-+		name, _ := jsonsplice.StringField(payload, choice, "name")
-+		return acceptsRecovery(func(declared string) bool { return declared == name })
-+	case "allowed_tools":
-+		mode, _ := jsonsplice.StringField(payload, choice, "mode")
-+		if mode != "auto" && mode != "required" {
-+			return false
-+		}
-+		tools, ok := jsonsplice.Field(payload, choice, "tools")
-+		if !ok {
-+			return false
-+		}
-+		allowed, ok := jsonsplice.Elements(payload, tools)
-+		if !ok {
-+			return false
-+		}
-+		return acceptsRecovery(func(declared string) bool {
-+			for _, tool := range allowed {
-+				kind, _ := jsonsplice.StringField(payload, tool, "type")
-+				name, _ := jsonsplice.StringField(payload, tool, "name")
-+				if kind == "function" && name == declared {
-+					return true
-+				}
-+			}
-+			return false
-+		})
-+	default:
-+		return false
-+	}
-+}
-+
-+// Match only callable function declarations from the selected catalogue.
-+func responsesFunctionMatches(payload []byte, tools jsonsplice.Span, match func(string) bool) bool {
-+	functionMatches := func(tool jsonsplice.Span, namespace string) bool {
-+		kind, _ := jsonsplice.StringField(payload, tool, "type")
-+		name, _ := jsonsplice.StringField(payload, tool, "name")
-+		if flag, ok := jsonsplice.Field(payload, tool, "defer_loading"); ok &&
-+			!bytes.Equal(payload[flag.Start:flag.End], []byte("false")) {
-+			return false
-+		}
-+		// Codex dispatches the namespace and member separately.
-+		return kind == "function" && name != "" && (namespace == "" || name == retrieveToolName) && match(namespace+name)
-+	}
-+	items, _ := jsonsplice.Elements(payload, tools)
-+	for _, tool := range items {
-+		if functionMatches(tool, "") {
-+			return true
-+		}
-+		kind, _ := jsonsplice.StringField(payload, tool, "type")
-+		name, _ := jsonsplice.StringField(payload, tool, "name")
-+		if kind != "namespace" || name == "" {
-+			continue
-+		}
-+		members, _ := jsonsplice.Field(payload, tool, "tools")
-+		memberItems, _ := jsonsplice.Elements(payload, members)
-+		namespace := recoveryNamespacePrefix(name)
-+		for _, member := range memberItems {
-+			if functionMatches(member, namespace) {
-+				return true
-+			}
-+		}
-+	}
-+	return false
-+}
-+
-+func responsesHasStoredContext(payload []byte, root jsonsplice.Span) bool {
-+	previous, _ := jsonsplice.StringField(payload, root, "previous_response_id")
-+	_, conversation := jsonsplice.Field(payload, root, "conversation")
-+	return previous != "" || conversation
-+}
-+
-+// Clients can declare their initial catalogue at the head of input. An
-+// incremental declaration or withdrawal is not an authoritative snapshot.
-+func initialResponsesCatalogue(payload []byte, root, tools jsonsplice.Span, stored bool) (jsonsplice.Span, bool) {
-+	input, _ := jsonsplice.Field(payload, root, "input")
-+	items, _ := jsonsplice.Elements(payload, input)
-+	inline := false
-+	for i, item := range items {
-+		kind, _ := jsonsplice.StringField(payload, item, "type")
-+		switch kind {
-+		case "additional_tools":
-+			role, _ := jsonsplice.StringField(payload, item, "role")
-+			if i != 0 || stored || role != "developer" {
-+				return tools, false
-+			}
-+			tools, inline = jsonsplice.Field(payload, item, "tools")
-+			if !inline {
-+				return tools, false
-+			}
-+		case "tool_search_output":
-+			return tools, false
-+		case "message":
-+			role, _ := jsonsplice.StringField(payload, item, "role")
-+			if role != "developer" {
-+				continue
-+			}
-+			content, ok := jsonsplice.StringField(payload, item, "content")
-+			if (inline && !ok) || strings.HasPrefix(content, "These tools are no longer available.") ||
-+				strings.HasPrefix(content, "Tool update:") {
-+				return tools, false
-+			}
-+		}
-+	}
-+	return tools, true
-+}
-+
-+func hasUnpairedResponsesOutput(payload []byte, root jsonsplice.Span) bool {
++func hasUnpairedWSOutput(payload []byte, root jsonsplice.Span) bool {
 +	input, ok := jsonsplice.Field(payload, root, "input")
 +	if !ok {
 +		return false
@@ -1418,10 +333,10 @@ index bbfceba..a4cdd39 100644
  func parseWSFrameHeader(buf []byte) (frameLen int64, headerLen int, fin bool, rsv byte, opcode byte, masked bool, maskKey [4]byte, payloadLen int64, needMore bool) {
  	if len(buf) < 2 {
  		return 0, 0, false, 0, 0, false, maskKey, 0, true
-diff --git i/proxy/internal/gateway/websocket_transform_test.go w/proxy/internal/gateway/websocket_transform_test.go
-index ed28276..22c5ee9 100644
---- i/proxy/internal/gateway/websocket_transform_test.go
-+++ w/proxy/internal/gateway/websocket_transform_test.go
+diff --git a/proxy/internal/gateway/websocket_transform_test.go b/proxy/internal/gateway/websocket_transform_test.go
+index ed282769..0610e97c 100644
+--- a/proxy/internal/gateway/websocket_transform_test.go
++++ b/proxy/internal/gateway/websocket_transform_test.go
 @@ -45,8 +45,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	defer store.Close()
  
@@ -1434,14 +349,7 @@ index ed28276..22c5ee9 100644
  	})
  
  	var logLines strings.Builder
-@@ -68,11 +69,14 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
- 			map[string]any{"type": "function_call_output", "call_id": "call_1", "output": logLines.String()},
- 		},
- 	}
-+	withoutTool, _ := json.Marshal(reqObj)
-+	reqObj["tools"] = append(reqObj["tools"].([]any),
-+		map[string]any{"type": "function", "name": "mcp__caveman__caveman_retrieve", "parameters": map[string]any{"type": "object"}})
- 	rawPayload, _ := json.Marshal(reqObj)
+@@ -72,7 +73,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	frame := encodeMaskedWSTextFrame(rawPayload)
  
  	sink := &memReadWriteCloser{}
@@ -1450,7 +358,7 @@ index ed28276..22c5ee9 100644
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +100,274 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -96,10 +97,127 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -1464,22 +372,6 @@ index ed28276..22c5ee9 100644
 +					"type": "response.create", "model": "gpt-5.4", "previous_response_id": "resp_prior",
 +					"input": []any{result},
 +				}
-+				t.Run("conversation", func(t *testing.T) {
-+					payload, err := json.Marshal(map[string]any{
-+						"type": "response.create", "model": "gpt-5.4", "conversation": "conv_prior",
-+						"input": []any{result},
-+					})
-+					if err != nil {
-+						t.Fatal(err)
-+					}
-+					frame := encodeMaskedWSTextFrame(payload)
-+					if _, err := rw.Write(frame); err != nil {
-+						t.Fatal(err)
-+					}
-+					if !bytes.Equal(sink.written.Bytes(), frame) {
-+						t.Fatal("stored conversation changed the unpaired tool output")
-+					}
-+				})
 +				for _, paired := range []bool{false, true} {
 +					if paired {
 +						request["input"] = []any{
@@ -1510,151 +402,24 @@ index ed28276..22c5ee9 100644
 +	t.Run("direct frames require their own recovery proof", func(t *testing.T) {
 +		gateway := New(Config{Compressor: srv.compressor})
 +		defer gateway.Close()
-+		withoutToolFrame := encodeMaskedWSTextFrame(withoutTool)
-+		nested, err := json.Marshal(map[string]any{
-+			"type": "response.create", "model": "gpt-5.4",
-+			"input": append(reqObj["input"].([]any), map[string]any{"type": "additional_tools", "tools": []any{}}),
-+		})
-+		if err != nil {
-+			t.Fatal(err)
-+		}
++		withTool := bytes.Replace(rawPayload, []byte(`"tools":[`),
++			[]byte(`"tools":[{"type":"function","name":"mcp__caveman__caveman_retrieve","parameters":{"type":"object"}},`), 1)
 +		for _, path := range []string{"/v1/responses", "/openai/v1/responses"} {
 +			t.Run(path, func(t *testing.T) {
 +				sink := &memReadWriteCloser{}
 +				rw := newWSClientFrameRewriter(sink, gateway, path, "", true, AuthModePAYG)
-+				if _, err := rw.Write(frame); err != nil {
++				if _, err := rw.Write(encodeMaskedWSTextFrame(withTool)); err != nil {
 +					t.Fatal(err)
 +				}
 +				if !strings.Contains(decodeMaskedWSTextFrame(t, sink.written.Bytes()), "<<ccr:") {
 +					t.Fatal("request-provided MCP proof did not enable compression")
 +				}
 +				sink.written.Reset()
-+				if _, err := rw.Write(withoutToolFrame); err != nil {
++				if _, err := rw.Write(frame); err != nil {
 +					t.Fatal(err)
 +				}
-+				if !bytes.Equal(sink.written.Bytes(), withoutToolFrame) {
++				if !bytes.Equal(sink.written.Bytes(), frame) {
 +					t.Fatal("frame without MCP proof changed after an eligible frame")
-+				}
-+				for _, declared := range [][]byte{withoutToolFrame, encodeMaskedWSTextFrame(nested)} {
-+					sink.written.Reset()
-+					configured := newWSClientFrameRewriter(sink, srv, path, "", true, AuthModePAYG)
-+					if _, err := configured.Write(declared); err != nil {
-+						t.Fatal(err)
-+					}
-+					if !bytes.Equal(sink.written.Bytes(), declared) {
-+						t.Fatal("configured MCP overrode a catalogue without retrieval")
-+					}
-+				}
-+				catalogue := map[string]any{
-+					"type": "additional_tools", "role": "developer", "id": "at_019872ca-f901-7141-8191-333ccaf07282",
-+					"tools": []any{map[string]any{
-+						"type": "namespace", "name": "mcp__caveman",
-+						"tools": []any{map[string]any{"type": "function", "name": "caveman_retrieve"}},
-+					}},
-+				}
-+				namespaced, err := json.Marshal(map[string]any{
-+					"type": "response.create", "model": "gpt-6.2-sol",
-+					"client_metadata": map[string]string{"ws_request_header_x_openai_internal_codex_responses_lite": "true"},
-+					"input":           append([]any{catalogue}, reqObj["input"].([]any)...),
-+				})
-+				if err != nil {
-+					t.Fatal(err)
-+				}
-+				catalogueVariant := func(fields map[string]any, items []any) []byte {
-+					t.Helper()
-+					fields["type"] = "response.create"
-+					fields["model"] = "gpt-5.4"
-+					fields["input"] = items
-+					body, err := json.Marshal(fields)
-+					if err != nil {
-+						t.Fatal(err)
-+					}
-+					return body
-+				}
-+				prompt := reqObj["input"].([]any)
-+				leading := append([]any{catalogue}, prompt...)
-+				late := append(append([]any{}, prompt...), catalogue)
-+				withdrawn := append(append([]any{}, leading...), map[string]any{
-+					"type": "message", "role": "developer", "content": "These tools are no longer available.",
-+				})
-+				search := func(current []any, previous string) []byte {
-+					t.Helper()
-+					items := append([]any{}, reqObj["input"].([]any)...)
-+					items = append(items, map[string]any{
-+						"type": "tool_search_output", "call_id": "search_1", "status": "completed", "execution": "client",
-+						"tools": []any{map[string]any{
-+							"type": "namespace", "name": "mcp__caveman",
-+							"tools": []any{map[string]any{"type": "function", "name": "caveman_retrieve", "defer_loading": true}},
-+						}},
-+					})
-+					request := map[string]any{"type": "response.create", "model": "gpt-5.4", "input": items}
-+					if current != nil {
-+						request["tools"] = current
-+					}
-+					if previous != "" {
-+						request["previous_response_id"] = previous
-+					}
-+					body, err := json.Marshal(request)
-+					if err != nil {
-+						t.Fatal(err)
-+					}
-+					return body
-+				}
-+				discovered := []any{map[string]any{
-+					"type": "namespace", "name": "mcp__caveman",
-+					"tools": []any{map[string]any{"type": "function", "name": "caveman_retrieve", "defer_loading": true}},
-+				}}
-+				current := []any{map[string]any{
-+					"type": "namespace", "name": "mcp__caveman",
-+					"tools": []any{map[string]any{"type": "function", "name": "caveman_retrieve"}},
-+				}}
-+				searchOnly := []any{map[string]any{"type": "tool_search"}}
-+				deferred, err := json.Marshal(map[string]any{
-+					"type": "response.create", "model": "gpt-5.4", "tools": discovered,
-+					"input": reqObj["input"],
-+				})
-+				if err != nil {
-+					t.Fatal(err)
-+				}
-+				for _, tc := range []struct {
-+					body       []byte
-+					choice     string
-+					compressed bool
-+				}{
-+					{rawPayload, `"none"`, false},
-+					{rawPayload, `{"type":"function","name":"a_tool"}`, false},
-+					{rawPayload, `{"type":"function","name":"mcp__caveman__other_retrieve"}`, false},
-+					{rawPayload, `{"type":"function","name":"mcp__caveman__caveman_retrieve"}`, true},
-+					{withoutTool, `{"type":"function","name":"mcp__caveman__caveman_retrieve"}`, false},
-+					{rawPayload, `{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"a_tool"}]}`, false},
-+					{namespaced, `{"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"mcp__caveman__caveman_retrieve"}]}`, true},
-+					{namespaced, `"auto"`, true},
-+					{bytes.Replace(namespaced, []byte(`"name":"mcp__caveman"`), []byte(`"name":"mcp__caveman__"`), 1), `"auto"`, true},
-+					{namespaced, `"none"`, false},
-+					{bytes.Replace(namespaced, []byte(`"name":"caveman_retrieve"`), []byte(`"name":"caveman_retrieve","defer_loading":true`), 1), `"auto"`, false},
-+					{catalogueVariant(map[string]any{}, late), `"auto"`, false},
-+					{catalogueVariant(map[string]any{}, withdrawn), `"auto"`, false},
-+					{catalogueVariant(map[string]any{"previous_response_id": "resp_prior"}, leading), `"auto"`, false},
-+					{search(searchOnly, ""), `"auto"`, false},
-+					{search(searchOnly, "resp_prior"), `"auto"`, false},
-+					{search(nil, ""), `"auto"`, false},
-+					{search(current, ""), `{"type":"function","name":"mcp__caveman__caveman_retrieve"}`, true},
-+					{deferred, `"auto"`, false},
-+					{deferred, `{"type":"function","name":"mcp__caveman__caveman_retrieve"}`, false},
-+				} {
-+					body := append([]byte(`{"tool_choice":`+tc.choice+`,`), tc.body[1:]...)
-+					request := encodeMaskedWSTextFrame(body)
-+					sink.written.Reset()
-+					if _, err := rw.Write(request); err != nil {
-+						t.Fatal(err)
-+					}
-+					if tc.compressed {
-+						if !strings.Contains(decodeMaskedWSTextFrame(t, sink.written.Bytes()), "<<ccr:") {
-+							t.Fatalf("callable recovery did not enable compression: %s", tc.choice)
-+						}
-+					} else if !bytes.Equal(sink.written.Bytes(), request) {
-+						t.Fatalf("frame was rewritten without callable recovery: %s", tc.choice)
-+					}
 +				}
 +			})
 +		}
@@ -1700,18 +465,14 @@ index ed28276..22c5ee9 100644
 +				defer gateway.Close()
 +				sink := &memReadWriteCloser{}
 +				rw := newWSClientFrameRewriter(sink, gateway, "/chatgpt/responses", "ws-sub", true, AuthModeSubscription)
-+				requestFrame := frame
-+				if !tc.recovery {
-+					requestFrame = encodeMaskedWSTextFrame(withoutTool)
-+				}
-+				if _, err := rw.Write(requestFrame); err != nil {
++				if _, err := rw.Write(frame); err != nil {
 +					t.Fatal(err)
 +				}
 +				if tc.allow {
 +					if !strings.Contains(decodeMaskedWSTextFrame(t, sink.written.Bytes()), "<<ccr:") {
 +						t.Fatal("eligible subscription frame did not compress")
 +					}
-+				} else if !bytes.Equal(sink.written.Bytes(), requestFrame) {
++				} else if !bytes.Equal(sink.written.Bytes(), frame) {
 +					t.Fatal("ineligible subscription frame changed")
 +				}
 +			})
@@ -1726,7 +487,7 @@ index ed28276..22c5ee9 100644
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +378,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -110,7 +228,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
@@ -1735,152 +496,3 @@ index ed28276..22c5ee9 100644
  	if _, err := pingRW.Write(pingFrame); err != nil {
  		t.Fatalf("write ping: %v", err)
  	}
-diff --git i/proxy/internal/runstate/runstate.go w/proxy/internal/runstate/runstate.go
-index d89ed83..06b18c3 100644
---- i/proxy/internal/runstate/runstate.go
-+++ w/proxy/internal/runstate/runstate.go
-@@ -32,16 +32,17 @@ const InstanceHeader = "X-Caveman-Instance"
- const ShutdownHeader = "X-Caveman-Shutdown"
- 
- type State struct {
--	Schema         string    `json:"schema"`
--	PID            int       `json:"pid"`
--	Port           int       `json:"port"`
--	Listen         string    `json:"listen"`
--	Mode           string    `json:"mode"`
--	Owner          string    `json:"owner"`
--	InstanceToken  string    `json:"instance_token"`
--	StartedAt      time.Time `json:"started_at"`
--	Version        string    `json:"version"`
--	RecoveryViaMCP bool      `json:"recovery_via_mcp"`
-+	Schema                  string    `json:"schema"`
-+	PID                     int       `json:"pid"`
-+	Port                    int       `json:"port"`
-+	Listen                  string    `json:"listen"`
-+	Mode                    string    `json:"mode"`
-+	Owner                   string    `json:"owner"`
-+	InstanceToken           string    `json:"instance_token"`
-+	StartedAt               time.Time `json:"started_at"`
-+	Version                 string    `json:"version"`
-+	RecoveryViaMCP          bool      `json:"recovery_via_mcp"`
-+	OpenCodeRequestRecovery bool      `json:"opencode_request_recovery,omitempty"`
- 	// CompatUpstreams maps each named OpenAI-compatible mount this proxy serves
- 	// at /compat/<name>/ to its upstream base URL. A client routes a custom
- 	// provider through a mount only after matching this map, so an absent field
-@@ -58,17 +59,18 @@ type State struct {
- }
- 
- type PublicState struct {
--	Owner                string              `json:"owner"`
--	Mode                 string              `json:"mode,omitempty"`
--	InstanceToken        string              `json:"instance_token,omitempty"`
--	PID                  int                 `json:"pid,omitempty"`
--	Port                 int                 `json:"port,omitempty"`
--	StartedAt            time.Time           `json:"started_at,omitempty"`
--	Version              string              `json:"version,omitempty"`
--	RecoveryViaMCP       bool                `json:"recovery_via_mcp"`
--	CompatUpstreams      map[string]string   `json:"compat_upstreams,omitempty"`
--	ProviderUpstreams    map[string]string   `json:"provider_upstreams,omitempty"`
--	CompatForwardHeaders map[string][]string `json:"compat_forward_headers,omitempty"`
-+	Owner                   string              `json:"owner"`
-+	Mode                    string              `json:"mode,omitempty"`
-+	InstanceToken           string              `json:"instance_token,omitempty"`
-+	PID                     int                 `json:"pid,omitempty"`
-+	Port                    int                 `json:"port,omitempty"`
-+	StartedAt               time.Time           `json:"started_at,omitempty"`
-+	Version                 string              `json:"version,omitempty"`
-+	RecoveryViaMCP          bool                `json:"recovery_via_mcp"`
-+	OpenCodeRequestRecovery bool                `json:"opencode_request_recovery,omitempty"`
-+	CompatUpstreams         map[string]string   `json:"compat_upstreams,omitempty"`
-+	ProviderUpstreams       map[string]string   `json:"provider_upstreams,omitempty"`
-+	CompatForwardHeaders    map[string][]string `json:"compat_forward_headers,omitempty"`
- }
- 
- func Unknown() PublicState {
-@@ -224,17 +226,18 @@ func ReadValidated(home string, port int) PublicState {
- 		return Unknown()
- 	}
- 	return PublicState{
--		Owner:                state.Owner,
--		Mode:                 state.Mode,
--		InstanceToken:        state.InstanceToken,
--		PID:                  state.PID,
--		Port:                 state.Port,
--		StartedAt:            state.StartedAt,
--		Version:              state.Version,
--		RecoveryViaMCP:       state.RecoveryViaMCP,
--		CompatUpstreams:      RoutingUpstreams(state.CompatUpstreams),
--		ProviderUpstreams:    RoutingUpstreams(state.ProviderUpstreams),
--		CompatForwardHeaders: state.CompatForwardHeaders,
-+		Owner:                   state.Owner,
-+		Mode:                    state.Mode,
-+		InstanceToken:           state.InstanceToken,
-+		PID:                     state.PID,
-+		Port:                    state.Port,
-+		StartedAt:               state.StartedAt,
-+		Version:                 state.Version,
-+		RecoveryViaMCP:          state.RecoveryViaMCP,
-+		OpenCodeRequestRecovery: state.OpenCodeRequestRecovery,
-+		CompatUpstreams:         RoutingUpstreams(state.CompatUpstreams),
-+		ProviderUpstreams:       RoutingUpstreams(state.ProviderUpstreams),
-+		CompatForwardHeaders:    state.CompatForwardHeaders,
- 	}
- }
- 
-diff --git i/proxy/internal/standalone/compat_duplicate_credential_test.go w/proxy/internal/standalone/compat_duplicate_credential_test.go
-index 279afaf..a5223ba 100644
---- i/proxy/internal/standalone/compat_duplicate_credential_test.go
-+++ w/proxy/internal/standalone/compat_duplicate_credential_test.go
-@@ -118,3 +118,34 @@ func TestDuplicateCredentialDoesNotChangeResolvedAuthMode(t *testing.T) {
- 		t.Fatalf("preserving the bearer scheme changed the auth mode: %v -> %v", without, with)
- 	}
- }
-+
-+func TestOpenAISelectedCredentialPreservesProvenance(t *testing.T) {
-+	for _, bearer := range []string{"ya29.selected", "ya29.other"} {
-+		t.Run(bearer, func(t *testing.T) {
-+			r := httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
-+			r.Header.Set("User-Agent", "codex-cli/test")
-+			r.Header.Set("Authorization", "Bearer "+bearer)
-+			r.Header.Set("X-API-Key", "ya29.selected")
-+			credential := (Creds{}).Resolve("openai", r)
-+			if credential.Key != "ya29.selected" || credential.Scheme != "api_key" {
-+				t.Fatal("resolver did not preserve the selected OpenAI API key")
-+			}
-+			if gateway.ClassifyResolvedAuthMode(r.Header, credential) != gateway.AuthModeSubscription {
-+				t.Fatal("API key provenance changed the HTTP policy")
-+			}
-+			r.Header.Del("X-API-Key")
-+			r.Header.Del("User-Agent")
-+			credential = (Creds{}).Resolve("openai", r)
-+			if credential.Key != bearer || gateway.ClassifyResolvedAuthMode(r.Header, credential) != gateway.AuthModeOAuth {
-+				t.Fatal("bearer-only authentication was not preserved")
-+			}
-+		})
-+	}
-+	r := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
-+	r.Header.Set("X-API-Key", "no-key-required")
-+	r.Header.Set("Authorization", "Bearer no-key-required")
-+	credential := (Creds{}).Resolve("openai", r)
-+	if gateway.ClassifyResolvedAuthMode(r.Header, credential) != gateway.AuthModeOAuth {
-+		t.Fatal("placeholder changed the HTTP policy before fallback")
-+	}
-+}
-diff --git i/proxy/internal/standalone/standalone.go w/proxy/internal/standalone/standalone.go
-index 12c380c..64706e0 100644
---- i/proxy/internal/standalone/standalone.go
-+++ w/proxy/internal/standalone/standalone.go
-@@ -202,8 +202,12 @@ func (c Creds) Resolve(provider string, r *http.Request) providers.Credential {
- 	}
- 	if k := key; k != "" {
- 		credential := providers.Credential{Mode: "ephemeral_header", Key: k, AuthFallbackEnv: fallbackEnv}
--		if provider == "bedrock" {
-+		switch provider {
-+		case "bedrock":
- 			credential.AuthKind = "bedrock_api_key"
-+		case "openai":
-+			// Preserve the inbound source without changing the OpenAI wire header or HTTP policy.
-+			credential.Scheme = "api_key"
- 		}
- 		// One credential can arrive twice. A pi provider with `authHeader: true`
- 		// sends its key as `Authorization: Bearer <key>` AND as `x-api-key:
