@@ -211,8 +211,62 @@ index 979a76a..343496e 100644
  }
  
  // A stamped request that never reaches the compressor forwards its exact wire
+diff --git i/proxy/internal/gateway/compress_test.go w/proxy/internal/gateway/compress_test.go
+index 2d3b010..3db923b 100644
+--- i/proxy/internal/gateway/compress_test.go
++++ w/proxy/internal/gateway/compress_test.go
+@@ -530,6 +530,49 @@ func TestCompressModeResponsesRetrieveRoundTrip(t *testing.T) {
+ 	}
+ }
+ 
++func TestOpenCodePAYGResponsesRequireCurrentRecovery(t *testing.T) {
++	const catalog = `"tools":[{"type":"function","name":"caveman_caveman_retrieve","parameters":{"type":"object"}}],`
++	input := strconv.Quote(strings.Repeat("the quick brown fox jumps over the lazy dog and keeps running. ", 20))
++	for _, tc := range []struct {
++		name, fields string
++		compress     bool
++	}{
++		{"missing tool", "", false},
++		{"disabled tool", catalog + `"tool_choice":"none",`, false},
++		{"callable tool", catalog + `"tool_choice":"auto",`, true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			for _, stamp := range []bool{false, true} {
++				tr := &captureTransport{responses: []string{responsesFinalResp}}
++				srv := New(Config{
++					Adapters:       []providers.Adapter{openai.New("https://api.openai.com")},
++					Auth:           stubAuth{rc: RequestContext{Label: "local", RuntimeMode: "compress"}},
++					Creds:          stubCreds{key: "sk-byok"},
++					Compressor:     &stubCompressor{out: []byte("SHORT"), before: 200, after: 4, handle: "ccr_fixture"},
++					HTTPClient:     &http.Client{Transport: tr},
++					RecoveryViaMCP: stamp,
++				})
++				defer srv.Close()
++				body := `{"model":"gpt-5.5","stream":false,` + tc.fields +
++					`"input":[{"role":"user","content":[{"type":"input_text","text":` + input + `}]}]}`
++				req := httptest.NewRequest(http.MethodPost, "/w/opencode/v1/responses", strings.NewReader(body))
++				rec := httptest.NewRecorder()
++				srv.Handler().ServeHTTP(rec, req)
++				if rec.Code != http.StatusOK || len(tr.bodies) != 1 {
++					t.Fatalf("global MCP=%t: status=%d, upstream calls=%d", stamp, rec.Code, len(tr.bodies))
++				}
++				wire := string(tr.bodies[0])
++				if !tc.compress && wire != body {
++					t.Fatalf("global MCP=%t: request changed without callable recovery: %s", stamp, wire)
++				}
++				if tc.compress && (!strings.Contains(wire, "<<ccr:") || strings.Contains(wire, `"name":"caveman_retrieve"`)) {
++					t.Fatalf("global MCP=%t: expected a marker without an injected server tool: %s", stamp, wire)
++				}
++			}
++		})
++	}
++}
++
+ const geminiRetrieveCallResp = `{"candidates":[{"content":{"role":"model","parts":[{"thoughtSignature":"sig"},{"functionCall":{"id":"call_gemini","name":"caveman_retrieve","args":{"handle":"ccr_test123","query":"lazy dog"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":500,"candidatesTokenCount":10,"totalTokenCount":510}}`
+ 
+ const geminiFinalResp = `{"candidates":[{"content":{"role":"model","parts":[{"text":"done"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":20,"totalTokenCount":1020}}`
 diff --git i/proxy/internal/gateway/proxy.go w/proxy/internal/gateway/proxy.go
-index 0c56ed9..394bc0b 100644
+index 0c56ed9..6de83a1 100644
 --- i/proxy/internal/gateway/proxy.go
 +++ w/proxy/internal/gateway/proxy.go
 @@ -151,14 +151,28 @@ func isPiChatGPTSubscription(r *http.Request, verifiedAgentPath bool) bool {
@@ -264,16 +318,33 @@ index 0c56ed9..394bc0b 100644
  	subscriptionPassthrough := authMode == AuthModeSubscription && !nonPAYGLiveZone
  	evidence := requestEvidenceFromHeaders(r.Header)
  	evidence.originalBody = body
-@@ -468,7 +482,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
- 			// PAYG keeps its pre-existing MCP-recovery rule; subscription and OAuth go
- 			// exclusively through the live-zone predicate above (which itself requires MCP
- 			// recovery), so neither can ever compress with no way back to the elided bytes.
+@@ -452,7 +466,10 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+ 			// thread:create (so server-side retrieve turns break client continuation).
+ 			// MCP recovery still compresses both create and continue via markers.
+ 			anthropicThread, _ := anthropicThreadType(body)
+-			serverRetrieve := authMode == AuthModePAYG && !s.recoveryViaMCP && !hasRetrieveTool(body) && serverRetrieveSupported(meta.Provider, meta.Endpoint) && !(meta.Provider == "anthropic" && anthropicThread)
++			// A tool injected by the proxy is not proof that OpenCode can
++			// recover: the host may forbid tool calls on the current turn.
++			serverRetrieve := authMode == AuthModePAYG && !scope.requiresRequestRecovery() && !s.recoveryViaMCP &&
++				!hasRetrieveTool(body) && serverRetrieveSupported(meta.Provider, meta.Endpoint) && !(meta.Provider == "anthropic" && anthropicThread)
+ 			if serverRetrieve {
+ 				if _, canRetrieve := s.compressor.(Retriever); !canRetrieve {
+ 					serverRetrieve = false
+@@ -465,10 +482,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+ 			// stream after compressed turns is the one bust this path cannot avoid.
+ 			serverRetrieveAllowed := serverRetrieve && !meta.Stream && !s.heldRawByStream(adapter, meta, body)
+ 			// Marker-only compression needs a recovery path the caller can actually reach.
+-			// PAYG keeps its pre-existing MCP-recovery rule; subscription and OAuth go
+-			// exclusively through the live-zone predicate above (which itself requires MCP
+-			// recovery), so neither can ever compress with no way back to the elided bytes.
 -			markerOnlyAllowed := (s.mcpRecoveryAvailable(body) && authMode != AuthModeOAuth && authMode != AuthModeSubscription) || nonPAYGLiveZone
++			// Subscription and OAuth use the stricter live-zone predicate.
++			// OpenCode's MCP proof is scoped to the current request in every mode.
 +			markerOnlyAllowed := nonPAYGLiveZone || (authMode != AuthModeOAuth && authMode != AuthModeSubscription && s.mcpRecoveryAvailable(body, scope))
  			// Plain streaming requests with MCP disabled (and any request where
  			// neither MCP recovery nor server-side retrieve is permitted) stay
  			// byte-identical pass-through — never inject prompt_cache_key or
-@@ -528,7 +542,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -528,7 +544,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  			// the bytes actually going upstream, and it is skipped under a compiled
  			// Cave Build, whose transform set is locked to what evals approved. No
  			// epoch gate: a pure function of the catalog must not flip per request.
@@ -365,7 +436,7 @@ index d8defa7..bd11bd7 100644
  			}
  		}
 diff --git i/proxy/internal/gateway/server.go w/proxy/internal/gateway/server.go
-index cbdf66a..d5c4868 100644
+index cbdf66a..c08e840 100644
 --- i/proxy/internal/gateway/server.go
 +++ w/proxy/internal/gateway/server.go
 @@ -29,6 +29,7 @@ import (
@@ -387,7 +458,7 @@ index cbdf66a..d5c4868 100644
  }
  
  // liveZoneConfigured is every live-zone condition except the recovery proof,
-@@ -511,10 +512,27 @@ func (s *Server) liveZoneConfigured(adapter providers.Adapter) bool {
+@@ -511,10 +512,31 @@ func (s *Server) liveZoneConfigured(adapter providers.Adapter) bool {
  	return s.prefixStabilized(adapter)
  }
  
@@ -400,8 +471,12 @@ index cbdf66a..d5c4868 100644
 +	openCodeResponsesRecovery
 +)
 +
++func (scope recoveryScope) requiresRequestRecovery() bool {
++	return scope == openCodeRecovery || scope == openCodeResponsesRecovery
++}
++
 +func (s *Server) outOfBandRecovery(scope recoveryScope) bool {
-+	return scope != openCodeRecovery && scope != openCodeResponsesRecovery && s.recoveryViaMCP
++	return !scope.requiresRequestRecovery() && s.recoveryViaMCP
 +}
 +
  // mcpRecoveryAvailable binds recoverability to caller: either wrap verified it
@@ -417,7 +492,7 @@ index cbdf66a..d5c4868 100644
  }
  
  // prefixStabilized reports whether this server + adapter pair can keep a
-@@ -578,7 +596,7 @@ type Config struct {
+@@ -578,7 +600,7 @@ type Config struct {
  	EpochCompact string
  	// EpochClock overrides time.Now for epoch TTL checks (tests only).
  	EpochClock func() time.Time
@@ -846,7 +921,7 @@ index 675ee18..68f268f 100644
  	}
  }
 diff --git i/proxy/internal/gateway/websocket_transform.go w/proxy/internal/gateway/websocket_transform.go
-index bbfceba..b885e4c 100644
+index bbfceba..f0812fc 100644
 --- i/proxy/internal/gateway/websocket_transform.go
 +++ w/proxy/internal/gateway/websocket_transform.go
 @@ -5,6 +5,7 @@ import (
@@ -957,7 +1032,7 @@ index bbfceba..b885e4c 100644
  	model, _ := jsonsplice.StringField(payload, root, "model")
  	meta := providers.RequestMetadata{
  		Provider: "openai",
-@@ -150,6 +181,185 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -150,6 +181,171 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  	return transform.Body, true
  }
  
@@ -969,12 +1044,13 @@ index bbfceba..b885e4c 100644
 +		return false
 +	}
 +	tools, present := jsonsplice.Field(payload, root, "tools")
-+	if scope == openCodeResponsesRecovery {
++	if scope == openCodeResponsesRecovery || !present {
 +		var verified bool
-+		tools, verified = openCodeResponsesCatalogue(payload, root, tools, stored)
++		tools, verified = initialResponsesCatalogue(payload, root, tools, stored)
 +		if !verified {
 +			return false
 +		}
++		present = tools.End > tools.Start
 +	}
 +	acceptsRecovery := func(match func(string) bool) bool {
 +		return responsesFunctionMatches(payload, tools, func(name string) bool {
@@ -988,7 +1064,7 @@ index bbfceba..b885e4c 100644
 +	choice, explicit := jsonsplice.Field(payload, root, "tool_choice")
 +	name, _ := jsonsplice.StringField(payload, root, "tool_choice")
 +	if !explicit || name == "auto" || name == "required" {
-+		return (outOfBand && !present && !responsesHasInlineCatalogue(payload, root)) || acceptsRecovery(func(string) bool { return true })
++		return (outOfBand && !present) || acceptsRecovery(func(string) bool { return true })
 +	}
 +	kind, _ := jsonsplice.StringField(payload, choice, "type")
 +	switch kind {
@@ -1063,9 +1139,9 @@ index bbfceba..b885e4c 100644
 +	return previous != "" || conversation
 +}
 +
-+// OpenCode can put its initial catalogue at the head of input. An incremental
-+// declaration or withdrawal is not an authoritative snapshot.
-+func openCodeResponsesCatalogue(payload []byte, root, tools jsonsplice.Span, stored bool) (jsonsplice.Span, bool) {
++// Clients can declare their initial catalogue at the head of input. An
++// incremental declaration or withdrawal is not an authoritative snapshot.
++func initialResponsesCatalogue(payload []byte, root, tools jsonsplice.Span, stored bool) (jsonsplice.Span, bool) {
 +	input, _ := jsonsplice.Field(payload, root, "input")
 +	items, _ := jsonsplice.Elements(payload, input)
 +	inline := false
@@ -1096,21 +1172,6 @@ index bbfceba..b885e4c 100644
 +		}
 +	}
 +	return tools, true
-+}
-+
-+func responsesHasInlineCatalogue(payload []byte, root jsonsplice.Span) bool {
-+	input, ok := jsonsplice.Field(payload, root, "input")
-+	if !ok {
-+		return false
-+	}
-+	items, _ := jsonsplice.Elements(payload, input)
-+	for _, item := range items {
-+		kind, _ := jsonsplice.StringField(payload, item, "type")
-+		if kind == "additional_tools" || kind == "tool_search_output" {
-+			return true
-+		}
-+	}
-+	return false
 +}
 +
 +func hasUnpairedResponsesOutput(payload []byte, root jsonsplice.Span) bool {
@@ -1144,7 +1205,7 @@ index bbfceba..b885e4c 100644
  	if len(buf) < 2 {
  		return 0, 0, false, 0, 0, false, maskKey, 0, true
 diff --git i/proxy/internal/gateway/websocket_transform_test.go w/proxy/internal/gateway/websocket_transform_test.go
-index ed28276..3fc2b37 100644
+index ed28276..ad0783f 100644
 --- i/proxy/internal/gateway/websocket_transform_test.go
 +++ w/proxy/internal/gateway/websocket_transform_test.go
 @@ -45,8 +45,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
@@ -1175,7 +1236,7 @@ index ed28276..3fc2b37 100644
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +100,251 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -96,10 +100,273 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -1285,6 +1346,23 @@ index ed28276..3fc2b37 100644
 +				if err != nil {
 +					t.Fatal(err)
 +				}
++				catalogueVariant := func(fields map[string]any, items []any) []byte {
++					t.Helper()
++					fields["type"] = "response.create"
++					fields["model"] = "gpt-5.4"
++					fields["input"] = items
++					body, err := json.Marshal(fields)
++					if err != nil {
++						t.Fatal(err)
++					}
++					return body
++				}
++				prompt := reqObj["input"].([]any)
++				leading := append([]any{catalogue}, prompt...)
++				late := append(append([]any{}, prompt...), catalogue)
++				withdrawn := append(append([]any{}, leading...), map[string]any{
++					"type": "message", "role": "developer", "content": "These tools are no longer available.",
++				})
 +				search := func(current []any, previous string) []byte {
 +					t.Helper()
 +					items := append([]any{}, reqObj["input"].([]any)...)
@@ -1335,8 +1413,13 @@ index ed28276..3fc2b37 100644
 +					{rawPayload, `{"type":"function","name":"mcp__caveman__caveman_retrieve"}`, true},
 +					{withoutTool, `{"type":"function","name":"mcp__caveman__caveman_retrieve"}`, false},
 +					{rawPayload, `{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"a_tool"}]}`, false},
-+					{namespaced, `{"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"mcp__caveman__caveman_retrieve"}]}`, false},
-+					{namespaced, `"auto"`, false},
++					{namespaced, `{"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"mcp__caveman__caveman_retrieve"}]}`, true},
++					{namespaced, `"auto"`, true},
++					{namespaced, `"none"`, false},
++					{bytes.Replace(namespaced, []byte(`"name":"caveman_retrieve"`), []byte(`"name":"caveman_retrieve","defer_loading":true`), 1), `"auto"`, false},
++					{catalogueVariant(map[string]any{}, late), `"auto"`, false},
++					{catalogueVariant(map[string]any{}, withdrawn), `"auto"`, false},
++					{catalogueVariant(map[string]any{"previous_response_id": "resp_prior"}, leading), `"auto"`, false},
 +					{search(searchOnly, ""), `"auto"`, false},
 +					{search(searchOnly, "resp_prior"), `"auto"`, false},
 +					{search(nil, ""), `"auto"`, false},
@@ -1428,7 +1511,7 @@ index ed28276..3fc2b37 100644
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +355,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -110,7 +377,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
