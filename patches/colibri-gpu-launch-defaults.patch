@@ -2,7 +2,7 @@
 # prerequisites: none
 # intent: choose backend-specific launcher defaults and accept valid GPU settings in strict mode.
 # upstream: https://github.com/JustVugg/colibri/pull/3204 (CUDA cache recipe); https://github.com/JustVugg/colibri/pull/3282 (Qwen38 CUDA vision).
-# issues: https://github.com/JustVugg/colibri/issues/3235 (backend order); https://github.com/JustVugg/colibri/pull/3238#issuecomment-7414268359 (tier opt-outs and profile precedence); https://github.com/JustVugg/colibri/issues/3244 (V4 cache sizing); https://github.com/JustVugg/colibri/issues/3246 (strict V4 environment validation).
+# issues: https://github.com/JustVugg/colibri/issues/3235 (backend order); https://github.com/JustVugg/colibri/pull/3238#issuecomment-7414268359 (tier opt-outs and profile precedence); https://github.com/JustVugg/colibri/issues/3244 (V4 cache sizing); https://github.com/JustVugg/colibri/issues/3246 (strict V4 environment validation); https://github.com/JustVugg/colibri/issues/3351 (strict Qwen38 vision opt-out).
 # removal: require backend selection before defaults, profile precedence, tier opt-outs, engine-owned V4 cache sizing, strict V4 validation, and unchanged OpenMP team and probe defaults. Retire the Qwen38 registry hunk once the pin accepts COLI_CUDA_VISION for both Qwen engines.
 diff --git a/c/coli b/c/coli
 index e1fb15a..02c15ed 100755

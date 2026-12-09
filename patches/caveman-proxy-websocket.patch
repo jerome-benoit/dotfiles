@@ -1,9 +1,47 @@
 # base: JuliusBrussee/caveman c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97
 # prerequisites: none
 # intent: classify direct WebSocket credentials by provenance, require callable recovery, protect stored continuations, and preserve pass-through and frame boundaries.
-# compatibility: pass through Responses Lite and other history-only catalogues without current recovery proof.
+# compatibility: pass through ambiguous Responses catalogues and stored continuations with unpaired tool outputs.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622
 # removal: verify direct-route classification, tool-choice recovery, both continuation forms, and pass-through and framing separately against the pin.
+diff --git i/proxy/cmd/caveman-proxy/main.go w/proxy/cmd/caveman-proxy/main.go
+index 69f5795..90f1a24 100644
+--- i/proxy/cmd/caveman-proxy/main.go
++++ w/proxy/cmd/caveman-proxy/main.go
+@@ -378,6 +378,7 @@ func runServe(logger *slog.Logger) {
+ 	// Publish active gate inputs so a later wrap can prove a reused proxy matches
+ 	// its requested recovery contract before making a compression claim.
+ 	state.RecoveryViaMCP = env.String("CAVEMAN_RECOVERY", "") == "mcp"
++	state.OpenCodeRequestRecovery = true
+ 	state.CompatUpstreams = compatUpstreams(cfg)
+ 	state.ProviderUpstreams = standalone.ProviderUpstreams(cfg)
+ 	state.CompatForwardHeaders = make(map[string][]string)
+diff --git i/proxy/cmd/caveman-proxy/status_test.go w/proxy/cmd/caveman-proxy/status_test.go
+index b167d0f..ce406ab 100644
+--- i/proxy/cmd/caveman-proxy/status_test.go
++++ w/proxy/cmd/caveman-proxy/status_test.go
+@@ -196,6 +196,7 @@ func TestRunStatusRequiresThisListenerGeneration(t *testing.T) {
+ 				state.InstanceToken = listenerToken
+ 			}
+ 			state.ProviderUpstreams = map[string]string{"openai": "https://api.openai.com"}
++			state.OpenCodeRequestRecovery = true
+ 			if err := runstate.Write(home, state); err != nil {
+ 				t.Fatal(err)
+ 			}
+@@ -210,10 +211,11 @@ func TestRunStatusRequiresThisListenerGeneration(t *testing.T) {
+ 				t.Fatal(err)
+ 			}
+ 			if matching {
+-				if got.Owner != "start" || got.InstanceToken != listenerToken || got.ProviderUpstreams["openai"] != "https://api.openai.com" {
++				if got.Owner != "start" || got.InstanceToken != listenerToken ||
++					got.ProviderUpstreams["openai"] != "https://api.openai.com" || !got.OpenCodeRequestRecovery {
+ 					t.Fatalf("matching listener did not publish its route: %s", out)
+ 				}
+-			} else if got.Owner != "unknown" || got.InstanceToken != "" || len(got.ProviderUpstreams) != 0 {
++			} else if got.Owner != "unknown" || got.InstanceToken != "" || len(got.ProviderUpstreams) != 0 || got.OpenCodeRequestRecovery {
+ 				t.Fatalf("stale listener identity authorized routing: %s", out)
+ 			}
+ 		})
 diff --git i/proxy/internal/gateway/chatgpt.go w/proxy/internal/gateway/chatgpt.go
 index 46ded50..177d1e0 100644
 --- i/proxy/internal/gateway/chatgpt.go
@@ -47,7 +85,7 @@ index 46ded50..177d1e0 100644
  			case inspectErr != nil:
  				skipReason = "inspect_failed"
 diff --git i/proxy/internal/gateway/chatgpt_auto.go w/proxy/internal/gateway/chatgpt_auto.go
-index 5c47f87..e28d016 100644
+index 5c47f87..0f3136a 100644
 --- i/proxy/internal/gateway/chatgpt_auto.go
 +++ w/proxy/internal/gateway/chatgpt_auto.go
 @@ -161,7 +161,7 @@ func chatGPTAutoBody(captured []byte, contentEncoding string) (body []byte, tooL
@@ -65,7 +103,7 @@ index 5c47f87..e28d016 100644
  	lockedRoutes, planAllowed := compiledPlanRoutes(r.Header)
 -	eligible := turn && rc.RuntimeMode == "compress" && s.compressor != nil && s.liveZoneCompressionAllowed(adapter, nil) && planAllowed && inspectErr == nil
 +	var recoveryBody []byte
-+	if scope == openCodeRecovery {
++	if scope == openCodeResponsesRecovery {
 +		recoveryBody = asked
 +	}
 +	eligible := turn && rc.RuntimeMode == "compress" && s.compressor != nil && s.liveZoneCompressionAllowed(adapter, recoveryBody, scope) && planAllowed && inspectErr == nil
@@ -91,7 +129,7 @@ index 5c47f87..e28d016 100644
  		}
  		if !tooLarge {
 diff --git i/proxy/internal/gateway/chatgpt_test.go w/proxy/internal/gateway/chatgpt_test.go
-index 979a76a..4db3393 100644
+index 979a76a..343496e 100644
 --- i/proxy/internal/gateway/chatgpt_test.go
 +++ w/proxy/internal/gateway/chatgpt_test.go
 @@ -1359,14 +1359,15 @@ func TestChatGPTInBodyRecoveryToolOpensCompression(t *testing.T) {
@@ -117,36 +155,62 @@ index 979a76a..4db3393 100644
  			rt := &captureTransport{responses: []string{`{"id":"resp"}`}}
  			srv, sink, logs := chatgptCompressServer(rt, false)
  			req := httptest.NewRequest(http.MethodPost, "/chatgpt/responses", bytes.NewReader(body))
-@@ -1384,6 +1385,35 @@ func TestChatGPTUnprovenRecoveryToolsStayExact(t *testing.T) {
+@@ -1384,6 +1385,61 @@ func TestChatGPTUnprovenRecoveryToolsStayExact(t *testing.T) {
  			}
  		})
  	}
 +	const tool = `{"type":"function","name":"caveman_caveman_retrieve","parameters":{"type":"object"}}`
++	const retrieveName = "caveman_caveman_retrieve"
++	const tools = `"tools":[` + tool + `],`
++	const lead = `{"type":"additional_tools","role":"developer","tools":[` + tool + `]},`
++	const withdrawn = `{"type":"message","role":"developer","content":"These tools are no longer available. Do not call them: ` + retrieveName + `."},`
++	liveOutput := `{"type":"function_call_output","call_id":"call_1","output":"` + live + `"}`
++	user := `{"type":"message","role":"user","content":[{"type":"input_text","text":"` + live + `"}]}`
 +	for _, tt := range []struct {
-+		name, fields string
-+		recoverable  bool
++		name, fields, input string
++		recoverable         bool
 +	}{
-+		{"shared proxy stamp only", "", false},
-+		{"disabled tool", `"tools":[` + tool + `],"tool_choice":"none",`, false},
-+		{"deferred tool", `"tools":[` + strings.Replace(tool, `"type":"function"`, `"type":"function","defer_loading":true`, 1) + `],`, false},
-+		{"direct OpenCode tool", `"tools":[` + tool + `],`, true},
++		{"shared proxy stamp only", "", user, false},
++		{"disabled tool", tools + `"tool_choice":"none",`, user, false},
++		{"deferred tool", `"tools":[` + strings.Replace(tool, `"type":"function"`, `"type":"function","defer_loading":true`, 1) + `],`, user, false},
++		{"homonymous custom tool", `"tools":[{"type":"custom","name":"` + retrieveName + `"}],`, user, false},
++		{"direct OpenCode tool", tools, user, true},
++		{"selected function", tools + `"tool_choice":{"type":"function","name":"` + retrieveName + `"},`, user, true},
++		{"permitted function", tools + `"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"` + retrieveName + `"}]},`, user, true},
++		{"excluded function", tools + `"tool_choice":{"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"other"}]},`, user, false},
++		{"leading catalogue", "", lead + user, true},
++		{"late declaration", "", user + `,` + strings.TrimSuffix(lead, ","), false},
++		{"withdrawn declaration", "", lead + withdrawn + user, false},
++		{"continued catalogue", `"previous_response_id":"resp_1",`, lead + user, false},
++		{"unpaired output with previous response", tools + `"previous_response_id":"resp_1",`, liveOutput, false},
++		{"unpaired output with conversation", tools + `"conversation":"conv_1",`, liveOutput, false},
++		{"paired ordinary output", tools + `"conversation":"conv_1",`, `{"type":"function_call","call_id":"call_1","name":"read","arguments":"{}"},` + liveOutput, true},
++		{"paired recovered output", tools + `"conversation":"conv_1",`, `{"type":"function_call","call_id":"call_1","name":"` + retrieveName + `","arguments":"{}"},` + liveOutput, false},
 +	} {
 +		t.Run(tt.name, func(t *testing.T) {
-+			body := []byte(`{"model":"gpt-5.5",` + tt.fields + `"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"` + live + `"}]}]}`)
-+			rt := &captureTransport{responses: []string{`{"id":"resp"}`}}
-+			srv, sink, _ := chatgptCompressServer(rt, true)
-+			req := httptest.NewRequest(http.MethodPost, "/w/opencode/openai/v1/responses", bytes.NewReader(body))
-+			req.Header.Set("ChatGPT-Account-ID", "acct")
-+			rec := httptest.NewRecorder()
-+			srv.Handler().ServeHTTP(rec, req)
-+			if rec.Code != http.StatusOK || len(rt.bodies) != 1 {
-+				t.Fatalf("status=%d upstream requests=%d", rec.Code, len(rt.bodies))
-+			}
-+			if unchanged := bytes.Equal(rt.bodies[0], body); unchanged == tt.recoverable {
-+				t.Fatalf("upstream bytes unchanged=%t with recoverable=%t", unchanged, tt.recoverable)
-+			}
-+			if eligible := sink.last(t).CompressionEligible; eligible != tt.recoverable {
-+				t.Fatalf("compression eligible=%t, want %t", eligible, tt.recoverable)
++			for _, model := range []string{"gpt-5.5", AutoModel} {
++				t.Run(model, func(t *testing.T) {
++					body := []byte(`{"model":"` + model + `",` + tt.fields + `"input":[` + tt.input + `]}`)
++					rt := &captureTransport{responses: []string{`{"id":"resp"}`}}
++					srv, _, _ := chatgptCompressServer(rt, true)
++					defer srv.Close()
++					req := httptest.NewRequest(http.MethodPost, "/w/opencode/openai/v1/responses", bytes.NewReader(body))
++					req.Header.Set("ChatGPT-Account-ID", "acct")
++					rec := httptest.NewRecorder()
++					srv.Handler().ServeHTTP(rec, req)
++					if rec.Code != http.StatusOK || len(rt.bodies) != 1 {
++						t.Fatalf("status=%d upstream requests=%d", rec.Code, len(rt.bodies))
++					}
++					if compressed := bytes.Contains(rt.bodies[0], []byte("<<ccr:")); compressed != tt.recoverable {
++						t.Fatalf("HTTP recovery enabled=%t, want %t; body=%s", compressed, tt.recoverable, rt.bodies[0])
++					}
++					ws := newWSClientFrameRewriter(nil, srv, "/responses", "", false, AuthModeSubscription)
++					ws.scope = openCodeResponsesRecovery
++					frameBody := append([]byte(`{"type":"response.create",`), body[1:]...)
++					if forwarded, changed := ws.transformCreatePayload(frameBody); changed != tt.recoverable {
++						t.Fatalf("WebSocket rewrite=%t, want %t; body=%s", changed, tt.recoverable, forwarded)
++					}
++				})
 +			}
 +		})
 +	}
@@ -154,10 +218,10 @@ index 979a76a..4db3393 100644
  
  // A stamped request that never reaches the compressor forwards its exact wire
 diff --git i/proxy/internal/gateway/proxy.go w/proxy/internal/gateway/proxy.go
-index 0c56ed9..e007bb1 100644
+index 0c56ed9..394bc0b 100644
 --- i/proxy/internal/gateway/proxy.go
 +++ w/proxy/internal/gateway/proxy.go
-@@ -151,14 +151,25 @@ func isPiChatGPTSubscription(r *http.Request, verifiedAgentPath bool) bool {
+@@ -151,14 +151,28 @@ func isPiChatGPTSubscription(r *http.Request, verifiedAgentPath bool) bool {
  
  func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  	piChatGPTPath := r.URL.Path == "/w/pi/codex/responses" && r.URL.RawPath == "" && r.URL.RawQuery == ""
@@ -170,13 +234,16 @@ index 0c56ed9..e007bb1 100644
  		return
  	}
 -	if isOpenCodeChatGPTSubscription(r) || isPiChatGPTSubscription(r, piChatGPTPath) {
++	if scope == openCodeRecovery && (r.URL.Path == "/v1/responses" || r.URL.Path == "/openai/v1/responses") {
++		scope = openCodeResponsesRecovery
++	}
 +	piSubscription := isPiChatGPTSubscription(r, piChatGPTPath)
 +	openCodeSubscription := isOpenCodeChatGPTSubscription(r)
 +	if piSubscription || openCodeSubscription {
 +		if piSubscription {
 +			scope = piRecovery
 +		} else {
-+			scope = openCodeRecovery
++			scope = openCodeResponsesRecovery
 +		}
  		r.URL.Path = "/chatgpt/responses"
  		r.URL.RawPath = ""
@@ -185,7 +252,7 @@ index 0c56ed9..e007bb1 100644
  		return
  	}
  	start := time.Now()
-@@ -191,7 +202,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -191,7 +205,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  		return
  	}
  	if adapter := s.matchResponsesWebSocket(r); adapter != nil {
@@ -194,7 +261,7 @@ index 0c56ed9..e007bb1 100644
  		return
  	}
  	adapter := s.matchAdapter(r)
-@@ -234,7 +245,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -234,7 +248,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  	rawHash := sha256.Sum256(body)
  	// Decide after reading: standalone clients prove recovery with their request's
  	// namespaced caveman retrieve tool; wrap may prove it out of band.
@@ -203,7 +270,7 @@ index 0c56ed9..e007bb1 100644
  	subscriptionPassthrough := authMode == AuthModeSubscription && !nonPAYGLiveZone
  	evidence := requestEvidenceFromHeaders(r.Header)
  	evidence.originalBody = body
-@@ -468,7 +479,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -468,7 +482,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  			// PAYG keeps its pre-existing MCP-recovery rule; subscription and OAuth go
  			// exclusively through the live-zone predicate above (which itself requires MCP
  			// recovery), so neither can ever compress with no way back to the elided bytes.
@@ -212,7 +279,7 @@ index 0c56ed9..e007bb1 100644
  			// Plain streaming requests with MCP disabled (and any request where
  			// neither MCP recovery nor server-side retrieve is permitted) stay
  			// byte-identical pass-through — never inject prompt_cache_key or
-@@ -528,7 +539,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -528,7 +542,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  			// the bytes actually going upstream, and it is skipped under a compiled
  			// Cave Build, whose transform set is locked to what evals approved. No
  			// epoch gate: a pure function of the catalog must not flip per request.
@@ -304,10 +371,18 @@ index d8defa7..bd11bd7 100644
  			}
  		}
 diff --git i/proxy/internal/gateway/server.go w/proxy/internal/gateway/server.go
-index cbdf66a..9704cd2 100644
+index cbdf66a..d5c4868 100644
 --- i/proxy/internal/gateway/server.go
 +++ w/proxy/internal/gateway/server.go
-@@ -493,8 +493,8 @@ type Server struct {
+@@ -29,6 +29,7 @@ import (
+ 
+ 	"github.com/JuliusBrussee/caveman/proxy/internal/identity"
+ 	"github.com/JuliusBrussee/caveman/proxy/providers"
++	"github.com/JuliusBrussee/caveman/proxy/providers/jsonsplice"
+ 	"github.com/JuliusBrussee/caveman/shared/platform/cacheguard"
+ 	"github.com/JuliusBrussee/caveman/shared/platform/env"
+ 	"github.com/JuliusBrussee/caveman/shared/platform/httpx"
+@@ -493,8 +494,8 @@ type Server struct {
  // This is a LOCAL-wrap-only capability. The managed gateway's lossless+stealth
  // rule for non-PAYG traffic is unchanged. Subscription rows it produces are
  // tokens-only: the row's dollar fields stay zero (see record()).
@@ -318,7 +393,7 @@ index cbdf66a..9704cd2 100644
  }
  
  // liveZoneConfigured is every live-zone condition except the recovery proof,
-@@ -511,10 +511,22 @@ func (s *Server) liveZoneConfigured(adapter providers.Adapter) bool {
+@@ -511,10 +512,27 @@ func (s *Server) liveZoneConfigured(adapter providers.Adapter) bool {
  	return s.prefixStabilized(adapter)
  }
  
@@ -328,10 +403,11 @@ index cbdf66a..9704cd2 100644
 +	defaultRecovery recoveryScope = iota
 +	openCodeRecovery
 +	piRecovery
++	openCodeResponsesRecovery
 +)
 +
 +func (s *Server) outOfBandRecovery(scope recoveryScope) bool {
-+	return scope != openCodeRecovery && s.recoveryViaMCP
++	return scope != openCodeRecovery && scope != openCodeResponsesRecovery && s.recoveryViaMCP
 +}
 +
  // mcpRecoveryAvailable binds recoverability to caller: either wrap verified it
@@ -339,11 +415,15 @@ index cbdf66a..9704cd2 100644
 -func (s *Server) mcpRecoveryAvailable(body []byte) bool {
 -	return s.recoveryViaMCP || hasMcpRetrieveTool(body)
 +func (s *Server) mcpRecoveryAvailable(body []byte, scope recoveryScope) bool {
++	if scope == openCodeResponsesRecovery {
++		root, ok := jsonsplice.Root(body)
++		return ok && responsesRecoveryCallable(body, root, false, scope)
++	}
 +	return s.outOfBandRecovery(scope) || hasMcpRetrieveTool(body, scope == openCodeRecovery)
  }
  
  // prefixStabilized reports whether this server + adapter pair can keep a
-@@ -578,7 +590,7 @@ type Config struct {
+@@ -578,7 +596,7 @@ type Config struct {
  	EpochCompact string
  	// EpochClock overrides time.Now for epoch TTL checks (tests only).
  	EpochClock func() time.Time
@@ -764,7 +844,7 @@ index 675ee18..6640050 100644
  	}
  }
 diff --git i/proxy/internal/gateway/websocket_transform.go w/proxy/internal/gateway/websocket_transform.go
-index bbfceba..7ae73ae 100644
+index bbfceba..b885e4c 100644
 --- i/proxy/internal/gateway/websocket_transform.go
 +++ w/proxy/internal/gateway/websocket_transform.go
 @@ -5,6 +5,7 @@ import (
@@ -862,17 +942,11 @@ index bbfceba..7ae73ae 100644
  }
  
  func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte, bool) {
-@@ -124,6 +149,18 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -124,6 +149,12 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  	if !ok || typ != "response.create" {
  		return nil, false
  	}
-+	previous, _ := jsonsplice.StringField(payload, root, "previous_response_id")
-+	_, conversation := jsonsplice.Field(payload, root, "conversation")
-+	if (previous != "" || conversation) && hasUnpairedWSOutput(payload, root) {
-+		// The call may be in the stored turn; the delta cannot rule out CCR output.
-+		return nil, false
-+	}
-+	if !wsRecoveryCallable(payload, root, w.srv.outOfBandRecovery(w.scope), w.scope == piRecovery) {
++	if !responsesRecoveryCallable(payload, root, w.srv.outOfBandRecovery(w.scope), w.scope) {
 +		return nil, false
 +	}
 +	if (w.authMode == AuthModeSubscription || w.authMode == AuthModeOAuth) && !w.srv.liveZoneConfigured(wsOpenAIAdapter) {
@@ -881,17 +955,30 @@ index bbfceba..7ae73ae 100644
  	model, _ := jsonsplice.StringField(payload, root, "model")
  	meta := providers.RequestMetadata{
  		Provider: "openai",
-@@ -150,6 +187,139 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -150,6 +181,185 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  	return transform.Body, true
  }
  
 +// The catalogue declares which tools exist; tool_choice can narrow that set.
-+func wsRecoveryCallable(payload []byte, root jsonsplice.Span, outOfBand bool, piRoute bool) bool {
++func responsesRecoveryCallable(payload []byte, root jsonsplice.Span, outOfBand bool, scope recoveryScope) bool {
++	stored := responsesHasStoredContext(payload, root)
++	if stored && hasUnpairedResponsesOutput(payload, root) {
++		// The stored turn may contain the missing call and identify it as recovery.
++		return false
++	}
++	tools, present := jsonsplice.Field(payload, root, "tools")
++	if scope == openCodeResponsesRecovery {
++		var verified bool
++		tools, verified = openCodeResponsesCatalogue(payload, root, tools, stored)
++		if !verified {
++			return false
++		}
++	}
 +	acceptsRecovery := func(match func(string) bool) bool {
-+		return wsResponseFunctionMatches(payload, root, func(name string) bool {
++		return responsesFunctionMatches(payload, tools, func(name string) bool {
 +			if name == retrieveToolName {
 +				// Pi declares its native recovery extension under the bare name.
-+				return piRoute && outOfBand && match(name)
++				return scope == piRecovery && outOfBand && match(name)
 +			}
 +			return providers.IsRecoveryToolName(name) && match(name)
 +		})
@@ -899,7 +986,7 @@ index bbfceba..7ae73ae 100644
 +	choice, explicit := jsonsplice.Field(payload, root, "tool_choice")
 +	name, _ := jsonsplice.StringField(payload, root, "tool_choice")
 +	if !explicit || name == "auto" || name == "required" {
-+		return (outOfBand && !wsDeclaresToolCatalogue(payload, root)) || acceptsRecovery(func(string) bool { return true })
++		return (outOfBand && !present && !responsesHasInlineCatalogue(payload, root)) || acceptsRecovery(func(string) bool { return true })
 +	}
 +	kind, _ := jsonsplice.StringField(payload, choice, "type")
 +	switch kind {
@@ -934,13 +1021,8 @@ index bbfceba..7ae73ae 100644
 +	}
 +}
 +
-+// Only the current request catalogue proves availability. Responses Lite
-+// and incremental tool updates can replay declarations inside input.
-+func wsResponseFunctionMatches(payload []byte, root jsonsplice.Span, match func(string) bool) bool {
-+	tools, ok := jsonsplice.Field(payload, root, "tools")
-+	if !ok {
-+		return false
-+	}
++// Match only callable function declarations from the selected catalogue.
++func responsesFunctionMatches(payload []byte, tools jsonsplice.Span, match func(string) bool) bool {
 +	functionMatches := func(tool jsonsplice.Span, namespace string) bool {
 +		kind, _ := jsonsplice.StringField(payload, tool, "type")
 +		name, _ := jsonsplice.StringField(payload, tool, "name")
@@ -973,10 +1055,48 @@ index bbfceba..7ae73ae 100644
 +	return false
 +}
 +
-+func wsDeclaresToolCatalogue(payload []byte, root jsonsplice.Span) bool {
-+	if _, ok := jsonsplice.Field(payload, root, "tools"); ok {
-+		return true
++func responsesHasStoredContext(payload []byte, root jsonsplice.Span) bool {
++	previous, _ := jsonsplice.StringField(payload, root, "previous_response_id")
++	_, conversation := jsonsplice.Field(payload, root, "conversation")
++	return previous != "" || conversation
++}
++
++// OpenCode can put its initial catalogue at the head of input. An incremental
++// declaration or withdrawal is not an authoritative snapshot.
++func openCodeResponsesCatalogue(payload []byte, root, tools jsonsplice.Span, stored bool) (jsonsplice.Span, bool) {
++	input, _ := jsonsplice.Field(payload, root, "input")
++	items, _ := jsonsplice.Elements(payload, input)
++	inline := false
++	for i, item := range items {
++		kind, _ := jsonsplice.StringField(payload, item, "type")
++		switch kind {
++		case "additional_tools":
++			role, _ := jsonsplice.StringField(payload, item, "role")
++			if i != 0 || stored || role != "developer" {
++				return tools, false
++			}
++			tools, inline = jsonsplice.Field(payload, item, "tools")
++			if !inline {
++				return tools, false
++			}
++		case "tool_search_output":
++			return tools, false
++		case "message":
++			role, _ := jsonsplice.StringField(payload, item, "role")
++			if role != "developer" {
++				continue
++			}
++			content, ok := jsonsplice.StringField(payload, item, "content")
++			if (inline && !ok) || strings.HasPrefix(content, "These tools are no longer available.") ||
++				strings.HasPrefix(content, "Tool update:") {
++				return tools, false
++			}
++		}
 +	}
++	return tools, true
++}
++
++func responsesHasInlineCatalogue(payload []byte, root jsonsplice.Span) bool {
 +	input, ok := jsonsplice.Field(payload, root, "input")
 +	if !ok {
 +		return false
@@ -991,7 +1111,7 @@ index bbfceba..7ae73ae 100644
 +	return false
 +}
 +
-+func hasUnpairedWSOutput(payload []byte, root jsonsplice.Span) bool {
++func hasUnpairedResponsesOutput(payload []byte, root jsonsplice.Span) bool {
 +	input, ok := jsonsplice.Field(payload, root, "input")
 +	if !ok {
 +		return false
@@ -1315,6 +1435,98 @@ index ed28276..3fc2b37 100644
  	if _, err := pingRW.Write(pingFrame); err != nil {
  		t.Fatalf("write ping: %v", err)
  	}
+diff --git i/proxy/internal/runstate/runstate.go w/proxy/internal/runstate/runstate.go
+index d89ed83..06b18c3 100644
+--- i/proxy/internal/runstate/runstate.go
++++ w/proxy/internal/runstate/runstate.go
+@@ -32,16 +32,17 @@ const InstanceHeader = "X-Caveman-Instance"
+ const ShutdownHeader = "X-Caveman-Shutdown"
+ 
+ type State struct {
+-	Schema         string    `json:"schema"`
+-	PID            int       `json:"pid"`
+-	Port           int       `json:"port"`
+-	Listen         string    `json:"listen"`
+-	Mode           string    `json:"mode"`
+-	Owner          string    `json:"owner"`
+-	InstanceToken  string    `json:"instance_token"`
+-	StartedAt      time.Time `json:"started_at"`
+-	Version        string    `json:"version"`
+-	RecoveryViaMCP bool      `json:"recovery_via_mcp"`
++	Schema                  string    `json:"schema"`
++	PID                     int       `json:"pid"`
++	Port                    int       `json:"port"`
++	Listen                  string    `json:"listen"`
++	Mode                    string    `json:"mode"`
++	Owner                   string    `json:"owner"`
++	InstanceToken           string    `json:"instance_token"`
++	StartedAt               time.Time `json:"started_at"`
++	Version                 string    `json:"version"`
++	RecoveryViaMCP          bool      `json:"recovery_via_mcp"`
++	OpenCodeRequestRecovery bool      `json:"opencode_request_recovery,omitempty"`
+ 	// CompatUpstreams maps each named OpenAI-compatible mount this proxy serves
+ 	// at /compat/<name>/ to its upstream base URL. A client routes a custom
+ 	// provider through a mount only after matching this map, so an absent field
+@@ -58,17 +59,18 @@ type State struct {
+ }
+ 
+ type PublicState struct {
+-	Owner                string              `json:"owner"`
+-	Mode                 string              `json:"mode,omitempty"`
+-	InstanceToken        string              `json:"instance_token,omitempty"`
+-	PID                  int                 `json:"pid,omitempty"`
+-	Port                 int                 `json:"port,omitempty"`
+-	StartedAt            time.Time           `json:"started_at,omitempty"`
+-	Version              string              `json:"version,omitempty"`
+-	RecoveryViaMCP       bool                `json:"recovery_via_mcp"`
+-	CompatUpstreams      map[string]string   `json:"compat_upstreams,omitempty"`
+-	ProviderUpstreams    map[string]string   `json:"provider_upstreams,omitempty"`
+-	CompatForwardHeaders map[string][]string `json:"compat_forward_headers,omitempty"`
++	Owner                   string              `json:"owner"`
++	Mode                    string              `json:"mode,omitempty"`
++	InstanceToken           string              `json:"instance_token,omitempty"`
++	PID                     int                 `json:"pid,omitempty"`
++	Port                    int                 `json:"port,omitempty"`
++	StartedAt               time.Time           `json:"started_at,omitempty"`
++	Version                 string              `json:"version,omitempty"`
++	RecoveryViaMCP          bool                `json:"recovery_via_mcp"`
++	OpenCodeRequestRecovery bool                `json:"opencode_request_recovery,omitempty"`
++	CompatUpstreams         map[string]string   `json:"compat_upstreams,omitempty"`
++	ProviderUpstreams       map[string]string   `json:"provider_upstreams,omitempty"`
++	CompatForwardHeaders    map[string][]string `json:"compat_forward_headers,omitempty"`
+ }
+ 
+ func Unknown() PublicState {
+@@ -224,17 +226,18 @@ func ReadValidated(home string, port int) PublicState {
+ 		return Unknown()
+ 	}
+ 	return PublicState{
+-		Owner:                state.Owner,
+-		Mode:                 state.Mode,
+-		InstanceToken:        state.InstanceToken,
+-		PID:                  state.PID,
+-		Port:                 state.Port,
+-		StartedAt:            state.StartedAt,
+-		Version:              state.Version,
+-		RecoveryViaMCP:       state.RecoveryViaMCP,
+-		CompatUpstreams:      RoutingUpstreams(state.CompatUpstreams),
+-		ProviderUpstreams:    RoutingUpstreams(state.ProviderUpstreams),
+-		CompatForwardHeaders: state.CompatForwardHeaders,
++		Owner:                   state.Owner,
++		Mode:                    state.Mode,
++		InstanceToken:           state.InstanceToken,
++		PID:                     state.PID,
++		Port:                    state.Port,
++		StartedAt:               state.StartedAt,
++		Version:                 state.Version,
++		RecoveryViaMCP:          state.RecoveryViaMCP,
++		OpenCodeRequestRecovery: state.OpenCodeRequestRecovery,
++		CompatUpstreams:         RoutingUpstreams(state.CompatUpstreams),
++		ProviderUpstreams:       RoutingUpstreams(state.ProviderUpstreams),
++		CompatForwardHeaders:    state.CompatForwardHeaders,
+ 	}
+ }
+ 
 diff --git i/proxy/internal/standalone/compat_duplicate_credential_test.go w/proxy/internal/standalone/compat_duplicate_credential_test.go
 index 279afaf..a5223ba 100644
 --- i/proxy/internal/standalone/compat_duplicate_credential_test.go
