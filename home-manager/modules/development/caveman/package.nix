@@ -127,7 +127,7 @@ let
       runHook preCheck
       node --test --test-name-pattern='OpenCode Code Mode keeps the literal config root' ./packages/cli/tests/codemode.runtime.mjs
       CAVEMAN_TEST_SHELL=${lib.getExe bash} \
-        node --test --test-name-pattern='^(disable opencode (restores relative XDG|clears Auto only)|doctor (and Shrink follow their OpenCode install roots|refuses an OpenCode 2 migration into its restored config target)|enable/status/disable opencode preserves and routes OpenCode 2)' ./packages/cli/tests/native-enable.runtime.mjs
+        node --test --test-name-pattern='^(disable opencode (restores relative XDG|clears Auto only)|doctor (and Shrink follow their OpenCode install roots|refuses an OpenCode 2 migration into its restored config target|flags an opencode install that predates the opencode-go route)|enable/status/disable opencode preserves and routes OpenCode 2)' ./packages/cli/tests/native-enable.runtime.mjs
       runHook postCheck
     '';
 
