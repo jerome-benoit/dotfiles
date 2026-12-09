@@ -212,10 +212,10 @@ index 979a76a..343496e 100644
  
  // A stamped request that never reaches the compressor forwards its exact wire
 diff --git i/proxy/internal/gateway/compress_test.go w/proxy/internal/gateway/compress_test.go
-index 2d3b010..3db923b 100644
+index 2d3b010..780b923 100644
 --- i/proxy/internal/gateway/compress_test.go
 +++ w/proxy/internal/gateway/compress_test.go
-@@ -530,6 +530,49 @@ func TestCompressModeResponsesRetrieveRoundTrip(t *testing.T) {
+@@ -530,6 +530,97 @@ func TestCompressModeResponsesRetrieveRoundTrip(t *testing.T) {
  	}
  }
  
@@ -256,6 +256,54 @@ index 2d3b010..3db923b 100644
 +				}
 +				if tc.compress && (!strings.Contains(wire, "<<ccr:") || strings.Contains(wire, `"name":"caveman_retrieve"`)) {
 +					t.Fatalf("global MCP=%t: expected a marker without an injected server tool: %s", stamp, wire)
++				}
++			}
++		})
++	}
++}
++
++func TestOpenCodeAnthropicRespectsToolUpdates(t *testing.T) {
++	const definition = `{"name":"caveman_caveman_retrieve","input_schema":{"type":"object"}}`
++	const remove = `{"role":"system","content":[{"type":"tool_removal","tool":{"type":"tool_reference","name":"caveman_caveman_retrieve"}}]}`
++	const add = `{"role":"system","content":[{"type":"tool_addition","tool":{"type":"tool_definition","definition":` + definition + `}}]}`
++	const reply = `{"role":"assistant","content":[{"type":"text","text":"Done."}]}`
++	input := `{"role":"user","content":[{"type":"text","text":` +
++		strconv.Quote(strings.Repeat("the quick brown fox jumps over the lazy dog and keeps running. ", 20)) + `}]}`
++	for _, tc := range []struct {
++		name, updates, choice string
++		compress              bool
++	}{
++		{"initial catalogue", "", `{"type":"auto"}`, true},
++		{"removed", "," + remove, `{"type":"auto"}`, false},
++		{"re-added", "," + remove + "," + reply + "," + input + "," + add, `{"type":"auto"}`, true},
++		{"re-added but disabled", "," + remove + "," + reply + "," + input + "," + add, `{"type":"none"}`, false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			for _, stamp := range []bool{false, true} {
++				tr := &captureTransport{responses: []string{`{"id":"msg","type":"message","role":"assistant","model":"claude-opus-5","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":5}}`}}
++				srv := New(Config{
++					Adapters:       []providers.Adapter{anthropic.New("https://api.anthropic.com")},
++					Auth:           stubAuth{rc: RequestContext{Label: "local", RuntimeMode: "compress"}},
++					Creds:          stubCreds{key: "sk-ant-api-fixture"},
++					Compressor:     &stubCompressor{out: []byte("SHORT"), before: 200, after: 4, handle: "ccr_fixture"},
++					HTTPClient:     &http.Client{Transport: tr},
++					RecoveryViaMCP: stamp,
++				})
++				defer srv.Close()
++				body := `{"model":"claude-opus-5","max_tokens":20,"tools":[` + definition +
++					`],"tool_choice":` + tc.choice + `,"messages":[` + input + tc.updates + `]}`
++				req := httptest.NewRequest(http.MethodPost, "/w/opencode/anthropic/v1/messages", strings.NewReader(body))
++				rec := httptest.NewRecorder()
++				srv.Handler().ServeHTTP(rec, req)
++				if rec.Code != http.StatusOK || len(tr.bodies) != 1 {
++					t.Fatalf("global MCP=%t: status=%d, upstream calls=%d", stamp, rec.Code, len(tr.bodies))
++				}
++				wire := string(tr.bodies[0])
++				if !tc.compress && wire != body {
++					t.Fatalf("global MCP=%t: request changed without callable recovery: %s", stamp, wire)
++				}
++				if tc.compress && !strings.Contains(wire, "<<ccr:") {
++					t.Fatalf("global MCP=%t: expected a marker with callable recovery: %s", stamp, wire)
 +				}
 +			}
 +		})
@@ -354,7 +402,7 @@ index 0c56ed9..6de83a1 100644
  					stripFrozen = true // the harm tripwire's deliberate rollover (see stripToolSchema)
  				} else if stripped, handle, ok := s.stripToolSchema(transform.Body, meta, requestID); ok {
 diff --git i/proxy/internal/gateway/retrieve_tool.go w/proxy/internal/gateway/retrieve_tool.go
-index d8defa7..bd11bd7 100644
+index d8defa7..86a903e 100644
 --- i/proxy/internal/gateway/retrieve_tool.go
 +++ w/proxy/internal/gateway/retrieve_tool.go
 @@ -167,24 +167,37 @@ func geminiAllowsInjectedRetrieveTool(body []byte, root gatewayJSONSpan) bool {
@@ -385,22 +433,22 @@ index d8defa7..bd11bd7 100644
 -	if toolNameInList(tools, match) {
 +	if currentOnly {
 +		// The mounted host must offer recovery now, not merely in input history.
++		var selectable bool
 +		switch choice := root["tool_choice"].(type) {
 +		case nil:
-+			return toolNameInList(tools, match, true)
++			selectable = true
 +		case string:
-+			return (choice == "auto" || choice == "required") && toolNameInList(tools, match, true)
++			selectable = choice == "auto" || choice == "required"
 +		case map[string]any:
-+			return (choice["type"] == "auto" || choice["type"] == "any") && toolNameInList(tools, match, true)
-+		default:
-+			return false
++			selectable = choice["type"] == "auto" || choice["type"] == "any"
 +		}
++		return selectable && currentRequestToolMatches(root, tools, match)
 +	}
 +	if toolNameInList(tools, match, false) {
  		return true
  	}
  	// Codex (Desktop and newer CLI builds) declares its catalog in an input[]
-@@ -195,7 +208,7 @@ func requestToolMatches(body []byte, match func(string) bool) bool {
+@@ -195,13 +208,65 @@ func requestToolMatches(body []byte, match func(string) bool) bool {
  		if im == nil || im["type"] != "additional_tools" {
  			continue
  		}
@@ -409,7 +457,65 @@ index d8defa7..bd11bd7 100644
  			return true
  		}
  	}
-@@ -421,12 +434,15 @@ func providerUsesOpenAITools(provider string) bool {
+ 	return false
+ }
+ 
++// Anthropic preserves the initial tools for prefix caching and applies system
++// tool updates in message order. Keep the final state of only the relevant tools.
++func currentRequestToolMatches(root map[string]any, tools []any, match func(string) bool) bool {
++	var updated map[string]bool
++	messages, _ := root["messages"].([]any)
++	for _, entry := range messages {
++		message, _ := entry.(map[string]any)
++		if message["role"] != "system" {
++			continue
++		}
++		content, _ := message["content"].([]any)
++		for _, raw := range content {
++			update, _ := raw.(map[string]any)
++			tool, _ := update["tool"].(map[string]any)
++			kind, _ := update["type"].(string)
++			var source map[string]any
++			switch kind {
++			case "tool_addition":
++				if tool["type"] == "tool_definition" {
++					source, _ = tool["definition"].(map[string]any)
++				}
++			case "tool_removal":
++				if tool["type"] == "tool_reference" {
++					source = tool
++				}
++			}
++			if name, _ := source["name"].(string); match(name) {
++				if updated == nil {
++					updated = make(map[string]bool)
++				}
++				updated[name] = kind == "tool_addition"
++			}
++		}
++	}
++	if updated == nil {
++		return toolNameInList(tools, match, true)
++	}
++	for _, active := range updated {
++		if active {
++			return true
++		}
++	}
++	return toolNameInList(tools, func(name string) bool {
++		_, overridden := updated[name]
++		return !overridden && match(name)
++	}, true)
++}
++
++func recoveryNamespacePrefix(name string) string {
++	return strings.TrimSuffix(name, "__") + "__"
++}
++
+ type gatewayJSONSpan struct {
+ 	start int
+ 	end   int
+@@ -421,12 +486,15 @@ func providerUsesOpenAITools(provider string) bool {
  	}
  }
  
@@ -426,11 +532,13 @@ index d8defa7..bd11bd7 100644
  		if n, _ := tm["name"].(string); match(n) {
  			return true
  		}
-@@ -443,7 +459,7 @@ func toolNameInList(tools []any, match func(string) bool) bool {
+@@ -442,8 +510,8 @@ func toolNameInList(tools []any, match func(string) bool) bool {
+ 			ns, _ := tm["name"].(string)
  			members, _ := tm["tools"].([]any)
  			if ns != "" && toolNameInList(members, func(n string) bool {
- 				return n != "" && match(strings.TrimSuffix(ns, "__")+"__"+n)
+-				return n != "" && match(strings.TrimSuffix(ns, "__")+"__"+n)
 -			}) {
++				return n != "" && match(recoveryNamespacePrefix(ns)+n)
 +			}, currentOnly) {
  				return true
  			}
@@ -921,7 +1029,7 @@ index 675ee18..68f268f 100644
  	}
  }
 diff --git i/proxy/internal/gateway/websocket_transform.go w/proxy/internal/gateway/websocket_transform.go
-index bbfceba..f0812fc 100644
+index bbfceba..a4cdd39 100644
 --- i/proxy/internal/gateway/websocket_transform.go
 +++ w/proxy/internal/gateway/websocket_transform.go
 @@ -5,6 +5,7 @@ import (
@@ -1123,7 +1231,7 @@ index bbfceba..f0812fc 100644
 +		}
 +		members, _ := jsonsplice.Field(payload, tool, "tools")
 +		memberItems, _ := jsonsplice.Elements(payload, members)
-+		namespace := name + "__"
++		namespace := recoveryNamespacePrefix(name)
 +		for _, member := range memberItems {
 +			if functionMatches(member, namespace) {
 +				return true
@@ -1205,7 +1313,7 @@ index bbfceba..f0812fc 100644
  	if len(buf) < 2 {
  		return 0, 0, false, 0, 0, false, maskKey, 0, true
 diff --git i/proxy/internal/gateway/websocket_transform_test.go w/proxy/internal/gateway/websocket_transform_test.go
-index ed28276..ad0783f 100644
+index ed28276..22c5ee9 100644
 --- i/proxy/internal/gateway/websocket_transform_test.go
 +++ w/proxy/internal/gateway/websocket_transform_test.go
 @@ -45,8 +45,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
@@ -1236,7 +1344,7 @@ index ed28276..ad0783f 100644
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +100,273 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -96,10 +100,274 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -1415,6 +1523,7 @@ index ed28276..ad0783f 100644
 +					{rawPayload, `{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"a_tool"}]}`, false},
 +					{namespaced, `{"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"mcp__caveman__caveman_retrieve"}]}`, true},
 +					{namespaced, `"auto"`, true},
++					{bytes.Replace(namespaced, []byte(`"name":"mcp__caveman"`), []byte(`"name":"mcp__caveman__"`), 1), `"auto"`, true},
 +					{namespaced, `"none"`, false},
 +					{bytes.Replace(namespaced, []byte(`"name":"caveman_retrieve"`), []byte(`"name":"caveman_retrieve","defer_loading":true`), 1), `"auto"`, false},
 +					{catalogueVariant(map[string]any{}, late), `"auto"`, false},
@@ -1511,7 +1620,7 @@ index ed28276..ad0783f 100644
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +377,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -110,7 +378,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}

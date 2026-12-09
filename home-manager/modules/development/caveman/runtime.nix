@@ -47,7 +47,7 @@ let
     __darwinAllowLocalNetworking = true;
     nativeCheckInputs = lib.optionals stdenvNoCC.hostPlatform.isDarwin [ pkgs.darwin.ps ];
     postCheck = ''
-      checkFlags=(-count=1 -run '^(TestWebSocketResponsesFrameCompressionAndPassthrough|TestResponsesWebSocket.*|TestChatGPT(ResponsesWebSocketRelayAndOriginGuard|UnprovenRecoveryToolsStayExact)|TestOpenCodePAYGResponsesRequireCurrentRecovery)$')
+      checkFlags=(-count=1 -run '^(TestWebSocketResponsesFrameCompressionAndPassthrough|TestResponsesWebSocket.*|TestChatGPT(ResponsesWebSocketRelayAndOriginGuard|UnprovenRecoveryToolsStayExact)|TestOpenCode(PAYGResponsesRequireCurrentRecovery|AnthropicRespectsToolUpdates))$')
       buildGoDir test ./proxy/internal/gateway
       checkFlags=(-count=1 -run '^TestOpenAISelectedCredentialPreservesProvenance$')
       buildGoDir test ./proxy/internal/standalone
