@@ -310,7 +310,7 @@ index 675ee18..fce5c3d 100644
  	for _, closeServer := range []bool{false, true} {
  		t.Run(fmt.Sprintf("server_close=%v", closeServer), func(t *testing.T) {
 diff --git i/proxy/internal/gateway/websocket_transform.go w/proxy/internal/gateway/websocket_transform.go
-index bbfceba..aa0c106 100644
+index bbfceba..4a15e3a 100644
 --- i/proxy/internal/gateway/websocket_transform.go
 +++ w/proxy/internal/gateway/websocket_transform.go
 @@ -5,6 +5,7 @@ import (
@@ -424,7 +424,7 @@ index bbfceba..aa0c106 100644
  	model, _ := jsonsplice.StringField(payload, root, "model")
  	meta := providers.RequestMetadata{
  		Provider: "openai",
-@@ -150,6 +186,168 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -150,6 +186,135 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  	return transform.Body, true
  }
  
@@ -473,74 +473,40 @@ index bbfceba..aa0c106 100644
 +	}
 +}
 +
-+// Responses has its own function catalogue. Keep deferred client search
-+// evidence local to this gate, where the request's tool choice is checked.
++// Only the current request catalogue proves availability. Input can replay
++// search results and incremental tool declarations from an older catalogue.
 +func wsResponseFunctionMatches(payload []byte, root jsonsplice.Span, match func(string) bool) bool {
-+	functionMatches := func(tool jsonsplice.Span, namespace string, loaded bool) bool {
-+		kind, _ := jsonsplice.StringField(payload, tool, "type")
-+		name, _ := jsonsplice.StringField(payload, tool, "name")
-+		if !loaded {
-+			// A deferred declaration is not callable until search loads it.
-+			if flag, ok := jsonsplice.Field(payload, tool, "defer_loading"); ok &&
-+				!bytes.Equal(payload[flag.Start:flag.End], []byte("false")) {
-+				return false
-+			}
-+		}
-+		// Codex dispatches the namespace and member separately. A different
-+		// pair with the same flattened spelling is not the retrieval function.
-+		return kind == "function" && name != "" && (namespace == "" || name == retrieveToolName) && match(namespace+name)
-+	}
-+	scan := func(tools jsonsplice.Span, source string) bool {
-+		loaded := source == "tool_search_output"
-+		items, _ := jsonsplice.Elements(payload, tools)
-+		for _, tool := range items {
-+			if functionMatches(tool, "", loaded) {
-+				return true
-+			}
-+			kind, _ := jsonsplice.StringField(payload, tool, "type")
-+			if kind != "namespace" {
-+				continue
-+			}
-+			name, _ := jsonsplice.StringField(payload, tool, "name")
-+			if name == "" {
-+				continue
-+			}
-+			members, _ := jsonsplice.Field(payload, tool, "tools")
-+			memberItems, _ := jsonsplice.Elements(payload, members)
-+			// The legacy additional_tools format also spells namespaces with
-+			// a terminal separator. Modern search output carries the exact name.
-+			if source == "additional_tools" {
-+				name = strings.TrimSuffix(name, "__")
-+			}
-+			namespace := name + "__"
-+			for _, member := range memberItems {
-+				if functionMatches(member, namespace, loaded) {
-+					return true
-+				}
-+			}
-+		}
++	tools, ok := jsonsplice.Field(payload, root, "tools")
++	if !ok {
 +		return false
 +	}
-+	if tools, ok := jsonsplice.Field(payload, root, "tools"); ok && scan(tools, "") {
-+		return true
++	functionMatches := func(tool jsonsplice.Span, namespace string) bool {
++		kind, _ := jsonsplice.StringField(payload, tool, "type")
++		name, _ := jsonsplice.StringField(payload, tool, "name")
++		if flag, ok := jsonsplice.Field(payload, tool, "defer_loading"); ok &&
++			!bytes.Equal(payload[flag.Start:flag.End], []byte("false")) {
++			return false
++		}
++		// Codex dispatches the namespace and member separately.
++		return kind == "function" && name != "" && (namespace == "" || name == retrieveToolName) && match(namespace+name)
 +	}
-+	input, _ := jsonsplice.Field(payload, root, "input")
-+	items, _ := jsonsplice.Elements(payload, input)
-+	for _, item := range items {
-+		kind, _ := jsonsplice.StringField(payload, item, "type")
-+		switch kind {
-+		case "tool_search_output":
-+			status, _ := jsonsplice.StringField(payload, item, "status")
-+			execution, _ := jsonsplice.StringField(payload, item, "execution")
-+			if status != "completed" || execution != "client" {
-+				continue
-+			}
-+		case "additional_tools":
-+		default:
++	items, _ := jsonsplice.Elements(payload, tools)
++	for _, tool := range items {
++		if functionMatches(tool, "") {
++			return true
++		}
++		kind, _ := jsonsplice.StringField(payload, tool, "type")
++		name, _ := jsonsplice.StringField(payload, tool, "name")
++		if kind != "namespace" || name == "" {
 +			continue
 +		}
-+		if tools, ok := jsonsplice.Field(payload, item, "tools"); ok && scan(tools, kind) {
-+			return true
++		members, _ := jsonsplice.Field(payload, tool, "tools")
++		memberItems, _ := jsonsplice.Elements(payload, members)
++		namespace := name + "__"
++		for _, member := range memberItems {
++			if functionMatches(member, namespace) {
++				return true
++			}
 +		}
 +	}
 +	return false
@@ -556,7 +522,8 @@ index bbfceba..aa0c106 100644
 +	}
 +	items, _ := jsonsplice.Elements(payload, input)
 +	for _, item := range items {
-+		if kind, _ := jsonsplice.StringField(payload, item, "type"); kind == "additional_tools" {
++		kind, _ := jsonsplice.StringField(payload, item, "type")
++		if kind == "additional_tools" || kind == "tool_search_output" {
 +			return true
 +		}
 +	}
@@ -594,7 +561,7 @@ index bbfceba..aa0c106 100644
  	if len(buf) < 2 {
  		return 0, 0, false, 0, 0, false, maskKey, 0, true
 diff --git i/proxy/internal/gateway/websocket_transform_test.go w/proxy/internal/gateway/websocket_transform_test.go
-index ed28276..2d43433 100644
+index ed28276..86b27c8 100644
 --- i/proxy/internal/gateway/websocket_transform_test.go
 +++ w/proxy/internal/gateway/websocket_transform_test.go
 @@ -45,8 +45,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
@@ -625,7 +592,7 @@ index ed28276..2d43433 100644
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +100,245 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -96,10 +100,248 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -733,15 +700,24 @@ index ed28276..2d43433 100644
 +				if err != nil {
 +					t.Fatal(err)
 +				}
-+				search := func(status, execution string, tools []any) []byte {
++				search := func(current []any, previous string) []byte {
 +					t.Helper()
 +					items := append([]any{}, reqObj["input"].([]any)...)
 +					items = append(items, map[string]any{
-+						"type": "tool_search_output", "call_id": "search_1", "status": status, "execution": execution, "tools": tools,
++						"type": "tool_search_output", "call_id": "search_1", "status": "completed", "execution": "client",
++						"tools": []any{map[string]any{
++							"type": "namespace", "name": "mcp__caveman",
++							"tools": []any{map[string]any{"type": "function", "name": "caveman_retrieve", "defer_loading": true}},
++						}},
 +					})
-+					body, err := json.Marshal(map[string]any{
-+						"type": "response.create", "model": "gpt-5.4", "tools": []any{map[string]any{"type": "tool_search"}}, "input": items,
-+					})
++					request := map[string]any{"type": "response.create", "model": "gpt-5.4", "input": items}
++					if current != nil {
++						request["tools"] = current
++					}
++					if previous != "" {
++						request["previous_response_id"] = previous
++					}
++					body, err := json.Marshal(request)
 +					if err != nil {
 +						t.Fatal(err)
 +					}
@@ -751,7 +727,11 @@ index ed28276..2d43433 100644
 +					"type": "namespace", "name": "mcp__caveman",
 +					"tools": []any{map[string]any{"type": "function", "name": "caveman_retrieve", "defer_loading": true}},
 +				}}
-+				loaded := search("completed", "client", discovered)
++				current := []any{map[string]any{
++					"type": "namespace", "name": "mcp__caveman",
++					"tools": []any{map[string]any{"type": "function", "name": "caveman_retrieve"}},
++				}}
++				searchOnly := []any{map[string]any{"type": "tool_search"}}
 +				deferred, err := json.Marshal(map[string]any{
 +					"type": "response.create", "model": "gpt-5.4", "tools": discovered,
 +					"input": reqObj["input"],
@@ -770,23 +750,13 @@ index ed28276..2d43433 100644
 +					{rawPayload, `{"type":"function","name":"mcp__caveman__caveman_retrieve"}`, true},
 +					{withoutTool, `{"type":"function","name":"mcp__caveman__caveman_retrieve"}`, false},
 +					{rawPayload, `{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"a_tool"}]}`, false},
-+					{namespaced, `{"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"mcp__caveman__caveman_retrieve"}]}`, true},
-+					{loaded, `"auto"`, true},
++					{namespaced, `{"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"mcp__caveman__caveman_retrieve"}]}`, false},
++					{search(searchOnly, ""), `"auto"`, false},
++					{search(searchOnly, "resp_prior"), `"auto"`, false},
++					{search(nil, ""), `"auto"`, false},
++					{search(current, ""), `{"type":"function","name":"mcp__caveman__caveman_retrieve"}`, true},
 +					{deferred, `"auto"`, false},
 +					{deferred, `{"type":"function","name":"mcp__caveman__caveman_retrieve"}`, false},
-+					{loaded, `"none"`, false},
-+					{loaded, `{"type":"function","name":"mcp__caveman__caveman_retrieve"}`, true},
-+					{loaded, `{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"other"}]}`, false},
-+					{search("completed", "client", []any{map[string]any{
-+						"type": "namespace", "name": "mcp__caveman__caveman_retrieve", "tools": []any{},
-+					}}), `"auto"`, false},
-+					{search("completed", "client", []any{map[string]any{
-+						"type": "namespace", "name": "mcp",
-+						"tools": []any{map[string]any{"type": "function", "name": "caveman__caveman_retrieve"}},
-+					}}), `"auto"`, false},
-+					{search("in_progress", "client", discovered), `"auto"`, false},
-+					{search("completed", "server", discovered), `"auto"`, false},
-+					{search("completed", "client", []any{}), `"auto"`, false},
 +				} {
 +					body := append([]byte(`{"tool_choice":`+tc.choice+`,`), tc.body[1:]...)
 +					request := encodeMaskedWSTextFrame(body)
@@ -872,7 +842,7 @@ index ed28276..2d43433 100644
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +349,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -110,7 +352,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
