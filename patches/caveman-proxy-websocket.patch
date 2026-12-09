@@ -1,3 +1,10 @@
+# base: JuliusBrussee/caveman c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97
+# prerequisites: none
+# intent: preserve Responses pass-through and frame boundaries, and require callable recovery on OpenCode HTTP and WebSocket requests.
+# compatibility: pass through ambiguous Responses catalogues and stored continuations with unpaired tool outputs.
+# upstream: https://github.com/JuliusBrussee/caveman/pull/1638 (subscription gate); https://github.com/JuliusBrussee/caveman/pull/1637 (framing).
+# issues: https://github.com/JuliusBrussee/caveman/issues/1621; https://github.com/JuliusBrussee/caveman/issues/1622.
+# removal: verify framing, subscription provenance, both continuation forms, and OpenCode Compress and Pixel recovery separately.
 diff --git i/proxy/cmd/caveman-proxy/main.go w/proxy/cmd/caveman-proxy/main.go
 index 69f5795..90f1a24 100644
 --- i/proxy/cmd/caveman-proxy/main.go
@@ -332,8 +339,56 @@ index 2d3b010..9a6c20f 100644
  const geminiRetrieveCallResp = `{"candidates":[{"content":{"role":"model","parts":[{"thoughtSignature":"sig"},{"functionCall":{"id":"call_gemini","name":"caveman_retrieve","args":{"handle":"ccr_test123","query":"lazy dog"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":500,"candidatesTokenCount":10,"totalTokenCount":510}}`
  
  const geminiFinalResp = `{"candidates":[{"content":{"role":"model","parts":[{"text":"done"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":20,"totalTokenCount":1020}}`
+diff --git i/proxy/internal/gateway/pixel_test.go w/proxy/internal/gateway/pixel_test.go
+index 6f34963..58ecebb 100644
+--- i/proxy/internal/gateway/pixel_test.go
++++ w/proxy/internal/gateway/pixel_test.go
+@@ -356,6 +356,43 @@ func TestPixelModeOpenAIResponsesStringInput(t *testing.T) {
+ 	}
+ }
+ 
++func TestOpenCodePixelRequiresCurrentRecovery(t *testing.T) {
++	t.Setenv("CAVE_PIXEL_MODELS", "")
++	const tools = `,"tools":[{"type":"function","name":"caveman_caveman_retrieve","parameters":{"type":"object"}}]`
++	for _, tc := range []struct {
++		name, fields    string
++		global, renders bool
++	}{
++		{"missing tool", "", true, false},
++		{"disabled tool", tools + `,"tool_choice":"none"`, true, false},
++		{"callable tool", tools, false, true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			body := []byte(`{"model":"gpt-5.6","input":"` + strings.Repeat("OpenCode session tool output.\\n", 2600) + `"` + tc.fields + `}`)
++			upstream, got := capturePixelUpstream(t, openAIPixelResponse())
++			defer upstream.Close()
++			comp := &pixelStoreCompressor{handle: "ccr_pixel"}
++			srv := newPixelTestServer(t, upstream.URL, "pixel", openai.New(upstream.URL), &captureSink{}, comp, tc.global)
++			defer srv.Close()
++			req := httptest.NewRequest(http.MethodPost, "/w/opencode/openai/v1/responses", bytes.NewReader(body))
++			rec := httptest.NewRecorder()
++			srv.Handler().ServeHTTP(rec, req)
++			if rec.Code != http.StatusOK {
++				t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
++			}
++			if tc.renders {
++				if !bytes.Contains(*got, []byte(`"type":"input_image"`)) ||
++					rec.Header().Get("x-cave-optimization") != pixelOptimizerID ||
++					rec.Header().Get("x-caveman-recovery-handle") != "ccr_pixel" || !bytes.Equal(comp.original, body) {
++					t.Fatal("callable recovery did not enable a recoverable render")
++				}
++			} else if !bytes.Equal(*got, body) || rec.Header().Get("x-caveman-recovery-handle") != "" || comp.storeCalls != 0 {
++				t.Fatal("Pixel modified a request without callable recovery")
++			}
++		})
++	}
++}
++
+ func TestPixelModeOpenAIResponsesUserAndToolOutput(t *testing.T) {
+ 	t.Setenv("CAVE_PIXEL_MODELS", "")
+ 	body := []byte(`{"model":"gpt-5.6","input":[` +
 diff --git i/proxy/internal/gateway/proxy.go w/proxy/internal/gateway/proxy.go
-index 0c56ed9..b88a20e 100644
+index 0c56ed9..3a52834 100644
 --- i/proxy/internal/gateway/proxy.go
 +++ w/proxy/internal/gateway/proxy.go
 @@ -151,14 +151,25 @@ func isPiChatGPTSubscription(r *http.Request, verifiedAgentPath bool) bool {
@@ -430,6 +485,16 @@ index 0c56ed9..b88a20e 100644
  				if !s.ledger.LeverAllowed(evidence.SessionID, leverToolSchemaStrip) {
  					stripFrozen = true // the harm tripwire's deliberate rollover (see stripToolSchema)
  				} else if stripped, handle, ok := s.stripToolSchema(transform.Body, meta, requestID); ok {
+@@ -591,6 +610,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+ 		if s.rawPinned(adapter, meta, body) {
+ 			break // the provider cached this conversation as text (raw_pin.go)
+ 		}
++		if scope.requiresRequestRecovery() && !s.mcpRecoveryAvailable(body, scope) {
++			break
++		}
+ 		comp = s.pixelRequest(body, meta, &transform, requestID)
+ 	default:
+ 		if authMode != AuthModeSubscription {
 diff --git i/proxy/internal/gateway/retrieve_tool.go w/proxy/internal/gateway/retrieve_tool.go
 index d8defa7..86a903e 100644
 --- i/proxy/internal/gateway/retrieve_tool.go

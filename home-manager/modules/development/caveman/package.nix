@@ -109,8 +109,8 @@ let
       # Workaround: standalone OpenCode Shrink runs in the host's launch directory.
       # Remove when both plugin APIs pass the served project directory to Shrink.
       ../../../../patches/caveman-opencode-shrink-workdir.patch
-      # Policy: OPENCODE_CONFIG_DIR overrides must be raw absolute paths.
-      # Remove when the pinned CLI enforces the raw absolute-root contract.
+      # Policy: validate OpenCode's effective local route and require absolute config roots.
+      # Remove when the pinned CLI enforces both contracts without the patch.
       ../../../../patches/caveman-cli-config-root.patch
     ];
 
@@ -129,7 +129,8 @@ let
       node --test --test-name-pattern='^OpenCode (Code Mode keeps the literal config root|V2 Code Mode discovers)' ./packages/cli/tests/codemode.runtime.mjs
       CAVEMAN_TEST_SHELL=${lib.getExe bash} \
         node --test --test-name-pattern='^(disable opencode (restores relative XDG|clears Auto only)|doctor (and Shrink follow their OpenCode install roots|refuses an OpenCode 2 migration into its restored config target|flags an opencode install that predates the opencode-go route|repairs missing OpenCode 1 MCP)|enable/status/disable opencode preserves and routes OpenCode 2)' ./packages/cli/tests/native-enable.runtime.mjs
-      node --test --test-name-pattern='^(doctor opencode checks the selected port|native OpenCode attests the effective listener)' ./packages/cli/tests/modules-apply.runtime.mjs
+      CAVEMAN_TEST_SHELL=${lib.getExe bash} \
+        node --test --test-name-pattern='^(doctor opencode checks the selected port|native OpenCode attests the effective listener)' ./packages/cli/tests/modules-apply.runtime.mjs
       node --test --test-name-pattern='^wrap opencode routes compression only with request-scoped recovery proof' ./packages/cli/tests/wrap.runtime.mjs
       runHook postCheck
     '';
