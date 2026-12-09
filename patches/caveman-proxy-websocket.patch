@@ -4,7 +4,7 @@
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622
 # removal: verify direct-route classification, tool-choice recovery, both continuation forms, and pass-through and framing separately against the pin.
 diff --git i/proxy/internal/gateway/retrieve_tool.go w/proxy/internal/gateway/retrieve_tool.go
-index d8defa7..1e27f08 100644
+index d8defa7..d7c6200 100644
 --- i/proxy/internal/gateway/retrieve_tool.go
 +++ w/proxy/internal/gateway/retrieve_tool.go
 @@ -173,9 +173,11 @@ func hasRetrieveTool(body []byte) bool {
@@ -22,6 +22,29 @@ index d8defa7..1e27f08 100644
  }
  
  func requestToolMatches(body []byte, match func(string) bool) bool {
+@@ -187,12 +189,19 @@ func requestToolMatches(body []byte, match func(string) bool) bool {
+ 	if toolNameInList(tools, match) {
+ 		return true
+ 	}
+-	// Codex (Desktop and newer CLI builds) declares its catalog in an input[]
+-	// item {"type":"additional_tools","tools":[...]} instead of top-level tools.
++	// Codex can declare tools in an input item, either as a catalogue or as
++	// the result of a deferred client tool search.
+ 	input, _ := root["input"].([]any)
+ 	for _, item := range input {
+ 		im, _ := item.(map[string]any)
+-		if im == nil || im["type"] != "additional_tools" {
++		kind, _ := im["type"].(string)
++		switch kind {
++		case "tool_search_output":
++			if im["status"] != "completed" || im["execution"] != "client" {
++				continue
++			}
++		case "additional_tools":
++		default:
+ 			continue
+ 		}
+ 		if tools, _ := im["tools"].([]any); toolNameInList(tools, match) {
 diff --git i/proxy/internal/gateway/server_test.go w/proxy/internal/gateway/server_test.go
 index 9795627..68d4887 100644
 --- i/proxy/internal/gateway/server_test.go
@@ -514,7 +537,7 @@ index bbfceba..ae60d30 100644
  	if len(buf) < 2 {
  		return 0, 0, false, 0, 0, false, maskKey, 0, true
 diff --git i/proxy/internal/gateway/websocket_transform_test.go w/proxy/internal/gateway/websocket_transform_test.go
-index ed28276..2107170 100644
+index ed28276..213e0b9 100644
 --- i/proxy/internal/gateway/websocket_transform_test.go
 +++ w/proxy/internal/gateway/websocket_transform_test.go
 @@ -45,8 +45,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
@@ -545,7 +568,7 @@ index ed28276..2107170 100644
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +100,203 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -96,10 +100,227 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -653,6 +676,25 @@ index ed28276..2107170 100644
 +				if err != nil {
 +					t.Fatal(err)
 +				}
++				search := func(status, execution string, tools []any) []byte {
++					t.Helper()
++					items := append([]any{}, reqObj["input"].([]any)...)
++					items = append(items, map[string]any{
++						"type": "tool_search_output", "call_id": "search_1", "status": status, "execution": execution, "tools": tools,
++					})
++					body, err := json.Marshal(map[string]any{
++						"type": "response.create", "model": "gpt-5.4", "tools": []any{map[string]any{"type": "tool_search"}}, "input": items,
++					})
++					if err != nil {
++						t.Fatal(err)
++					}
++					return body
++				}
++				discovered := []any{map[string]any{
++					"type": "namespace", "name": "mcp__caveman",
++					"tools": []any{map[string]any{"type": "function", "name": "caveman_retrieve", "defer_loading": true}},
++				}}
++				loaded := search("completed", "client", discovered)
 +				for _, tc := range []struct {
 +					body       []byte
 +					choice     string
@@ -665,6 +707,11 @@ index ed28276..2107170 100644
 +					{withoutTool, `{"type":"function","name":"mcp__caveman__caveman_retrieve"}`, false},
 +					{rawPayload, `{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"a_tool"}]}`, false},
 +					{namespaced, `{"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"mcp__caveman__caveman_retrieve"}]}`, true},
++					{loaded, `"auto"`, true},
++					{loaded, `"none"`, false},
++					{search("in_progress", "client", discovered), `"auto"`, false},
++					{search("completed", "server", discovered), `"auto"`, false},
++					{search("completed", "client", []any{}), `"auto"`, false},
 +				} {
 +					body := append([]byte(`{"tool_choice":`+tc.choice+`,`), tc.body[1:]...)
 +					request := encodeMaskedWSTextFrame(body)
@@ -750,7 +797,7 @@ index ed28276..2107170 100644
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +307,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -110,7 +331,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
