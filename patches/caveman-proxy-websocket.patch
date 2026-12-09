@@ -212,29 +212,48 @@ index 979a76a..343496e 100644
  
  // A stamped request that never reaches the compressor forwards its exact wire
 diff --git i/proxy/internal/gateway/compress_test.go w/proxy/internal/gateway/compress_test.go
-index 2d3b010..780b923 100644
+index 2d3b010..9a6c20f 100644
 --- i/proxy/internal/gateway/compress_test.go
 +++ w/proxy/internal/gateway/compress_test.go
-@@ -530,6 +530,97 @@ func TestCompressModeResponsesRetrieveRoundTrip(t *testing.T) {
+@@ -17,6 +17,7 @@ import (
+ 	"github.com/JuliusBrussee/caveman/proxy/providers/anthropic"
+ 	"github.com/JuliusBrussee/caveman/proxy/providers/gemini"
+ 	"github.com/JuliusBrussee/caveman/proxy/providers/openai"
++	"github.com/JuliusBrussee/caveman/proxy/providers/openaicompat"
+ )
+ 
+ // stubCompressor is a test Compressor seam. With out set it shrinks every segment
+@@ -530,6 +531,108 @@ func TestCompressModeResponsesRetrieveRoundTrip(t *testing.T) {
  	}
  }
  
 +func TestOpenCodePAYGResponsesRequireCurrentRecovery(t *testing.T) {
 +	const catalog = `"tools":[{"type":"function","name":"caveman_caveman_retrieve","parameters":{"type":"object"}}],`
++	const allowed = catalog + `"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"caveman_caveman_retrieve"}]},`
++	const excluded = catalog + `"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"other_tool"}]},`
++	named, err := openaicompat.NewNamed("configured", "https://compatible.example")
++	if err != nil {
++		t.Fatal(err)
++	}
++	adapters := []providers.Adapter{openai.New("https://api.openai.com"), named, openaicompat.New("https://compatible.example")}
 +	input := strconv.Quote(strings.Repeat("the quick brown fox jumps over the lazy dog and keeps running. ", 20))
 +	for _, tc := range []struct {
-+		name, fields string
-+		compress     bool
++		name, path, fields string
++		compress           bool
 +	}{
-+		{"missing tool", "", false},
-+		{"disabled tool", catalog + `"tool_choice":"none",`, false},
-+		{"callable tool", catalog + `"tool_choice":"auto",`, true},
++		{"missing tool", "/v1/responses", "", false},
++		{"disabled tool", "/v1/responses", catalog + `"tool_choice":"none",`, false},
++		{"callable tool", "/v1/responses", catalog + `"tool_choice":"auto",`, true},
++		{"named compat allows recovery", "/compat/configured/v1/responses", allowed, true},
++		{"named compat excludes recovery", "/compat/configured/v1/responses", excluded, false},
++		{"default compat allows recovery", "/compat/v1/responses", allowed, true},
++		{"default compat excludes recovery", "/compat/v1/responses", excluded, false},
 +	} {
 +		t.Run(tc.name, func(t *testing.T) {
 +			for _, stamp := range []bool{false, true} {
 +				tr := &captureTransport{responses: []string{responsesFinalResp}}
 +				srv := New(Config{
-+					Adapters:       []providers.Adapter{openai.New("https://api.openai.com")},
++					Adapters:       adapters,
 +					Auth:           stubAuth{rc: RequestContext{Label: "local", RuntimeMode: "compress"}},
 +					Creds:          stubCreds{key: "sk-byok"},
 +					Compressor:     &stubCompressor{out: []byte("SHORT"), before: 200, after: 4, handle: "ccr_fixture"},
@@ -244,7 +263,7 @@ index 2d3b010..780b923 100644
 +				defer srv.Close()
 +				body := `{"model":"gpt-5.5","stream":false,` + tc.fields +
 +					`"input":[{"role":"user","content":[{"type":"input_text","text":` + input + `}]}]}`
-+				req := httptest.NewRequest(http.MethodPost, "/w/opencode/v1/responses", strings.NewReader(body))
++				req := httptest.NewRequest(http.MethodPost, "/w/opencode"+tc.path, strings.NewReader(body))
 +				rec := httptest.NewRecorder()
 +				srv.Handler().ServeHTTP(rec, req)
 +				if rec.Code != http.StatusOK || len(tr.bodies) != 1 {
@@ -314,10 +333,10 @@ index 2d3b010..780b923 100644
  
  const geminiFinalResp = `{"candidates":[{"content":{"role":"model","parts":[{"text":"done"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":20,"totalTokenCount":1020}}`
 diff --git i/proxy/internal/gateway/proxy.go w/proxy/internal/gateway/proxy.go
-index 0c56ed9..6de83a1 100644
+index 0c56ed9..b88a20e 100644
 --- i/proxy/internal/gateway/proxy.go
 +++ w/proxy/internal/gateway/proxy.go
-@@ -151,14 +151,28 @@ func isPiChatGPTSubscription(r *http.Request, verifiedAgentPath bool) bool {
+@@ -151,14 +151,25 @@ func isPiChatGPTSubscription(r *http.Request, verifiedAgentPath bool) bool {
  
  func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  	piChatGPTPath := r.URL.Path == "/w/pi/codex/responses" && r.URL.RawPath == "" && r.URL.RawQuery == ""
@@ -330,9 +349,6 @@ index 0c56ed9..6de83a1 100644
  		return
  	}
 -	if isOpenCodeChatGPTSubscription(r) || isPiChatGPTSubscription(r, piChatGPTPath) {
-+	if scope == openCodeRecovery && (r.URL.Path == "/v1/responses" || r.URL.Path == "/openai/v1/responses") {
-+		scope = openCodeResponsesRecovery
-+	}
 +	piSubscription := isPiChatGPTSubscription(r, piChatGPTPath)
 +	openCodeSubscription := isOpenCodeChatGPTSubscription(r)
 +	if piSubscription || openCodeSubscription {
@@ -348,16 +364,29 @@ index 0c56ed9..6de83a1 100644
  		return
  	}
  	start := time.Now()
-@@ -191,7 +205,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -191,7 +202,10 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  		return
  	}
  	if adapter := s.matchResponsesWebSocket(r); adapter != nil {
 -		s.responsesWebSocket(w, r, adapter, requestID, rc)
++		if scope == openCodeRecovery {
++			scope = openCodeResponsesRecovery
++		}
 +		s.responsesWebSocket(w, r, adapter, requestID, rc, scope)
  		return
  	}
  	adapter := s.matchAdapter(r)
-@@ -234,7 +248,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -200,6 +214,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+ 		httpx.Error(w, r, http.StatusNotFound, "cave_route_not_found", "Proxy path is not recognized.")
+ 		return
+ 	}
++	if scope == openCodeRecovery && providerUsesResponsesTools(adapter.Name(), r.URL.Path) {
++		scope = openCodeResponsesRecovery
++	}
+ 	credential := s.creds.Resolve(adapter.Name(), r)
+ 	authMode := ClassifyResolvedAuthMode(r.Header, credential)
+ 	// Attribute the row to the wrapped agent (e.g. `caveman wrap opencode` sets
+@@ -234,7 +251,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  	rawHash := sha256.Sum256(body)
  	// Decide after reading: standalone clients prove recovery with their request's
  	// namespaced caveman retrieve tool; wrap may prove it out of band.
@@ -366,7 +395,7 @@ index 0c56ed9..6de83a1 100644
  	subscriptionPassthrough := authMode == AuthModeSubscription && !nonPAYGLiveZone
  	evidence := requestEvidenceFromHeaders(r.Header)
  	evidence.originalBody = body
-@@ -452,7 +466,10 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -452,7 +469,10 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  			// thread:create (so server-side retrieve turns break client continuation).
  			// MCP recovery still compresses both create and continue via markers.
  			anthropicThread, _ := anthropicThreadType(body)
@@ -378,7 +407,7 @@ index 0c56ed9..6de83a1 100644
  			if serverRetrieve {
  				if _, canRetrieve := s.compressor.(Retriever); !canRetrieve {
  					serverRetrieve = false
-@@ -465,10 +482,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -465,10 +485,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  			// stream after compressed turns is the one bust this path cannot avoid.
  			serverRetrieveAllowed := serverRetrieve && !meta.Stream && !s.heldRawByStream(adapter, meta, body)
  			// Marker-only compression needs a recovery path the caller can actually reach.
@@ -392,7 +421,7 @@ index 0c56ed9..6de83a1 100644
  			// Plain streaming requests with MCP disabled (and any request where
  			// neither MCP recovery nor server-side retrieve is permitted) stay
  			// byte-identical pass-through — never inject prompt_cache_key or
-@@ -528,7 +544,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+@@ -528,7 +547,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
  			// the bytes actually going upstream, and it is skipped under a compiled
  			// Cave Build, whose transform set is locked to what evals approved. No
  			// epoch gate: a pure function of the catalog must not flip per request.
