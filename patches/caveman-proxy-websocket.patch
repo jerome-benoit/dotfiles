@@ -1,8 +1,33 @@
 # base: JuliusBrussee/caveman c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97
 # prerequisites: none
 # intent: classify direct WebSocket credentials by provenance, require callable recovery, protect stored continuations, and preserve pass-through and frame boundaries.
+# compatibility: pass through Responses Lite and other history-only catalogues without current recovery proof.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1621 and https://github.com/JuliusBrussee/caveman/issues/1622
 # removal: verify direct-route classification, tool-choice recovery, both continuation forms, and pass-through and framing separately against the pin.
+diff --git i/proxy/internal/gateway/chatgpt.go w/proxy/internal/gateway/chatgpt.go
+index 46ded50..a555646 100644
+--- i/proxy/internal/gateway/chatgpt.go
++++ w/proxy/internal/gateway/chatgpt.go
+@@ -98,6 +98,10 @@ func (s *Server) prepareChatGPTSession(r *http.Request, evidence requestEvidence
+ //     counts with TotalCostUSD 0 — subscription traffic has no per-token
+ //     price, and pricing it at API rates would be a fake number.
+ func (s *Server) chatgpt(w http.ResponseWriter, r *http.Request) {
++	s.chatgptForRoute(w, r, false)
++}
++
++func (s *Server) chatgptForRoute(w http.ResponseWriter, r *http.Request, piRoute bool) {
+ 	start := time.Now()
+ 	requestID := id.NewUUIDv7()
+ 	traceID := traceIDFrom(r)
+@@ -128,7 +132,7 @@ func (s *Server) chatgpt(w http.ResponseWriter, r *http.Request) {
+ 	}
+ 	if r.Method == http.MethodGet && r.URL.RawPath == "" && suffix == "/responses" &&
+ 		strings.EqualFold(r.Header.Get("Upgrade"), "websocket") && hasUpgradeToken(r.Header) {
+-		s.chatGPTWebSocket(w, r, upstreamURL, requestID, rc)
++		s.chatGPTWebSocket(w, r, upstreamURL, requestID, rc, piRoute)
+ 		return
+ 	}
+ 	if r.Method == http.MethodGet && suffix == "/models" && s.autoOffered() {
 diff --git i/proxy/internal/gateway/chatgpt_test.go w/proxy/internal/gateway/chatgpt_test.go
 index 979a76a..4e5b0a0 100644
 --- i/proxy/internal/gateway/chatgpt_test.go
@@ -30,6 +55,24 @@ index 979a76a..4e5b0a0 100644
  			rt := &captureTransport{responses: []string{`{"id":"resp"}`}}
  			srv, sink, logs := chatgptCompressServer(rt, false)
  			req := httptest.NewRequest(http.MethodPost, "/chatgpt/responses", bytes.NewReader(body))
+diff --git i/proxy/internal/gateway/proxy.go w/proxy/internal/gateway/proxy.go
+index 0c56ed9..49e4c57 100644
+--- i/proxy/internal/gateway/proxy.go
++++ w/proxy/internal/gateway/proxy.go
+@@ -155,10 +155,11 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+ 		httpx.Error(w, r, http.StatusNotFound, "cave_route_not_found", "Proxy path is not recognized.")
+ 		return
+ 	}
+-	if isOpenCodeChatGPTSubscription(r) || isPiChatGPTSubscription(r, piChatGPTPath) {
++	piRoute := isPiChatGPTSubscription(r, piChatGPTPath)
++	if piRoute || isOpenCodeChatGPTSubscription(r) {
+ 		r.URL.Path = "/chatgpt/responses"
+ 		r.URL.RawPath = ""
+-		s.chatgpt(w, r)
++		s.chatgptForRoute(w, r, piRoute)
+ 		return
+ 	}
+ 	start := time.Now()
 diff --git i/proxy/internal/gateway/server_test.go w/proxy/internal/gateway/server_test.go
 index 9795627..68d4887 100644
 --- i/proxy/internal/gateway/server_test.go
@@ -48,10 +91,10 @@ index 9795627..68d4887 100644
  
  type captureSink struct {
 diff --git i/proxy/internal/gateway/websocket_route.go w/proxy/internal/gateway/websocket_route.go
-index 5eb6425..f18dfca 100644
+index 5eb6425..5390f72 100644
 --- i/proxy/internal/gateway/websocket_route.go
 +++ w/proxy/internal/gateway/websocket_route.go
-@@ -75,8 +75,19 @@ func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adap
+@@ -75,14 +75,25 @@ func (s *Server) responsesWebSocket(w http.ResponseWriter, r *http.Request, adap
  		providerHeaderError(w, r, err)
  		return
  	}
@@ -68,16 +111,23 @@ index 5eb6425..f18dfca 100644
 +	if credential.Scheme == "api_key" && !isPlaceholderProviderKey(credential.Key) {
 +		mode = AuthModePAYG
 +	}
-+	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc, mode)
++	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc, mode, false)
  }
  
  // chatGPTWebSocket relays Codex's ChatGPT-subscription /chatgpt/responses
+ // WebSocket upgrades while preserving the caller's OAuth headers and enforcing
+ // the same browser-origin, handshake, SSRF, and shutdown invariants (#1053).
+-func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstreamURL, requestID string, rc RequestContext) {
++func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstreamURL, requestID string, rc RequestContext, piRoute bool) {
+ 	if !validateWebSocketOpening(w, r) {
+ 		return
+ 	}
 @@ -105,7 +116,7 @@ func (s *Server) chatGPTWebSocket(w http.ResponseWriter, r *http.Request, upstre
  		return
  	}
  	headers := chatGPTRequestHeaders(r.Header)
 -	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc)
-+	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc, AuthModeSubscription)
++	s.relayWebSocket(w, r, ctx, upstream, headers, requestID, rc, AuthModeSubscription, piRoute)
  }
  
  func validateWebSocketOpening(w http.ResponseWriter, r *http.Request) bool {
@@ -86,7 +136,7 @@ index 5eb6425..f18dfca 100644
  }
  
 -func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx context.Context, upstream *url.URL, headers http.Header, requestID string, rc RequestContext) {
-+func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx context.Context, upstream *url.URL, headers http.Header, requestID string, rc RequestContext, authMode AuthMode) {
++func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx context.Context, upstream *url.URL, headers http.Header, requestID string, rc RequestContext, authMode AuthMode, piRoute bool) {
  	for _, name := range []string{"Content-Type", "Content-Length", "Content-Encoding", "Accept-Encoding"} {
  		headers.Del(name)
  	}
@@ -98,7 +148,7 @@ index 5eb6425..f18dfca 100644
  	var responseBody io.ReadCloser
  	defer func() {
  		// Also closes a 101 response when hijacking the client fails, before the
-@@ -175,10 +187,10 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
+@@ -175,10 +187,12 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request, ctx cont
  				}
  				// Intercept uncompressed RFC 6455 client response.create frames for
  				// OpenAI/Codex Responses WebSocket routes when compression is active.
@@ -107,12 +157,14 @@ index 5eb6425..f18dfca 100644
  					canonical := rc.Optimizers[providers.CanonicalToolOrderOptimizerID]
  					sessionID := boundedEvidenceToken(r.Header.Get("x-cave-session"), 256)
 -					duplex = newWSClientFrameRewriter(duplex, s, r.URL.Path, sessionID, canonical)
-+					duplex = newWSClientFrameRewriter(duplex, s, r.URL.Path, sessionID, canonical, authMode)
++					rewriter := newWSClientFrameRewriter(duplex, s, r.URL.Path, sessionID, canonical, authMode)
++					rewriter.piRoute = piRoute
++					duplex = rewriter
  				}
  				resp.Body = websocketDuplexBody{duplex}
  			}
 diff --git i/proxy/internal/gateway/websocket_route_test.go w/proxy/internal/gateway/websocket_route_test.go
-index 675ee18..fce5c3d 100644
+index 675ee18..24cb691 100644
 --- i/proxy/internal/gateway/websocket_route_test.go
 +++ w/proxy/internal/gateway/websocket_route_test.go
 @@ -99,11 +99,20 @@ func waitWebSocketDone(t *testing.T, done <-chan struct{}) {
@@ -309,8 +361,85 @@ index 675ee18..fce5c3d 100644
  func TestResponsesWebSocketClientCloseAndServerShutdown(t *testing.T) {
  	for _, closeServer := range []bool{false, true} {
  		t.Run(fmt.Sprintf("server_close=%v", closeServer), func(t *testing.T) {
+@@ -439,7 +567,11 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
+ 	defer upstream.Close()
+ 
+ 	srv := New(Config{
+-		Auth:            stubAuth{rc: RequestContext{Label: "local", RuntimeMode: "compress"}},
++		Auth: stubAuth{rc: RequestContext{Label: "local", RuntimeMode: "compress",
++			Optimizers: map[string]bool{providers.CanonicalToolOrderOptimizerID: true}}},
++		Compressor:      &liveZoneCompressor{},
++		PrefixCache:     newMemPrefixCache(),
++		RecoveryViaMCP:  true,
+ 		ChatGPTUpstream: upstream.URL,
+ 		HTTPClient:      upstream.Client(),
+ 	})
+@@ -473,15 +605,15 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
+ 	if !ok {
+ 		t.Fatal("response body is not duplex")
+ 	}
+-	const payload = "codex-ws-frame"
+-	if _, err := io.WriteString(duplex, payload); err != nil {
++	payload := maskedWebSocketFrame(1, "codex-ws-frame")
++	if _, err := duplex.Write(payload); err != nil {
+ 		t.Fatalf("write frame: %v", err)
+ 	}
+ 	got := make([]byte, len(payload))
+ 	if _, err := io.ReadFull(duplex, got); err != nil {
+ 		t.Fatalf("read frame: %v", err)
+ 	}
+-	if string(got) != payload {
++	if !bytes.Equal(got, payload) {
+ 		t.Fatalf("echoed %q, want %q", got, payload)
+ 	}
+ 	if seenAuth != "Bearer chatgpt-oauth-token" || seenAccount != "acct_codex_ws" || seenAgent != "" {
+@@ -492,11 +624,11 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
+ 	// and /w/opencode/openai/v1/responses) ChatGPT OAuth WebSocket upgrades must
+ 	// also route to the ChatGPT upstream instead of 404ing or hitting OpenAI PAYG.
+ 	for _, tc := range []struct {
+-		name  string
+-		path  string
+-		agent string
++		name, path, agent string
++		rewrite           bool
+ 	}{
+-		{name: "pi codex ws", path: "/w/pi/codex/responses", agent: "pi"},
++		{name: "pi codex ws", path: "/w/pi/codex/responses", agent: "pi", rewrite: true},
++		{name: "pi label on direct route", path: "/chatgpt/responses", agent: "pi"},
+ 		{name: "opencode wrap ws", path: "/w/opencode/v1/responses", agent: "opencode"},
+ 		{name: "opencode native ws", path: "/w/opencode/openai/v1/responses", agent: "opencode"},
+ 	} {
+@@ -517,6 +649,28 @@ func TestChatGPTResponsesWebSocketRelayAndOriginGuard(t *testing.T) {
+ 			if seenAuth != "Bearer chatgpt-oauth-token" || seenAccount != "acct_"+tc.agent || seenAgent != "" {
+ 				t.Fatalf("%s upstream headers auth=%q account=%q agent=%q", tc.path, seenAuth, seenAccount, seenAgent)
+ 			}
++			frame := encodeMaskedWSTextFrame([]byte(`{"type":"response.create","model":"gpt-5.4","input":"unchanged","tools":[{"type":"function","name":"z_tool","parameters":{"type":"object"}},{"type":"function","name":"a_tool","parameters":{"type":"object"}},{"type":"function","name":"caveman_retrieve","parameters":{"type":"object"}}]}`))
++			stream, ok := res.Body.(io.ReadWriteCloser)
++			if !ok {
++				t.Fatal("response body is not duplex")
++			}
++			if _, err := stream.Write(frame); err != nil {
++				t.Fatal(err)
++			}
++			wire := make([]byte, len(frame))
++			if _, err := io.ReadFull(stream, wire); err != nil {
++				t.Fatal(err)
++			}
++			if !tc.rewrite {
++				if !bytes.Equal(wire, frame) {
++					t.Fatal("bare recovery tool enabled rewriting off the native Pi route")
++				}
++				return
++			}
++			body := decodeMaskedWSTextFrame(t, wire)
++			if strings.Index(body, `"a_tool"`) >= strings.Index(body, `"z_tool"`) {
++				t.Fatal("verified Pi recovery did not enable canonical tool order")
++			}
+ 		})
+ 	}
+ }
 diff --git i/proxy/internal/gateway/websocket_transform.go w/proxy/internal/gateway/websocket_transform.go
-index bbfceba..4a15e3a 100644
+index bbfceba..1de2e93 100644
 --- i/proxy/internal/gateway/websocket_transform.go
 +++ w/proxy/internal/gateway/websocket_transform.go
 @@ -5,6 +5,7 @@ import (
@@ -321,11 +450,12 @@ index bbfceba..4a15e3a 100644
  	"io"
  	"strings"
  	"sync"
-@@ -32,10 +33,12 @@ type wsClientFrameRewriter struct {
+@@ -32,10 +33,13 @@ type wsClientFrameRewriter struct {
  	endpoint   string
  	sessionID  string
  	canonical  bool
 +	authMode   AuthMode
++	piRoute    bool
  	maxPayload int
  
 -	mu  sync.Mutex
@@ -336,15 +466,17 @@ index bbfceba..4a15e3a 100644
  }
  
  func newWSClientFrameRewriter(
-@@ -44,6 +47,7 @@ func newWSClientFrameRewriter(
+@@ -44,7 +48,8 @@ func newWSClientFrameRewriter(
  	endpoint string,
  	sessionID string,
  	canonical bool,
+-) io.ReadWriteCloser {
 +	authMode AuthMode,
- ) io.ReadWriteCloser {
++) *wsClientFrameRewriter {
  	maxBytes := env.Int("CAVE_MAX_REQUEST_BYTES", 33554432)
  	if maxBytes <= 0 {
-@@ -55,6 +59,7 @@ func newWSClientFrameRewriter(
+ 		maxBytes = 16 << 20
+@@ -55,6 +60,7 @@ func newWSClientFrameRewriter(
  		endpoint:        endpoint,
  		sessionID:       sessionID,
  		canonical:       canonical,
@@ -352,7 +484,7 @@ index bbfceba..4a15e3a 100644
  		maxPayload:      maxBytes,
  	}
  }
-@@ -66,20 +71,39 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
+@@ -66,20 +72,39 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
  	w.mu.Lock()
  	defer w.mu.Unlock()
  
@@ -396,7 +528,7 @@ index bbfceba..4a15e3a 100644
  		}
  		if int64(len(w.buf)) < frameLen {
  			break
-@@ -109,7 +133,7 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
+@@ -109,7 +134,7 @@ func (w *wsClientFrameRewriter) Write(p []byte) (int, error) {
  		}
  		w.buf = w.buf[:remaining]
  	}
@@ -405,7 +537,7 @@ index bbfceba..4a15e3a 100644
  }
  
  func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte, bool) {
-@@ -124,6 +148,18 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -124,6 +149,18 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  	if !ok || typ != "response.create" {
  		return nil, false
  	}
@@ -415,7 +547,7 @@ index bbfceba..4a15e3a 100644
 +		// The call may be in the stored turn; the delta cannot rule out CCR output.
 +		return nil, false
 +	}
-+	if !wsRecoveryCallable(payload, root, w.srv.recoveryViaMCP) {
++	if !wsRecoveryCallable(payload, root, w.srv.recoveryViaMCP, w.piRoute) {
 +		return nil, false
 +	}
 +	if (w.authMode == AuthModeSubscription || w.authMode == AuthModeOAuth) && !w.srv.liveZoneConfigured(wsOpenAIAdapter) {
@@ -424,15 +556,19 @@ index bbfceba..4a15e3a 100644
  	model, _ := jsonsplice.StringField(payload, root, "model")
  	meta := providers.RequestMetadata{
  		Provider: "openai",
-@@ -150,6 +186,135 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
+@@ -150,6 +187,139 @@ func (w *wsClientFrameRewriter) transformCreatePayload(payload []byte) ([]byte,
  	return transform.Body, true
  }
  
 +// The catalogue declares which tools exist; tool_choice can narrow that set.
-+func wsRecoveryCallable(payload []byte, root jsonsplice.Span, outOfBand bool) bool {
++func wsRecoveryCallable(payload []byte, root jsonsplice.Span, outOfBand bool, piRoute bool) bool {
 +	acceptsRecovery := func(match func(string) bool) bool {
 +		return wsResponseFunctionMatches(payload, root, func(name string) bool {
-+			return name != retrieveToolName && providers.IsRecoveryToolName(name) && match(name)
++			if name == retrieveToolName {
++				// Pi declares its native recovery extension under the bare name.
++				return piRoute && outOfBand && match(name)
++			}
++			return providers.IsRecoveryToolName(name) && match(name)
 +		})
 +	}
 +	choice, explicit := jsonsplice.Field(payload, root, "tool_choice")
@@ -473,8 +609,8 @@ index bbfceba..4a15e3a 100644
 +	}
 +}
 +
-+// Only the current request catalogue proves availability. Input can replay
-+// search results and incremental tool declarations from an older catalogue.
++// Only the current request catalogue proves availability. Responses Lite
++// and incremental tool updates can replay declarations inside input.
 +func wsResponseFunctionMatches(payload []byte, root jsonsplice.Span, match func(string) bool) bool {
 +	tools, ok := jsonsplice.Field(payload, root, "tools")
 +	if !ok {
@@ -561,7 +697,7 @@ index bbfceba..4a15e3a 100644
  	if len(buf) < 2 {
  		return 0, 0, false, 0, 0, false, maskKey, 0, true
 diff --git i/proxy/internal/gateway/websocket_transform_test.go w/proxy/internal/gateway/websocket_transform_test.go
-index ed28276..86b27c8 100644
+index ed28276..3fc2b37 100644
 --- i/proxy/internal/gateway/websocket_transform_test.go
 +++ w/proxy/internal/gateway/websocket_transform_test.go
 @@ -45,8 +45,9 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
@@ -592,7 +728,7 @@ index ed28276..86b27c8 100644
  	// Deliver split across two partial writes to exercise frame reassembly.
  	if _, err := rw.Write(frame[:17]); err != nil {
  		t.Fatalf("write part 1: %v", err)
-@@ -96,10 +100,248 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -96,10 +100,251 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  		t.Fatalf("expected canonical tool order a_tool before z_tool in WS payload")
  	}
  
@@ -687,15 +823,17 @@ index ed28276..86b27c8 100644
 +						t.Fatal("configured MCP overrode a catalogue without retrieval")
 +					}
 +				}
++				catalogue := map[string]any{
++					"type": "additional_tools", "role": "developer", "id": "at_019872ca-f901-7141-8191-333ccaf07282",
++					"tools": []any{map[string]any{
++						"type": "namespace", "name": "mcp__caveman",
++						"tools": []any{map[string]any{"type": "function", "name": "caveman_retrieve"}},
++					}},
++				}
 +				namespaced, err := json.Marshal(map[string]any{
-+					"type": "response.create", "model": "gpt-5.4",
-+					"input": append(reqObj["input"].([]any), map[string]any{
-+						"type": "additional_tools",
-+						"tools": []any{map[string]any{
-+							"type": "namespace", "name": "mcp__caveman__",
-+							"tools": []any{map[string]any{"type": "function", "name": "caveman_retrieve"}},
-+						}},
-+					}),
++					"type": "response.create", "model": "gpt-6.2-sol",
++					"client_metadata": map[string]string{"ws_request_header_x_openai_internal_codex_responses_lite": "true"},
++					"input":           append([]any{catalogue}, reqObj["input"].([]any)...),
 +				})
 +				if err != nil {
 +					t.Fatal(err)
@@ -751,6 +889,7 @@ index ed28276..86b27c8 100644
 +					{withoutTool, `{"type":"function","name":"mcp__caveman__caveman_retrieve"}`, false},
 +					{rawPayload, `{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"a_tool"}]}`, false},
 +					{namespaced, `{"type":"allowed_tools","mode":"required","tools":[{"type":"function","name":"mcp__caveman__caveman_retrieve"}]}`, false},
++					{namespaced, `"auto"`, false},
 +					{search(searchOnly, ""), `"auto"`, false},
 +					{search(searchOnly, "resp_prior"), `"auto"`, false},
 +					{search(nil, ""), `"auto"`, false},
@@ -842,7 +981,7 @@ index ed28276..86b27c8 100644
  	if _, err := smallRW.Write(smallFrame); err != nil {
  		t.Fatalf("write small: %v", err)
  	}
-@@ -110,7 +352,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
+@@ -110,7 +355,7 @@ func TestWebSocketResponsesFrameCompressionAndPassthrough(t *testing.T) {
  	// Ping control frame passes through untouched.
  	pingFrame := maskedWebSocketFrame(9, "ping")
  	pingSink := &memReadWriteCloser{}
