@@ -1,13 +1,13 @@
-# base: NousResearch/hermes-agent 86d67aef2540590c4bf9ab9a79d359ded11d89fb
+# base: NousResearch/hermes-agent 0e8f424dc84a3403e8fff81c1d7e8a52c2fdc204
 # prerequisites: hermes-agent-prune-consistency.patch (Python service)
 # intent: publish the generated TypeScript and OpenRPC contract for the carried prune fix.
 # upstream: none (generated from the carried prune fix).
 # removal: remove with the local prune RPC changes.
 diff --git i/apps/shared/src/gateway-contract.generated.ts w/apps/shared/src/gateway-contract.generated.ts
-index 80cb435..89042c7 100644
+index 469d94b..9d61d15 100644
 --- i/apps/shared/src/gateway-contract.generated.ts
 +++ w/apps/shared/src/gateway-contract.generated.ts
-@@ -5040,18 +5040,20 @@ export interface SessionMutateResult {
+@@ -5062,18 +5062,20 @@ export interface SessionMutateResult {
    revision?: number | null
    [key: string]: unknown
  }
@@ -29,7 +29,7 @@ index 80cb435..89042c7 100644
  }
  export interface CommandObserveParams {
    session_id: string
-@@ -7618,7 +7620,7 @@ export interface CanonicalRpcMethods {
+@@ -7648,7 +7650,7 @@ export interface CanonicalRpcMethods {
    'session.list': { params: CanonicalListParams; result: CanonicalListResult }
    /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
    'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
@@ -39,10 +39,10 @@ index 80cb435..89042c7 100644
    'session.redirect': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
    'session.resume': { params: CanonicalResumeParams; result: CanonicalSnapshot }
 diff --git i/apps/shared/src/gateway-contract.openrpc.json w/apps/shared/src/gateway-contract.openrpc.json
-index 57e4edb..cbe61d1 100644
+index 04e4641..3ee3ce5 100644
 --- i/apps/shared/src/gateway-contract.openrpc.json
 +++ w/apps/shared/src/gateway-contract.openrpc.json
-@@ -42035,7 +42035,7 @@
+@@ -42297,7 +42297,7 @@
        },
        "SessionPruneParams": {
          "additionalProperties": false,
@@ -51,7 +51,7 @@ index 57e4edb..cbe61d1 100644
          "properties": {
            "filters": {
              "anyOf": [
-@@ -42088,6 +42088,18 @@
+@@ -42350,6 +42350,18 @@
              ],
              "default": null,
              "title": "Empty"
@@ -70,7 +70,7 @@ index 57e4edb..cbe61d1 100644
            }
          },
          "title": "SessionPruneParams",
-@@ -42138,6 +42150,18 @@
+@@ -42400,6 +42412,18 @@
              ],
              "default": null,
              "title": "Skipped Ids"
@@ -89,7 +89,7 @@ index 57e4edb..cbe61d1 100644
            }
          },
          "required": [
-@@ -53961,7 +53985,7 @@
+@@ -54251,7 +54275,7 @@
      },
      {
        "name": "session.prune",

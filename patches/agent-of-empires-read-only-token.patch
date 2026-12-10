@@ -1,12 +1,13 @@
-# base: agent-of-empires/agent-of-empires a6b32ffbd7dad4bcdae5f50aaebdd8cb200985aa
+# base: agent-of-empires/agent-of-empires ec251748b03610cffe827a816684fd920f9566f3
 # prerequisites: no prior patches.
 # intent: read live daemon tokens without CLI startup, stale URLs or partial writes.
+# issues: https://github.com/agent-of-empires/agent-of-empires/issues/6671 (related MCP endpoint discovery; not equivalent to read-only token lookup)
 # removal: remove when the pinned AoE supports read-only lookup and safe URL publication across rotation and restart.
 diff --git a/src/cli/serve.rs b/src/cli/serve.rs
-index b80ee67..d4bb097 100644
+index edfd18c..29c6634 100644
 --- a/src/cli/serve.rs
 +++ b/src/cli/serve.rs
-@@ -901,14 +901,26 @@ fn launch_file(name: &str) -> Result<crate::session::ResolvedDataFile> {
+@@ -953,14 +953,26 @@ fn launch_file(name: &str) -> Result<crate::session::ResolvedDataFile> {
          .bind_file(std::ffi::OsStr::new(name))
  }
  
@@ -36,7 +37,7 @@ index b80ee67..d4bb097 100644
      serde_json::from_str(&raw).context("Invalid daemon launch record")
  }
  
-@@ -1206,10 +1218,7 @@ pub(crate) fn loopback_url(urls: &[ServeUrl]) -> Option<String> {
+@@ -1258,10 +1270,7 @@ pub(crate) fn loopback_url(urls: &[ServeUrl]) -> Option<String> {
  /// empty. The primary URL gets `label: None` for rendering; alternates
  /// carry their label.
  pub fn read_serve_urls() -> Vec<ServeUrl> {
@@ -48,7 +49,7 @@ index b80ee67..d4bb097 100644
          return Vec::new();
      };
      let mut out: Vec<ServeUrl> = Vec::new();
-@@ -1378,7 +1387,10 @@ fn serve_subcommand_index(args: &[&[u8]]) -> Option<usize> {
+@@ -1430,7 +1439,10 @@ fn serve_subcommand_index(args: &[&[u8]]) -> Option<usize> {
  }
  
  fn command_is_aoe_serve(command: &[u8]) -> bool {
@@ -60,7 +61,7 @@ index b80ee67..d4bb097 100644
      let Some(executable) = args.first() else {
          return false;
      };
-@@ -1386,7 +1398,7 @@ fn command_is_aoe_serve(command: &[u8]) -> bool {
+@@ -1438,7 +1450,7 @@ fn command_is_aoe_serve(command: &[u8]) -> bool {
          .rsplit(|byte| *byte == b'/')
          .next()
          .unwrap_or(executable);
@@ -69,7 +70,7 @@ index b80ee67..d4bb097 100644
  }
  
  /// Whether `args` is `<any executable> [globals] serve --daemon-child`, the argv
-@@ -1408,9 +1420,17 @@ fn renamed_daemon_evidence(launch: Option<&ServeLaunch>, pid: u32, instance_is_l
+@@ -1460,9 +1472,17 @@ fn renamed_daemon_evidence(launch: Option<&ServeLaunch>, pid: u32, instance_is_l
  /// evidence, else `Indeterminate`, so a stale PID is never signalled and its
  /// launch state is never deleted.
  fn classify_renamed_daemon(pid: u32, args: &[&[u8]]) -> Option<DaemonProcessIdentity> {
@@ -88,7 +89,7 @@ index b80ee67..d4bb097 100644
          if renamed_daemon_evidence(launch.as_ref(), pid, live) {
              DaemonProcessIdentity::Verified
          } else {
-@@ -1568,6 +1588,10 @@ pub(crate) enum DaemonStatus {
+@@ -1620,6 +1640,10 @@ pub(crate) enum DaemonStatus {
  }
  
  pub(crate) fn daemon_status() -> DaemonStatus {
@@ -99,7 +100,7 @@ index b80ee67..d4bb097 100644
      daemon_status_with(
          |pid| {
              classify_daemon_probe(nix::sys::signal::kill(
-@@ -1575,7 +1599,7 @@ pub(crate) fn daemon_status() -> DaemonStatus {
+@@ -1627,7 +1651,7 @@ pub(crate) fn daemon_status() -> DaemonStatus {
                  None,
              ))
          },
@@ -108,7 +109,7 @@ index b80ee67..d4bb097 100644
      )
  }
  
-@@ -1583,7 +1607,7 @@ fn daemon_status_with(
+@@ -1635,7 +1659,7 @@ fn daemon_status_with(
      probe: impl FnOnce(i32) -> DaemonProbeDisposition,
      inspect: impl FnOnce(i32) -> DaemonProcessIdentity,
  ) -> DaemonStatus {
@@ -117,7 +118,7 @@ index b80ee67..d4bb097 100644
          Ok(Some(pid)) => pid,
          Ok(None) => return DaemonStatus::Absent,
          Err(_) => return DaemonStatus::Unverified,
-@@ -1618,6 +1642,35 @@ pub fn daemon_pid() -> Option<u32> {
+@@ -1670,6 +1694,35 @@ pub fn daemon_pid() -> Option<u32> {
      }
  }
  
@@ -153,7 +154,7 @@ index b80ee67..d4bb097 100644
  /// The verified daemon's recorded launch, which a TUI restart replays.
  pub(crate) fn recorded_launch() -> Option<ServeLaunch> {
      managed_launch(daemon_pid()?).ok()
-@@ -1929,6 +1982,8 @@ pub async fn run(profile: &str, mut args: ServeArgs, startup: Option<ServeStartu
+@@ -1979,6 +2032,8 @@ pub async fn run(profile: &str, mut args: ServeArgs, startup: Option<ServeStartu
      // Write PID file for non-daemon mode too (so --stop works either way)
      if let Ok(path) = pid_file_path() {
          let _lock = lock_serve_state()?;
@@ -214,7 +215,7 @@ index a331f5f..39b2412 100644
      let mut cli = match Cli::try_parse() {
          Ok(cli) => cli,
 diff --git a/src/server/startup.rs b/src/server/startup.rs
-index b98919e..ba74fce 100644
+index 1808e54..5354b8e 100644
 --- a/src/server/startup.rs
 +++ b/src/server/startup.rs
 @@ -216,11 +216,7 @@ impl RemoteServeUrl {

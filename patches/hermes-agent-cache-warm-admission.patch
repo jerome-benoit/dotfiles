@@ -1,14 +1,14 @@
-# base: NousResearch/hermes-agent 86d67aef2540590c4bf9ab9a79d359ded11d89fb
+# base: NousResearch/hermes-agent 0e8f424dc84a3403e8fff81c1d7e8a52c2fdc204
 # prerequisites: none
 # intent: preserve keep-alive admission, credential attribution and cache timing across retries.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/159768 (introduced credential renewal)
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794 (admission); https://github.com/NousResearch/hermes-agent/issues/164087 (401 attribution); https://github.com/NousResearch/hermes-agent/issues/164088 (.env adoption); https://github.com/NousResearch/hermes-agent/issues/164089 (retry timing); https://github.com/NousResearch/hermes-agent/issues/164090 (Nous bearer recovery).
 # removal: remove when upstream preserves retry admission and budgets, adopts .env credentials atomically, attributes 401s before pool recovery, and uses per-attempt cache timing.
 diff --git i/agent/client_lifecycle.py w/agent/client_lifecycle.py
-index 550a79d..e77db19 100644
+index 8c2e7ff..6a5ccd0 100644
 --- i/agent/client_lifecycle.py
 +++ w/agent/client_lifecycle.py
-@@ -794,6 +794,16 @@ class ClientLifecycleMixin:
+@@ -799,6 +799,16 @@ class ClientLifecycleMixin:
          if self.api_mode == "anthropic_messages":
              self._try_refresh_anthropic_client_credentials()
  
@@ -25,7 +25,7 @@ index 550a79d..e77db19 100644
      def _resolve_env_credentials(self) -> Optional[tuple]:
          """Current ``.env``-sourced ``(api_key, base_url, default_base)`` for this provider, or ``None``.
  
-@@ -801,11 +811,10 @@ class ClientLifecycleMixin:
+@@ -806,11 +816,10 @@ class ClientLifecycleMixin:
          """
          try:
              from agent.credential_pool import get_env_prefer_dotenv
@@ -39,7 +39,7 @@ index 550a79d..e77db19 100644
              # First non-empty env var wins (lazy: later vars are not read).
              api_key = next((k for k in (get_env_prefer_dotenv(v).strip() for v in pconfig.api_key_env_vars) if k), "")
              if not api_key:
-@@ -872,6 +881,14 @@ class ClientLifecycleMixin:
+@@ -877,6 +886,14 @@ class ClientLifecycleMixin:
          latter resolve to ``provider="custom"`` with no registry entry, so they are matched through the
          runtime provider's config lookup instead.
          """
@@ -54,7 +54,7 @@ index 550a79d..e77db19 100644
          if self.api_mode != "chat_completions" or getattr(self, "_fallback_activated", False):
              return False
          resolved = self._resolve_env_credentials()
-@@ -1203,37 +1220,39 @@ class ClientLifecycleMixin:
+@@ -1211,36 +1228,38 @@ class ClientLifecycleMixin:
              if not anthropic_foundry_entry_ok(entry, stripped_base):  # an OAuth/unbound row never reaches Foundry (#154242)
                  logger.info("Credential %s skipped: not a key bound to this Foundry endpoint", getattr(entry, "id", "?"))
                  return False
@@ -63,7 +63,6 @@ index 550a79d..e77db19 100644
 -            if hasattr(self, "_transport_cache"):
 -                self._transport_cache.clear()
 -        self._credential_pool_entry_id = getattr(entry, "id", None)
--        from hermes_cli.route_identity import normalize_route_base_url
 -        route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(runtime_base)
 -        old_key = getattr(self, "api_key", None)
 -        if self.api_mode == "anthropic_messages":
@@ -79,7 +78,6 @@ index 550a79d..e77db19 100644
 +                if hasattr(self, "_transport_cache"):
 +                    self._transport_cache.clear()
 +            self._credential_pool_entry_id = getattr(entry, "id", None)
-+            from hermes_cli.route_identity import normalize_route_base_url
 +            route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(runtime_base)
 +            old_key = getattr(self, "api_key", None)
 +            if self.api_mode == "anthropic_messages":
@@ -602,7 +600,7 @@ index be85648..1ce01a9 100644
      if _recovered:
          return _verdict("continue")
 diff --git i/agent/turn_recovery.py w/agent/turn_recovery.py
-index 42a4490..b5c61db 100644
+index 413bc32..2bce70b 100644
 --- i/agent/turn_recovery.py
 +++ w/agent/turn_recovery.py
 @@ -14,11 +14,12 @@ import locale
