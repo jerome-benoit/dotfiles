@@ -79,7 +79,13 @@ def check_selected_sources(root, env):
         )
     (unique / "src/nix_source_probe/helper.py").write_text("VALUE = 43\n")
     (unique / "src/nix_source_probe/__init__.py").write_text(
-        "from .helper import VALUE\nasync def run(): return VALUE\n"
+        "import sys\n"
+        "from types import ModuleType\n"
+        "from .helper import VALUE\n"
+        "async def _run(): return VALUE\n"
+        "facade = ModuleType(__name__)\n"
+        "facade.run = _run\n"
+        "sys.modules[__name__] = facade\n"
     )
     selected_module = selected / "src/edit/__init__.py"
     selected_helper = selected_module.with_name("helper.py")
@@ -112,6 +118,7 @@ def check_selected_sources(root, env):
     code = (
         "import importlib, json, pathlib\n"
         "assert importlib.import_module('edit') is edit\n"
+        "assert edit.other_run is nix_source_probe.run\n"
         "helper = importlib.import_module('edit.helper')\n"
         "assert helper.SOURCE == 'user-edit'\n"
         f"assert pathlib.Path(helper.__file__) == pathlib.Path({str(selected_helper)!r})\n"
@@ -123,8 +130,10 @@ def check_selected_sources(root, env):
         {"content": [{"type": "toolCall", "name": "python_repl", "arguments": {"code": code}}]},
         "Source check complete",
     ]}
+    # Import edit first so its module-level import loads the peer before bootstrap binds it.
+    command = [binary, "--no-session", "--skill", selected, "-p"]
     result = run(
-        [binary, "--no-session", "-p", "Check selected skill sources"],
+        [*command, "Check selected skill sources"],
         {**env, "PRIME_AGENT_FAUX_SCRIPT": json.dumps(script)},
         root,
     )
@@ -151,7 +160,7 @@ def check_selected_sources(root, env):
     script["responses"][0]["content"][0]["arguments"]["code"] = code
     try:
         result = run(
-            [binary, "--no-session", "-p", "Check selected source failure"],
+            [*command, "Check selected source failure"],
             {**env, "PRIME_AGENT_FAUX_SCRIPT": json.dumps(script)},
             root,
         )

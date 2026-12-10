@@ -66,23 +66,29 @@ diff --git a/crates/pa-core/src/kernel/bootstrap/runtime_code.rs b/crates/pa-cor
  /// The code the session injects right after kernel start/restore: binds the `rlm`, `bash`, and MCP
  /// surfaces, imports every Python skill. `bash_notices_wired` emits the bounded-await toggle only
  /// when the host registers the bash completion notice.
-@@ -111,7 +149,14 @@
+@@ -111,7 +149,20 @@
              ));
          }
      }
 -    if imports.is_empty() {
 +    // Nix does not install selected sources into the packaged interpreter.
 +    // Register all roots before importing any skill, also clearing old roots on reload.
-+    let nix_skill_sources = if option_env!("PRIME_AGENT_NIX_MANAGED").is_some() {
-+        NIX_SELECTED_SKILL_SOURCES_CODE
++    let (nix_skill_sources, import_skill) = if option_env!("PRIME_AGENT_NIX_MANAGED").is_some() {
++        (
++            NIX_SELECTED_SKILL_SOURCES_CODE,
++            "_prime_agent_importlib.import_module(_prime_agent_skill_name)",
++        )
 +    } else {
-+        ""
++        (
++            "",
++            "_prime_agent_import_skill_module(_prime_agent_skill_name, _prime_agent_skill_path)",
++        )
 +    };
 +    if imports.is_empty() && nix_skill_sources.is_empty() {
          return base_code;
      }
      let imports_json = serde_json::to_string(&imports).unwrap_or_else(|_| "[]".to_string());
-@@ -213,7 +258,9 @@
+@@ -213,10 +264,12 @@
  
  _PRIME_AGENT_SKILL_IMPORT_ERRORS = {{}}
  
@@ -92,4 +98,8 @@ diff --git a/crates/pa-core/src/kernel/bootstrap/runtime_code.rs b/crates/pa-cor
 +for _prime_agent_skill_name, _prime_agent_skill_path in _prime_agent_skill_imports:
      try:
          globals()[_prime_agent_skill_name] = _prime_agent_wrap_skill_module(
-             _prime_agent_import_skill_module(_prime_agent_skill_name, _prime_agent_skill_path)
+-            _prime_agent_import_skill_module(_prime_agent_skill_name, _prime_agent_skill_path)
++            {import_skill}
+         )
+     except Exception as _prime_agent_skill_error:
+         # An empty exception message would otherwise be dropped by the
