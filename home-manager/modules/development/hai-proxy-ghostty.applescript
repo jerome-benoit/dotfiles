@@ -15,7 +15,10 @@ on run argv
                     set t to tab id (tabID as text) of w
                     set tabCount to tabCount + 1
                     set tabIdentity to tabIdentity & ":" & id of t
-                    if name override of t is ownedName then
+                    considering case
+                        set isOwnedTab to name override of t is ownedName
+                    end considering
+                    if isOwnedTab then
                         set terminalIDs to id of every terminal of t
                         repeat with terminalID in terminalIDs
                             set terminalSurface to terminal id (terminalID as text) of t
@@ -33,7 +36,10 @@ on run argv
             set tabIDs to id of every tab of w
             repeat with tabID in tabIDs
                 set t to tab id (tabID as text) of w
-                if name override of t is ownedName then
+                considering case
+                    set isOwnedTab to name override of t is ownedName
+                end considering
+                if isOwnedTab then
                     select tab t
                     activate
                     return "existing"

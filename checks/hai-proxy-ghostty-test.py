@@ -437,12 +437,27 @@ def smoke():
                 identity = launcher.process_arguments(int(pid)) if pid == details[2] else None
                 rows[int(pid)] = (int(parent), tty, identity)
             return rows
+        def create_fixture_window(label):
+            source = '''on run argv
+                tell application id "com.mitchellh.ghostty"
+                    set surfaceConfig to new surface configuration
+                    set command of surfaceConfig to "/bin/sleep 1"
+                    set wait after command of surfaceConfig to true
+                    set w to new window with configuration surfaceConfig
+                    set name override of selected tab of w to item 1 of argv
+                    activate window w
+                end tell
+            end run'''.replace('application id "com.mitchellh.ghostty"', "application " + literal)
+            result = subprocess.run(["/usr/bin/osascript", "-e", source, label], capture_output=True, text=True, timeout=20)
+            assert result.returncode == 0, result.stderr
         try:
             with patch.object(launcher.Path, "home", return_value=root), \
                  patch.object(launcher, "automation", side_effect=apple), \
                  patch.object(launcher, "resolve_hai", return_value=(str(binary), "/usr/bin:/bin")), \
                  patch.object(launcher, "processes", side_effect=fixture_rows), \
                  patch.object(launcher, "inspect_outside"):
+                create_fixture_window(name.lower())
+                assert not apple(script, application, "snapshot").splitlines()[1:]
                 launcher.main(script)
                 deadline = time.monotonic() + 4
                 while not marker.exists() and time.monotonic() < deadline:
@@ -458,19 +473,7 @@ def smoke():
                 assert actual.argv[1:] == [str(binary), "proxy", "start"], actual
                 assert launcher.is_proxy(actual), actual
                 assert launcher.owns_proxy([tuple(owned[0].split("\t"))], fixture_rows())
-                other_window = '''on run argv
-                    tell application id "com.mitchellh.ghostty"
-                        set surfaceConfig to new surface configuration
-                        set command of surfaceConfig to "/bin/sleep 1"
-                        set wait after command of surfaceConfig to true
-                        set w to new window with configuration surfaceConfig
-                        set name override of selected tab of w to (item 1 of argv) & " second window"
-                        activate window w
-                    end tell
-                end run'''
-                other_window = other_window.replace('application id "com.mitchellh.ghostty"', "application " + literal)
-                result = subprocess.run(["/usr/bin/osascript", "-e", other_window, name], capture_output=True, text=True, timeout=20)
-                assert result.returncode == 0, result.stderr
+                create_fixture_window(name + " second window")
                 before_repeat = apple(script, application, "snapshot")
                 launcher.main(script)
                 assert apple(script, application, "snapshot") == before_repeat
@@ -488,7 +491,7 @@ def smoke():
                     raise AssertionError("The exited fixture must retain its failure tab, not restart.")
                 assert marker.read_text().splitlines() == details
                 assert len(apple(script, application, "snapshot").splitlines()[1:]) == 1
-                print("Ghostty fixture: full locked launcher verified create/focus/failed-tab with fake HAI; no real HAI inspected.")
+                print("Ghostty fixture: exact-case marker and full locked launcher create/focus/failed-tab verified; no real HAI inspected.")
         finally:
             release.touch()
             cleanup = '''on run argv
