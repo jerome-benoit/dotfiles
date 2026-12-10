@@ -130,8 +130,8 @@ def check_selected_sources(root, env):
         {"content": [{"type": "toolCall", "name": "python_repl", "arguments": {"code": code}}]},
         "Source check complete",
     ]}
-    # Import edit first so its module-level import loads the peer before bootstrap binds it.
-    command = [binary, "--no-session", "--skill", selected, "-p"]
+    # Sorted user skill discovery puts edit before nix_source_probe.
+    command = [binary, "--no-session", "-p"]
     result = run(
         [*command, "Check selected skill sources"],
         {**env, "PRIME_AGENT_FAUX_SCRIPT": json.dumps(script)},
