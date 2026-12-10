@@ -7,8 +7,17 @@
 let
   cfg = config.modules.development.haiProxy;
   isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
+  applications =
+    if config.targets.darwin.copyApps.enable then
+      "${config.home.homeDirectory}/${config.targets.darwin.copyApps.directory}"
+    else if config.targets.darwin.linkApps.enable then
+      "${config.home.homeDirectory}/${config.targets.darwin.linkApps.directory}"
+    else if config.programs.ghostty.package != null then
+      "${config.programs.ghostty.package}/Applications"
+    else
+      "";
   launcher = pkgs.writeShellScriptBin "hai-proxy-ghostty" ''
-    exec ${pkgs.python3}/bin/python3 ${./hai-proxy-ghostty.py} ${./hai-proxy-ghostty.applescript}
+    exec ${pkgs.python3}/bin/python3 ${./hai-proxy-ghostty.py} ${./hai-proxy-ghostty.applescript} ${lib.escapeShellArg applications}
   '';
 in
 {

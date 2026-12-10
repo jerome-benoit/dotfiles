@@ -2,7 +2,7 @@ on run argv
     set operation to item 1 of argv
     set ownedName to item 2 of argv
     set fieldSeparator to ASCII character 9
-    tell application "Ghostty"
+    tell application "__GHOSTTY_APPLICATION__"
         if operation is "snapshot" then
             set resultText to ""
             set tabCount to 0
