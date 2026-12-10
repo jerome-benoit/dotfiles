@@ -205,24 +205,15 @@ let
           # Workaround: installer-funnel and TUI updates ignore Nix ownership.
           # Remove when every managed update entry refuses before side effects.
           ../../../patches/prime-agent-nix-self-update.patch
-          # Workaround: release checks treat PI_OFFLINE=0 as offline (Discussion #3735).
-          # Remove when release checks share the catalog boolean parser.
-          ../../../patches/prime-agent-release-offline.patch
           # Workaround: Darwin's /bin/ps probe can fail in the Nix sandbox.
           # Remove when upstream skips comparisons without process ground truth.
           ../../../patches/prime-agent-darwin-tests.patch
           # Workaround: compatible daemons can keep running a previous Nix executable.
           # Remove when upstream checks executable identity without stopping existing work.
           ../../../patches/prime-agent-nix-daemon-generation.patch
-          # Workaround: login guidance references documents absent from release sources.
-          # Remove when upstream points to documentation included in its releases.
-          ../../../patches/prime-agent-bundled-docs.patch
-          # Workaround: name-only imports can bypass the selected non-project skill source.
-          # Remove when upstream binds imports to resolved skill packages.
+          # Workaround: selected Python skills cannot import peers absent from the Nix interpreter.
+          # Remove when upstream registers all selected sources before loading or probing any skill.
           ../../../patches/prime-agent-python-skill-source.patch
-          # Workaround: background-cell completions drop supported videos (Discussion #4363).
-          # Remove when upstream preserves media through completion and provider conversion.
-          ../../../patches/prime-agent-background-cell-media.patch
         ];
         PRIME_AGENT_NIX_MANAGED = "1";
         # Upstream tests exercise installer-owned builds; installCheck and
@@ -253,6 +244,7 @@ let
         postInstall = ''
           mkdir -p $out/share/prime-agent
           cp -r prime-agent-runtime docs skills README.md LICENSE CHANGELOG.md $out/share/prime-agent/
+          cp models.bundled.json mcp-services.bundled.json $out/share/prime-agent/
         '';
 
         meta = {
@@ -297,11 +289,6 @@ let
           # Copy, not symlink: daemon generation checks compare canonical executable paths.
           cp ${nativePackage}/bin/prime-agent $out/libexec/prime-agent
           cp -r ${nativePackage}/share/prime-agent $out/share/prime-agent
-          chmod -R u+w $out/share/prime-agent
-          # Git tag archives omit bundled catalogs. Pin production data separately;
-          # catalog updates do not change the Rust source pin.
-          cp ${pins.bundledCatalogs}/models/catalog.v1.json $out/share/prime-agent/models.bundled.json
-          cp ${pins.bundledCatalogs}/plugins/catalog.v2.json $out/share/prime-agent/mcp-services.bundled.json
           runHook postInstall
         '';
         postFixup = ''

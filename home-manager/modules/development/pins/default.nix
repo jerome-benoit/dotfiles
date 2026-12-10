@@ -86,9 +86,7 @@ assert
     src = fetchzip {
       url = renderVersion primeAgentData.src.urlTemplate primeAgentData.version;
       hash = primeAgentData.src.hash;
-    };
-    bundledCatalogs = fetchzip {
-      inherit (primeAgentData.bundledCatalogs) url hash;
+      stripRoot = false;
     };
     python = lib.mapAttrs (
       _key: dependency:
