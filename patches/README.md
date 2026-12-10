@@ -65,7 +65,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 ### [`checks/consumers.nix`](../checks/consumers.nix)
 
-- **tmux plugin scripts retain `/usr/bin/env` shebangs; the sandbox has no `/usr/bin/env`.** Needs evidence — —. Remove when nixpkgs patches the plugin script shebangs itself.
+- **tmux plugin scripts retain `/usr/bin/env` shebangs; the sandbox has no `/usr/bin/env`.** Tracked — [nixpkgs #598046](https://github.com/NixOS/nixpkgs/issues/598046) (open) covers `tmuxPlugins.sensible`. Remove when the selected plugin scripts run in the sandbox without the overlay.
 
 ### [`flake.nix`](../flake.nix)
 
@@ -186,6 +186,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 - **Caveman OpenCode V2 recovery preflight** — Tracked; [caveman #1575](https://github.com/JuliusBrussee/caveman/issues/1575) (open), [caveman PR #1598](https://github.com/JuliusBrussee/caveman/pull/1598) (open). The CLI must not advertise recovery when it skips the MCP overlay. #1598 handles an unknown schema with existing servers but not validation errors. No local patch.
 - **Colibri Qwen38 strict validation** — Tracked; [colibri #3351](https://github.com/JustVugg/colibri/issues/3351) (open). The CUDA vision path accepts `COLI_CUDA_VISION=0`, but strict validation rejects it for Qwen38. No local patch.
+- **Colibri GLM-5.3 tokenizer diagnostic** — Tracked; [colibri #3357](https://github.com/JustVugg/colibri/issues/3357) (open). `coli doctor` accepts `tokenizer-compat/tokenizer.json`, but the GLM-5.3 engine requires `tokenizer.json` at the model root. No local patch.
 - **OpenCode Desktop Darwin signing** — Tracked; [opencode #68309](https://github.com/anomalyco/opencode/issues/68309) (open), [opencode PR #68334](https://github.com/anomalyco/opencode/pull/68334) (open), [opencode PR #63002](https://github.com/anomalyco/opencode/pull/63002) (merged `cd0d037d`). Require the Electron fuses and a valid ad hoc bundle signature on Apple Silicon; do not disable fuses to avoid the sigtool error.
 - **OpenCode Desktop Linux fuses** — Tracked; [opencode PR #65545](https://github.com/anomalyco/opencode/pull/65545) (open). The pinned recipe installs stock Electron rather than the fused builder output. Verify the installed executable and fuse values before claiming the packaged app uses them.
 - **OpenCode reply image navigation** — Needs evidence; [opencode PR #68452](https://github.com/anomalyco/opencode/pull/68452) introduced arrow navigation and [#58295](https://github.com/anomalyco/opencode/issues/58295) tracks the broader gallery request. The gallery collects mounted thumbnails only; verify navigation across unmounted rows in a long reply before reporting that case. No local patch.
