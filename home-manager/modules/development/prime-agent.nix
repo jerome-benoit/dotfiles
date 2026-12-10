@@ -205,24 +205,15 @@ let
           # Workaround: installer-funnel and TUI updates ignore Nix ownership.
           # Remove when every managed update entry refuses before side effects.
           ../../../patches/prime-agent-nix-self-update.patch
-          # Workaround: release checks treat PI_OFFLINE=0 as offline (Discussion #3735).
-          # Remove when release checks share the catalog boolean parser.
-          ../../../patches/prime-agent-release-offline.patch
           # Workaround: Darwin's /bin/ps probe can fail in the Nix sandbox.
           # Remove when upstream skips comparisons without process ground truth.
           ../../../patches/prime-agent-darwin-tests.patch
           # Workaround: compatible daemons can keep running a previous Nix executable.
           # Remove when upstream checks executable identity without stopping existing work.
           ../../../patches/prime-agent-nix-daemon-generation.patch
-          # Workaround: login guidance references documents absent from release sources.
-          # Remove when upstream points to documentation included in its releases.
-          ../../../patches/prime-agent-bundled-docs.patch
-          # Workaround: name-only imports can bypass the selected non-project skill source.
-          # Remove when upstream binds imports to resolved skill packages.
+          # Workaround: selected Python skills cannot import peers absent from the Nix interpreter.
+          # Remove when upstream registers all selected sources before loading or probing any skill.
           ../../../patches/prime-agent-python-skill-source.patch
-          # Workaround: background-cell completions drop supported videos (Discussion #4363).
-          # Remove when upstream preserves media through completion and provider conversion.
-          ../../../patches/prime-agent-background-cell-media.patch
         ];
         PRIME_AGENT_NIX_MANAGED = "1";
         # Upstream tests exercise installer-owned builds; installCheck and
