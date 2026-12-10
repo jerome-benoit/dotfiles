@@ -1,14 +1,14 @@
-# base: NousResearch/hermes-agent 86d67aef2540590c4bf9ab9a79d359ded11d89fb
+# base: NousResearch/hermes-agent 0e8f424dc84a3403e8fff81c1d7e8a52c2fdc204
 # prerequisites: none
 # intent: preserve whole conversations, report committed batches across interruption, and resume incomplete pruning and transcript cleanup.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/164679 supplies the whole-conversation filter and gateway committed-ID cleanup in this pin.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/165053 tracks failed transcript cleanup that is not retried.
 # removal: remove when all prune paths preserve conversations, bound fallback writer-mutex acquisition during discovery, and resume incomplete deletion and cleanup.
 diff --git i/agent/agent_runtime_helpers.py w/agent/agent_runtime_helpers.py
-index ed9775d..638c5af 100644
+index 00ba2a1..aa2d362 100644
 --- i/agent/agent_runtime_helpers.py
 +++ w/agent/agent_runtime_helpers.py
-@@ -1100,11 +1100,8 @@ def dump_api_request_debug(
+@@ -1102,11 +1102,8 @@ def dump_api_request_debug(
          }
          if error is not None:
              dump_payload["error"] = _api_error_debug_info(error)
@@ -642,7 +642,7 @@ index 767049d..e3fce06 100644
  
      def sweep_orphaned_sessions(self, *, max_idle_seconds: float, sources: tuple[str, ...] = ('tui', 'desktop', 'subagent'), exclude_ids: tuple[str, ...] = (), exclude_pinned: bool = False, heartbeat_staleness_seconds: Optional[float] = None, heartbeat_ownership_grace_seconds: Optional[float] = None, respect_gateway_heartbeats: bool = True) -> tuple[SessionId, ...]:
 diff --git i/persistence/sqlite/_holder.py w/persistence/sqlite/_holder.py
-index 41a11a3..85f5e7e 100644
+index 5ba985b..659a926 100644
 --- i/persistence/sqlite/_holder.py
 +++ w/persistence/sqlite/_holder.py
 @@ -15,6 +15,7 @@ import logging
@@ -693,7 +693,7 @@ index 41a11a3..85f5e7e 100644
  # Back off from read-only opens after one fails: not per query, but short enough that
  # transient fd pressure doesn't strand the read pool.
  _READ_OPEN_RETRY_SECONDS = 60.0
-@@ -715,12 +742,12 @@ class StoreHolder:
+@@ -718,12 +745,12 @@ class StoreHolder:
          return None
  
      @overload
@@ -709,7 +709,7 @@ index 41a11a3..85f5e7e 100644
          """Yield a connection for read-only statements: a pooled read-only
          connection with NO lock under WAL; otherwise (non-WAL, open failure,
          ceiling reached) the writer connection under self._lock — deliberate
-@@ -728,8 +755,9 @@ class StoreHolder:
+@@ -731,8 +758,9 @@ class StoreHolder:
          ``reopen=False``: a read after ``close()`` raises instead of reopening the
          writer (an optional reader must not hold a home that is being deleted). Inside this thread's
          ``transcript_read_snapshot``: its connection, so every read there sees one generation.
@@ -721,7 +721,7 @@ index 41a11a3..85f5e7e 100644
  
      def _release_thread_read_conn(self) -> None:
          depth = getattr(self._thread_read_conn, "depth", 0) - 1
-@@ -758,7 +786,7 @@ class StoreHolder:
+@@ -761,7 +789,7 @@ class StoreHolder:
              self._close_read_conn(conn)
  
      @contextmanager
@@ -730,7 +730,7 @@ index 41a11a3..85f5e7e 100644
          check_storage_io("read")
          pinned = self._pinned_read_conn()
          if pinned is not None:
-@@ -796,7 +824,11 @@ class StoreHolder:
+@@ -799,7 +827,11 @@ class StoreHolder:
              yield None
              return
          site = read_site()
@@ -743,7 +743,7 @@ index 41a11a3..85f5e7e 100644
              self._writer_owner = (threading.current_thread().name, site, time.monotonic())
              try:
                  if self._conn is None:  # close() raced a still-unwinding reader
-@@ -933,13 +965,15 @@ class StoreHolder:
+@@ -936,13 +968,15 @@ class StoreHolder:
          return conn
  
      def _execute_write(  # health: allow CC -- lock retry, rollback and repair share one deadline
@@ -761,7 +761,7 @@ index 41a11a3..85f5e7e 100644
          check_storage_io("write")
          self._log_reopen_notice("write")
          if patience_s is None:
-@@ -974,7 +1008,13 @@ class StoreHolder:
+@@ -977,7 +1011,13 @@ class StoreHolder:
                      try:
                          fn_started = True
                          result = fn(conn)
@@ -776,7 +776,7 @@ index 41a11a3..85f5e7e 100644
                      except BaseException:
                          try:
                              conn.rollback()
-@@ -983,10 +1023,12 @@ class StoreHolder:
+@@ -986,10 +1026,12 @@ class StoreHolder:
                          raise
                  # Success — periodic best-effort checkpoint + FTS merge.
                  self._write_count += 1

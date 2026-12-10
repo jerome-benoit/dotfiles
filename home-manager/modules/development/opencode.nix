@@ -9,25 +9,12 @@ let
   cfg = config.modules.development.opencode;
   system = pkgs.stdenv.hostPlatform.system;
   upstreamOpencodePackage = inputs.opencode.packages.${system}.default or null;
-  # Workaround: the pinned source ships stale node_modules hashes.
-  # Measure the pruned output with the locked Bun, targeting both ARM variants from Linux.
-  # Remove when the pinned source supplies valid hashes on all supported systems.
-  dependencyHashes = {
-    x86_64-linux = "sha256-a/ywqCM2zDe9l/otOtD+sap5uxYa3DjOotpPiZeEXp4=";
-    aarch64-linux = "sha256-ouxcV9Z8h2r6VlaXk95TZDzusWt3ODiiIkKBMbLs7TQ=";
-    aarch64-darwin = "sha256-w3z9w6CSGx3U8BQ7lI4d2GpJvQoyjdd/48qkr1RRJ+A=";
-  };
   baseOpencodePackage =
     if upstreamOpencodePackage == null then
       null
     else
       upstreamOpencodePackage.overrideAttrs (previousAttrs: {
         node_modules = previousAttrs.node_modules.overrideAttrs (dependencyAttrs: {
-          outputHash =
-            if (inputs.opencode.rev or null) == "78d1c75d435130009aed5406943a2a583c0fe1e5" then
-              dependencyHashes.${system} or dependencyAttrs.outputHash
-            else
-              dependencyAttrs.outputHash;
           # Workaround: recursive copies already include nested node_modules.
           # Remove when upstream prunes those descendants during installation.
           installPhase =

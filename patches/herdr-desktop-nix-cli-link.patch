@@ -1,4 +1,4 @@
-# base: herdrdev/herdr-app 9950887361af3ba218b9ce7a347cb8ec7b66c71d
+# base: herdrdev/herdr-app 4db83ff8e282aa4fb2fbfb35b7b3b9b302dd525e
 # prerequisites: none
 # intent: keep Nix-managed macOS apps from installing user CLI links.
 # upstream: local Nix packaging policy; no selected CLI-link opt-out is used.
@@ -140,12 +140,12 @@ deleted file mode 100644
 diff --git a/src/main.rs b/src/main.rs
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -141,8 +141,6 @@ fn main() {
+@@ -189,8 +189,6 @@ fn main() {
              }
          }
      };
 -    #[cfg(target_os = "macos")]
 -    core_bin::install_cli_link();
-     if core.is_ok() {
-         update::after_update();
+     if let Ok(core) = &core {
+         update::after_update(core.clone());
      }

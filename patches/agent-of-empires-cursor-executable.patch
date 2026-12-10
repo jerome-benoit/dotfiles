@@ -1,4 +1,4 @@
-# base: agent-of-empires/agent-of-empires a6b32ffbd7dad4bcdae5f50aaebdd8cb200985aa
+# base: agent-of-empires/agent-of-empires ec251748b03610cffe827a816684fd920f9566f3
 # prerequisites: no prior patches; the Unix regression needs NIX_AOE_WHICH at compile time.
 # intent: use Nixpkgs' cursor-agent for detection and launch; this replaces agent locally rather than supporting both names.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/6049 (open fallback proposal; not in the base)

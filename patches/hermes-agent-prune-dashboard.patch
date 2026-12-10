@@ -1,13 +1,13 @@
-# base: NousResearch/hermes-agent 86d67aef2540590c4bf9ab9a79d359ded11d89fb
+# base: NousResearch/hermes-agent 0e8f424dc84a3403e8fff81c1d7e8a52c2fdc204
 # prerequisites: hermes-agent-prune-consistency.patch (Python service)
 # intent: report partial pruning and keep the dashboard dialog open for retry.
 # upstream: none (dashboard counterpart of the carried prune fix).
 # removal: remove when the dashboard reports incomplete pruning without closing the retry dialog.
 diff --git i/web/src/lib/api.ts w/web/src/lib/api.ts
-index ae2678e..1757e39 100644
+index 9c61b56..6e47f56 100644
 --- i/web/src/lib/api.ts
 +++ w/web/src/lib/api.ts
-@@ -518,7 +518,7 @@ export const api = {
+@@ -503,7 +503,7 @@ export const api = {
      source?: string,
      profile = getManagementProfile(),
    ) =>
