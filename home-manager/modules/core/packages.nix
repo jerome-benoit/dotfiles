@@ -170,8 +170,6 @@ in
       pkgs.insomnia
       pkgs.iterm2
       pkgs.jdk25
-      pkgs.jetbrains.pycharm
-      pkgs.jetbrains.rust-rover
       pkgs.mitmproxy
       pkgs.nheko
       pkgs.ninja
@@ -181,11 +179,13 @@ in
       pkgs.pkg-config
       pkgs.poetry
       pkgs.poppler-utils
+      pkgs.pycharm
       pkgs.python3
       pkgs.python3Packages.huggingface-hub
       pkgs.python3Packages.virtualenv
       pkgs.qpdf
       pkgs.ruff
+      pkgs.rust-rover
       pkgs.rustup
       pkgs.shellcheck
       pkgs.uv
