@@ -1,11 +1,12 @@
-# base: hermes-agent 7e39facb66f32a81d68f943ab3c033ee5f9909de
+# base: hermes-agent 86d67aef2540590c4bf9ab9a79d359ded11d89fb
 # prerequisites: none
 # intent: make only owned copies of read-only provider directories writable before publication and cleanup.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/156560 tracks snapshot publication and cleanup failures.
 # removal: remove when Hermes discovers providers from read-only sources and cleans up on exit or partial copy failure without mutating the source or external link targets.
-diff --git a/providers/plugin_reload.py b/providers/plugin_reload.py
---- a/providers/plugin_reload.py
-+++ b/providers/plugin_reload.py
+diff --git i/providers/plugin_reload.py w/providers/plugin_reload.py
+index 43ab7af..c2fb32b 100644
+--- i/providers/plugin_reload.py
++++ w/providers/plugin_reload.py
 @@ -155,8 +155,15 @@ def _snapshot(plugin_dir: Path, module_name: str) -> Path:
      target.parent.mkdir(parents=True, exist_ok=True)
      private = Path(tempfile.mkdtemp(prefix=".copy-", dir=target.parent))

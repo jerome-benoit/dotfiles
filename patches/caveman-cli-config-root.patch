@@ -1,4 +1,4 @@
-# base: JuliusBrussee/caveman c1b12c1771c2314a7f2ea0ec7d503f50e323f6c4
+# base: JuliusBrussee/caveman c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97
 # prerequisites: caveman-opencode-shrink-workdir.patch
 # intent: require a raw absolute OpenCode root with the managed installer precedence.
 # upstream: https://github.com/JuliusBrussee/caveman/pull/1507; absolute-root refusal is local policy.

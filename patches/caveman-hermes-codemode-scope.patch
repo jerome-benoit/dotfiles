@@ -1,4 +1,4 @@
-# base: JuliusBrussee/caveman c1b12c1771c2314a7f2ea0ec7d503f50e323f6c4
+# base: JuliusBrussee/caveman c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97
 # prerequisites: caveman-nix-managed-install.patch, caveman-nix-registration-paths.patch, caveman-hermes-native-yaml.patch
 # intent: exclude Hermes from Code Mode launch and MCP discovery.
 # upstream: https://github.com/JuliusBrussee/caveman/pull/1565 fixes flow-style YAML writeback (#1563), not Hermes MCP filter handling.
