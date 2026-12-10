@@ -2,14 +2,10 @@
   "renovate": "datasource=github-releases depName=PrimeIntellect-ai/prime-agent",
   "version": "0.10.8",
   "src": {
-    "urlTemplate": "https://github.com/PrimeIntellect-ai/prime-agent/archive/refs/tags/v{version}.tar.gz",
-    "hash": "sha256-OwZC506PighVpFq3pD+ZEKNTglSieHC2yNUXxOva0w8="
+    "urlTemplate": "https://github.com/PrimeIntellect-ai/prime-agent/releases/download/v{version}/prime-agent-{version}-src.tar.gz",
+    "hash": "sha256-XJ0ipN3KU97b1chnyVkF9TMy+NH+IZILuY8e97a22GU="
   },
   "cargoHash": "sha256-it3saWbmGyX+khSu5B4a8p1qFGpzdc78NPdHSoYWgms=",
-  "bundledCatalogs": {
-    "url": "https://github.com/PrimeIntellect-ai/prime-agent-catalog/archive/39386892056a676feb7cff071807abb72cbb4e96.tar.gz",
-    "hash": "sha256-8zAvTajcFO/53VeaI+WEVGgwS3fuhD3gHSQlqdw5f60="
-  },
   "python": {
     "httpcore2": {
       "version": "2.16.0",

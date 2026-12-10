@@ -244,6 +244,7 @@ let
         postInstall = ''
           mkdir -p $out/share/prime-agent
           cp -r prime-agent-runtime docs skills README.md LICENSE CHANGELOG.md $out/share/prime-agent/
+          cp models.bundled.json mcp-services.bundled.json $out/share/prime-agent/
         '';
 
         meta = {
@@ -288,11 +289,6 @@ let
           # Copy, not symlink: daemon generation checks compare canonical executable paths.
           cp ${nativePackage}/bin/prime-agent $out/libexec/prime-agent
           cp -r ${nativePackage}/share/prime-agent $out/share/prime-agent
-          chmod -R u+w $out/share/prime-agent
-          # Git tag archives omit bundled catalogs. Pin production data separately;
-          # catalog updates do not change the Rust source pin.
-          cp ${pins.bundledCatalogs}/models/catalog.v1.json $out/share/prime-agent/models.bundled.json
-          cp ${pins.bundledCatalogs}/plugins/catalog.v2.json $out/share/prime-agent/mcp-services.bundled.json
           runHook postInstall
         '';
         postFixup = ''

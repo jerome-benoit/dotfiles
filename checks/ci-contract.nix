@@ -197,9 +197,6 @@ let
         rlmExtraPackages
         snapshotRequirement
         ;
-      bundledCatalogs = {
-        inherit (sources.primeAgent.bundledCatalogs) url hash;
-      };
       python = lib.mapAttrs (_key: dependency: {
         inherit (dependency) version src;
       }) sources.primeAgent.python;
@@ -263,12 +260,34 @@ let
     if [ "$#" -eq 5 ] && [ "$1" = store ] && [ "$2" = prefetch-file ] \
       && [ "$3" = --unpack ] && [ "$4" = --json ]; then
       case "$5" in
-        file://* | "https://github.com/PrimeIntellect-ai/prime-agent/archive/refs/tags/v9.9.9.tar.gz" | \
-          "https://github.com/PrimeIntellect-ai/prime-agent/archive/refs/tags/v9.9.10.tar.gz")
+        "https://github.com/PrimeIntellect-ai/prime-agent/releases/download/v9.9.9/prime-agent-9.9.9-src.tar.gz" | \
+          "https://github.com/PrimeIntellect-ai/prime-agent/releases/download/v9.9.10/prime-agent-9.9.10-src.tar.gz")
+          set -e
+          storePath=$(mktemp -d "$TMPDIR/prime-unpacked.XXXXXX")
+          cp -R "$MOCK_PRIME_SOURCE/." "$storePath"
+          bootstrap="$storePath/crates/pa-core/src/kernel/bootstrap"
+          count=${toString (builtins.length updateTestRlmExtraPackages)}
+          if [ -n "''${MOCK_RLM_DRIFT:-}" ]; then
+            count=$((count + 1))
+          fi
+          {
+            printf 'pub const DEFAULT_RLM_EXTRA_PACKAGES: [(&str, &str, &str); %s] = [\n' "$count"
+            printf '%s\n' ${lib.escapeShellArg updateTestBootstrap}
+            if [ -n "''${MOCK_RLM_DRIFT:-}" ]; then
+              printf '%s\n' '("unpinned-package", "unpinned_package", "unpinned-package"),'
+            fi
+            printf '%s\n' '];'
+          } > "$bootstrap/mod.rs"
+          snapshot=dill
+          if [ -n "''${MOCK_SNAPSHOT_DRIFT:-}" ]; then
+            snapshot=cloudpickle
+          fi
+          printf 'pub(super) const STATE_SNAPSHOT_REQUIREMENT: &str = "%s";\n' "$snapshot" \
+            > "$bootstrap/venv/version.rs"
+          if [ -n "''${MOCK_PRIME_CATALOG_MISSING:-}" ]; then
+            rm "$storePath/mcp-services.bundled.json"
+          fi
           hash=sha256-PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP=
-          ;;
-        "${sources.primeAgent.bundledCatalogs.url}")
-          hash=sha256-MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM=
           ;;
         "https://github.com/caveman-ai/blocks/archive/refs/tags/v9.8.7.tar.gz")
           if [ -n "''${MOCK_BLOCKS_SOURCE_MISSING:-}" ]; then
@@ -369,8 +388,8 @@ let
         exit 1
       fi
       if [ "$NIX_HASH_FIX_ROOT" != "$MOCK_FLAKE_ROOT" ] \
-        || [ "$NIX_HASH_FIX_URL" != "https://github.com/PrimeIntellect-ai/prime-agent/archive/refs/tags/v9.9.9.tar.gz" ] \
-        || [ "$NIX_HASH_FIX_SOURCE_HASH" != sha256-PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP= ]; then
+        || [[ "$NIX_HASH_FIX_SOURCE" != "$TMPDIR"/prime-unpacked.* ]] \
+        || [ ! -f "$NIX_HASH_FIX_SOURCE/Cargo.lock" ]; then
         echo "unexpected Cargo vendoring source" >&2
         exit 1
       fi
@@ -428,47 +447,6 @@ let
     fi
     printf '{"hash":"%s","storePath":"%s"}\n' "$hash" "$storePath"
   '';
-  updateTestCurl = pkgs.writeShellScriptBin "curl" ''
-    set -euo pipefail
-    if [ "$#" -eq 4 ] && [ "$1" = -sfSL ] && [ "$3" = -o ]; then
-      case "$2" in
-        "https://github.com/PrimeIntellect-ai/prime-agent/archive/refs/tags/v9.9.9.tar.gz" | \
-          "https://github.com/PrimeIntellect-ai/prime-agent/archive/refs/tags/v9.9.10.tar.gz")
-          source=$(mktemp -d)
-          tar xzf "$MOCK_PRIME_TARBALL" -C "$source"
-          bootstrap="$source/prime-agent-9.9.9/crates/pa-core/src/kernel/bootstrap"
-          count=${toString (builtins.length updateTestRlmExtraPackages)}
-          if [ -n "''${MOCK_RLM_DRIFT:-}" ]; then
-            count=$((count + 1))
-          fi
-          {
-            printf 'pub const DEFAULT_RLM_EXTRA_PACKAGES: [(&str, &str, &str); %s] = [\n' "$count"
-            printf '%s\n' ${lib.escapeShellArg updateTestBootstrap}
-            if [ -n "''${MOCK_RLM_DRIFT:-}" ]; then
-              printf '%s\n' '("unpinned-package", "unpinned_package", "unpinned-package"),'
-            fi
-            printf '%s\n' '];'
-          } > "$bootstrap/mod.rs"
-          if [ -n "''${MOCK_SNAPSHOT_DRIFT:-}" ]; then
-            snapshot=cloudpickle
-          else
-            snapshot=dill
-          fi
-          printf 'pub(super) const STATE_SNAPSHOT_REQUIREMENT: &str = "%s";\n' "$snapshot" \
-            > "$bootstrap/venv/version.rs"
-          tar czf "$4" -C "$source" prime-agent-9.9.9
-          rm -rf "$source"
-          ;;
-        *)
-          echo "unexpected archive URL:$2" >&2
-          exit 1
-          ;;
-      esac
-    else
-      echo "unexpected curl invocation:$*" >&2
-      exit 1
-    fi
-  '';
 in
 assert
   consumerSystems == [
@@ -495,7 +473,6 @@ pkgs.runCommandLocal "check-ci-contract"
       pkgs.bash
       pkgs.git
       pkgs.jq
-      pkgs.gnutar
       pkgs.renovate
       pkgs.yq-go
     ];
@@ -583,10 +560,12 @@ pkgs.runCommandLocal "check-ci-contract"
     ompPin=home-manager/modules/development/pins/omp.json
     primePin=home-manager/modules/development/pins/prime-agent.json
     cavemanPin=home-manager/modules/development/pins/caveman.json
-    primeFixture="$TMPDIR/prime-source/prime-agent-9.9.9"
+    primeFixture="$TMPDIR/prime-source"
     mkdir -p "$primeFixture/prime-agent-runtime" "$primeFixture/crates/pa-core/src/kernel/bootstrap/venv"
     printf '%s\n' '[workspace]' 'members = []' > "$primeFixture/Cargo.toml"
     printf '%s\n' 'version = 4' > "$primeFixture/Cargo.lock"
+    printf '%s\n' '{}' > "$primeFixture/models.bundled.json"
+    printf '%s\n' '{}' > "$primeFixture/mcp-services.bundled.json"
     cat > "$primeFixture/prime-agent-runtime/pyproject.toml" <<'EOF'
     [project]
     name = "prime-agent-runtime"
@@ -621,9 +600,8 @@ pkgs.runCommandLocal "check-ci-contract"
     version = "20.0.5"
     wheels = [{ url = "https://files.pythonhosted.org/mock/opentelemetry_api-20.0.5-py3-none-any.whl", hash = "sha256:$(printf 'e%.0s' {1..64})" }]
     EOF
-    tar czf "$TMPDIR/prime-source.tgz" -C "$TMPDIR/prime-source" prime-agent-9.9.9
-    export MOCK_PRIME_TARBALL="$TMPDIR/prime-source.tgz"
-    export PATH="${updateTestNix}/bin:${updateTestCurl}/bin:$PATH"
+    export MOCK_PRIME_SOURCE="$primeFixture"
+    export PATH="${updateTestNix}/bin:$PATH"
     export MOCK_FLAKE_ROOT="$fixture"
 
     git switch --quiet -c main "$base"
@@ -676,6 +654,16 @@ pkgs.runCommandLocal "check-ci-contract"
       exit 1
     fi
     grep -Fq "cannot determine Prime Agent Cargo hash" "$TMPDIR/cargo-error.log"
+    test "$(git rev-parse HEAD)" = "$before"
+    assert_tracked_clean
+    assert_remote_unchanged "$remoteBefore"
+
+    if MOCK_PRIME_CATALOG_MISSING=1 bash ${self}/scripts/fix-nix-hashes.sh update "$base" \
+      > "$TMPDIR/catalog-error.log" 2>&1; then
+      echo "update accepted a Prime Agent archive without bundled catalogs" >&2
+      exit 1
+    fi
+    grep -Fq "Prime Agent 9.9.9 release archive is missing bundled catalogs" "$TMPDIR/catalog-error.log"
     test "$(git rev-parse HEAD)" = "$before"
     assert_tracked_clean
     assert_remote_unchanged "$remoteBefore"

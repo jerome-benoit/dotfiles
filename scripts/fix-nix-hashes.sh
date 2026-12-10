@@ -46,17 +46,14 @@ validate_pin_files() {
 
   jq -e --arg hash "$HASH_PATTERN" '
     type == "object"
-    and (keys == ["bundledCatalogs", "cargoHash", "python", "renovate", "rlmExtraPackages", "snapshotRequirement", "src", "version"])
+    and (keys == ["cargoHash", "python", "renovate", "rlmExtraPackages", "snapshotRequirement", "src", "version"])
     and (.renovate == "datasource=github-releases depName=PrimeIntellect-ai/prime-agent")
     and (.version | type == "string" and length > 0)
     and (.snapshotRequirement | type == "string" and length > 0)
     and (.src | keys == ["hash", "urlTemplate"])
     and (.src.hash | test($hash))
-    and (.src.urlTemplate == "https://github.com/PrimeIntellect-ai/prime-agent/archive/refs/tags/v{version}.tar.gz")
+    and (.src.urlTemplate == "https://github.com/PrimeIntellect-ai/prime-agent/releases/download/v{version}/prime-agent-{version}-src.tar.gz")
     and (.cargoHash | test($hash))
-    and (.bundledCatalogs | keys == ["hash", "url"])
-    and (.bundledCatalogs.hash | test($hash))
-    and (.bundledCatalogs.url | test("^https://github\\.com/PrimeIntellect-ai/prime-agent-catalog/archive/[0-9a-f]{40}\\.tar\\.gz$"))
     and (.python | keys == ["httpcore2", "httpx2", "mcp", "mcp-types", "opentelemetry-api"])
     and ([.python[] | keys == ["hash", "url", "version"]] | all)
     and ([.python[].hash | test($hash)] | all)
@@ -121,14 +118,11 @@ validate_effective_contract() {
   expected=$(render_url "$template" "$version")
   actual=$(jq -r .primeAgent.src.url "$effective")
   [ "$actual" = "$expected" ] || fail "Prime Agent effective source URL does not consume its pin"
-  expected=$(jq -r .bundledCatalogs.url "$prime")
-  actual=$(jq -r .primeAgent.bundledCatalogs.url "$effective")
-  [ "$actual" = "$expected" ] || fail "Prime Agent bundled catalog URL does not consume its pin"
   jq -e --slurpfile pin "$prime" '
     .primeAgent.version == $pin[0].version
     and .primeAgent.src.hash == $pin[0].src.hash
     and .primeAgent.cargoHash == $pin[0].cargoHash
-    and .primeAgent.bundledCatalogs.hash == $pin[0].bundledCatalogs.hash
+    and .primeAgent.src.stripRoot == false
     and .primeAgent.rlmExtraPackages == $pin[0].rlmExtraPackages
     and .primeAgent.snapshotRequirement == $pin[0].snapshotRequirement
   ' "$effective" >/dev/null || fail "Prime Agent effective values do not consume their pin"
@@ -553,19 +547,16 @@ prime_snapshot_requirement() {
 }
 
 prime_cargo_hash() {
-  local root=$1 url=$2 source_hash=$3 log hash
+  local root=$1 source=$2 log hash
   log=$(mktemp)
   # Only the pinned fetchCargoVendor staging output is fixed-output. Probe it
   # directly so the fake hash never builds the Cargo package or final vendor tree.
-  if NIX_HASH_FIX_ROOT="$root" NIX_HASH_FIX_URL="$url" NIX_HASH_FIX_SOURCE_HASH="$source_hash" \
+  if NIX_HASH_FIX_ROOT="$root" NIX_HASH_FIX_SOURCE="$source" \
     nix build --impure --no-link --expr '
       let
         flake = builtins.getFlake ("git+file://" + builtins.getEnv "NIX_HASH_FIX_ROOT");
         pkgs = import flake.inputs.nixpkgs { system = builtins.currentSystem; };
-        src = pkgs.fetchzip {
-          url = builtins.getEnv "NIX_HASH_FIX_URL";
-          hash = builtins.getEnv "NIX_HASH_FIX_SOURCE_HASH";
-        };
+        src = builtins.storePath (builtins.getEnv "NIX_HASH_FIX_SOURCE");
       in (pkgs.rustPlatform.fetchCargoVendor {
         name = "prime-agent";
         inherit src;
@@ -591,19 +582,20 @@ prime_cargo_hash() {
 
 update_prime_agent() {
   local root=$1 pin=$2 version template url hash key new_version dependency_url dependency_hash
-  local archive runtime_dir runtime_lock runtime_json wheel wheel_hash cargo_hash
+  local prefetch runtime_dir runtime_lock runtime_json wheel wheel_hash cargo_hash
   local bootstrap upstream expected snapshot
   version=$(jq -r .version "$pin")
   template=$(jq -r .src.urlTemplate "$pin")
   url=$(render_url "$template" "$version")
-  runtime_dir=$(mktemp -d)
-  archive=$runtime_dir/source.tar.gz
-  curl -sfSL "$url" -o "$archive" || fail "cannot download Prime Agent $version source"
-  hash=$(nix store prefetch-file --unpack --json "file://$archive" | jq -r .hash)
+  prefetch=$(nix store prefetch-file --unpack --json "$url") \
+    || fail "cannot download Prime Agent $version source"
+  hash=$(jq -er .hash <<<"$prefetch")
+  runtime_dir=$(jq -er .storePath <<<"$prefetch")
   [[ $hash =~ $HASH_PATTERN ]] || fail "invalid Prime Agent source hash: $hash"
-  tar -xzf "$archive" -C "$runtime_dir" --strip-components=1
   [ -f "$runtime_dir/Cargo.toml" ] && [ -f "$runtime_dir/Cargo.lock" ] \
     || fail "Prime Agent $version Cargo workspace metadata missing"
+  [ -s "$runtime_dir/models.bundled.json" ] && [ -s "$runtime_dir/mcp-services.bundled.json" ] \
+    || fail "Prime Agent $version release archive is missing bundled catalogs"
 
   bootstrap=$runtime_dir/crates/pa-core/src/kernel/bootstrap
   upstream=$(prime_bootstrap_packages "$bootstrap/mod.rs") \
@@ -616,15 +608,9 @@ update_prime_agent() {
   [ "$snapshot" = "$(jq -r .snapshotRequirement "$pin")" ] \
     || fail "Prime Agent snapshot requirement drift: upstream=$snapshot"
 
-  cargo_hash=$(prime_cargo_hash "$root" "$url" "$hash")
+  cargo_hash=$(prime_cargo_hash "$root" "$runtime_dir")
   set_json "$pin" --arg hash "$hash" --arg cargo "$cargo_hash" \
     '.src.hash = $hash | .cargoHash = $cargo'
-
-  dependency_url=$(jq -r .bundledCatalogs.url "$pin")
-  dependency_hash=$(nix store prefetch-file --unpack --json "$dependency_url" | jq -r .hash)
-  [[ $dependency_hash =~ $HASH_PATTERN ]] || fail "invalid Prime Agent bundled catalog hash: $dependency_hash"
-  set_json "$pin" --arg hash "$dependency_hash" '.bundledCatalogs.hash = $hash'
-
   runtime_lock=$runtime_dir/prime-agent-runtime/uv.lock
   [ -f "$runtime_lock" ] || fail "Prime Agent $version runtime uv.lock missing"
   [ -f "$runtime_dir/prime-agent-runtime/pyproject.toml" ] \
@@ -652,7 +638,6 @@ update_prime_agent() {
       --arg hash "$dependency_hash" \
       '.python[$key].version = $version | .python[$key].url = $url | .python[$key].hash = $hash'
   done < <(jq -r '.python | keys[]' "$pin")
-  rm -rf "$runtime_dir"
 }
 
 update_contract() {
