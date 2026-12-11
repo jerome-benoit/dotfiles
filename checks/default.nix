@@ -42,6 +42,7 @@ in
     inherit pkgs nixpkgs home-manager;
     inputs = self.inputs;
   };
+  hai-proxy-ghostty = import ./hai-proxy-ghostty.nix { inherit pkgs; };
   hermes-agent = import ./hermes-agent.nix {
     inherit pkgs home-manager;
     inputs = self.inputs;

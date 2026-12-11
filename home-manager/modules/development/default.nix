@@ -9,6 +9,7 @@
     ./cursor-cli.nix
     ./gh.nix
     ./git.nix
+    ./hai-proxy.nix
     ./herdr.nix
     ./hermes-agent.nix
     ./lazygit.nix

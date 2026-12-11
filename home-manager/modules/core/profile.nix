@@ -35,6 +35,10 @@ let
       cursorCli = true;
       gh = true;
       git = true;
+      haiProxy = {
+        enable = pkgs.stdenv.hostPlatform.isDarwin;
+        enableService = pkgs.stdenv.hostPlatform.isDarwin;
+      };
       herdr = {
         enable = true;
         enableDesktop = true;
@@ -114,6 +118,10 @@ let
       cursorCli = false;
       gh = false;
       git = true;
+      haiProxy = {
+        enable = false;
+        enableService = false;
+      };
       herdr = {
         enable = false;
         enableDesktop = false;

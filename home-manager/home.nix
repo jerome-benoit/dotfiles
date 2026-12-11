@@ -69,6 +69,9 @@ in
       cursorCli.enable = profileModules.development.cursorCli;
       gh.enable = profileModules.development.gh;
       git.enable = profileModules.development.git;
+      haiProxy = {
+        inherit (profileModules.development.haiProxy) enable enableService;
+      };
       herdr = {
         inherit (profileModules.development.herdr) enable enableDesktop;
       };
