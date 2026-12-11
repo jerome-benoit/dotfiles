@@ -121,6 +121,7 @@ in
     # Desktop packages.
     ++ lib.optionals isDesktop [
       pkgs.bruno
+      pkgs.bruno-cli
       pkgs.cloudfoundry-cli
       pkgs.codex
       pkgs.ghidra
