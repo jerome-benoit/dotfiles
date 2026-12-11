@@ -1,10 +1,10 @@
 {
   "renovate": "datasource=github-releases depName=can1357/oh-my-pi",
-  "version": "19.5.0",
+  "version": "19.5.1",
   "urlTemplate": "https://github.com/can1357/oh-my-pi/releases/download/v{version}/omp-{key}",
   "hashes": {
-    "darwin-arm64": "sha256-4tsyIfZr3VZR3eFl0SqaPZZuIL+Q490JDtZsGuRoQCM=",
-    "linux-arm64": "sha256-Ez9HVorFzapEkPG0tKYnZqEflNhnSQLvpRjvz3fMA0U=",
-    "linux-x64": "sha256-Eh2gnDHlckDvytjQ3hW70PYnS43GYuun43gh0fA0JMk="
+    "darwin-arm64": "sha256-Gu2Xj7/4/o5zXwvllXS+FO2XMQN9/OCcFslHDKl0QB8=",
+    "linux-arm64": "sha256-DvLdZPPkUL6L2K+uxXR3kpbXw4q/8stDw5PUNNYzLdo=",
+    "linux-x64": "sha256-yH1FUgjiuweH9e3ik4QnKv8LG+gz/jA8xTwNSUqJMUg="
   }
 }
