@@ -121,12 +121,15 @@ in
     # Desktop packages.
     ++ lib.optionals isDesktop [
       pkgs.bruno
+      pkgs.bruno-cli
       pkgs.cloudfoundry-cli
       pkgs.codex
       pkgs.ghidra
+      pkgs.gitleaks
       pkgs.lychee
       pkgs.nerd-fonts.jetbrains-mono
       pkgs.nil
+      pkgs.nix-diff
       pkgs.nixd
       pkgs.nixfmt
       pkgs.obsidian
