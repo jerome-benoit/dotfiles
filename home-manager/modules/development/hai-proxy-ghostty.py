@@ -291,13 +291,16 @@ def ghostty_status(applications):
 
 def default_route_available():
     # `route` exits 0 even with no route; a populated interface line is the real signal.
-    try:
-        result = run(["/sbin/route", "-n", "get", "default"])
-    except LaunchError:
-        return False
-    return any(line.split(":", 1)[1].strip()
+    for query in (["default"], ["-inet6", "default"]):
+        try:
+            result = run(["/sbin/route", "-n", "get"] + query)
+        except LaunchError:
+            continue
+        if any(line.split(":", 1)[1].strip()
                for line in result.stdout.splitlines()
-               if line.strip().startswith("interface:"))
+               if line.strip().startswith("interface:")):
+            return True
+    return False
 
 
 def wait_for_default_route(timeout=60, interval=1):

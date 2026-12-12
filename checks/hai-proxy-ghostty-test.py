@@ -96,13 +96,14 @@ class LauncherTests(unittest.TestCase):
              patch.object(launcher, "processes", return_value={}), \
              patch.object(launcher, "inspect_outside"), \
              patch.object(launcher, "resolve_hai", return_value=("/a path/it's/hai", "/login/bin:/bin")), \
-             patch.object(launcher, "wait_for_default_route"), \
+             patch.object(launcher, "wait_for_default_route") as gate, \
              patch.object(launcher, "automation", return_value="created") as automation:
             launcher.launch("script")
         _, application, operation, command, path = automation.call_args.args
         self.assertEqual(operation, "create")
         self.assertEqual(shlex.split(command), ["/a path/it's/hai", "proxy", "start"])
         self.assertEqual(path, "/login/bin:/bin")
+        gate.assert_called_once()
 
     def test_restored_tab_is_not_reported_as_a_new_proxy(self):
         with patch.object(launcher, "settle", return_value=[]), \
@@ -179,6 +180,9 @@ class LauncherTests(unittest.TestCase):
             self.assertFalse(launcher.default_route_available())
         with patch.object(launcher, "run", side_effect=launcher.LaunchError("Timed out")):
             self.assertFalse(launcher.default_route_available())
+        # IPv4 has no route but IPv6 does: the -inet6 fallback must still report a route.
+        with patch.object(launcher, "run", side_effect=[down, up]):
+            self.assertTrue(launcher.default_route_available())
 
     def test_wait_for_default_route_bounds_and_reports(self):
         clock = [0.0]
