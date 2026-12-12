@@ -289,6 +289,27 @@ def ghostty_status(applications):
         raise LaunchError("Cannot discover Ghostty: invalid application status.") from error
 
 
+def default_route_available():
+    # `route` exits 0 even with no route; a populated interface line is the real signal.
+    try:
+        result = run(["/sbin/route", "-n", "get", "default"])
+    except LaunchError:
+        return False
+    return any(line.split(":", 1)[1].strip()
+               for line in result.stdout.splitlines()
+               if line.strip().startswith("interface:"))
+
+
+def wait_for_default_route(timeout=60, interval=1):
+    # Bound the wait for initial routing rather than retrying; a route does not prove HAI can reach SAP.
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if default_route_available():
+            return
+        time.sleep(interval)
+    raise LaunchError("No default route yet; HAI was not started. Run hai-proxy-ghostty again once the network is connected.")
+
+
 def launch(script, applications=""):
     application, running = ghostty_status(applications)
     if application is None:
@@ -311,6 +332,7 @@ def launch(script, applications=""):
     binary, path = resolved if resolved is not None else resolve_hai()
     # The GUI application's PATH is not the login shell's PATH.
     command = shlex.join([binary, "proxy", "start"])
+    wait_for_default_route()
     inspect_outside(processes())
     outcome = automation(script, application, "create", command, path)
     if outcome == "existing":
