@@ -46,10 +46,12 @@ class LauncherTests(unittest.TestCase):
         with patch.object(launcher, "settle", return_value=[("owned", "12", "/dev/ttys012")]), \
              patch.object(launcher, "processes", return_value=rows), \
              patch.object(launcher, "automation") as automation, \
-             patch.object(launcher, "resolve_hai") as resolve:
+             patch.object(launcher, "resolve_hai") as resolve, \
+             patch.object(launcher, "wait_for_default_route") as gate:
             launcher.launch("script")
         automation.assert_called_once_with("script", "/fixture/Ghostty.app", "focus")
         resolve.assert_not_called()
+        gate.assert_not_called()
 
     def test_title_without_matching_pid_and_tty_keeps_diagnostic(self):
         rows = {99: (1, "ttys099", process("/bin/hai", "hai", "proxy", "start"))}
@@ -183,8 +185,9 @@ class LauncherTests(unittest.TestCase):
         # IPv4 has no route but IPv6 does: the -inet6 fallback must still report a route.
         with patch.object(launcher, "run", side_effect=[down, up]) as probe:
             self.assertTrue(launcher.default_route_available())
-        self.assertEqual(probe.call_args_list[1].args[0],
-                         ["/sbin/route", "-n", "get", "-inet6", "default"])
+        self.assertEqual([call.args[0] for call in probe.call_args_list],
+                         [["/sbin/route", "-n", "get", "default"],
+                          ["/sbin/route", "-n", "get", "-inet6", "default"]])
 
     def test_wait_for_default_route_bounds_and_reports(self):
         clock = [0.0]
