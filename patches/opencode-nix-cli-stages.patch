@@ -1,4 +1,4 @@
-# base: anomalyco/opencode c9b55845035db9bf6ce6bd8dafafb86107c7c9f2
+# base: anomalyco/opencode b4b1e53ba13fa24c4c24ce63146ff8657c0f8bf3
 # prerequisites: no prior patches; substitute @opencode-nix-cli-identity@ for the selected CLI. The base above is for the default CLI.
 # intent: isolate Nix CLI builds and retain bundled and adopted stages for the current architecture.
 # upstream: https://github.com/anomalyco/opencode/pull/68445 (open) proposes a Nix build ID; https://github.com/anomalyco/opencode/pull/60683 (closed unmerged) proposed channel isolation and stage retention without a build ID.

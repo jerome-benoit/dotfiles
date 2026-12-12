@@ -1,11 +1,11 @@
-# base: NousResearch/hermes-agent 0e8f424dc84a3403e8fff81c1d7e8a52c2fdc204
+# base: NousResearch/hermes-agent 7c1161b7b9c1be5ae37c878cf55d5cbf5320c4b0
 # prerequisites: none
 # intent: preserve keep-alive admission, credential attribution and cache timing across retries.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/159768 (introduced credential renewal)
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794 (admission); https://github.com/NousResearch/hermes-agent/issues/164087 (401 attribution); https://github.com/NousResearch/hermes-agent/issues/164088 (.env adoption); https://github.com/NousResearch/hermes-agent/issues/164089 (retry timing); https://github.com/NousResearch/hermes-agent/issues/164090 (Nous bearer recovery).
 # removal: remove when upstream preserves retry admission and budgets, adopts .env credentials atomically, attributes 401s before pool recovery, and uses per-attempt cache timing.
 diff --git i/agent/client_lifecycle.py w/agent/client_lifecycle.py
-index 8c2e7ff..6a5ccd0 100644
+index 444a6dc..a17735c 100644
 --- i/agent/client_lifecycle.py
 +++ w/agent/client_lifecycle.py
 @@ -799,6 +799,16 @@ class ClientLifecycleMixin:
@@ -600,7 +600,7 @@ index be85648..1ce01a9 100644
      if _recovered:
          return _verdict("continue")
 diff --git i/agent/turn_recovery.py w/agent/turn_recovery.py
-index 413bc32..2bce70b 100644
+index 5267ea4..e90ad6f 100644
 --- i/agent/turn_recovery.py
 +++ w/agent/turn_recovery.py
 @@ -14,11 +14,12 @@ import locale
@@ -616,8 +616,8 @@ index 413bc32..2bce70b 100644
 +from agent.credential_auth_recovery import key_was_judged, refresh_after_401, replay_replaced_nous_bearer
  from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
  from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
- from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
-@@ -407,11 +408,12 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
+ from agent.native_compaction import is_native_compaction_rejection, native_compaction_enabled
+@@ -408,11 +409,12 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
  
  
  def _refresh_credentials_after_401(
@@ -632,7 +632,7 @@ index 413bc32..2bce70b 100644
      for kind, text in outcome.notes:
          _AUTH_REFRESH_NOTES[kind](agent, api_error, text)
      return outcome.refreshed
-@@ -639,13 +641,14 @@ def _recover_rejected_effort(agent, api_error, sent: dict) -> None:
+@@ -692,13 +694,14 @@ def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bo
  def recover_after_classification(
      agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *,
      status_code: Optional[int], error_context: Any, messages: list[dict[str, Any]],
@@ -650,7 +650,7 @@ index 413bc32..2bce70b 100644
      format-recovery strips.
      Returns ``(retry_now, recovered_with_pool)``; the latter feeds the Nous rate-limit guard."""
      from agent.conversation_loop import _is_nous_inference_route
-@@ -681,10 +684,18 @@ def recover_after_classification(
+@@ -734,10 +737,18 @@ def recover_after_classification(
              _vlines(agent, "🔐 Nous paid access verified — refreshed runtime credentials and retrying request...")
              return True, False
  
@@ -672,7 +672,7 @@ index 413bc32..2bce70b 100644
      if recovered_with_pool:
          return True, recovered_with_pool
  
-@@ -783,7 +794,9 @@ def recover_after_classification(
+@@ -801,7 +812,9 @@ def recover_after_classification(
              _vlines(agent, "🔕 OAuth subscription doesn't support the 1M-context beta — disabled for this session and retrying...")
              return True, recovered_with_pool
  
@@ -684,7 +684,7 @@ index 413bc32..2bce70b 100644
  
      if _recover_format_errors(agent, api_error, classified, _retry, messages, api_messages):
 diff --git i/agent/turn_retry_state.py w/agent/turn_retry_state.py
-index b2f9648..6135d4e 100644
+index 2602218..93c6e71 100644
 --- i/agent/turn_retry_state.py
 +++ w/agent/turn_retry_state.py
 @@ -18,6 +18,7 @@ class TurnRetryState:

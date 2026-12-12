@@ -1,4 +1,4 @@
-# base: hermes-agent 0e8f424dc84a3403e8fff81c1d7e8a52c2fdc204
+# base: hermes-agent 7c1161b7b9c1be5ae37c878cf55d5cbf5320c4b0
 # prerequisites: none
 # intent: make only owned copies of read-only provider directories writable before publication and cleanup.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/156560 tracks snapshot publication and cleanup failures.
