@@ -180,6 +180,9 @@ class LauncherTests(unittest.TestCase):
             self.assertTrue(launcher.default_route_available())
         with patch.object(launcher, "run", return_value=down):
             self.assertFalse(launcher.default_route_available())
+        blank = subprocess.CompletedProcess([], 0, "   route to: default\n      interface:\n", "")
+        with patch.object(launcher, "run", return_value=blank):
+            self.assertFalse(launcher.default_route_available())
         with patch.object(launcher, "run", side_effect=launcher.LaunchError("Timed out")):
             self.assertFalse(launcher.default_route_available())
         # IPv4 has no route but IPv6 does: the -inet6 fallback must still report a route.
