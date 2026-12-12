@@ -22,6 +22,9 @@ let
       baseAoePackage.overrideAttrs (previousAttrs: {
         patches = (previousAttrs.patches or [ ]) ++ [
           ../../../patches/agent-of-empires-cursor-executable.patch
+          # Workaround: upstream truncates serve.url in place and keeps stale URLs across restarts.
+          # Remove when upstream publishes serve.url atomically and invalidates it on restart.
+          ../../../patches/agent-of-empires-serve-url-safety.patch
         ];
         env = (previousAttrs.env or { }) // {
           NIX_AOE_WHICH = "${pkgs.which}/bin/which";

@@ -1,0 +1,68 @@
+# base: agent-of-empires/agent-of-empires ec251748b03610cffe827a816684fd920f9566f3
+# prerequisites: no prior patches.
+# intent: keep serve.url consistent: publish atomically (upstream truncates in place) and purge stale URLs before a new PID write (a hard kill leaves one behind).
+# issues: https://github.com/agent-of-empires/agent-of-empires/issues/6887, https://github.com/agent-of-empires/agent-of-empires/issues/6888
+# removal: remove when upstream publishes serve.url atomically and invalidates it on restart.
+diff --git a/src/cli/serve.rs b/src/cli/serve.rs
+index edfd18c..29c6634 100644
+--- a/src/cli/serve.rs
++++ b/src/cli/serve.rs
+@@ -1979,6 +1979,8 @@
+     // Write PID file for non-daemon mode too (so --stop works either way)
+     if let Ok(path) = pid_file_path() {
+         let _lock = lock_serve_state()?;
++        // Never pair the previous daemon's URL with a new PID.
++        launch_file("serve.url")?.remove()?;
+         let _ = std::fs::write(&path, std::process::id().to_string());
+         tracing::debug!(target: "serve.lifecycle", path = %path.display(), pid = std::process::id(), "wrote pid file");
+     }
+diff --git a/src/server/startup.rs b/src/server/startup.rs
+index 1808e54..5354b8e 100644
+--- a/src/server/startup.rs
++++ b/src/server/startup.rs
+@@ -216,11 +216,7 @@ impl RemoteServeUrl {
+                     }
+                 }
+                 PublishStep::Url => {
+-                    write_secret_file(
+-                        &app_dir.join("serve.url"),
+-                        &self.contents(reach, token.as_deref()),
+-                    )
+-                    .await
++                    publish_serve_url(&app_dir, self.contents(reach, token.as_deref())).await;
+                 }
+             }
+         }
+@@ -245,6 +241,23 @@ impl RemoteServeUrl {
+     }
+ }
+ 
++async fn publish_serve_url(app_dir: &std::path::Path, contents: String) {
++    let app_dir = app_dir.to_path_buf();
++    match tokio::task::spawn_blocking(move || {
++        crate::session::AnchoredDir::open(&app_dir)?
++            .bind_file("serve.url".as_ref())?
++            .replace(contents.as_bytes())
++    })
++    .await
++    {
++        Ok(Ok(())) => {}
++        Ok(Err(error)) => {
++            tracing::error!(target: "auth.token", %error, "failed to publish serve.url")
++        }
++        Err(error) => tracing::error!(target: "auth.token", %error, "serve.url writer failed"),
++    }
++}
++
+ /// Sleep until the retention sweep started at `swept_at` is due again, waking
+ /// at least every [`SWEEP_RECHECK`](crate::session::trash::SWEEP_RECHECK) to
+ /// re-read `interval`: a shortened window comes from the TUI or a hand edit as
+@@ -1086,7 +1099,7 @@ pub(crate) async fn start_server(
+                 contents.push_str(url);
+                 contents.push('\n');
+             }
+-            write_secret_file(&app_dir.join("serve.url"), &contents).await;
++            publish_serve_url(&app_dir, contents).await;
+             if let Err(e) = tokio::fs::write(app_dir.join("serve.mode"), "local\n").await {
+                 tracing::debug!(target: "http.middleware", "Failed to write serve.mode: {e}");
+             }
