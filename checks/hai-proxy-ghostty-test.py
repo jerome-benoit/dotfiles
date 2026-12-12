@@ -96,8 +96,9 @@ class LauncherTests(unittest.TestCase):
              patch.object(launcher, "processes", return_value={}), \
              patch.object(launcher, "inspect_outside"), \
              patch.object(launcher, "resolve_hai", return_value=("/a path/it's/hai", "/login/bin:/bin")), \
-             patch.object(launcher, "wait_for_default_route") as gate, \
-             patch.object(launcher, "automation", return_value="created") as automation:
+             patch.object(launcher, "automation", return_value="created") as automation, \
+             patch.object(launcher, "wait_for_default_route",
+                          side_effect=lambda: automation.assert_not_called()) as gate:
             launcher.launch("script")
         _, application, operation, command, path = automation.call_args.args
         self.assertEqual(operation, "create")
@@ -171,7 +172,6 @@ class LauncherTests(unittest.TestCase):
                 launcher.settle("script", "/fixture/Ghostty.app")
 
     def test_default_route_needs_a_populated_interface_line(self):
-        # route exits 0 with no route; only a populated interface line proves a default route.
         up = subprocess.CompletedProcess([], 0, "   route to: default\n      interface: utun4\n          flags: <UP,GATEWAY>\n", "")
         down = subprocess.CompletedProcess([], 0, "", "route: writing to routing socket: not in table")
         with patch.object(launcher, "run", return_value=up):
@@ -181,8 +181,10 @@ class LauncherTests(unittest.TestCase):
         with patch.object(launcher, "run", side_effect=launcher.LaunchError("Timed out")):
             self.assertFalse(launcher.default_route_available())
         # IPv4 has no route but IPv6 does: the -inet6 fallback must still report a route.
-        with patch.object(launcher, "run", side_effect=[down, up]):
+        with patch.object(launcher, "run", side_effect=[down, up]) as probe:
             self.assertTrue(launcher.default_route_available())
+        self.assertEqual(probe.call_args_list[1].args[0],
+                         ["/sbin/route", "-n", "get", "-inet6", "default"])
 
     def test_wait_for_default_route_bounds_and_reports(self):
         clock = [0.0]
