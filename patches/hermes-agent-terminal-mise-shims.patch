@@ -1,13 +1,13 @@
-# base: hermes-agent 0e8f424dc84a3403e8fff81c1d7e8a52c2fdc204
+# base: hermes-agent 7c1161b7b9c1be5ae37c878cf55d5cbf5320c4b0
 # prerequisites: no prior patches; substitute @HERMES_NIX_MISE_PATH@ with the Nix resolver.
 # intent: restore gateway mise shim priority after local login profiles, before snapshots and opted-in background commands.
 # upstream: local managed packaging contract; no exact upstream replacement established.
 # removal: remove with the resolver substitution when shim priority is restored after login and inherited PATH repair, before local login snapshots and background commands with restore_login_path. Preserve unmarked sessions and non-opted-in background commands; marked bootstrap failures must not fall back to a non-login shell.
 diff --git i/terminal_backends/local.py w/terminal_backends/local.py
-index bf8b198..4af2103 100644
+index e342f7e..f9e8c85 100644
 --- i/terminal_backends/local.py
 +++ w/terminal_backends/local.py
-@@ -1031,7 +1031,9 @@ def _prepend_shell_init(cmd_string: str, files: list[str]) -> str:
+@@ -1041,7 +1041,9 @@ def _prepend_shell_init(cmd_string: str, files: list[str]) -> str:
      return "\n".join(prelude) + "\n" + cmd_string
  
  
@@ -18,7 +18,7 @@ index bf8b198..4af2103 100644
      """Prepend a line that re-appends *parent_path* dirs the login profile dropped.
  
      A login profile can reset PATH outright (Debian's ``/etc/profile``, so every
-@@ -1045,6 +1047,14 @@ def _append_dropped_path_entries(cmd_string: str, parent_path: str) -> str:
+@@ -1055,6 +1057,14 @@ def _append_dropped_path_entries(cmd_string: str, parent_path: str) -> str:
      this same prelude so the two paths cannot diverge."""
      if _IS_WINDOWS:
          return cmd_string  # native PATH stays ``;``-joined; bash sees a converted copy
@@ -33,7 +33,7 @@ index bf8b198..4af2103 100644
      # Relative entries resolve against the shell's cwd, not ours, so only absolute ones are checked.
      entries = [d for d in dict.fromkeys(parent_path.split(":"))
                 if d and (not os.path.isabs(d) or os.path.isdir(d))]
-@@ -1583,6 +1593,13 @@ class LocalEnvironment(BaseEnvironment):
+@@ -1593,6 +1603,13 @@ class LocalEnvironment(BaseEnvironment):
          and read a different file. On Windows ``_resolve_safe_cwd`` also normalises ``/c/...``."""
          return _resolve_safe_cwd(self.cwd)
  
@@ -47,7 +47,7 @@ index bf8b198..4af2103 100644
      def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120,
                    stdin_data: str | None = None) -> subprocess.Popen:
          bash = _find_bash()
-@@ -1608,7 +1625,9 @@ class LocalEnvironment(BaseEnvironment):
+@@ -1618,7 +1635,9 @@ class LocalEnvironment(BaseEnvironment):
          # custom init files so nvm/asdf/pyenv land on PATH in the snapshot; then the
          # spawn env's dirs a resetting profile dropped are re-appended (#56634).
          if login:
@@ -59,10 +59,10 @@ index bf8b198..4af2103 100644
          command_file = None
          try:
 diff --git i/terminal_backends/process_registry.py w/terminal_backends/process_registry.py
-index c5941d3..bf1d42b 100644
+index ef822c0..4f40cae 100644
 --- i/terminal_backends/process_registry.py
 +++ w/terminal_backends/process_registry.py
-@@ -781,7 +781,11 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
+@@ -782,7 +782,11 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
          # the rewriter makes it ``A && { B & }`` (#68915). Lazy: terminal_tool imports this module.
          from terminal_backends.sudo import _rewrite_compound_background as _rewrite_bg
  

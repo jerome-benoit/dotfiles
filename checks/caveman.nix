@@ -49,7 +49,7 @@ pkgs.runCommand "check-caveman-runtime"
     profileTmp="$(mktemp -d "$TMPDIR/caveman-profiles-XXXXXXXX")"
     longTmp="$profileTmp/native-socket-regression-requires-a-temporary-parent-that-exceeds-the-portable-unix-domain-socket-path-limit"
     mkdir "$longTmp"
-    ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin "CAVEMAN_TEST_CHROME=${testChrome}"} \
+    CAVEMAN_TEST_CHROME=${testChrome} \
     TMPDIR="$longTmp" python3 ${./caveman-profiles.py} ${package} ${pkgs.lib.getExe pkgs.git} ${pkgs.lib.getExe pkgs.nodejs_22} ${typebox} ${filteredProfile} ${nestedProfile}
     rmdir "$longTmp" "$profileTmp"
     python3 ${./caveman-installer.py} ${package} ${pkgs.lib.getExe pkgs.nodejs_22} ${pkgs.lib.getExe pkgs.bash} ${package.installerSource.src}

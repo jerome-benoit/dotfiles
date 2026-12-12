@@ -1,13 +1,13 @@
-# base: agent-of-empires/agent-of-empires ec251748b03610cffe827a816684fd920f9566f3
+# base: agent-of-empires/agent-of-empires 0103e6a35e9b3d5f066f1fffa0f0bdef059f153a
 # prerequisites: no prior patches.
 # intent: keep serve.url consistent: publish atomically (upstream truncates in place) and purge stale URLs before a new PID write (a hard kill leaves one behind).
 # issues: https://github.com/agent-of-empires/agent-of-empires/issues/6887, https://github.com/agent-of-empires/agent-of-empires/issues/6888
 # removal: remove when upstream publishes serve.url atomically and invalidates it on restart.
 diff --git a/src/cli/serve.rs b/src/cli/serve.rs
-index edfd18c..29c6634 100644
+index 90bab02..79706d2 100644
 --- a/src/cli/serve.rs
 +++ b/src/cli/serve.rs
-@@ -1979,6 +1979,8 @@
+@@ -1990,6 +1990,8 @@
      // Write PID file for non-daemon mode too (so --stop works either way)
      if let Ok(path) = pid_file_path() {
          let _lock = lock_serve_state()?;
@@ -17,7 +17,7 @@ index edfd18c..29c6634 100644
          tracing::debug!(target: "serve.lifecycle", path = %path.display(), pid = std::process::id(), "wrote pid file");
      }
 diff --git a/src/server/startup.rs b/src/server/startup.rs
-index 1808e54..5354b8e 100644
+index 37e05d5..396f691 100644
 --- a/src/server/startup.rs
 +++ b/src/server/startup.rs
 @@ -216,11 +216,7 @@ impl RemoteServeUrl {

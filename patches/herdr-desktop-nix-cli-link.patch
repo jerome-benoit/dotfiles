@@ -1,4 +1,4 @@
-# base: herdrdev/herdr-app 4db83ff8e282aa4fb2fbfb35b7b3b9b302dd525e
+# base: herdrdev/herdr-app 4e6c8b3b3a146925aeae9069d4c06d328c2c44a1
 # prerequisites: none
 # intent: keep Nix-managed macOS apps from installing user CLI links.
 # upstream: local Nix packaging policy; no selected CLI-link opt-out is used.
@@ -140,7 +140,7 @@ deleted file mode 100644
 diff --git a/src/main.rs b/src/main.rs
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -189,8 +189,6 @@ fn main() {
+@@ -190,8 +190,6 @@ fn main() {
              }
          }
      };
