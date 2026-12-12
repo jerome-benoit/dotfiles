@@ -46,10 +46,12 @@ class LauncherTests(unittest.TestCase):
         with patch.object(launcher, "settle", return_value=[("owned", "12", "/dev/ttys012")]), \
              patch.object(launcher, "processes", return_value=rows), \
              patch.object(launcher, "automation") as automation, \
-             patch.object(launcher, "resolve_hai") as resolve:
+             patch.object(launcher, "resolve_hai") as resolve, \
+             patch.object(launcher, "wait_for_default_route") as gate:
             launcher.launch("script")
         automation.assert_called_once_with("script", "/fixture/Ghostty.app", "focus")
         resolve.assert_not_called()
+        gate.assert_not_called()
 
     def test_title_without_matching_pid_and_tty_keeps_diagnostic(self):
         rows = {99: (1, "ttys099", process("/bin/hai", "hai", "proxy", "start"))}
@@ -96,18 +98,22 @@ class LauncherTests(unittest.TestCase):
              patch.object(launcher, "processes", return_value={}), \
              patch.object(launcher, "inspect_outside"), \
              patch.object(launcher, "resolve_hai", return_value=("/a path/it's/hai", "/login/bin:/bin")), \
-             patch.object(launcher, "automation", return_value="created") as automation:
+             patch.object(launcher, "automation", return_value="created") as automation, \
+             patch.object(launcher, "wait_for_default_route",
+                          side_effect=lambda: automation.assert_not_called()) as gate:
             launcher.launch("script")
         _, application, operation, command, path = automation.call_args.args
         self.assertEqual(operation, "create")
         self.assertEqual(shlex.split(command), ["/a path/it's/hai", "proxy", "start"])
         self.assertEqual(path, "/login/bin:/bin")
+        gate.assert_called_once()
 
     def test_restored_tab_is_not_reported_as_a_new_proxy(self):
         with patch.object(launcher, "settle", return_value=[]), \
              patch.object(launcher, "processes", return_value={}), \
              patch.object(launcher, "inspect_outside"), \
              patch.object(launcher, "resolve_hai", return_value=("/bin/hai", "/bin")), \
+             patch.object(launcher, "wait_for_default_route"), \
              patch.object(launcher, "automation", return_value="existing"):
             with self.assertRaisesRegex(launcher.LaunchError, "no command was sent"):
                 launcher.launch("script")
@@ -134,7 +140,8 @@ class LauncherTests(unittest.TestCase):
                      patch.object(launcher, "settle", side_effect=terminals), \
                      patch.object(launcher, "processes", side_effect=rows), \
                      patch.object(launcher, "inspect_outside"), \
-                     patch.object(launcher, "resolve_hai", return_value=("/bin/hai", "/bin")):
+                     patch.object(launcher, "resolve_hai", return_value=("/bin/hai", "/bin")), \
+                     patch.object(launcher, "wait_for_default_route"):
                     launcher.main("script")
             context = multiprocessing.get_context("fork")
             children = [context.Process(target=invoke) for _ in range(4)]
@@ -165,6 +172,48 @@ class LauncherTests(unittest.TestCase):
              patch.object(launcher, "snapshot", side_effect=lambda script, application: (str(clock[0]), [])):
             with self.assertRaisesRegex(launcher.LaunchError, "still restoring"):
                 launcher.settle("script", "/fixture/Ghostty.app")
+
+    def test_default_route_needs_a_populated_interface_line(self):
+        up = subprocess.CompletedProcess([], 0, "   route to: default\n      interface: utun4\n          flags: <UP,GATEWAY>\n", "")
+        down = subprocess.CompletedProcess([], 0, "", "route: writing to routing socket: not in table")
+        with patch.object(launcher, "run", return_value=up):
+            self.assertTrue(launcher.default_route_available())
+        with patch.object(launcher, "run", return_value=down):
+            self.assertFalse(launcher.default_route_available())
+        blank = subprocess.CompletedProcess([], 0, "   route to: default\n      interface:\n", "")
+        with patch.object(launcher, "run", return_value=blank):
+            self.assertFalse(launcher.default_route_available())
+        with patch.object(launcher, "run", side_effect=launcher.LaunchError("Timed out")):
+            self.assertFalse(launcher.default_route_available())
+        # IPv4 has no route but IPv6 does: the -inet6 fallback must still report a route.
+        with patch.object(launcher, "run", side_effect=[down, up]) as probe:
+            self.assertTrue(launcher.default_route_available())
+        self.assertEqual([call.args[0] for call in probe.call_args_list],
+                         [["/sbin/route", "-n", "get", "default"],
+                          ["/sbin/route", "-n", "get", "-inet6", "default"]])
+
+    def test_wait_for_default_route_bounds_and_reports(self):
+        clock = [0.0]
+        def advance(seconds):
+            clock[0] += seconds
+        with patch.object(launcher, "default_route_available", return_value=True), \
+             patch.object(launcher.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(launcher.time, "sleep", side_effect=advance):
+            launcher.wait_for_default_route(timeout=60, interval=1)
+        self.assertEqual(clock[0], 0.0)
+        clock[0] = 0.0
+        states = iter([False, False, True])
+        with patch.object(launcher, "default_route_available", side_effect=lambda: next(states)), \
+             patch.object(launcher.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(launcher.time, "sleep", side_effect=advance):
+            launcher.wait_for_default_route(timeout=60, interval=1)
+        self.assertEqual(clock[0], 2.0)
+        clock[0] = 0.0
+        with patch.object(launcher, "default_route_available", return_value=False), \
+             patch.object(launcher.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(launcher.time, "sleep", side_effect=advance):
+            with self.assertRaisesRegex(launcher.LaunchError, "No default route"):
+                launcher.wait_for_default_route(timeout=3, interval=1)
 
     def test_kernel_identity_preserves_arguments_and_never_decodes_environment(self):
         executable = "/a path/it's/hai"
@@ -388,6 +437,7 @@ class NativeDiscoveryTests(unittest.TestCase):
                      patch.object(launcher, "processes", return_value={}), \
                      patch.object(launcher, "inspect_outside"), \
                      patch.object(launcher, "resolve_hai", return_value=("/fixture/hai", "/bin")), \
+                     patch.object(launcher, "wait_for_default_route"), \
                      patch.object(launcher, "automation", return_value="created") as automate:
                     launcher.launch("script", str(root))
                 automate.assert_called_once_with("script", selected, "create", "/fixture/hai proxy start", "/bin")
