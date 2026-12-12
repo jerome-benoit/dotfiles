@@ -19,18 +19,20 @@ let
           # Measured with the followed Bun 1.4.5: native x86_64-linux, Linux-hosted ARM targets.
           # Remove when upstream hashes match fresh builds with the followed Bun.
           outputHash =
-            assert lib.assertMsg (
-              inputs.opencode.rev == "b4b1e53ba13fa24c4c24ce63146ff8657c0f8bf3"
+            if
+              (inputs.opencode.rev or null) == "b4b1e53ba13fa24c4c24ce63146ff8657c0f8bf3"
               && lib.any (
                 input: lib.getName input == "bun" && lib.getVersion input == "1.4.5"
               ) dependencyAttrs.nativeBuildInputs
-            ) "OpenCode dependency source or Bun changed; recheck the fixed-output hashes";
-            {
-              x86_64-linux = "sha256-WBSFlY7poVXqwP9fxeKhN56FlbTavayDx1Fmwv59hdU=";
-              aarch64-linux = "sha256-75hPJi73rnUOrJcmoghBfeUb+kssgAqZo5uWlb14gdY=";
-              aarch64-darwin = "sha256-4/HiQEDFZKiipUkrKTvLHlk1ooVvEnpjbQLQVtXqe/k=";
-            }
-            .${system};
+            then
+              {
+                x86_64-linux = "sha256-WBSFlY7poVXqwP9fxeKhN56FlbTavayDx1Fmwv59hdU=";
+                aarch64-linux = "sha256-75hPJi73rnUOrJcmoghBfeUb+kssgAqZo5uWlb14gdY=";
+                aarch64-darwin = "sha256-4/HiQEDFZKiipUkrKTvLHlk1ooVvEnpjbQLQVtXqe/k=";
+              }
+              .${system} or dependencyAttrs.outputHash
+            else
+              dependencyAttrs.outputHash;
           # Workaround: recursive copies already include nested node_modules.
           # Remove when upstream prunes those descendants during installation.
           installPhase =
