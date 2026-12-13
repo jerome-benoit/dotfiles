@@ -15,8 +15,7 @@ let
     else
       upstreamOpencodePackage.overrideAttrs (previousAttrs: {
         node_modules = previousAttrs.node_modules.overrideAttrs (dependencyAttrs: {
-          # Workaround: upstream's Bun 1.4.4 dependency hashes differ with the followed Bun 1.4.5.
-          # Measured natively on x86_64-linux; ARM hashes are from Linux-hosted target installs.
+          # Workaround: upstream's published dependency hashes predate this pin's frozen lock.
           # Remove when upstream hashes match fresh builds with the followed Bun.
           outputHash =
             if
