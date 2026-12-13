@@ -26,12 +26,14 @@ let
         }
       ];
     }).config.modules.development.aoe.package;
+  freebuf = "agent-of-empires.aoe-freebuf";
   github = "agent-of-empires.github";
   kanban = "agent-of-empires.kanban";
   packages = (configure { }).aoePlugins;
   package = configure {
     enableWeb = true;
     pluginGrants = {
+      ${freebuf} = packages.${freebuf}.treeHash;
       ${kanban} = packages.${kanban}.treeHash;
       "agent-of-empires.cron" = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
     };
@@ -57,9 +59,9 @@ let
         checkPhase = ''
           runHook preCheck
           cargoWithProfile test --locked --package agent-of-empires --package aoe-daemon-client --lib -- \
-            nix_catalog_ nix_featured_discovery ownership_change_ plugin_settings_merge_tests \
+            nix_catalog_ plugin::discover::tests ownership_change_ plugin_settings_merge_tests \
             managed_worker_ managed_plugin_refusal plugin_failures_use_fixed_headers \
-            reconcile_plans_only_exactly_granted_nix_workers nix_freebuf_ every_error_code_round_trips \
+            nix_freebuf_ reconcile_plans_only_exactly_granted_nix_workers every_error_code_round_trips \
             local_plugin_jobs_pin_consent_and_preserve_dev_source plugin_manager::mouse_tests \
             lifecycle_jobs_start_and_stop_live_workers daemon_update_survives_tui_runtime_shutdown \
             plugin::host::tests::restart_worker plugin::host::tests::reconcile_ \
@@ -108,18 +110,20 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         export XDG_DATA_HOME="$HOME/.local/share"
         export XDG_CACHE_HOME="$HOME/.cache"
         export XDG_RUNTIME_DIR="$TMPDIR/run"
-        export TMUX_TMPDIR="$TMPDIR/tmux"
-        unset TMUX
-        mkdir -m 700 -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" "$TMUX_TMPDIR"
+        unset TMUX TMUX_PANE AOE_BIN AOE_TMUX AOE_TMUX_SOCKET AGENT_OF_EMPIRES_PROFILE
+        mkdir -m 700 -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR"
         python3 - ${lib.getExe package} ${package.aoePluginCatalog} ${expected} \
           ${inputs.agent-of-empires}/plugins/featured.toml ${darwin} <<'PY'
         import asyncio
         import http.client
         import json
         import os
+        import shutil
         import socket
         import subprocess
         import sys
+        import tempfile
+        import textwrap
         import time
         import tomllib
         from pathlib import Path
@@ -131,6 +135,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         if platform != "darwin":
             featured.pop("agent-of-empires.reminders")
         assert expected.keys() == featured.keys(), (expected.keys(), featured.keys())
+        approved = {"${freebuf}", "${kanban}"}
 
         def aoe(*args):
             return subprocess.run([binary, "plugin", *args], check=True, capture_output=True, text=True)
@@ -147,13 +152,12 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
             latest = max(versions, key=lambda version: tuple(map(int, version.split("."))))
             assert metadata == {"version": latest, "treeHash": versions[latest]}, (plugin, metadata)
             assert managed[plugin].split()[:3] == [plugin, latest, "featured"], managed[plugin]
-            state = "enabled" if plugin == "${kanban}" else "needs approval"
+            state = "enabled" if plugin in approved else "needs approval"
             assert managed[plugin].endswith(state), managed[plugin]
             root = catalog / "plugins" / plugin
             assert aoe("hash", str(root)).stdout.strip() == metadata["treeHash"], plugin
 
-        # Exercise the actual packaged launchers in an isolated home.
-        # Board gets a real host below.
+        # Board and FreeBuf get a real host below.
         probe_env = {key: os.environ[key] for key in
                      ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "TMPDIR")}
         probe_env["PATH"] = ""
@@ -184,7 +188,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                     worker.kill()
                     await worker.wait()
 
-        for plugin in sorted(expected.keys() - {"${kanban}"}):
+        for plugin in sorted(expected.keys() - approved):
             root = catalog / "plugins" / plugin
             runtime = tomllib.loads((root / "aoe-plugin.toml").read_text()).get("runtime")
             if runtime is not None:
@@ -220,41 +224,162 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
             finally:
                 connection.close()
 
-        # Only the approved Board worker can publish this entry over its AoE RPC channel.
-        log_path = Path("aoe-daemon.log")
-        with log_path.open("w") as log, subprocess.Popen(
-            [binary, "serve", "--foreground", "--core-only"],
-            stdout=log, stderr=subprocess.STDOUT,
-        ) as daemon:
-            try:
-                deadline = time.monotonic() + 30
-                endpoint = Path(os.environ["XDG_CONFIG_HOME"]) / "agent-of-empires/daemon/api.sock"
-                while time.monotonic() < deadline and daemon.poll() is None:
-                    try:
-                        snapshot = get(endpoint, "/api/plugins/ui-state")
-                        if any(entry["plugin_id"] == "${kanban}" and entry["slot"] == "page"
-                               and entry["id"] == "board" for entry in snapshot["entries"]):
-                            break
-                    except OSError:
-                        pass
-                    time.sleep(0.1)
-                else:
-                    raise AssertionError(log_path.read_text())
-                assert not any(
-                    entry["plugin_id"] != "${kanban}" for entry in snapshot["entries"]
-                ), snapshot
-                grants = {plugin["id"] for plugin in get(endpoint, "/api/plugins")["plugins"] if plugin["granted"]
-                          and plugin["id"] in expected}
-                assert grants == {"${kanban}"}, grants
-                print("AoE daemon: approved Board published its state; only Board has a valid grant")
-            finally:
-                if daemon.poll() is None:
-                    daemon.terminate()
-                    try:
-                        daemon.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        daemon.kill()
-                        daemon.wait()
+        profile = "freebuf-smoke"
+        app = Path(os.environ["XDG_CONFIG_HOME"]) / "agent-of-empires"
+        (app / "profiles" / "default").mkdir(parents=True, exist_ok=True)
+        (app / "profiles" / profile).mkdir()
+        (app / "config.toml").write_text(
+            'default_profile = "default"\n[updates]\nupdate_check_mode = "off"\n'
+        )
+        endpoint = app / "daemon/api.sock"
+
+        project = Path(os.environ["TMPDIR"]) / "smoke-project"
+        project.mkdir()
+        provider = project.parent / "freebuff-state"
+        provider_version = "0.2.36"
+        chat_id = "smoke-chat"
+        chat = provider / "projects" / project.name / "chats" / chat_id
+        chat.mkdir(parents=True)
+        (chat / "log.jsonl").write_text('{"msg":"Main prompt finished"}\n')
+        (provider / "freebuff-metadata.json").write_text(json.dumps({"version": provider_version}))
+
+        # Render the pinned FreeBuf dialog and record the actual key bytes received by the pane.
+        pane = project.parent / "pane.py"
+        pane.write_text(textwrap.dedent(r"""
+            import os
+            import signal
+            import sys
+            import tty
+            from pathlib import Path
+
+            tty.setraw(0)
+            rows = [
+                "╭─── Some questions for you ───╮",
+                "│ Close ✕                     │",
+                "│ ▼ 1. Which route?           │",
+                "│ ○ First                     │",
+                "│ ○ Second                    │",
+                "╰─────────────────────────────╯",
+            ]
+            os.write(1, b"\x1b[?1l" + "\r\n".join(rows).encode())
+            keys = bytearray()
+            while keys.count(b"\r") < 2:
+                keys.extend(os.read(0, 4096))
+            result = Path(sys.argv[1])
+            partial = result.with_suffix(".tmp")
+            partial.write_bytes(keys)
+            partial.rename(result)
+            signal.pause()
+        """), encoding="utf-8")
+        received = project.parent / "keys"
+
+        # Short absolute path for tmux itself. The daemon uses a relative -S
+        # path so an unadapted worker cannot find the socket from its own cwd.
+        with tempfile.TemporaryDirectory(prefix="af-", dir="/tmp") as work:
+            socket_path = Path(work) / "s"
+            env = dict(os.environ, AOE_TMUX_SOCKET=socket_path.name,
+                       TMUX_TMPDIR=work, FREEBUFF_CONFIG_DIR=str(provider),
+                       LC_ALL="en_US.UTF-8" if platform == "darwin" else "C.UTF-8")
+            tmux = ["tmux", "-u", "-S", str(socket_path), "-f", "/dev/null"]
+            log_path = project.parent / "aoe-daemon.log"
+            hook = None
+            with log_path.open("w") as log, subprocess.Popen(
+                [binary, "--profile", profile, "serve", "--foreground", "--core-only"],
+                cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT,
+            ) as daemon:
+                def wait_for(description, ready):
+                    deadline = time.monotonic() + 25
+                    while time.monotonic() < deadline and daemon.poll() is None:
+                        try:
+                            result = ready()
+                            if result:
+                                return result
+                        except (ConnectionError, FileNotFoundError, TimeoutError):
+                            pass
+                        time.sleep(0.1)
+                    worker_logs = (app / "plugin-workers").glob("*${freebuf}*.log")
+                    raise AssertionError((description, log_path.read_text(),
+                                          [log.read_text() for log in worker_logs]))
+
+                def board_ready():
+                    snapshot = get(endpoint, "/api/plugins/ui-state")
+                    return snapshot if any(
+                        entry["plugin_id"] == "${kanban}" and entry["slot"] == "page"
+                        and entry["id"] == "board" for entry in snapshot["entries"]
+                    ) else None
+
+                try:
+                    snapshot = wait_for("Board did not publish its page", board_ready)
+                    assert all(entry["plugin_id"] == "${kanban}" for entry in snapshot["entries"]), snapshot
+                    grants = {plugin["id"] for plugin in get(endpoint, "/api/plugins")["plugins"]
+                              if plugin["granted"] and plugin["id"] in expected}
+                    assert grants == approved, grants
+                    print("AoE daemon: approved Board published its state; exact grants are active")
+
+                    title = "FreeBufSmoke"
+                    added = subprocess.run(
+                        [binary, "--no-autostart", "--profile", profile, "add", str(project),
+                         "--title", title, "--tool", "freebuff", "--terminal-view"],
+                        cwd=work, env=env, stdin=subprocess.DEVNULL,
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    assert added.returncode == 0, (added.stdout, added.stderr)
+                    [session_id] = [line.split()[1] for line in added.stdout.splitlines()
+                                    if line.strip().startswith("ID:")]
+                    hook = Path(f"/tmp/aoe-hooks-{os.geteuid()}") / session_id
+                    subprocess.run(
+                        [*tmux, "new-session", "-d", "-s", f"aoe_{title}_{session_id[:8]}",
+                         "-x", "80", "-y", "24", sys.executable, str(pane), str(received)],
+                        env=env, check=True, timeout=10,
+                    )
+
+                    report_path = hook / "integration-${freebuf}.json"
+                    def captured_prompt():
+                        report = json.loads(report_path.read_text())
+                        return report if report["prompt"] is not None else None
+
+                    report = wait_for("FreeBuf did not capture the pane dialog", captured_prompt)
+                    assert report["instance_id"] == session_id and report["status"] == "waiting", report
+                    assert report["provider_version"] == provider_version, report
+                    assert report["provider_session_id"] == chat_id, report
+                    prompt = report["prompt"]
+                    assert prompt["kind"] == "question" and prompt["title"] == "Which route?", prompt
+                    [question] = prompt["questions"]
+                    assert [option["label"] for option in question["options"]] == ["First", "Second"], prompt
+
+                    # Quick replies cross the public provider sidecar protocol. Publish
+                    # the same way as the host: atomically, 0600, bound to this prompt.
+                    reply_path = hook / "integration-${freebuf}.reply.json"
+                    reply = {key: report[key] for key in
+                             ("schema_version", "instance_id", "provider_session_id", "writer_pid", "revision")}
+                    reply.update({
+                        "prompt_id": prompt["id"],
+                        "response_id": "00000000-0000-4000-8000-000000000001",
+                        "response": {"kind": "question", "answers": [
+                            {"id": question["id"], "selected_options": ["Second"]},
+                        ]},
+                    })
+                    partial = reply_path.with_suffix(".tmp")
+                    partial.write_text(json.dumps(reply))
+                    partial.chmod(0o600)
+                    partial.rename(reply_path)
+
+                    keys = wait_for("FreeBuf did not deliver and consume the reply",
+                                    lambda: received.read_bytes() if not reply_path.exists() else None)
+                    assert keys == b"\x1b[A\x1b[B\x1b[D\x1b[B\x1b[B\r\r", keys
+                    print("AoE daemon: approved FreeBuf captured the dialog and answered in the isolated pane")
+                finally:
+                    if daemon.poll() is None:
+                        daemon.terminate()
+                        try:
+                            daemon.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            daemon.kill()
+                            daemon.wait()
+                    if socket_path.exists():
+                        subprocess.run([*tmux, "kill-server"], env=env, timeout=10)
+                    if hook is not None and hook.exists():
+                        shutil.rmtree(hook)
         PY
         touch "$out"
       '';

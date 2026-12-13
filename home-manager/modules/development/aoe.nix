@@ -37,6 +37,10 @@ let
             path = pkgs.writeText "aoe-plugin-grants.json" (builtins.toJSON cfg.pluginGrants);
           }
         ]
+        ++ lib.optional (selectedPlugins ? "agent-of-empires.kanban") {
+          name = "node";
+          path = "${pkgs.nodejs-slim_22}/bin/node";
+        }
       );
   pluginWebFrontend = aoePackages.aoe-web-frontend.overrideAttrs (previousAttrs: {
     patches = (previousAttrs.patches or [ ]) ++ [
@@ -57,14 +61,13 @@ let
             # Workaround: upstream truncates serve.url in place and keeps stale URLs across restarts.
             # Remove when upstream publishes serve.url atomically and invalidates it on restart.
             ../../../patches/agent-of-empires-serve-url-safety.patch
-            # Workaround: upstream has no read-only catalog for package-managed plugins.
-            # Remove when AoE can load a declarative catalog without granting capabilities.
+            # Workaround: upstream cannot load a read-only package-managed plugin catalog.
+            # Remove when AoE preserves manual precedence and explicit capability approval for that catalog.
             ../../../patches/agent-of-empires-nix-plugin-catalog.patch
           ];
           env = (previousAttrs.env or { }) // {
             NIX_AOE_WHICH = "${pkgs.which}/bin/which";
             NIX_STORE_DIR = builtins.storeDir;
-            AOE_NIX_PLUGIN_NODE = "${pkgs.nodejs-slim_22}/bin/node";
           };
           passthru =
             (previousAttrs.passthru or { })
@@ -148,7 +151,11 @@ in
       description = ''
         External plugin IDs delivered by the default AoE package. Null selects
         all featured plugins supported on this platform. An empty list selects none.
-        Delivery does not grant capabilities or install companion agent extensions.
+        Package-managed plugins are read-only. Manual installations with the same
+        ID take precedence; removing them preserves settings and the enabled state.
+        Delivery does not install companion agent extensions. Apply the generation
+        and restart the AoE daemon to load catalog changes. Reminders requires
+        Apple Silicon, macOS 14 or later, and permission to access Reminders.
       '';
     };
 
@@ -158,7 +165,9 @@ in
       description = ''
         Explicit capability approvals for selected package-managed plugins,
         keyed by plugin ID with the reviewed AoE source tree hash as the value.
-        An approval for a different tree does not activate the installed plugin.
+        Use `aoe plugin info <id>` or the pin's `treeHash` if a manual install
+        masks the package-managed copy. The hash covers source, not packaged
+        executables or dependencies. Reapprove each changed tree explicitly.
       '';
     };
 

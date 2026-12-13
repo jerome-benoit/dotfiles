@@ -44,34 +44,6 @@ hmp  # personal
 make switch SPEC=work
 ```
 
-### Agent of Empires plugins
-
-The default AoE package includes the latest featured versions attested by its
-pinned AoE revision, for the current platform. To select a subset, set
-`modules.development.aoe.plugins = [ "agent-of-empires.github" ];` in Home
-Manager. `null` selects all supported entries; `[]` selects none.
-
-Package-managed plugins are read-only and do not receive capabilities by default.
-Review the plugin and its tree hash with `aoe plugin info <id>`, then set that
-hash in `modules.development.aoe.pluginGrants."<id>"`. If a manual installation
-masks the Nix copy, review the repository and revision in the
-[plugin pins](home-manager/modules/development/pins/aoe-plugins.json) and use
-that entry's `treeHash`. Reapprove a changed tree explicitly. The hash attests
-the source tree, not the workers or dependencies provided by the Nix package.
-The package supplies the default executables.
-Explicit overrides, such as Board's ACP Node setting or FreeBuf's `AOE_BIN`,
-can select executables outside the package.
-Apply the generation and restart the AoE daemon to load changes. Changing the
-selection or grants updates the catalog without recompiling AoE.
-Existing manual installations take precedence over a package-managed plugin
-with the same ID. An incompatible manual installation can hide the Nix version;
-check `aoe plugin list` for the diagnostic. Removing the manual copy reveals
-the Nix version and keeps the plugin's settings and enabled state. Disable
-the plugin first if you want it to stay off after the switch. Configure
-credentials and companion agent extensions separately.
-Reminders is packaged for Apple Silicon and requires macOS 14 (Sonoma) or later
-and permission to access Reminders.
-
 ### Private configuration and credentials
 
 Managed via [SOPS](https://github.com/getsops/sops). Impure Nix evaluation reads decrypted private configuration; sops-nix decrypts runtime credentials.
