@@ -107,22 +107,26 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         )
       );
     in
-    pkgs.runCommand "check-aoe-plugin-locks" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-      python3 - ${../scripts/aoe_plugin_dependencies.py} \
-        ${../home-manager/modules/development/pins/aoe-plugins.json} ${sources} <<'PY'
-      import json
-      import runpy
-      import sys
-      from pathlib import Path
+    pkgs.runCommand "check-aoe-plugin-locks"
+      {
+        nativeBuildInputs = [ (import ../scripts/aoe-refresh-python.nix { inherit pkgs; }) ];
+      }
+      ''
+        python3 - ${../scripts/aoe_plugin_dependencies.py} \
+          ${../home-manager/modules/development/pins/aoe-plugins.json} ${sources} <<'PY'
+        import json
+        import runpy
+        import sys
+        from pathlib import Path
 
-      helper, pins_file, sources_file = map(Path, sys.argv[1:])
-      validate = runpy.run_path(str(helper))["check_lock_pins"]
-      validate(json.loads(pins_file.read_bytes()), {
-          key: Path(source) for key, source in json.loads(sources_file.read_bytes()).items()
-      })
-      PY
-      touch "$out"
-    '';
+        helper, pins_file, sources_file = map(Path, sys.argv[1:])
+        validate = runpy.run_path(str(helper))["check_lock_pins"]
+        validate(json.loads(pins_file.read_bytes()), {
+            key: Path(source) for key, source in json.loads(sources_file.read_bytes()).items()
+        })
+        PY
+        touch "$out"
+      '';
   aoe-plugins =
     pkgs.runCommand "check-aoe-plugins"
       {
@@ -133,8 +137,10 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
       }
       ''
         export HOME="$TMPDIR/home"
-        # Keep the daemon socket below the Darwin sockaddr_un limit.
-        export XDG_CONFIG_HOME="$TMPDIR/c"
+        # Keep the canonical daemon socket path below the Darwin sockaddr_un limit.
+        XDG_CONFIG_HOME=$(mktemp -d /tmp/aoe-config.XXXXXX)
+        export XDG_CONFIG_HOME
+        trap 'rm -rf -- "$XDG_CONFIG_HOME"' EXIT
         export XDG_DATA_HOME="$HOME/.local/share"
         export XDG_CACHE_HOME="$HOME/.cache"
         export XDG_RUNTIME_DIR="$TMPDIR/run"
@@ -260,6 +266,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
             'default_profile = "default"\n[updates]\nupdate_check_mode = "off"\n'
         )
         endpoint = app / "daemon/api.sock"
+        assert len(os.fsencode(endpoint.resolve())) < 104, endpoint.resolve()
 
         project = Path(os.environ["TMPDIR"]) / "smoke-project"
         project.mkdir()

@@ -425,6 +425,11 @@ let
       exit
     elif [ "$#" -eq 5 ] && [ "$1" = eval ] && [ "$2" = --impure ] && [ "$3" = --json ] && [ "$4" = --expr ]; then
       exec ${pkgs.nix}/bin/nix --extra-experimental-features nix-command "$@"
+    elif [ "$#" -eq 15 ] && [ "$1" = shell ] && [ "$2" = --impure ] && [ "$3" = --file ] \
+      && [ "$4" = "$MOCK_FLAKE_ROOT/scripts/aoe-refresh-python.nix" ] \
+      && [ "$5" = --command ] && [ "$6" = python3 ]; then
+      shift 5
+      exec "$@"
     elif [ "$#" -eq 7 ] && [ "$1" = hash ] && [ "$2" = convert ] \
       && [ "$3" = --hash-algo ] && [ "$4" = sha256 ] \
       && [ "$5" = --to ] && [ "$6" = sri ]; then
@@ -493,7 +498,7 @@ pkgs.runCommandLocal "check-ci-contract"
       pkgs.bash
       pkgs.git
       pkgs.jq
-      pkgs.python3
+      (import ../scripts/aoe-refresh-python.nix { inherit pkgs; })
       pkgs.renovate
       pkgs.yq-go
     ];

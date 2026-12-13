@@ -102,7 +102,7 @@ class DependencyRefreshTests(unittest.TestCase):
             (source / "scripts/build.mjs").write_text("// build\n")
             (source / "scripts/write-aoe-wrapper.mjs").write_text("// launcher\n")
         root = {"name": "aoe-freebuf", "version": "0.1.3", "bin": {"worker": "dist/main.js"},
-                "devDependencies": {"@types/node": "^22", "typescript": "^5", "eslint": "^9"}}
+                "devDependencies": {"@types/node": "22.1.0", "typescript": "^5", "eslint": "^9"}}
         packages = {"": root}
         dependencies = {"@types/node": "22.1.0", "typescript": "5.1.0", "undici-types": "6.2.0"}
         for name, version in dependencies.items():
@@ -110,7 +110,7 @@ class DependencyRefreshTests(unittest.TestCase):
                 "version": version, "dev": True, "integrity": "sha512-" + "A" * 86 + "==",
                 "resolved": f"https://registry.npmjs.org/{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz",
             }
-        packages["node_modules/@types/node"]["dependencies"] = {"undici-types": "^6"}
+        packages["node_modules/@types/node"]["dependencies"] = {"undici-types": "~6.2.0"}
         (self.new / "package.json").write_text(json.dumps(root))
         lock = self.new / "package-lock.json"
         lock.write_text(json.dumps({"lockfileVersion": 3, "packages": packages}))
@@ -124,6 +124,23 @@ class DependencyRefreshTests(unittest.TestCase):
         offline_sources = {_PREFIX + "aoe-freebuf": self.new, _PREFIX + "cron": self.root / "unavailable"}
         check_lock_pins(self.pins, offline_sources)
         before = deepcopy(self.pins)
+        for parent, dep, spec in (("root", "typescript", "^5.2"), ("@types/node", "undici-types", "~6.1.0"),
+                                  ("@types/node", "typescript", "5.2.0")):
+            with self.subTest(parent=parent, dependency=dep, constraint=spec):
+                constraints = (root["devDependencies"] if parent == "root" else
+                               packages[f"node_modules/{parent}"]["dependencies"])
+                previous = constraints.get(dep)
+                constraints[dep] = spec
+                (self.new / "package.json").write_text(json.dumps(root))
+                lock.write_text(json.dumps({"lockfileVersion": 3, "packages": packages}))
+                with self.assertRaisesRegex(ValueError, f"npm dependency {parent} -> {dep}:.*does not satisfy"):
+                    check_lock_pins(self.pins, offline_sources)
+                if previous is None:
+                    del constraints[dep]
+                else:
+                    constraints[dep] = previous
+        (self.new / "package.json").write_text(json.dumps(root))
+
         packages["node_modules/undici-types"]["integrity"] = "sha512-" + "B" * 86 + "=="
         lock.write_text(json.dumps({"lockfileVersion": 3, "packages": packages}))
         with self.assertRaisesRegex(ValueError, "npm dependency pins do not match package-lock.json"):
@@ -190,6 +207,49 @@ dependencies = [
         with self.assertRaisesRegex(ValueError, "disagree on runtime requirements"):
             self.refresh("linear")
         self.assertEqual(self.pins["pythonWheels"]["linear"], wheels["linear"])
+
+    def test_python_checks_direct_constraints_even_on_inactive_lock_edges(self):
+        manifest_path = self.new / "pyproject.toml"
+        lock_path = self.new / "uv.lock"
+        self.pins["pythonWheels"] = {"shared": [], "github": [], "linear": [], "pyyaml": {}}
+        for spec, active, inactive, invalid in (
+            (">=0.29", "0.29.0", "0.30.0", None),
+            ("==0.29", "0.29.0", "0.29", None),
+            (">=0.30", "0.29.0", "0.30.1", "0.29.0"),
+            ("==0.30", "0.30.0", "0.29.0", "0.29.0"),
+        ):
+            with self.subTest(specifier=spec, active=active, inactive=inactive):
+                manifest_path.write_text(f'''
+[project]
+name = "aoe-linear-plugin"
+requires-python = ">=3.10"
+dependencies = ["httpx{spec}"]
+[project.scripts]
+aoe-linear-worker = "aoe_linear_plugin.main:main"
+''')
+                lock_path.write_text(f'''
+version = 1
+revision = 5
+requires-python = ">=3.10"
+[[package]]
+name = "aoe-linear-plugin"
+source = {{ editable = "." }}
+dependencies = [
+    {{ name = "httpx", version = "{active}", marker = "python_full_version >= '3.13'" }},
+    {{ name = "httpx", version = "{inactive}", marker = "python_full_version < '3.13'" }},
+]
+[package.metadata]
+requires-dist = [{{ name = "httpx", specifier = "{spec}" }}]
+''' + _uv_package("httpx", active) + _uv_package("httpx", inactive))
+                if invalid is None:
+                    self.refresh("linear")
+                    self.assertEqual(self.pins["pythonWheels"]["linear"], [_wheel("httpx", active)])
+                else:
+                    before = deepcopy(self.pins)
+                    with self.assertRaisesRegex(ValueError, "Python dependency httpx:.*does not satisfy") as error:
+                        self.refresh("linear")
+                    self.assertIn(f"locked version {invalid} ", str(error.exception))
+                    self.assertEqual(self.pins, before)
 
     def test_github_selects_only_curated_platform_wheels(self):
         (self.new / "pyproject.toml").write_text('''

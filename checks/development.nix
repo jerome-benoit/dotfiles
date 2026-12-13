@@ -207,7 +207,7 @@ let
         enable = true;
         package = pkgs.hello;
         theme = "dracula";
-        defaultTool = "codex";
+        defaultTool = "freebuff";
       };
     }).config;
   desktop =
@@ -628,7 +628,7 @@ pkgs.runCommand "check-development-integrations"
                 assert target.exists() != dry, (ambient, dry)
             seeded_config = tomllib.loads(target.read_text())
             assert seeded_config["theme"]["name"] == "dracula", ambient
-            assert seeded_config["session"]["default_tool"] == "codex", ambient
+            assert seeded_config["session"]["default_tool"] == "freebuff", ambient
             assert not (home / ".config/agent-of-empires").exists(), ambient
             assert not old.exists(), ambient
             print(f"aoe: managed XDG with {ambient} ambient export selects future consumer path")

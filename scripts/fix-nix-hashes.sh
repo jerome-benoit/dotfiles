@@ -711,9 +711,9 @@ update_contract() (
     candidates+=("$CAVEMAN_PIN_REL")
   fi
   if $aoe_changed; then
-    require_command python3
     cp "$AOE_PIN_REL" "$work/aoe-plugins.json"
-    python3 -B "$root/scripts/refresh-aoe-plugins.py" --update \
+    nix shell --impure --file "$root/scripts/aoe-refresh-python.nix" \
+      --command python3 -B "$root/scripts/refresh-aoe-plugins.py" --update \
       --previous-aoe-rev "$previous_aoe_rev" --aoe-rev "$aoe_rev" --pins "$work/aoe-plugins.json"
     candidates+=("$AOE_PIN_REL")
   fi

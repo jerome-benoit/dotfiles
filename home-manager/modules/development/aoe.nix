@@ -214,11 +214,13 @@ in
           "kimi"
           "prime-agent"
           "omp"
+          "freebuff"
         ]
       );
       default = "opencode";
       description = ''
         Agent ID written as session.default_tool when creating config.toml.
+        The `freebuff` ID requires the FreeBuf plugin to be enabled and approved.
         This does not install the agent. Set to null to skip config creation.
       '';
     };

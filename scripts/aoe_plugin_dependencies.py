@@ -6,6 +6,10 @@ import re
 import subprocess
 import tomllib
 
+from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
+from packaging.version import Version
+
 
 _PREFIX = "agent-of-empires."
 _FREEBUF = _PREFIX + "aoe-freebuf"
@@ -17,6 +21,13 @@ _NPM_ROOTS = {"@types/node", "typescript"}
 _NPM_PACKAGES = _NPM_ROOTS | {"undici-types"}
 _NPM_DEV = _NPM_ROOTS | {"@eslint/js", "eslint", "typescript-eslint", "vitest"}
 _NPM_EXTRA = {"optionalDependencies", "peerDependencies", "bundleDependencies", "bundledDependencies", "workspaces"}
+_NPM_NUMBER = r"(?:0|[1-9][0-9]{0,14})"
+_NPM_PRERELEASE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+_NPM_VERSION = re.compile(
+    rf"({_NPM_NUMBER})\.({_NPM_NUMBER})\.({_NPM_NUMBER})(-"
+    rf"{_NPM_PRERELEASE}(?:\.{_NPM_PRERELEASE})*)?"
+)
+_NPM_RANGE = re.compile(rf"([~^])({_NPM_NUMBER})(?:\.({_NPM_NUMBER})(?:\.({_NPM_NUMBER}))?)?")
 _WHEEL_TAGS = {
     "aarch64-darwin": "cp313-cp313-macosx_11_0_arm64",
     "x86_64-linux": "cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64",
@@ -46,6 +57,25 @@ def _json(path):
     return json.loads(_file(path))
 
 
+def _npm_satisfies(version, constraint):
+    # Curated npm subset: exact SemVer without build metadata, or one
+    # caret/tilde range with stable numeric bounds. Reject all other forms.
+    if _NPM_VERSION.fullmatch(constraint):
+        return version[0] == constraint
+    bound = _NPM_RANGE.fullmatch(constraint)
+    _require(bound, f"unsupported npm version constraint: {constraint!r}")
+    operator, major, minor, patch = bound.groups()
+    lower = (int(major), int(minor or 0), int(patch or 0))
+    if minor is None or (operator == "^" and lower[0]):
+        prefix = 1
+    elif operator == "~" or patch is None or lower[1]:
+        prefix = 2
+    else:
+        prefix = 3
+    actual = tuple(map(int, version.group(1, 2, 3)))
+    return not version[4] and actual >= lower and actual[:prefix] == lower[:prefix]
+
+
 def _freebuf(source):
     manifest = _json(source / "package.json")
     lock = _json(source / "package-lock.json")
@@ -62,26 +92,29 @@ def _freebuf(source):
                  _NPM_ROOTS <= dev.keys() <= _NPM_DEV, "unsupported npm root dependencies")
 
     pins = {}
-    pending = sorted(_NPM_ROOTS)
+    pending = [("root", name, root["devDependencies"][name]) for name in sorted(_NPM_ROOTS)]
     while pending:
-        name = pending.pop()
-        if name in pins:
-            continue
+        parent, name, constraint = pending.pop()
         key = f"node_modules/{name}"
         entry = packages[key]
+        version = entry["version"]
+        parsed = _NPM_VERSION.fullmatch(version) if len(version) <= 256 else None
+        _require(parsed, f"invalid npm artifact for {name}")
+        _require(_npm_satisfies(parsed, constraint),
+                 f"npm dependency {parent} -> {name}: locked version {version} does not satisfy {constraint!r}")
+        if name in pins:
+            continue
         _require(not (entry.keys() & _NPM_EXTRA) and entry.get("dev") is True and
                  not any(other.startswith(key + "/node_modules/") for other in packages) and
                  not any(entry.get(flag) for flag in ("link", "inBundle", "hasInstallScript", "cpu", "os", "libc")),
                  f"unsupported npm installation for {name}")
         dependencies = entry.get("dependencies", {})
         _require(dependencies.keys() <= _NPM_PACKAGES, f"unsupported npm dependency of {name}")
-        pending.extend(dependencies)
-        version = entry["version"]
+        pending.extend((name, dep, specifier) for dep, specifier in dependencies.items())
         url = entry["resolved"]
         sha = entry["integrity"]
         archive = f"{name.rsplit('/', 1)[-1]}-{version}.tgz"
-        _require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?", version) and
-                 url == f"https://registry.npmjs.org/{name}/-/{archive}" and
+        _require(url == f"https://registry.npmjs.org/{name}/-/{archive}" and
                  re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", sha), f"invalid npm artifact for {name}")
         pins[name] = {"url": url, "hash": sha}
     return {name: pins[name] for name in sorted(pins)}
@@ -109,10 +142,44 @@ def _in_resolution(markers):
     return not markers or any(_python_marker(marker) for marker in markers)
 
 
-def _requirement(requirement):
-    match = re.fullmatch(r"([A-Za-z0-9_.-]+)(\s*(?:>=|==)[0-9][A-Za-z0-9.]*)?", requirement)
-    _require(match, f"unsupported Python requirement: {requirement}")
-    return _normalized(match[1]), (match[2] or "").strip()
+def _requirement(raw):
+    requirement = Requirement(raw)
+    _require(not (requirement.extras or requirement.marker or requirement.url),
+             f"unsupported Python requirement: {raw}")
+    return _normalized(requirement.name), requirement.specifier
+
+
+def _python_candidates(edge, packages):
+    return (pkg for pkg in packages if pkg["name"] == edge["name"] and
+            ("version" not in edge or pkg.get("version") == edge["version"]) and
+            ("source" not in edge or pkg["source"] == edge["source"]))
+
+
+def _check_python_requirements(declared, edges, packages, registry):
+    requirements = {}
+    for dep, specifier in declared:
+        requirements[dep] = requirements[dep] & specifier if dep in requirements else specifier
+
+    # Direct requirements are unconditional. Validate possible targets even
+    # outside the Python 3.13 slice, where their wheels will not be projected.
+    active = set()
+    for edge in edges:
+        dep = edge["name"]
+        _require(edge.keys() <= {"name", "marker", "version", "source"}, f"unsupported Python dependency: {dep}")
+        if "marker" not in edge or _python_marker(edge["marker"]):
+            active.add(dep)
+        candidates = list(_python_candidates(edge, packages))
+        _require(candidates, f"unsupported uv resolution for {dep}")
+        specifier = requirements[dep]
+        for package in candidates:
+            _require(package["source"] == registry, f"unsupported uv resolution for {dep}")
+            version = package["version"]
+            Version(version)
+            # uv already chose the release; test the specifier, not the
+            # resolver's preference for final releases over prereleases.
+            _require(specifier.contains(version, prereleases=True),
+                     f"Python dependency {dep}: locked version {version} does not satisfy {str(specifier)!r}")
+    _require(active == requirements.keys(), "uv lock does not resolve every direct requirement for Python 3.13")
 
 
 def _wheel(package, tag):
@@ -150,12 +217,13 @@ def _python_wheels(source, worker):
     project_lock = roots[0]
     declared = {_requirement(requirement) for requirement in project["dependencies"]}
     metadata = project_lock["metadata"]["requires-dist"]
-    expected = {(dep["name"], dep.get("specifier", "")) for dep in metadata}
+    expected = {(dep["name"], SpecifierSet(dep.get("specifier", ""))) for dep in metadata}
     _require(all(dep.keys() <= {"name", "specifier"} for dep in metadata) and declared == expected and
              {dep["name"] for dep in project_lock["dependencies"]} == {dep for dep, _ in declared},
              "pyproject.toml and uv.lock disagree on runtime requirements")
 
     registry = {"registry": "https://pypi.org/simple"}
+    _check_python_requirements(declared, project_lock["dependencies"], packages, registry)
     pending = list(project_lock["dependencies"])
     selected = {}
     while pending:
@@ -164,10 +232,7 @@ def _python_wheels(source, worker):
         _require(edge.keys() <= {"name", "marker", "version", "source"}, f"unsupported Python dependency: {dep}")
         if "marker" in edge and not _python_marker(edge["marker"]):
             continue
-        candidates = [pkg for pkg in packages if pkg["name"] == dep and
-                      ("version" not in edge or pkg.get("version") == edge["version"]) and
-                      ("source" not in edge or pkg["source"] == edge["source"]) and
-                      _in_resolution(pkg.get("resolution-markers"))]
+        candidates = [pkg for pkg in _python_candidates(edge, packages) if _in_resolution(pkg.get("resolution-markers"))]
         _require(len(candidates) == 1 and candidates[0]["source"] == registry and
                  not candidates[0].get("optional-dependencies"), f"unsupported uv resolution for {dep}")
         package = candidates[0]

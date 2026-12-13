@@ -16,10 +16,12 @@ Its `plugins/featured.toml` also controls the version and tree hash selected
 for each package-managed plugin. `scripts/refresh-aoe-plugins.py` compares the
 previous and selected AoE revisions and updates `pins/aoe-plugins.json` only for
 sources that match the selected attestations. Renovate lock updates call it
-through `scripts/fix-nix-hashes.sh`. For a manual refresh, pass the previous
-and selected revisions and the pin file to `--check` or `--update`. Review
-catalog membership or packaging changes manually when the refresh refuses
-them. Capability grants and patches are not updated by this script.
+through `scripts/fix-nix-hashes.sh`. For a manual refresh, run
+`nix shell --impure --file scripts/aoe-refresh-python.nix --command python3 -B scripts/refresh-aoe-plugins.py`
+from the repository root. Pass `--check` or `--update`, the previous and
+selected revisions, and the pin file. Review catalog membership or packaging
+changes manually when the refresh refuses them. Capability grants and patches
+are not updated by this script.
 Colibri's CUDA and UI integration follows the `colibri` input in `flake.lock`.
 Herdr Desktop patches follow the locked nixpkgs `herdr-desktop` source.
 The `hermes-agent` input sets the base of the provider snapshot and terminal mise patches.
