@@ -1,3 +1,4 @@
+from copy import deepcopy
 import json
 from pathlib import Path
 import subprocess
@@ -7,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from aoe_plugin_dependencies import refresh_dependencies
+from aoe_plugin_dependencies import check_lock_pins, refresh_dependencies
 
 
 _PREFIX = "agent-of-empires."
@@ -22,6 +23,8 @@ path = "src/main.rs"
 [dependencies]
 serde = "1"
 '''
+_CARGO_HASH = "sha256-" + "B" * 42 + "A="
+_CARGO_NEXT_HASH = "sha256-" + "C" * 42 + "A="
 _CARGO_LOCK = f'''
 version = 4
 [[package]]
@@ -34,6 +37,14 @@ version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "{'a' * 64}"
 '''
+
+
+def _cargo_probe_result():
+    return subprocess.CompletedProcess(["nix"], 1, stderr=(
+        "error: hash mismatch in fixed-output derivation '/nix/store/xyz-plugin-cron-worker-1.0.0-vendor-staging.drv':\n"
+        f"         specified: sha256-{'A' * 43}=\n"
+        f"            got:    {_CARGO_NEXT_HASH}\n"
+    ))
 
 
 def _wheel(name, version, tag="py3-none-any"):
@@ -66,8 +77,24 @@ class DependencyRefreshTests(unittest.TestCase):
             (source / "aoe-plugin.toml").write_text('[runtime]\ncommand = ["worker"]\n')
         self.pins = {"plugins": {}}
 
-    def refresh(self, plugin):
-        refresh_dependencies(self.pins, {_PREFIX + plugin: (self.old, self.new)}, root=self.root)
+    def refresh(self, plugin, *, verify=False):
+        refresh_dependencies(self.pins, {_PREFIX + plugin: (self.old, self.new)}, root=self.root, verify=verify)
+
+    def set_up_cron(self):
+        for source in (self.old, self.new):
+            (source / "Cargo.toml").write_text(_CARGO_MANIFEST)
+            (source / "Cargo.lock").write_text(_CARGO_LOCK)
+        self.pins["plugins"][_PREFIX + "cron"] = {"version": "1.0.0", "cargoHash": _CARGO_HASH}
+        (self.root / "flake.lock").write_text(json.dumps({
+            "root": "root",
+            "nodes": {
+                "root": {"inputs": {"nixpkgs": "nixpkgs"}},
+                "nixpkgs": {"locked": {
+                    "type": "github", "owner": "nixos", "repo": "nixpkgs", "rev": "b" * 40,
+                    "narHash": "sha256-" + "A" * 43 + "=",
+                }},
+            },
+        }))
 
     def test_freebuf_updates_compiler_and_transitive_pins(self):
         for source in (self.old, self.new):
@@ -93,6 +120,15 @@ class DependencyRefreshTests(unittest.TestCase):
         pins = self.pins["freebufBuildDependencies"]
         self.assertEqual(pins["typescript"]["url"], packages["node_modules/typescript"]["resolved"])
         self.assertEqual(pins["undici-types"]["hash"], packages["node_modules/undici-types"]["integrity"])
+
+        offline_sources = {_PREFIX + "aoe-freebuf": self.new, _PREFIX + "cron": self.root / "unavailable"}
+        check_lock_pins(self.pins, offline_sources)
+        before = deepcopy(self.pins)
+        packages["node_modules/undici-types"]["integrity"] = "sha512-" + "B" * 86 + "=="
+        lock.write_text(json.dumps({"lockfileVersion": 3, "packages": packages}))
+        with self.assertRaisesRegex(ValueError, "npm dependency pins do not match package-lock.json"):
+            check_lock_pins(self.pins, offline_sources)
+        self.assertEqual(self.pins, before)
 
         packages["node_modules/@types/node/node_modules/undici-types"] = packages["node_modules/undici-types"]
         lock.write_text(json.dumps({"lockfileVersion": 3, "packages": packages}))
@@ -141,6 +177,15 @@ dependencies = [
         self.assertEqual(wheels["github"], [_wheel("httpx", "0.28.1")])
         self.assertEqual(wheels["linear"], [_wheel("httpx", "0.29.0"), _wheel("newcompat", "1.0.0")])
 
+        offline_sources = {_PREFIX + "linear": self.new}
+        check_lock_pins(self.pins, offline_sources)
+        before = deepcopy(self.pins)
+        (self.new / "uv.lock").write_text(lock.replace("newcompat-1.0.0", "newcompat-1.0.1")
+                                           .replace('version = "1.0.0"', 'version = "1.0.1"'))
+        with self.assertRaisesRegex(ValueError, "wheel pins do not match uv.lock"):
+            check_lock_pins(self.pins, offline_sources)
+        self.assertEqual(self.pins, before)
+
         (self.new / "uv.lock").write_text(lock.replace('specifier = ">=0.27"', 'specifier = ">=0.26"'))
         with self.assertRaisesRegex(ValueError, "disagree on runtime requirements"):
             self.refresh("linear")
@@ -187,32 +232,41 @@ requires-dist = [{ name = "pyyaml", specifier = ">=6.0.2" }]
         with self.assertRaisesRegex(ValueError, "expected one cp313"):
             self.refresh("github")
 
-    def test_cron_hash_tracks_raw_lock_bytes_and_refuses_new_registries(self):
-        for source in (self.old, self.new):
-            (source / "Cargo.toml").write_text(_CARGO_MANIFEST)
-        (self.old / "Cargo.lock").write_text(_CARGO_LOCK)
-        (self.new / "Cargo.lock").write_text("# New lock comment\n" + _CARGO_LOCK)
-        self.pins["plugins"][_PREFIX + "cron"] = {"cargoHash": "old-hash"}
-        (self.root / "flake.lock").write_text(json.dumps({
-            "root": "root",
-            "nodes": {
-                "root": {"inputs": {"nixpkgs": "nixpkgs"}},
-                "nixpkgs": {"locked": {
-                    "type": "github", "owner": "nixos", "repo": "nixpkgs", "rev": "b" * 40,
-                    "narHash": "sha256-" + "A" * 43 + "=",
-                }},
-            },
-        }))
-        updated_hash = "sha256-" + "B" * 42 + "A="
-        diagnostic = (
-            "error: hash mismatch in fixed-output derivation '/nix/store/xyz-plugin-cron-worker-vendor-staging.drv':\n"
-            f"         specified: sha256-{'A' * 43}=\n"
-            f"            got:    {updated_hash}\n"
-        )
+    def test_cron_resolves_manifest_only_changes_without_rehashing(self):
+        self.set_up_cron()
+        manifest = self.new / "Cargo.toml"
+        manifest.write_text(_CARGO_MANIFEST.replace('serde = "1"', 'serde = "=1.0.1"'))
         with patch("aoe_plugin_dependencies.subprocess.run",
-                   return_value=subprocess.CompletedProcess(["nix"], 1, stderr=diagnostic)):
+                   return_value=subprocess.CompletedProcess(["nix"], 0, stderr="")):
             self.refresh("cron")
-        self.assertEqual(self.pins["plugins"][_PREFIX + "cron"]["cargoHash"], updated_hash)
+        self.assertEqual(self.pins["plugins"][_PREFIX + "cron"]["cargoHash"], _CARGO_HASH)
+
+        manifest.write_text(_CARGO_MANIFEST.replace('serde = "1"', 'serde = "^2"'))
+        for verify in (True, False):
+            with self.subTest(verify=verify):
+                with patch("aoe_plugin_dependencies.subprocess.run",
+                           return_value=subprocess.CompletedProcess(["nix"], 1, stderr="failed to select serde")):
+                    with self.assertRaisesRegex(ValueError, "failed to select serde"):
+                        self.refresh("cron", verify=verify)
+                self.assertEqual(self.pins["plugins"][_PREFIX + "cron"]["cargoHash"], _CARGO_HASH)
+
+    def test_cron_rejects_resolution_failure_even_after_rehashing(self):
+        self.set_up_cron()
+        (self.new / "Cargo.toml").write_text(_CARGO_MANIFEST.replace('serde = "1"', 'serde = "^2"'))
+        (self.new / "Cargo.lock").write_text("# New lock comment\n" + _CARGO_LOCK)
+        failed_resolution = subprocess.CompletedProcess(["nix"], 1, stderr="failed to select serde")
+        with patch("aoe_plugin_dependencies.subprocess.run", side_effect=[_cargo_probe_result(), failed_resolution]):
+            with self.assertRaisesRegex(ValueError, "failed to select serde"):
+                self.refresh("cron")
+        self.assertEqual(self.pins["plugins"][_PREFIX + "cron"]["cargoHash"], _CARGO_HASH)
+
+    def test_cron_hash_tracks_raw_lock_bytes_and_refuses_new_registries(self):
+        self.set_up_cron()
+        (self.new / "Cargo.lock").write_text("# New lock comment\n" + _CARGO_LOCK)
+        with patch("aoe_plugin_dependencies.subprocess.run",
+                   side_effect=[_cargo_probe_result(), subprocess.CompletedProcess(["nix"], 0, stderr="")]):
+            self.refresh("cron")
+        self.assertEqual(self.pins["plugins"][_PREFIX + "cron"]["cargoHash"], _CARGO_NEXT_HASH)
 
         (self.new / "Cargo.lock").write_text(_CARGO_LOCK.replace("https://github.com/rust-lang/crates.io-index",
                                                                 "https://registry.example.org/index"))

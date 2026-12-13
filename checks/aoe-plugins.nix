@@ -95,6 +95,34 @@ assert package.aoePluginCatalog.drvPath != ungranted.aoePluginCatalog.drvPath;
 assert empty.aoeUnwrapped.drvPath == subset.aoeUnwrapped.drvPath;
 assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
 {
+  aoe-plugin-locks =
+    let
+      sources = pkgs.writeText "aoe-worker-sources.json" (
+        builtins.toJSON (
+          lib.genAttrs [
+            freebuf
+            github
+            "agent-of-empires.linear"
+          ] (id: "${packages.${id}.src}")
+        )
+      );
+    in
+    pkgs.runCommand "check-aoe-plugin-locks" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+      python3 - ${../scripts/aoe_plugin_dependencies.py} \
+        ${../home-manager/modules/development/pins/aoe-plugins.json} ${sources} <<'PY'
+      import json
+      import runpy
+      import sys
+      from pathlib import Path
+
+      helper, pins_file, sources_file = map(Path, sys.argv[1:])
+      validate = runpy.run_path(str(helper))["check_lock_pins"]
+      validate(json.loads(pins_file.read_bytes()), {
+          key: Path(source) for key, source in json.loads(sources_file.read_bytes()).items()
+      })
+      PY
+      touch "$out"
+    '';
   aoe-plugins =
     pkgs.runCommand "check-aoe-plugins"
       {

@@ -42,15 +42,24 @@ let
       // attrs
     );
 
-  # Only the runtime wheels selected by the tagged uv.lock files for Python 3.13.
+  # Install only the wheels selected by the tagged uv.lock, without resolving.
   installWheels =
     wheels:
+    let
+      filenames = map (wheel: lib.escapeShellArg (baseNameOf wheel.url)) wheels;
+    in
     ''
-      mkdir -p "$out/.aoe-build/site-packages"
-    ''
-    + lib.concatMapStringsSep "\n" (
-      wheel: ''unzip -q ${pkgs.fetchurl wheel} -d "$out/.aoe-build/site-packages"''
-    ) wheels;
+      wheelsDir=$(mktemp -d)
+      ${lib.concatMapStringsSep "\n" (
+        wheel: ''ln -s ${pkgs.fetchurl wheel} "$wheelsDir"/${lib.escapeShellArg (baseNameOf wheel.url)}''
+      ) wheels}
+      (
+        cd "$wheelsDir"
+        PYTHONPATH=${python.pkgs.installer}/${python.sitePackages} \
+          ${python}/bin/python3 -m installer --no-compile-bytecode \
+          --prefix "$out/.aoe-build" ${lib.concatStringsSep " " filenames}
+      )
+    '';
 
   wrapPython =
     {
@@ -61,7 +70,7 @@ let
     }:
     ''
       makeWrapper ${python}/bin/python3 "$out/${launcher}" \
-        --set PYTHONPATH "$out/src${lib.optionalString hasWheels ":$out/.aoe-build/site-packages"}" \
+        --set PYTHONPATH "$out/src${lib.optionalString hasWheels ":$out/.aoe-build/${python.sitePackages}"}" \
         --prefix PATH : "${toolPath}" \
         --add-flags "-s -B -m aoe_${name}_plugin.main"
     '';
@@ -72,10 +81,7 @@ let
       wheels = pins.pythonWheels;
     in
     {
-      nativeBuildInputs = [
-        pkgs.makeWrapper
-        pkgs.unzip
-      ];
+      nativeBuildInputs = [ pkgs.makeWrapper ];
       postInstall =
         installWheels (wheels.shared ++ wheels.${name} ++ extraWheels)
         + "\n"

@@ -91,25 +91,36 @@ class PinRefreshTests(unittest.TestCase):
         self.assertEqual(self.pins.read_bytes(), updated)
         self.assertEqual(self.invoke("--check", candidates=())[0], 0)
 
-    def test_check_rejects_stale_artifact_and_dependencies_even_when_attested(self):
+    def test_both_modes_reject_stale_artifacts_and_dependencies_even_when_attested(self):
         pin = json.loads(self.original)
         pin["plugins"][PLUGIN]["hash"] = NEW_HASH
         self.pins.write_text(json.dumps(pin))
         stale_hash = self.pins.read_bytes()
-        status, message = self.invoke("--check", current=self.previous)
-        self.assertEqual(status, 1)
-        self.assertIn("fetched source does not match", message)
-        self.assertEqual(self.pins.read_bytes(), stale_hash)
+        for mode in ("--check", "--update"):
+            status, message = self.invoke(mode, current=self.previous)
+            self.assertEqual(status, 1)
+            self.assertIn("fetched source does not match", message)
+            self.assertEqual(self.pins.read_bytes(), stale_hash)
 
         self.pins.write_bytes(self.original)
 
         def recompute(expected, *_args, **_kwargs):
             expected["unrelated"]["version"] = "2.0.0"
 
-        status, message = self.invoke("--check", current=self.previous, dependencies=recompute)
+        for mode in ("--check", "--update"):
+            status, message = self.invoke(mode, current=self.previous, dependencies=recompute)
+            self.assertEqual(status, 1)
+            self.assertIn("dependency pins do not match", message)
+            self.assertEqual(self.pins.read_bytes(), self.original)
+
+    def test_invalid_archive_does_not_hide_an_attested_alternative(self):
+        (self.wrong / ".aoe-build").mkdir()
+        status, message = self.invoke("--update", candidates=(WRONG,))
         self.assertEqual(status, 1)
-        self.assertIn("dependency pins do not match", message)
+        self.assertIn("ships an unattested .aoe-build directory", message)
         self.assertEqual(self.pins.read_bytes(), self.original)
+        self.assertEqual(self.invoke("--update")[0], 0)
+        self.assertEqual(json.loads(self.pins.read_bytes())["plugins"][PLUGIN]["rev"], NEW)
 
     def test_noop_when_only_featured_metadata_changes(self):
         current = {PLUGIN: {**self.previous[PLUGIN], "suggestions": True}}

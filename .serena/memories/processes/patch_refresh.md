@@ -232,9 +232,9 @@ to the local derivations, like other source-built packages in this repository.
 
 Run `bash scripts/fix-nix-hashes.sh update <base-ref>` only in an isolated CI
 checkout with a clean index and working tree. Commit the lock change before
-running it: selection compares `HEAD` against the merge base. The updater sets
-repository-local Git author config, stages all three pin paths and commits the
-whole index if nonempty. It does not push.
+running it: selection compares `HEAD` against the merge base. The updater
+validates candidate pins before writing tracked files. It commits only changed
+pin paths with a per-command bot identity. It does not push.
 
 There is no standalone, non-committing updater command. For local recalculation,
 use the committed candidate lock in a clean temporary clone. Replay the

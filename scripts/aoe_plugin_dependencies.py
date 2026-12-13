@@ -202,15 +202,42 @@ def _python_pins(pins, updated, yaml):
     }, "pyyaml": pins["pyyaml"] if yaml is None else yaml}
 
 
+def check_lock_pins(pins, sources):
+    """Check npm and Python pins for the supplied plugin sources without changing pins."""
+    python = {}
+    yaml = None
+    for plugin in (_FREEBUF, *(_PREFIX + worker for worker in _PYTHON)):
+        if plugin not in sources:
+            continue
+        try:
+            if plugin == _FREEBUF:
+                _require(_freebuf(sources[plugin]) == pins["freebufBuildDependencies"],
+                         "npm dependency pins do not match package-lock.json")
+            else:
+                worker = plugin.removeprefix(_PREFIX)
+                python[worker], platforms = _python_wheels(sources[plugin], worker)
+                if platforms is not None:
+                    yaml = platforms
+        except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
+            raise ValueError(f"{plugin}: {error}") from error
+    if python:
+        try:
+            wheels = pins["pythonWheels"]
+            _require(_python_pins(wheels, python, yaml) == wheels, "wheel pins do not match uv.lock")
+        except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
+            raise ValueError(f"pythonWheels: {error}") from error
+
+
 def _cargo_inputs(source):
     manifest = _toml(source / "Cargo.toml")
     _require(manifest.keys() <= {"package", "bin", "dependencies"} and
-             manifest["package"]["name"] == "plugin-cron" and
+             manifest["package"]["name"] == "plugin-cron" and "workspace" not in manifest["package"] and
              manifest["bin"] == [{"name": "plugin-cron-worker", "path": "src/main.rs"}] and
              not any((source / file).exists() for file in (".cargo/config", ".cargo/config.toml")),
              "unsupported Cargo workspace, binary or registry configuration")
-    for spec in manifest["dependencies"].values():
-        _require(isinstance(spec, str) or not ({"path", "git", "registry", "workspace"} & spec.keys()),
+    for spec in manifest.get("dependencies", {}).values():
+        _require(isinstance(spec, str) or
+                 not ({"path", "git", "registry", "registry-index", "registry_index", "workspace"} & spec.keys()),
                  "unsupported Cargo dependency source")
     data = _file(source / "Cargo.lock")
     lock = tomllib.loads(data.decode("utf-8"))
@@ -227,15 +254,11 @@ def _cargo_inputs(source):
             local.append(package)
     _require(len(local) == 1 and local[0]["name"] == "plugin-cron" and
              local[0]["version"] == manifest["package"]["version"], "unsupported local Cargo packages")
-    dependencies = manifest["dependencies"]
-    names = {name if isinstance(spec, str) else spec.get("package", name) for name, spec in dependencies.items()}
-    _require({ref.split(" ", 1)[0] for ref in local[0].get("dependencies", [])} == names,
-             "Cargo.toml and Cargo.lock disagree on direct dependencies")
     # Staging includes the original lock bytes, even when only comments change.
-    return dependencies, lock, data
+    return data
 
 
-def _cargo_hash(source, root):
+def _cargo_env(source, root, version):
     lock = json.loads((root / "flake.lock").read_bytes())
     nodes = lock["nodes"]
     locked = nodes[nodes[lock["root"]]["inputs"]["nixpkgs"]]["locked"]
@@ -243,24 +266,51 @@ def _cargo_hash(source, root):
              re.fullmatch(r"[0-9a-f]{40}", locked["rev"]) and re.fullmatch(_SRI256, locked["narHash"]),
              "unsupported locked nixpkgs input")
     nixpkgs = {key: locked[key] for key in ("type", "owner", "repo", "rev", "narHash")}
-    # Evaluate only the fixed-output staging derivation from our pinned nixpkgs.
-    # It reads Cargo.lock and downloads registry archives, without building code.
-    proc = subprocess.run(
-        ["nix", "build", "--impure", "--no-link", "--expr", '''
+    return dict(os.environ, AOE_PLUGIN_NIXPKGS=json.dumps(nixpkgs), AOE_PLUGIN_CRON_SOURCE=str(source),
+                AOE_PLUGIN_CRON_NAME=f"plugin-cron-worker-{version}")
+
+
+def _cargo_build(env, target, *, cargo_hash=""):
+    return subprocess.run(
+        ["nix", "build", "--impure", "--no-link", "--expr", """
           let
             nixpkgs = builtins.fetchTree (builtins.fromJSON (builtins.getEnv "AOE_PLUGIN_NIXPKGS"));
             pkgs = import nixpkgs.outPath { system = builtins.currentSystem; };
-          in (pkgs.rustPlatform.fetchCargoVendor {
-            name = "plugin-cron-worker";
+            name = builtins.getEnv "AOE_PLUGIN_CRON_NAME";
             src = builtins.storePath (builtins.getEnv "AOE_PLUGIN_CRON_SOURCE");
-            hash = pkgs.lib.fakeHash;
-          }).vendorStaging
-        '''],
-        env=dict(os.environ, AOE_PLUGIN_NIXPKGS=json.dumps(nixpkgs), AOE_PLUGIN_CRON_SOURCE=str(source)),
+            hash = builtins.getEnv "AOE_PLUGIN_CRON_HASH";
+            vendor = pkgs.rustPlatform.fetchCargoVendor {
+              inherit name src;
+              hash = if hash == "" then pkgs.lib.fakeHash else hash;
+            };
+          in {
+            staging = vendor.vendorStaging;
+            # Resolve the full graph without compiling or executing any plugin code.
+            check = pkgs.runCommand "plugin-cron-lock-check" {
+              nativeBuildInputs = [ pkgs.cargo pkgs.rustc ];
+            } ''
+              export CARGO_HOME="$TMPDIR/cargo"
+              mkdir -p "$CARGO_HOME"
+              cmp "${src}/Cargo.lock" "${vendor}/Cargo.lock"
+              substitute "${vendor}/.cargo/config.toml" "$CARGO_HOME/config.toml" \\
+                --subst-var-by vendor "${vendor}"
+              cargo metadata --format-version 1 --locked --offline \\
+                --manifest-path "${src}/Cargo.toml" > /dev/null
+              touch "$out"
+            '';
+          }
+        """, target],
+        env=dict(env, AOE_PLUGIN_CRON_HASH=cargo_hash),
         text=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=600,
     )
+
+
+def _cargo_hash(env):
+    # The staging derivation reads Cargo.lock and downloads registry archives.
+    proc = _cargo_build(env, "staging")
+    staging = re.escape(env["AOE_PLUGIN_CRON_NAME"] + "-vendor-staging.drv")
     mismatch = re.findall(
-        r"hash mismatch in fixed-output derivation '[^'\n]*/[^/'\n]+-plugin-cron-worker-vendor-staging\.drv':\s*"
+        r"hash mismatch in fixed-output derivation '[^'\n]*/[^/'\n]+-" + staging + r"':\s*"
         r"specified:\s*sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\s*got:\s*(" + _SRI256 + r")",
         proc.stderr,
     )
@@ -303,16 +353,8 @@ def refresh_dependencies(pins, changes, *, root, verify=False):
                              f"{script} changed; review Nix packaging")
                 updates["freebufBuildDependencies"] = _freebuf(new)
             elif plugin == _CRON:
-                if verify:
-                    _cargo_inputs(new)
-                    cargo = new
-                else:
-                    old_deps, old_lock, old_data = _cargo_inputs(old)
-                    new_deps, new_lock, new_data = _cargo_inputs(new)
-                    _require(old_deps == new_deps or old_lock != new_lock,
-                             "Cargo.toml dependencies changed without updating Cargo.lock")
-                    if old_data != new_data:
-                        cargo = new
+                data = _cargo_inputs(new)
+                cargo = (new, not verify and _file(old / "Cargo.lock") != data)
             elif worker in _PYTHON:
                 python[worker], platforms = _python_wheels(new, worker)
                 if platforms is not None:
@@ -328,7 +370,16 @@ def refresh_dependencies(pins, changes, *, root, verify=False):
         updates["pythonWheels"] = _python_pins(pins["pythonWheels"], python, yaml)
     if cargo is not None:
         try:
-            pins["plugins"][_CRON]["cargoHash"] = _cargo_hash(cargo, root)
-        except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
+            source, rehash = cargo
+            pin = pins["plugins"][_CRON]
+            env = _cargo_env(source, root, pin["version"])
+            cargo_hash = _cargo_hash(env) if rehash else pin["cargoHash"]
+            _require(re.fullmatch(_SRI256, cargo_hash), "invalid Cron Cargo hash")
+            proc = _cargo_build(env, "check", cargo_hash=cargo_hash)
+            _require(proc.returncode == 0,
+                     f"Cargo.toml does not resolve under the locked Cron vendor:\n{proc.stderr.rstrip()}")
+            if rehash:
+                pin["cargoHash"] = cargo_hash
+        except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
             raise ValueError(f"{_CRON}: {error}") from error
     pins.update(updates)

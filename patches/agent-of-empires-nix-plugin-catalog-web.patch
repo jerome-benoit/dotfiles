@@ -1,7 +1,7 @@
-diff --git a/src/components/settings/PluginCard.tsx b/src/components/settings/PluginCard.tsx
+diff --git i/src/components/settings/PluginCard.tsx w/src/components/settings/PluginCard.tsx
 index 02458da..4f1ba31 100644
---- a/src/components/settings/PluginCard.tsx
-+++ b/src/components/settings/PluginCard.tsx
+--- i/src/components/settings/PluginCard.tsx
++++ w/src/components/settings/PluginCard.tsx
 @@ -22,7 +22,7 @@ export const PILL = "rounded px-1.5 py-0.5 font-mono text-[11px] md:text-meta le
  /** One installed plugin: identity, badges, access, update state, and controls. */
  export function PluginCard({
@@ -41,10 +41,36 @@ index 02458da..4f1ba31 100644
            {update?.needs_update && (
              <div className="mt-1 flex flex-wrap items-center gap-2">
                <span className="text-meta text-text-secondary">
-diff --git a/src/components/settings/PluginJobProgressModal.tsx b/src/components/settings/PluginJobProgressModal.tsx
+diff --git i/src/components/settings/PluginDetailModal.tsx w/src/components/settings/PluginDetailModal.tsx
+index ea0f889..96c75f7 100644
+--- i/src/components/settings/PluginDetailModal.tsx
++++ w/src/components/settings/PluginDetailModal.tsx
+@@ -22,11 +22,12 @@ interface Props {
+   /** Known fields shown while fetching and for non-GitHub sources. */
+   fallback?: Fallback;
+   installCommand?: string;
++  installBlockReason?: string;
+   onClose: () => void;
+ }
+ 
+ /** One plugin's screenshots, version, access and release list. Remount per source. */
+-export function PluginDetailModal({ source, title, fallback, installCommand, onClose }: Props) {
++export function PluginDetailModal({ source, title, fallback, installCommand, installBlockReason, onClose }: Props) {
+   const isGithub = source.startsWith("gh:");
+   const [detail, setDetail] = useState<PluginDetail | null>(null);
+   const [error, setError] = useState<string | null>(null);
+@@ -168,6 +169,7 @@ export function PluginDetailModal({ source, title, fallback, installCommand, onC
+         </ModalSection>
+       )}
+ 
++      {installBlockReason && <p className="text-meta text-status-warning">{installBlockReason}</p>}
+       {installCommand && (
+         <p className="text-meta text-text-secondary">
+           Install in a terminal: <code>{installCommand}</code>
+diff --git i/src/components/settings/PluginJobProgressModal.tsx w/src/components/settings/PluginJobProgressModal.tsx
 index a3df934..c6cf690 100644
---- a/src/components/settings/PluginJobProgressModal.tsx
-+++ b/src/components/settings/PluginJobProgressModal.tsx
+--- i/src/components/settings/PluginJobProgressModal.tsx
++++ w/src/components/settings/PluginJobProgressModal.tsx
 @@ -7,12 +7,14 @@ import { PluginModal } from "./PluginModal";
  interface PluginJobProgressModalProps {
    jobId: string;
@@ -85,16 +111,16 @@ index a3df934..c6cf690 100644
  
    useEffect(() => {
      const el = logRef.current;
-diff --git a/src/components/settings/PluginMarketplace.tsx b/src/components/settings/PluginMarketplace.tsx
-index 305d33b..94c6822 100644
---- a/src/components/settings/PluginMarketplace.tsx
-+++ b/src/components/settings/PluginMarketplace.tsx
+diff --git i/src/components/settings/PluginMarketplace.tsx w/src/components/settings/PluginMarketplace.tsx
+index 305d33b..d220b18 100644
+--- i/src/components/settings/PluginMarketplace.tsx
++++ w/src/components/settings/PluginMarketplace.tsx
 @@ -3,13 +3,13 @@ import { Sparkles } from "lucide-react";
  import { BUTTON_PRIMARY_SM, BUTTON_SECONDARY, CARD, INPUT } from "../../lib/surfaces";
  import { PanelMessage } from "../panelParts";
  import { PILL } from "./PluginCard";
 -import { sourceFromCommand, type PluginMarketplaceState } from "./pluginFlows";
-+import { marketplaceInstallCommand, sourceFromCommand, type PluginMarketplaceState } from "./pluginFlows";
++import { MARKETPLACE_CONFLICT_MESSAGE, marketplaceInstallCommand, type PluginMarketplaceState } from "./pluginFlows";
  import { isImeComposing } from "../../lib/ime";
  
  interface Props {
@@ -112,12 +138,12 @@ index 305d33b..94c6822 100644
              shown.map((r) => {
 -              const source = sourceFromCommand(r.install_command);
 +              const installCommand = marketplaceInstallCommand(r, installedSources);
-+              const installed = installCommand === undefined;
-+              const source = installed ? "" : sourceFromCommand(installCommand);
++              const conflict = r.badge === "conflict";
++              const installed = !conflict && installCommand === undefined;
                return (
                  <div
                    key={r.slug}
-@@ -122,16 +124,16 @@ export function PluginMarketplace({ market, installedSources, onOpenDetail }: Pr
+@@ -122,16 +124,25 @@ export function PluginMarketplace({ market, installedSources, onOpenDetail }: Pr
                      <button
                        type="button"
                        className="cursor-pointer font-medium text-text-primary hover:underline"
@@ -128,21 +154,32 @@ index 305d33b..94c6822 100644
                        {r.slug}
                      </button>
 -                    <span className={`${PILL} bg-accent-500/20 text-accent-500`}>{r.badge}</span>
-+                    <span className={`${PILL} bg-accent-500/20 text-accent-500`}>{installed ? "installed" : r.badge}</span>
++                    {conflict ? (
++                      <span className={`${PILL} bg-status-warning/20 text-status-warning`}>ID conflict</span>
++                    ) : (
++                      <span className={`${PILL} bg-accent-500/20 text-accent-500`}>{installed ? "installed" : r.badge}</span>
++                    )}
++                    {conflict && r.featured && (
++                      <span className={`${PILL} bg-accent-500/20 text-accent-500`}>featured</span>
++                    )}
                      {r.suggestions && (
                        <span
                          className={`${PILL} inline-flex items-center gap-1 border border-brand-600/60 text-brand-400`}
 -                        title={`This plugin can suggest Sessions. Turn it on in Settings › Suggestions${r.badge === "installed" ? "" : " after installing"}.`}
-+                        title={`This plugin can suggest Sessions. Turn it on in Settings › Suggestions${installed ? "" : " after installing"}.`}
++                        title={conflict
++                          ? "This plugin can suggest Sessions."
++                          : `This plugin can suggest Sessions. Turn it on in Settings › Suggestions${installed ? "" : " after installing"}.`}
                          data-testid={`plugins-suggestions-chip-${r.slug}`}
                        >
                          <Sparkles className="size-3" aria-hidden="true" />
-@@ -150,22 +152,24 @@ export function PluginMarketplace({ market, installedSources, onOpenDetail }: Pr
+@@ -150,22 +161,26 @@ export function PluginMarketplace({ market, installedSources, onOpenDetail }: Pr
                    </div>
                    {r.description && <p className="mt-1 leading-normal text-text-secondary">{r.description}</p>}
                    <div className="mt-2 flex flex-wrap items-center gap-2">
 -                    {r.badge === "installed" || installedSources.has(source) ? (
-+                    {installed ? (
++                    {conflict ? (
++                      <span className="text-status-warning">{MARKETPLACE_CONFLICT_MESSAGE}</span>
++                    ) : installed ? (
                        <span className="text-text-secondary">Installed.</span>
                      ) : (
 -                      <button
@@ -159,10 +196,10 @@ index 305d33b..94c6822 100644
 +                          type="button"
 +                          className={BUTTON_PRIMARY_SM}
 +                          disabled={previewingSource !== null}
-+                          onClick={() => void install(source)}
++                          onClick={() => void install(r.slug)}
 +                          data-testid={`plugins-install-${r.slug}`}
 +                        >
-+                          {previewingSource === source ? "Checking…" : "Install"}
++                          {previewingSource === r.slug ? "Checking…" : "Install"}
 +                        </button>
 +                        <span className="text-meta text-text-secondary">
 +                          or in a terminal: <code>{installCommand}</code>
@@ -175,10 +212,10 @@ index 305d33b..94c6822 100644
                    </div>
                  </div>
                );
-diff --git a/src/components/settings/PluginsSettings.tsx b/src/components/settings/PluginsSettings.tsx
-index a98d373..084704d 100644
---- a/src/components/settings/PluginsSettings.tsx
-+++ b/src/components/settings/PluginsSettings.tsx
+diff --git i/src/components/settings/PluginsSettings.tsx w/src/components/settings/PluginsSettings.tsx
+index a98d373..907d964 100644
+--- i/src/components/settings/PluginsSettings.tsx
++++ w/src/components/settings/PluginsSettings.tsx
 @@ -1,4 +1,4 @@
 -import { useCallback, useEffect, useRef, useState } from "react";
 +import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -190,7 +227,7 @@ index a98d373..084704d 100644
  import { PluginMarketplace } from "./PluginMarketplace";
  import { PluginUpdateConsentModal } from "./PluginUpdateConsentModal";
 -import { usePluginMarketplace, usePluginUpdates, type PluginJobRef } from "./pluginFlows";
-+import { marketplaceInstallCommand, usePluginMarketplace, usePluginUpdates, type PluginJobRef } from "./pluginFlows";
++import { MARKETPLACE_CONFLICT_MESSAGE, marketplaceInstallCommand, usePluginMarketplace, usePluginUpdates, type PluginJobRef } from "./pluginFlows";
  
  const WEB_PLUGIN_ID = "aoe.web";
  
@@ -416,7 +453,7 @@ index a98d373..084704d 100644
              </PanelMessage>
            )}
  
-@@ -214,7 +319,16 @@ export function PluginsSettings({
+@@ -214,7 +319,17 @@ export function PluginsSettings({
          </div>
        )}
  
@@ -428,13 +465,14 @@ index a98d373..084704d 100644
 +          title={detail.title}
 +          fallback={detail.fallback}
 +          installCommand={detailCommand}
++          installBlockReason={detailResult?.badge === "conflict" ? MARKETPLACE_CONFLICT_MESSAGE : undefined}
 +          onClose={() => setDetail(null)}
 +        />
 +      )}
  
        {review && (
          <PluginUpdateConsentModal
-@@ -265,9 +379,13 @@ export function PluginsSettings({
+@@ -265,9 +380,13 @@ export function PluginsSettings({
          >
            <div className={`w-full max-w-sm ${DIALOG} p-5 text-sm`} onClick={(e) => e.stopPropagation()}>
              <h2 className="mb-2 text-[15px] font-semibold text-text-primary">Uninstall {confirmUninstall.name}?</h2>
@@ -450,7 +488,7 @@ index a98d373..084704d 100644
              </p>
              <div className="flex justify-end gap-2">
                <button
-@@ -295,10 +413,8 @@ export function PluginsSettings({
+@@ -295,10 +414,8 @@ export function PluginsSettings({
          <PluginJobProgressModal
            jobId={job.id}
            title={job.title}
@@ -463,10 +501,10 @@ index a98d373..084704d 100644
          />
        )}
      </div>
-diff --git a/src/components/settings/__tests__/PluginsSettings.test.tsx b/src/components/settings/__tests__/PluginsSettings.test.tsx
-index e28435f..d356eba 100644
---- a/src/components/settings/__tests__/PluginsSettings.test.tsx
-+++ b/src/components/settings/__tests__/PluginsSettings.test.tsx
+diff --git i/src/components/settings/__tests__/PluginsSettings.test.tsx w/src/components/settings/__tests__/PluginsSettings.test.tsx
+index e28435f..bd63151 100644
+--- i/src/components/settings/__tests__/PluginsSettings.test.tsx
++++ w/src/components/settings/__tests__/PluginsSettings.test.tsx
 @@ -4,9 +4,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
  
@@ -682,7 +720,7 @@ index e28435f..d356eba 100644
    it("discloses plugin agent commands when they are the only install access", async () => {
      if (installConsent.kind !== "ok") throw new Error("expected an install consent fixture");
      api.previewPluginInstall.mockResolvedValue({
-@@ -644,36 +766,133 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -644,36 +766,156 @@ describe("marketplace suggestions badge and filter", () => {
      await screen.findByTestId("plugins-discover-result-gh:acme/tracker");
      expect(screen.queryByTestId("plugins-discover-result-gh:acme/widget")).toBeNull();
      expect(screen.getByTestId("plugins-filter-suggestions").getAttribute("aria-pressed")).toBe("true");
@@ -707,6 +745,29 @@ index e28435f..d356eba 100644
 +    await click("plugins-discover-open-gh:acme/tracker");
 +    const detail = await screen.findByTestId("plugin-detail-modal");
 +    expect(within(detail).queryByText(TRACKER.install_command)).toBeNull();
++  });
++
++  it("does not offer installation for a conflicting plugin ID", async () => {
++    api.discoverPlugins.mockResolvedValue({
++      kind: "ok",
++      results: [{ ...TRACKER, badge: "conflict", featured: true }],
++    });
++    renderWith();
++    await click("plugins-tab-marketplace");
++    await click("plugins-discover");
++    const row = within(await screen.findByTestId("plugins-discover-result-gh:acme/tracker"));
++    const conflict = "A different copy with this plugin ID is already installed.";
++    expect(row.getByText("ID conflict")).toBeTruthy();
++    expect(row.getByText("featured")).toBeTruthy();
++    expect(row.getByText(conflict)).toBeTruthy();
++    expect(row.queryByText("Installed.")).toBeNull();
++    expect(row.queryByRole("button", { name: "Install" })).toBeNull();
++    expect(row.queryByText(TRACKER.install_command)).toBeNull();
++
++    await click("plugins-discover-open-gh:acme/tracker");
++    const detail = within(await screen.findByTestId("plugin-detail-modal"));
++    expect(detail.getByText(conflict)).toBeTruthy();
++    expect(detail.queryByText(TRACKER.install_command)).toBeNull();
    });
  
    it("a later search wins over a slower deep-link search", async () => {
@@ -823,7 +884,7 @@ index e28435f..d356eba 100644
    it("explains an empty filtered list", async () => {
      api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [WIDGET] });
      renderWith();
-@@ -685,27 +904,254 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -685,27 +927,254 @@ describe("marketplace suggestions badge and filter", () => {
  });
  
  describe("uninstall and job progress", () => {
@@ -1082,10 +1143,10 @@ index e28435f..d356eba 100644
    });
  
    it("shows a failed job's error, bounded tail and actual Daemon-host log path", async () => {
-diff --git a/src/components/settings/pluginFlows.ts b/src/components/settings/pluginFlows.ts
-index 107502e..fab3daa 100644
---- a/src/components/settings/pluginFlows.ts
-+++ b/src/components/settings/pluginFlows.ts
+diff --git i/src/components/settings/pluginFlows.ts w/src/components/settings/pluginFlows.ts
+index 107502e..aed2fa9 100644
+--- i/src/components/settings/pluginFlows.ts
++++ w/src/components/settings/pluginFlows.ts
 @@ -1,4 +1,4 @@
 -import { useRef, useState } from "react";
 +import { useCallback, useRef, useState } from "react";
@@ -1263,13 +1324,15 @@ index 107502e..fab3daa 100644
      check,
      preview,
      approve,
-@@ -150,8 +201,19 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -150,8 +201,21 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
  /** The `gh:owner/repo` source taken from a discovery row's install command. */
  export const sourceFromCommand = (command: string) => command.replace(/^.*\binstall\s+/, "").trim();
  
++export const MARKETPLACE_CONFLICT_MESSAGE = "A different copy with this plugin ID is already installed.";
++
 +/** Discovery also recognizes installed Nix sources, which the installed list does not expose. */
 +export function marketplaceInstallCommand(result: PluginDiscoveryResult, installedSources: ReadonlySet<string>) {
-+  return result.badge === "installed" || installedSources.has(result.slug.toLowerCase())
++  return result.badge === "conflict" || result.badge === "installed" || installedSources.has(result.slug.toLowerCase())
 +    ? undefined
 +    : result.install_command;
 +}
@@ -1284,7 +1347,7 @@ index 107502e..fab3daa 100644
    const [query, setQuery] = useState("");
    const [suggestionsOnly, setSuggestionsOnly] = useState(initialSuggestionsOnly);
    const [results, setResults] = useState<PluginDiscoveryResult[] | null>(null);
-@@ -162,13 +224,15 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+@@ -162,13 +226,15 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
    const [installBusy, setInstallBusy] = useState(false);
    const [installError, setInstallError] = useState<string | null>(null);
  
@@ -1305,7 +1368,7 @@ index 107502e..fab3daa 100644
      if (res.kind === "ok") {
        setResults(res.results);
      } else {
-@@ -176,8 +240,27 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+@@ -176,8 +242,27 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
        setError(res.message);
      }
      setDiscovering(false);
@@ -1333,7 +1396,7 @@ index 107502e..fab3daa 100644
    /** Resolves `true` when the preview opened a consent. */
    const install = async (source: string): Promise<boolean> => {
      setPreviewingSource(source);
-@@ -222,7 +305,9 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+@@ -222,7 +307,9 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
      consent,
      installBusy,
      installError,
@@ -1344,10 +1407,10 @@ index 107502e..fab3daa 100644
      install,
      approveInstall,
      closeConsent: () => setConsent(null),
-diff --git a/src/lib/api.ts b/src/lib/api.ts
-index de4165e..a558243 100644
---- a/src/lib/api.ts
-+++ b/src/lib/api.ts
+diff --git i/src/lib/api.ts w/src/lib/api.ts
+index de4165e..88e2146 100644
+--- i/src/lib/api.ts
++++ w/src/lib/api.ts
 @@ -786,6 +786,9 @@ export interface PluginView {
    icon_asset_url: string | null;
    enabled: boolean;
@@ -1358,10 +1421,29 @@ index de4165e..a558243 100644
    /** Validation provenance: "builtin" | "featured" | "community" | "local" | "dev". */
    validation: string;
    source: string | null;
-diff --git a/tests/coverage-matrix.json b/tests/coverage-matrix.json
+@@ -869,14 +872,15 @@ export async function fetchPluginUpdates(): Promise<PluginUpdatesResult> {
+   }
+ }
+ 
+-/** One discovery result (`GET /api/plugins/discover`). Repo-level: the dashboard
+- *  has no install path, so it shows `install_command` for the user to copy. */
++/** One repository result from `GET /api/plugins/discover`. */
+ export interface PluginDiscoveryResult {
+   slug: string;
+   html_url: string;
+   description: string | null;
+   stars: number;
+-  badge: "installed" | "featured" | "unvetted";
++  badge: "installed" | "conflict" | "featured" | "unvetted";
++  /** Curated provenance, even when the repository is installed or has an ID conflict. */
++  featured?: boolean;
+   /** The featured index marks the manifest as declaring `[suggestions]`. */
+   suggestions: boolean;
+   install_command: string;
+diff --git i/tests/coverage-matrix.json w/tests/coverage-matrix.json
 index e807262..fe80711 100644
---- a/tests/coverage-matrix.json
-+++ b/tests/coverage-matrix.json
+--- i/tests/coverage-matrix.json
++++ w/tests/coverage-matrix.json
 @@ -54,6 +54,14 @@
        ],
        "notes": "Marketplace install and installed-plugin update previews display agent declarations and escape hostile text before approval."
@@ -1386,10 +1468,10 @@ index e807262..fe80711 100644
        "specs": [
          "src/components/settings/__tests__/PluginsSettings.test.tsx",
          "src/components/settings/__tests__/PluginIdentityIcon.test.tsx"
-diff --git a/tests/settings-dialog-escape.spec.ts b/tests/settings-dialog-escape.spec.ts
+diff --git i/tests/settings-dialog-escape.spec.ts w/tests/settings-dialog-escape.spec.ts
 index be35fe2..6d015a3 100644
---- a/tests/settings-dialog-escape.spec.ts
-+++ b/tests/settings-dialog-escape.spec.ts
+--- i/tests/settings-dialog-escape.spec.ts
++++ w/tests/settings-dialog-escape.spec.ts
 @@ -215,6 +215,7 @@ for (const terminal of ["succeeded", "failed", "gone"] as const) {
  
      state = terminal;

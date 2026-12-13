@@ -28,6 +28,10 @@ TREE_HASH = re.compile(r"sha256:[0-9a-f]{64}")
 NAR_HASH = re.compile(r"sha256-[A-Za-z0-9+/]{43}=")
 
 
+class InvalidSource(ValueError):
+    """The fetched source cannot represent an attested plugin tree."""
+
+
 def run(*args):
     return subprocess.run(args, check=True, stdout=subprocess.PIPE, text=True, timeout=300).stdout
 
@@ -88,16 +92,16 @@ def tree_hash(root):
         dirs[:] = [name for name in dirs if name not in skipped]
         for name in dirs:
             if (directory / name).is_symlink():
-                raise ValueError(f"symlink in plugin source: {directory / name}")
+                raise InvalidSource(f"symlink in plugin source: {directory / name}")
         for name in names:
             if name in skipped:
                 continue
             path = directory / name
             st = path.lstat()
             if stat.S_ISLNK(st.st_mode):
-                raise ValueError(f"symlink in plugin source: {path}")
+                raise InvalidSource(f"symlink in plugin source: {path}")
             if not stat.S_ISREG(st.st_mode):
-                raise ValueError(f"non-regular file in plugin source: {path}")
+                raise InvalidSource(f"non-regular file in plugin source: {path}")
             relative = path.relative_to(root).as_posix().replace("\\", "/").encode()
             files.append((relative, path, st.st_size))
     digest = hashlib.sha256(b"aoe-plugin-tree-hash-v1\0")
@@ -115,21 +119,31 @@ def raise_walk_error(error):
 
 def valid_source(path, plugin_id, version, digest):
     if os.path.lexists(path / ".aoe-build"):
-        raise ValueError(f"{plugin_id} {version} ships an unattested .aoe-build directory")
+        raise InvalidSource(f"{plugin_id} {version} ships an unattested .aoe-build directory")
     if tree_hash(path) != digest:
         return False
-    manifest = tomllib.loads((path / "aoe-plugin.toml").read_text())
-    return manifest["id"] == plugin_id and manifest["version"] == version
+    try:
+        manifest = tomllib.loads((path / "aoe-plugin.toml").read_text())
+    except (FileNotFoundError, UnicodeError, tomllib.TOMLDecodeError) as error:
+        raise InvalidSource(f"{plugin_id} {version} has no valid manifest") from error
+    return manifest.get("id") == plugin_id and manifest.get("version") == version
 
 
 def select_source(plugin_id, repo, version, digest):
     matches = []
+    rejected = []
     for revision in tag_commits(repo, version):
         path, nar_hash = prefetch(repo, revision)
-        if valid_source(path, plugin_id, version, digest):
-            matches.append((revision, nar_hash, path))
+        try:
+            if valid_source(path, plugin_id, version, digest):
+                matches.append((revision, nar_hash, path))
+        except InvalidSource as error:
+            rejected.append(f"{revision}: {error}")
     if len(matches) != 1:
-        raise ValueError(f"{plugin_id} {version}: expected one commit matching {digest}, found {len(matches)}")
+        detail = f" ({'; '.join(rejected)})" if rejected else ""
+        raise ValueError(
+            f"{plugin_id} {version}: expected one commit matching {digest}, found {len(matches)}{detail}"
+        )
     return matches[0]
 
 
@@ -153,27 +167,32 @@ def pinned_source(plugin_id, pin):
     return path
 
 
+def verify_dependencies(pins, sources, *, root):
+    if not sources:
+        return
+    expected = copy.deepcopy(pins)
+    refresh_dependencies(expected, {pid: (path, path) for pid, path in sources.items()}, root=root, verify=True)
+    if expected != pins:
+        raise ValueError("AoE plugin dependency pins do not match the selected source locks")
+
+
 def verify(pins, current, *, root):
     selected = list(selected_pins(pins, current))
     for plugin_id, pin, target in selected:
         if (pin["version"], pin["treeHash"]) != target:
             raise ValueError(f"{plugin_id}: AoE plugin pins need refreshing")
-    changes = {}
-    for plugin_id, pin, _ in selected:
-        path = pinned_source(plugin_id, pin)
-        changes[plugin_id] = (path, path)
-    expected = copy.deepcopy(pins)
-    refresh_dependencies(expected, changes, root=root, verify=True)
-    if expected != pins:
-        raise ValueError("AoE plugin dependency pins do not match the selected source locks")
+    sources = {plugin_id: pinned_source(plugin_id, pin) for plugin_id, pin, _ in selected}
+    verify_dependencies(pins, sources, root=root)
 
 
 def refresh(pins, previous, current, *, root):
     changes = {}
+    retained = {}
     for plugin_id, pin, new in selected_pins(pins, current):
         repo = pin["repo"]
         local = (pin["version"], pin["treeHash"])
         if local == new:
+            retained[plugin_id] = pinned_source(plugin_id, pin)
             continue
         if plugin_id not in previous:
             raise ValueError(f"{plugin_id}: newly featured plugin requires a recipe review")
@@ -189,6 +208,7 @@ def refresh(pins, previous, current, *, root):
         print(f"{plugin_id}: {old[0]} → {new[0]} ({new_rev})")
     if changes:
         refresh_dependencies(pins, changes, root=root)
+    verify_dependencies(pins, retained, root=root)
     return bool(changes)
 
 
