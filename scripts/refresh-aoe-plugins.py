@@ -2,6 +2,7 @@
 """Refresh the package catalog against the AoE revision selected in flake.lock."""
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -132,32 +133,56 @@ def select_source(plugin_id, repo, version, digest):
     return matches[0]
 
 
-def refresh(pins, previous, current, *, root):
+def selected_pins(pins, current):
     plugins = pins["plugins"]
     if current.keys() != plugins.keys():
         added = sorted(current.keys() - plugins.keys())
         removed = sorted(plugins.keys() - current.keys())
         raise ValueError(f"featured IDs changed (added: {added}, removed: {removed}); review the packaging recipes")
-    changes = {}
     for plugin_id, pin in plugins.items():
         repo = pin["repo"]
         if not REPO.fullmatch(repo):
             raise ValueError(f"invalid plugin repository: {repo!r}")
-        source = f"gh:{OWNER}/{repo}"
-        new = latest(current[plugin_id], source)
+        yield plugin_id, pin, latest(current[plugin_id], f"gh:{OWNER}/{repo}")
+
+
+def pinned_source(plugin_id, pin):
+    path, nar_hash = prefetch(pin["repo"], pin["rev"])
+    if nar_hash != pin["hash"] or not valid_source(path, plugin_id, pin["version"], pin["treeHash"]):
+        raise ValueError(f"{plugin_id}: fetched source does not match the recorded pin")
+    return path
+
+
+def verify(pins, current, *, root):
+    selected = list(selected_pins(pins, current))
+    for plugin_id, pin, target in selected:
+        if (pin["version"], pin["treeHash"]) != target:
+            raise ValueError(f"{plugin_id}: AoE plugin pins need refreshing")
+    changes = {}
+    for plugin_id, pin, _ in selected:
+        path = pinned_source(plugin_id, pin)
+        changes[plugin_id] = (path, path)
+    expected = copy.deepcopy(pins)
+    refresh_dependencies(expected, changes, root=root, verify=True)
+    if expected != pins:
+        raise ValueError("AoE plugin dependency pins do not match the selected source locks")
+
+
+def refresh(pins, previous, current, *, root):
+    changes = {}
+    for plugin_id, pin, new in selected_pins(pins, current):
+        repo = pin["repo"]
         local = (pin["version"], pin["treeHash"])
         if local == new:
             continue
         if plugin_id not in previous:
             raise ValueError(f"{plugin_id}: newly featured plugin requires a recipe review")
-        old = latest(previous[plugin_id], source)
+        old = latest(previous[plugin_id], f"gh:{OWNER}/{repo}")
         if local != old:
             raise ValueError(f"{plugin_id}: local pin is not the previous or selected attestation")
         if version_key(new[0]) < version_key(old[0]):
             raise ValueError(f"{plugin_id}: selected index would downgrade {old[0]} to {new[0]}; review the pin")
-        old_path, old_hash = prefetch(repo, pin["rev"])
-        if old_hash != pin["hash"] or not valid_source(old_path, plugin_id, *old):
-            raise ValueError(f"{plugin_id}: existing source does not match the previous pin")
+        old_path = pinned_source(plugin_id, pin)
         new_rev, new_hash, new_path = select_source(plugin_id, repo, *new)
         pin.update(version=new[0], rev=new_rev, hash=new_hash, treeHash=new[1])
         changes[plugin_id] = (old_path, new_path)
@@ -183,7 +208,7 @@ def atomic_write(path, pins):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--check", action="store_true", help="report drift without writing pins")
+    mode.add_argument("--check", action="store_true", help="verify sources and dependency pins without writing")
     mode.add_argument("--update", action="store_true", help="replace the pin file only after validation")
     parser.add_argument("--previous-aoe-rev", required=True)
     parser.add_argument("--aoe-rev", required=True)
@@ -192,14 +217,15 @@ def main():
     try:
         pins = json.loads(args.pins.read_text())
         current = featured(args.aoe_rev)
-        previous = current if args.previous_aoe_rev == args.aoe_rev else featured(args.previous_aoe_rev)
-        if not refresh(pins, previous, current, root=ROOT):
-            print("AoE plugin pins match the selected featured catalog")
-            return 0
         if args.check:
-            print("AoE plugin pins need refreshing", file=sys.stderr)
-            return 1
-        atomic_write(args.pins, pins)
+            verify(pins, current, root=ROOT)
+            print("AoE plugin sources and dependency pins match the selected featured catalog")
+            return 0
+        previous = current if args.previous_aoe_rev == args.aoe_rev else featured(args.previous_aoe_rev)
+        if refresh(pins, previous, current, root=ROOT):
+            atomic_write(args.pins, pins)
+        else:
+            print("AoE plugin pins match the selected featured catalog")
         return 0
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"ERROR: AoE plugin pins: {error}", file=sys.stderr)

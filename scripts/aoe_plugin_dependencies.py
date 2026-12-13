@@ -285,7 +285,7 @@ def _reminders_contract(source):
             [line for line in readme.splitlines() if b"remindctl" in line.lower()])
 
 
-def refresh_dependencies(pins, changes, *, root):
+def refresh_dependencies(pins, changes, *, root, verify=False):
     """Apply dependency pins for changed, verified source trees, or raise ValueError."""
     updates = {}
     python = {}
@@ -303,12 +303,16 @@ def refresh_dependencies(pins, changes, *, root):
                              f"{script} changed; review Nix packaging")
                 updates["freebufBuildDependencies"] = _freebuf(new)
             elif plugin == _CRON:
-                old_deps, old_lock, old_data = _cargo_inputs(old)
-                new_deps, new_lock, new_data = _cargo_inputs(new)
-                _require(old_deps == new_deps or old_lock != new_lock,
-                         "Cargo.toml dependencies changed without updating Cargo.lock")
-                if old_data != new_data:
+                if verify:
+                    _cargo_inputs(new)
                     cargo = new
+                else:
+                    old_deps, old_lock, old_data = _cargo_inputs(old)
+                    new_deps, new_lock, new_data = _cargo_inputs(new)
+                    _require(old_deps == new_deps or old_lock != new_lock,
+                             "Cargo.toml dependencies changed without updating Cargo.lock")
+                    if old_data != new_data:
+                        cargo = new
             elif worker in _PYTHON:
                 python[worker], platforms = _python_wheels(new, worker)
                 if platforms is not None:

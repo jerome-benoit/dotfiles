@@ -91,6 +91,26 @@ class PinRefreshTests(unittest.TestCase):
         self.assertEqual(self.pins.read_bytes(), updated)
         self.assertEqual(self.invoke("--check", candidates=())[0], 0)
 
+    def test_check_rejects_stale_artifact_and_dependencies_even_when_attested(self):
+        pin = json.loads(self.original)
+        pin["plugins"][PLUGIN]["hash"] = NEW_HASH
+        self.pins.write_text(json.dumps(pin))
+        stale_hash = self.pins.read_bytes()
+        status, message = self.invoke("--check", current=self.previous)
+        self.assertEqual(status, 1)
+        self.assertIn("fetched source does not match", message)
+        self.assertEqual(self.pins.read_bytes(), stale_hash)
+
+        self.pins.write_bytes(self.original)
+
+        def recompute(expected, *_args, **_kwargs):
+            expected["unrelated"]["version"] = "2.0.0"
+
+        status, message = self.invoke("--check", current=self.previous, dependencies=recompute)
+        self.assertEqual(status, 1)
+        self.assertIn("dependency pins do not match", message)
+        self.assertEqual(self.pins.read_bytes(), self.original)
+
     def test_noop_when_only_featured_metadata_changes(self):
         current = {PLUGIN: {**self.previous[PLUGIN], "suggestions": True}}
         self.assertEqual(self.invoke("--update", candidates=(), current=current)[0], 0)
