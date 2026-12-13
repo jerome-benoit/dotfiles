@@ -63,11 +63,13 @@ let
             local_plugin_jobs_pin_consent_and_preserve_dev_source plugin_manager::mouse_tests \
             lifecycle_jobs_start_and_stop_live_workers daemon_update_survives_tui_runtime_shutdown \
             plugin::host::tests::restart_worker plugin::host::tests::reconcile_ \
+            committed_disable_recovers_crashed_worker_during_another_restart \
             legacy_dev_install_unlinks_only_a_corroborated_entry \
             settings_loads_manual_plugin_missing_from_registry_cache \
             settings_reports_conflicts_without_losing_other_edits \
             plugin_resync_invalidates_affected_editors_and_rebinds_unrelated_fields \
-            update_check_uses_refreshed_embedded_registry \
+            update_check_uses_refreshed_embedded_registry discovery_uses_refreshed_embedded_registry \
+            telemetry::plugins::tests \
             --test-threads=1
           runHook postCheck
         '';

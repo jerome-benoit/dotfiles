@@ -1,3 +1,66 @@
+diff --git a/aoe-daemon-client/src/error.rs b/aoe-daemon-client/src/error.rs
+index 18f1c9d..15ad725 100644
+--- a/aoe-daemon-client/src/error.rs
++++ b/aoe-daemon-client/src/error.rs
+@@ -22,6 +22,7 @@ pub enum ApiErrorCode {
+     PluginTreeHashMismatch,
+     PluginJobActive,
+     PluginAlreadyInstalled,
++    PluginManagedByNix,
+     LifecycleLocked,
+     TrashIncomplete,
+     LifecycleSuperseded,
+@@ -130,6 +131,7 @@ impl ApiErrorCode {
+             Self::PluginTreeHashMismatch => "plugin_tree_hash_mismatch",
+             Self::PluginJobActive => "plugin_job_active",
+             Self::PluginAlreadyInstalled => "plugin_already_installed",
++            Self::PluginManagedByNix => "plugin_managed_by_nix",
+             Self::LifecycleLocked => "lifecycle_locked",
+             Self::TrashIncomplete => "trash_incomplete",
+             Self::LifecycleSuperseded => "lifecycle_superseded",
+@@ -238,6 +240,7 @@ impl ApiErrorCode {
+             | Self::AgentHooksNotApproved
+             | Self::PluginJobActive
+             | Self::PluginAlreadyInstalled
++            | Self::PluginManagedByNix
+             | Self::GroupNotEmpty
+             | Self::SessionNotRunning
+             | Self::SessionRunning
+@@ -345,6 +348,7 @@ impl ApiErrorCode {
+             b"plugin_tree_hash_mismatch" => Self::PluginTreeHashMismatch,
+             b"plugin_job_active" => Self::PluginJobActive,
+             b"plugin_already_installed" => Self::PluginAlreadyInstalled,
++            b"plugin_managed_by_nix" => Self::PluginManagedByNix,
+             b"lifecycle_locked" => Self::LifecycleLocked,
+             b"trash_incomplete" => Self::TrashIncomplete,
+             b"lifecycle_superseded" => Self::LifecycleSuperseded,
+@@ -811,6 +815,18 @@ mod tests {
+                 Some(ApiErrorCode::PluginJobActive),
+             ),
+             (StatusCode::BAD_GATEWAY, "plugin_job_active", false, None),
++            (
++                StatusCode::CONFLICT,
++                "plugin_managed_by_nix",
++                false,
++                Some(ApiErrorCode::PluginManagedByNix),
++            ),
++            (
++                StatusCode::BAD_GATEWAY,
++                "plugin_managed_by_nix",
++                false,
++                None,
++            ),
+             (
+                 StatusCode::CONFLICT,
+                 "account_swap_unavailable",
+@@ -1104,6 +1120,7 @@ mod tests {
+             PluginTreeHashMismatch,
+             PluginJobActive,
+             PluginAlreadyInstalled,
++            PluginManagedByNix,
+             LifecycleLocked,
+             TrashIncomplete,
+             LifecycleSuperseded,
 diff --git a/src/acp/client/http.rs b/src/acp/client/http.rs
 index 3b9ad48..3a12f8f 100644
 --- a/src/acp/client/http.rs
@@ -157,19 +220,33 @@ index d5651a0..7bfb5d4 100644
      }
  }
 diff --git a/src/plugin/discover.rs b/src/plugin/discover.rs
-index ba448f6..0ecc2fc 100644
+index ba448f6..d8b9172 100644
 --- a/src/plugin/discover.rs
 +++ b/src/plugin/discover.rs
-@@ -82,7 +82,7 @@ pub async fn discover(query: Option<&str>) -> Result<Vec<DiscoveryResult>> {
+@@ -72,6 +72,13 @@ pub struct DiscoveryResult {
+ }
+ 
+ pub async fn discover(query: Option<&str>) -> Result<Vec<DiscoveryResult>> {
++    discover_with_registry(query, super::registry).await
++}
++
++pub(crate) async fn discover_with_registry(
++    query: Option<&str>,
++    registry: impl FnOnce() -> std::sync::Arc<super::PluginRegistry>,
++) -> Result<Vec<DiscoveryResult>> {
+     let client = client()?;
+ 
+     let mut q = format!("topic:{PLUGIN_TOPIC} fork:false archived:false");
+@@ -82,7 +89,7 @@ pub async fn discover(query: Option<&str>) -> Result<Vec<DiscoveryResult>> {
      let repos = client.search_repositories(&q, 30).await?;
  
      let featured = FeaturedIndex::load()?;
 -    let installed = installed_slugs();
-+    let installed = installed_slugs(super::registry().all(), &featured);
++    let installed = installed_slugs(registry().all(), &featured);
      let badged = badge_repos(repos, &featured, &installed);
      let probes = probe_unvetted(&badged).await;
      Ok(rank(drop_missing(badged, &probes)))
-@@ -181,11 +181,17 @@ fn drop_missing(
+@@ -181,11 +188,17 @@ fn drop_missing(
          .collect()
  }
  
@@ -191,7 +268,7 @@ index ba448f6..0ecc2fc 100644
          .filter_map(|s| PluginSource::parse(s).ok())
          .filter(|s| matches!(s, PluginSource::Github { .. }))
          .map(|s| s.slug().to_ascii_lowercase())
-@@ -547,6 +553,40 @@ mod tests {
+@@ -547,6 +560,40 @@ mod tests {
          assert!(dropped.is_empty(), "a non owner/repo result is dropped");
      }
  
@@ -233,7 +310,7 @@ index ba448f6..0ecc2fc 100644
      fn classify_maps_only_404_to_missing() {
          let cases = [
 diff --git a/src/plugin/host.rs b/src/plugin/host.rs
-index 70509db..0d07a71 100644
+index 70509db..5946ad6 100644
 --- a/src/plugin/host.rs
 +++ b/src/plugin/host.rs
 @@ -3,7 +3,7 @@
@@ -291,7 +368,7 @@ index 70509db..0d07a71 100644
      /// Crash tombstones clear after disable or daemon restart.
      crashed: HashSet<String>,
      next_supervisor_id: u64,
-@@ -134,6 +145,40 @@ fn inactive_launch_diagnostic(enabled: bool, granted: bool) -> (tracing::Level,
+@@ -134,6 +145,49 @@ fn inactive_launch_diagnostic(enabled: bool, granted: bool) -> (tracing::Level,
      }
  }
  
@@ -299,6 +376,7 @@ index 70509db..0d07a71 100644
 +    cmd: &mut tokio::process::Command,
 +    plugin: &LoadedPlugin,
 +    prepared: &BTreeMap<String, String>,
++    daemon_profile: &str,
 +    inherited: impl Fn(&str) -> Option<std::ffi::OsString>,
 +) -> Result<()> {
 +    if !plugin.nix_managed() || plugin.id() != "agent-of-empires.aoe-freebuf" {
@@ -311,20 +389,28 @@ index 70509db..0d07a71 100644
 +            String::is_empty,
 +        )
 +    };
-+    let host_exe = || std::env::current_exe().context("resolve AoE executable for FreeBuf");
-+    if use_default("AOE_BIN") {
-+        // Use the owning AoE executable, even when the daemon's PATH has no aoe.
-+        cmd.env("AOE_BIN", host_exe()?);
++    let default_capture = use_default("AOE_BIN");
++    let default_tmux = use_default("AOE_TMUX");
++    if !default_capture && !default_tmux {
++        return Ok(());
 +    }
-+    #[cfg(unix)]
-+    if use_default("AOE_TMUX") {
-+        if let Some(route) = crate::tmux::nix_freebuf_tmux_route()? {
-+            let alias = host_exe()?
-+                .with_file_name("../libexec")
-+                .join(crate::tmux::NIX_FREEBUF_TMUX_ALIAS);
-+            cmd.env("AOE_TMUX", alias)
-+                .env(crate::tmux::NIX_FREEBUF_TMUX_ROUTE, route);
-+        }
++    let exe =
++        super::nix_catalog::executable().context("resolve packaged AoE executable for FreeBuf")?;
++    let route = crate::tmux::nix_freebuf_tmux_route(&inherited)?;
++    if default_capture {
++        cmd.env("AOE_BIN", exe)
++            .env(
++                "AGENT_OF_EMPIRES_PROFILE",
++                crate::session::config::effective_profile(daemon_profile),
++            )
++            .env(crate::tmux::NIX_FREEBUF_CAPTURE_ROUTE, &route);
++    }
++    if default_tmux {
++        let alias = exe
++            .with_file_name("../libexec")
++            .join(crate::tmux::NIX_FREEBUF_TMUX_ALIAS);
++        cmd.env("AOE_TMUX", alias)
++            .env(crate::tmux::NIX_FREEBUF_TMUX_ROUTE, route);
 +    }
 +    Ok(())
 +}
@@ -332,16 +418,18 @@ index 70509db..0d07a71 100644
  fn wants_session_status(api_version: u32, granted: &[String]) -> bool {
      api_version >= SESSION_STATUS_API_VERSION && granted.iter().any(|c| c == CAP_SESSION_READ)
  }
-@@ -170,6 +215,8 @@ pub struct PluginHost {
+@@ -170,6 +224,10 @@ pub struct PluginHost {
      sandbox: Arc<dyn SandboxBackend>,
      workers_dir: PathBuf,
      state: Mutex<WorkerTable>,
 +    /// Serializes reconciliation and replacement across off-table reaps.
 +    lifecycle: Mutex<()>,
++    /// Committed disables since the last reconcile, even if not visible in its registry snapshot.
++    committed_disables: parking_lot::Mutex<HashSet<String>>,
      /// Worker concurrency cap: [`MAX_WORKERS`] outside tests.
      max_workers: usize,
      /// Missing when the automation ledger could not open or in reduced tests.
-@@ -203,9 +250,12 @@ impl PluginHost {
+@@ -203,9 +261,13 @@ impl PluginHost {
              workers_dir,
              state: Mutex::new(WorkerTable {
                  running: HashMap::new(),
@@ -351,10 +439,11 @@ index 70509db..0d07a71 100644
                  next_supervisor_id: 1,
              }),
 +            lifecycle: Mutex::new(()),
++            committed_disables: parking_lot::Mutex::new(HashSet::new()),
              max_workers: MAX_WORKERS,
              session_rpc,
              work,
-@@ -650,7 +700,7 @@ impl PluginHost {
+@@ -650,7 +712,7 @@ impl PluginHost {
      /// handler calls it to recover a worker without a full restart.
      pub async fn start(self: &Arc<Self>, registry: &PluginRegistry) {
          Self::log_start_observability(registry);
@@ -363,7 +452,7 @@ index 70509db..0d07a71 100644
      }
  
      /// WARN every registry load error and every runtime-declaring plugin that
-@@ -692,34 +742,73 @@ impl PluginHost {
+@@ -692,34 +754,83 @@ impl PluginHost {
          }
      }
  
@@ -400,6 +489,11 @@ index 70509db..0d07a71 100644
 +        Some(lifecycle)
 +    }
 +
++    /// Preserve the disable for crash recovery without waiting for worker teardown.
++    pub(crate) fn record_committed_disable(&self, plugin_id: &str) {
++        self.committed_disables.lock().insert(plugin_id.to_string());
++    }
++
 +    /// Idempotently reconcile the running set against the current registry.
 +    pub async fn reconcile(self: &Arc<Self>) {
 +        if let Some(_lifecycle) = self.begin_lifecycle().await {
@@ -434,15 +528,22 @@ index 70509db..0d07a71 100644
 -        let to_teardown: Vec<(String, RunningWorker)> = {
 +        let (reap, uninstalled) = {
              let mut table = self.state.lock().await;
+-            // Forget the crash tombstone for any plugin that is no longer
+-            // desired (an explicit disable), so an off then on relaunches it.
 +            if self.is_stopping(&table) {
 +                return;
++            }
++            // A committed disable clears the tombstone even if a later enable
++            // already replaced it in the registry. It does not override intent.
++            for id in self.committed_disables.lock().drain() {
++                table.crashed.remove(&id);
 +            }
 +            // An install or toggle can publish during cleanup or replacement.
 +            // Read the current intent only once we can act on it.
 +            let registry = crate::plugin::registry();
 +            let desired = desired_workers(&registry);
-             // Forget the crash tombstone for any plugin that is no longer
-             // desired (an explicit disable), so an off then on relaunches it.
++            // Also clear tombstones for plugins absent from the desired set
++            // without a live toggle, such as after uninstall.
              table.crashed.retain(|id| desired.contains(id));
  
 +            // No other lifecycle operation could fill a retired worker's slot.
@@ -454,7 +555,7 @@ index 70509db..0d07a71 100644
              let running_ids: HashSet<String> = table.running.keys().cloned().collect();
              let (to_launch, teardown_ids, truncated) =
                  plan_reconcile(&desired, &running_ids, &table.crashed, self.max_workers);
-@@ -733,23 +822,24 @@ impl PluginHost {
+@@ -733,23 +844,24 @@ impl PluginHost {
              }
  
              let mut drained = Vec::with_capacity(teardown_ids.len());
@@ -486,7 +587,7 @@ index 70509db..0d07a71 100644
          for id in uninstalled {
              self.settle_owed_cleanup(&id, true).await;
          }
-@@ -803,79 +893,53 @@ impl PluginHost {
+@@ -803,79 +915,53 @@ impl PluginHost {
      }
  
      /// Replace one plugin's worker so it runs the build now on disk, clearing its
@@ -601,7 +702,7 @@ index 70509db..0d07a71 100644
              return;
          }
          let supervisor_id = table.next_supervisor_id;
-@@ -889,7 +953,7 @@ impl PluginHost {
+@@ -889,7 +975,7 @@ impl PluginHost {
              plugin_id,
              RunningWorker {
                  supervisor_id,
@@ -610,7 +711,7 @@ index 70509db..0d07a71 100644
                  task,
                  inbound: None,
                  request_permits: new_request_permits(),
-@@ -903,42 +967,61 @@ impl PluginHost {
+@@ -903,42 +989,61 @@ impl PluginHost {
          );
      }
  
@@ -701,7 +802,7 @@ index 70509db..0d07a71 100644
      }
  
      /// Remove this supervisor's entry only if it still owns the slot. A stale
-@@ -983,7 +1066,11 @@ impl PluginHost {
+@@ -983,7 +1088,11 @@ impl PluginHost {
          let mut restarts: Vec<Instant> = Vec::new();
          loop {
              match self.spawn_once(&plugin_id, supervisor_id).await {
@@ -714,7 +815,7 @@ index 70509db..0d07a71 100644
                  Err(e) => {
                      tracing::error!(
                          target: "plugin.host",
-@@ -1036,8 +1123,8 @@ impl PluginHost {
+@@ -1036,8 +1145,8 @@ impl PluginHost {
      /// Spawn the worker process once and run its protocol loop until it exits.
      /// Resolution and the granted-capability list are recomputed from the live
      /// registry each spawn so an enable/disable/regrant between restarts is
@@ -725,7 +826,7 @@ index 70509db..0d07a71 100644
          let registry = crate::plugin::registry();
          let plugin = registry
              .get(plugin_id)
-@@ -1070,8 +1157,15 @@ impl PluginHost {
+@@ -1070,8 +1179,15 @@ impl PluginHost {
              .map(|u| u.id.clone())
              .collect();
  
@@ -743,7 +844,7 @@ index 70509db..0d07a71 100644
          } else {
              crate::plugin::NodeEnv::new()
          };
-@@ -1079,6 +1173,14 @@ impl PluginHost {
+@@ -1079,6 +1195,18 @@ impl PluginHost {
          let prepared = self.sandbox.prepare(&launch)?;
  
          let worker_id = uuid::Uuid::new_v4().to_string();
@@ -751,14 +852,18 @@ index 70509db..0d07a71 100644
 +        cmd.env("AOE_PLUGIN_WORKER_ID", &worker_id)
 +            .envs(node_env)
 +            .envs(&prepared.env);
-+        configure_nix_freebuf(&mut cmd, plugin, &prepared.env, |name| {
-+            std::env::var_os(name)
-+        })?;
++        configure_nix_freebuf(
++            &mut cmd,
++            plugin,
++            &prepared.env,
++            self.api.profile(),
++            |name| std::env::var_os(name),
++        )?;
 +
          let log_path = worker_logs::log_path(&self.workers_dir, plugin_id, &worker_id)?;
          let log = std::fs::OpenOptions::new()
              .create(true)
-@@ -1086,18 +1188,12 @@ impl PluginHost {
+@@ -1086,18 +1214,12 @@ impl PluginHost {
              .open(&log_path)
              .with_context(|| format!("open worker log {}", log_path.display()))?;
  
@@ -777,7 +882,7 @@ index 70509db..0d07a71 100644
          // New session so the worker and any helpers it forks share one process
          // group, reapable in one signal.
          #[cfg(unix)]
-@@ -1108,6 +1204,22 @@ impl PluginHost {
+@@ -1108,6 +1230,22 @@ impl PluginHost {
              });
          }
  
@@ -800,7 +905,7 @@ index 70509db..0d07a71 100644
          if !plugin.builtin() {
              if let Err(error) = super::install::check_recovery_evidence() {
                  let _ = std::fs::remove_file(&log_path);
-@@ -1123,12 +1235,6 @@ impl PluginHost {
+@@ -1123,12 +1261,6 @@ impl PluginHost {
                  return Err(e).with_context(|| format!("spawn worker for {plugin_id}"));
              }
          };
@@ -813,7 +918,7 @@ index 70509db..0d07a71 100644
          let pid = child.id().unwrap_or(0);
          let started = Instant::now();
  
-@@ -1153,47 +1259,29 @@ impl PluginHost {
+@@ -1153,47 +1285,29 @@ impl PluginHost {
          // generation that this worker's cleanup will not touch.
          let ui_generation = self.api.begin_ui_generation(plugin_id);
  
@@ -884,7 +989,7 @@ index 70509db..0d07a71 100644
  
          tracing::info!(
              target: "plugin.host",
-@@ -1223,31 +1311,40 @@ impl PluginHost {
+@@ -1223,31 +1337,40 @@ impl PluginHost {
              },
          )
          .await;
@@ -948,7 +1053,7 @@ index 70509db..0d07a71 100644
          }
          let uptime_s = started.elapsed().as_secs();
          match child.wait().await {
-@@ -1261,19 +1358,34 @@ impl PluginHost {
+@@ -1261,19 +1384,34 @@ impl PluginHost {
                  tracing::warn!(target: "plugin.host", plugin = %plugin_id, pid, %error, uptime_s, "plugin worker exit status unavailable");
              }
          }
@@ -990,7 +1095,7 @@ index 70509db..0d07a71 100644
  /// Pure diff for [`PluginHost::reconcile`]: given the desired active-runtime
  /// set, the currently-running ids, the crash tombstones, and the worker cap,
  /// decide what to launch and what to tear down. Returns `(to_launch,
-@@ -1612,7 +1724,7 @@ impl PluginHost {
+@@ -1612,7 +1750,7 @@ impl PluginHost {
              plugin_id.to_string(),
              RunningWorker {
                  supervisor_id,
@@ -999,7 +1104,7 @@ index 70509db..0d07a71 100644
                  task: tokio::spawn(async {}),
                  inbound: None,
                  request_permits: new_request_permits(),
-@@ -1672,7 +1784,7 @@ impl PluginHost {
+@@ -1672,7 +1810,7 @@ impl PluginHost {
              plugin_id.to_string(),
              RunningWorker {
                  supervisor_id,
@@ -1008,7 +1113,7 @@ index 70509db..0d07a71 100644
                  task: tokio::spawn(async {}),
                  inbound: Some(tx),
                  request_permits: new_request_permits(),
-@@ -1700,7 +1812,7 @@ impl PluginHost {
+@@ -1700,7 +1838,7 @@ impl PluginHost {
              plugin_id.to_string(),
              RunningWorker {
                  supervisor_id,
@@ -1017,7 +1122,7 @@ index 70509db..0d07a71 100644
                  task: tokio::spawn(async {}),
                  inbound: Some(tx),
                  request_permits: new_request_permits(),
-@@ -3046,11 +3158,10 @@ rl.on('line', (line) => {
+@@ -3046,11 +3184,10 @@ rl.on('line', (line) => {
  
      async fn worker_pid(host: &PluginHost, plugin_id: &str) -> Option<u32> {
          let table = host.state.lock().await;
@@ -1033,7 +1138,7 @@ index 70509db..0d07a71 100644
      }
  
      async fn wait_until<F, Fut>(what: &str, mut done: F)
-@@ -3112,7 +3223,7 @@ rl.on('line', (line) => {
+@@ -3112,7 +3249,7 @@ rl.on('line', (line) => {
              .unwrap();
              for restart in [false, true] {
                  if restart {
@@ -1042,7 +1147,7 @@ index 70509db..0d07a71 100644
                  } else {
                      host.start(&registry).await;
                  }
-@@ -3129,7 +3240,7 @@ rl.on('line', (line) => {
+@@ -3129,7 +3266,7 @@ rl.on('line', (line) => {
              }
              if !persistence_fails {
                  std::fs::remove_file(&marker).unwrap();
@@ -1051,7 +1156,7 @@ index 70509db..0d07a71 100644
                  wait_until("worker after explicit recovery", || async {
                      worker_pid(&host, id).await.is_some()
                  })
-@@ -3190,17 +3301,17 @@ rl.on('line', (line) => {
+@@ -3190,17 +3327,17 @@ rl.on('line', (line) => {
          .await;
          let first = worker_pid(&host, plugin_id).await.unwrap();
  
@@ -1073,10 +1178,93 @@ index 70509db..0d07a71 100644
          wait_until("a replacement worker", || async {
              worker_pid(&host, plugin_id)
                  .await
-@@ -3219,6 +3330,138 @@ rl.on('line', (line) => {
+@@ -3219,6 +3356,221 @@ rl.on('line', (line) => {
          host.shutdown().await;
      }
  
++    #[cfg(unix)]
++    #[tokio::test]
++    #[serial_test::serial]
++    async fn committed_disable_recovers_crashed_worker_during_another_restart() {
++        use crate::plugin::install::OPERATION_LOCK;
++        use crate::server::api::plugins::{set_plugin_enabled, SetEnabledBody};
++        use axum::extract::{Path, State};
++
++        let _reload = crate::plugin::ReloadRegistryOnDrop;
++        let _home = crate::session::test_support::isolate_app_dir();
++        let root = crate::session::get_app_dir().unwrap();
++        let crashed_id = "acme.crashed";
++        let other_id = "acme.other";
++        install_sleeper(crashed_id);
++        install_sleeper(other_id);
++
++        let state =
++            crate::server::test_support::build_test_app_state_configured(Vec::new(), |state| {
++                state.plugin_host = Some(
++                    PluginHost::new(&root, "default", None, state.runtime.work.clone()).unwrap(),
++                );
++            });
++        let host = state.plugin_host.as_ref().unwrap();
++        host.state
++            .lock()
++            .await
++            .crashed
++            .insert(crashed_id.to_string());
++        host.start(&crate::plugin::reload_registry()).await;
++        wait_until("worker to restart", || async {
++            worker_pid(host, other_id).await.is_some()
++        })
++        .await;
++        assert!(!host.state.lock().await.running.contains_key(crashed_id));
++
++        // Keep the restart in its reap wait by not polling it again until both
++        // toggle requests have committed. Neither can reconcile in between.
++        let mut restart = std::pin::pin!(host.restart_worker(other_id));
++        assert!(futures_util::poll!(restart.as_mut()).is_pending());
++        let toggle = |enabled| {
++            set_plugin_enabled(
++                State(state.clone()),
++                None,
++                Some(axum::Extension(
++                    crate::server::principal::Principal::LocalPeer {
++                        uid: nix::unistd::geteuid().as_raw(),
++                    },
++                )),
++                Path(crashed_id.to_string()),
++                axum::Json(SetEnabledBody { enabled }),
++            )
++        };
++        let wait_for_commit = |enabled| {
++            let root = &root;
++            wait_until(
++                "toggle commit and operation lock release",
++                move || async move {
++                    crate::plugin::registry().get(crashed_id).unwrap().enabled == enabled
++                        && crate::session::try_acquire_storage_flock(root, OPERATION_LOCK)
++                            .unwrap()
++                            .is_some()
++                },
++            )
++        };
++        let mut disable = std::pin::pin!(toggle(false));
++        assert!(futures_util::poll!(disable.as_mut()).is_pending());
++        wait_for_commit(false).await;
++        let mut enable = std::pin::pin!(toggle(true));
++        assert!(futures_util::poll!(enable.as_mut()).is_pending());
++        wait_for_commit(true).await;
++
++        restart.await;
++        let (disabled, enabled) = tokio::join!(disable, enable);
++        assert_eq!(disabled.status(), axum::http::StatusCode::OK);
++        assert_eq!(enabled.status(), axum::http::StatusCode::OK);
++        wait_until(
++            "crashed worker to recover after disable and re-enable",
++            || async { worker_pid(host, crashed_id).await.is_some() },
++        )
++        .await;
++        host.shutdown().await;
++    }
++
 +    #[cfg(unix)]
 +    #[tokio::test]
 +    #[serial_test::serial]
@@ -1212,7 +1400,7 @@ index 70509db..0d07a71 100644
      /// A reply that names the request but lacks the JSON-RPC 2.0 envelope must fail the call,
      /// so a caller's failure path runs instead of applying its result.
      #[cfg(unix)]
-@@ -3439,7 +3682,7 @@ rl.on('line', (line) => {
+@@ -3439,7 +3791,7 @@ rl.on('line', (line) => {
          })
          .await;
  
@@ -1221,7 +1409,7 @@ index 70509db..0d07a71 100644
          let (result, elapsed) = waiter.await.unwrap();
          assert!(
              matches!(result, Err(WorkerRequestError::WorkerGone)),
-@@ -3592,8 +3835,8 @@ variables = []
+@@ -3592,8 +3944,8 @@ variables = []
          };
  
          let first = worker_pid(&host, plugin_id).await.unwrap();
@@ -1232,7 +1420,7 @@ index 70509db..0d07a71 100644
          wait_until("the replacement", || async {
              worker_pid(&host, plugin_id)
                  .await
-@@ -3603,8 +3846,8 @@ variables = []
+@@ -3603,8 +3955,8 @@ variables = []
          assert_eq!(published(), 1, "the same spec keeps what was published");
  
          let second = worker_pid(&host, plugin_id).await.unwrap();
@@ -1243,7 +1431,7 @@ index 70509db..0d07a71 100644
          wait_until("the second replacement", || async {
              worker_pid(&host, plugin_id)
                  .await
-@@ -3629,8 +3872,8 @@ variables = []
+@@ -3629,8 +3981,8 @@ variables = []
              .unwrap();
          });
          let third = worker_pid(&host, plugin_id).await.unwrap();
@@ -1254,7 +1442,7 @@ index 70509db..0d07a71 100644
          wait_until("the third replacement", || async {
              worker_pid(&host, plugin_id)
                  .await
-@@ -3694,12 +3937,14 @@ variables = []
+@@ -3694,12 +4046,14 @@ variables = []
          });
  
          update_config(|config| config.plugins.get_mut(plugin_id).unwrap().enabled = false).unwrap();
@@ -1271,7 +1459,7 @@ index 70509db..0d07a71 100644
          wait_until("the worker again", || async {
              worker_pid(&host, plugin_id).await.is_some()
          })
-@@ -3710,7 +3955,8 @@ variables = []
+@@ -3710,7 +4064,8 @@ variables = []
          crate::plugin::install::persist_suggestions_cleanup(plugin_id, true).unwrap();
          update_config(|config| config.plugins.remove(plugin_id)).unwrap();
          std::fs::remove_dir_all(crate::plugin::plugins_dir().unwrap().join(plugin_id)).unwrap();
@@ -1281,7 +1469,7 @@ index 70509db..0d07a71 100644
          assert!(host.state.lock().await.running.is_empty());
          assert_eq!(published(), 0);
          assert!(!crate::plugin::install::suggestions_cleanup_owed(plugin_id));
-@@ -3816,14 +4062,16 @@ variables = []
+@@ -3816,14 +4171,16 @@ variables = []
          publish_and_owe();
          update_config(|config| config.plugins.remove(plugin_id)).unwrap();
          std::fs::remove_dir_all(crate::plugin::plugins_dir().unwrap().join(plugin_id)).unwrap();
@@ -1300,7 +1488,7 @@ index 70509db..0d07a71 100644
          wait_until("the fresh worker", || async {
              worker_pid(&host, plugin_id).await.is_some()
          })
-@@ -3837,6 +4085,163 @@ variables = []
+@@ -3837,6 +4194,213 @@ variables = []
          ids.iter().map(|s| s.to_string()).collect()
      }
  
@@ -1366,6 +1554,7 @@ index 70509db..0d07a71 100644
 +
 +    #[cfg(unix)]
 +    #[tokio::test]
++    #[serial_test::serial]
 +    async fn nix_catalog_freebuf_uses_host_commands_without_effective_overrides() {
 +        use std::ffi::OsStr;
 +
@@ -1373,9 +1562,14 @@ index 70509db..0d07a71 100644
 +
 +        use crate::plugin::registry::ValidationState;
 +
++        let _home = crate::session::test_support::isolate_app_dir();
++        crate::session::config::update_config(|config| {
++            config.default_profile = "configured-default".into();
++        })
++        .unwrap();
 +        let temp = tempfile::tempdir().unwrap();
 +        let freebuf_id = "agent-of-empires.aoe-freebuf";
-+        let host_exe = std::env::current_exe().unwrap();
++        let host_exe = std::env::current_exe().unwrap().canonicalize().unwrap();
 +        let host_path = host_exe.as_os_str();
 +        let alias = host_exe
 +            .with_file_name("../libexec")
@@ -1383,33 +1577,59 @@ index 70509db..0d07a71 100644
 +        let inherited_path = "/inherited/aoe";
 +        let prepared_path = "/prepared/aoe";
 +        let nix = ValidationState::NixFeatured;
-+        for (id, validation, prepared, inherited, expected) in [
-+            (freebuf_id, nix, None, None, host_path),
-+            (freebuf_id, nix, None, Some(""), host_path),
-+            (freebuf_id, nix, Some(""), None, host_path),
-+            (freebuf_id, nix, Some(""), Some(inherited_path), host_path),
++        let absent = (None, None);
++        let empty_shadows_inherited = (Some(""), Some(inherited_path));
++        let inherited_override = (None, Some(inherited_path));
++        let prepared_override = (Some(prepared_path), Some(inherited_path));
++        for (id, validation, capture, tmux, expected_bin, expected_tmux) in [
 +            (
 +                freebuf_id,
 +                nix,
-+                None,
-+                Some(inherited_path),
-+                OsStr::new(inherited_path),
++                absent,
++                absent,
++                host_path,
++                alias.as_os_str(),
 +            ),
 +            (
 +                freebuf_id,
 +                nix,
-+                Some(prepared_path),
-+                Some(inherited_path),
++                empty_shadows_inherited,
++                prepared_override,
++                host_path,
 +                OsStr::new(prepared_path),
 +            ),
 +            (
 +                freebuf_id,
++                nix,
++                inherited_override,
++                empty_shadows_inherited,
++                OsStr::new(inherited_path),
++                alias.as_os_str(),
++            ),
++            (
++                freebuf_id,
++                nix,
++                prepared_override,
++                inherited_override,
++                OsStr::new(prepared_path),
++                OsStr::new(inherited_path),
++            ),
++            (
++                freebuf_id,
 +                ValidationState::Featured,
-+                None,
-+                None,
++                absent,
++                absent,
++                OsStr::new(""),
 +                OsStr::new(""),
 +            ),
-+            ("acme.other", nix, None, None, OsStr::new("")),
++            (
++                "acme.other",
++                nix,
++                absent,
++                absent,
++                OsStr::new(""),
++                OsStr::new(""),
++            ),
 +        ] {
 +            let plugin = LoadedPlugin {
 +                manifest: PluginManifest::from_toml_str(&format!(
@@ -1425,9 +1645,12 @@ index 70509db..0d07a71 100644
 +                granted: true,
 +            };
 +            let mut cmd = tokio::process::Command::new("/bin/sh");
-+            cmd.env_clear().env("PATH", "").current_dir(temp.path());
++            cmd.env_clear()
++                .env("PATH", "")
++                .env("AGENT_OF_EMPIRES_PROFILE", "inherited-profile")
++                .current_dir(temp.path());
 +            let mut prepared_env = BTreeMap::new();
-+            for name in ["AOE_BIN", "AOE_TMUX"] {
++            for (name, (prepared, inherited)) in [("AOE_BIN", capture), ("AOE_TMUX", tmux)] {
 +                if let Some(value) = prepared.or(inherited) {
 +                    cmd.env(name, value);
 +                }
@@ -1435,28 +1658,43 @@ index 70509db..0d07a71 100644
 +                    prepared_env.insert(name.into(), value.into());
 +                }
 +            }
-+            configure_nix_freebuf(&mut cmd, &plugin, &prepared_env, |_| {
-+                inherited.map(std::ffi::OsString::from)
++            let (daemon_profile, effective_profile) = if capture == absent {
++                ("daemon-profile", "daemon-profile")
++            } else {
++                ("", "configured-default")
++            };
++            configure_nix_freebuf(&mut cmd, &plugin, &prepared_env, daemon_profile, |name| {
++                match name {
++                    "AOE_BIN" => capture.1,
++                    "AOE_TMUX" => tmux.1,
++                    _ => None,
++                }
++                .map(std::ffi::OsString::from)
 +            })
 +            .unwrap();
-+            let uses_alias = expected == host_path;
++            let uses_capture = expected_bin == host_path;
++            let uses_alias = expected_tmux == alias.as_os_str();
 +            cmd.args([
 +                "-c",
 +                "test -z \"$PATH\" && test \"${AOE_BIN-}\" = \"$1\" && \
 +                 test \"${AOE_TMUX-}\" = \"$2\" && \
-+                 test \"${AOE_NIX_FREEBUF_TMUX_ROUTE:+set}\" = \"$3\"",
++                 test \"${AOE_NIX_FREEBUF_TMUX_ROUTE:+set}\" = \"$3\" && \
++                 test \"${AOE_NIX_FREEBUF_CAPTURE_ROUTE:+set}\" = \"$4\" && \
++                 test \"$AGENT_OF_EMPIRES_PROFILE\" = \"$5\"",
 +                "worker",
 +            ])
-+            .arg(expected)
-+            .arg(if uses_alias {
-+                alias.as_os_str()
++            .arg(expected_bin)
++            .arg(expected_tmux)
++            .arg(if uses_alias { "set" } else { "" })
++            .arg(if uses_capture { "set" } else { "" })
++            .arg(if uses_capture {
++                effective_profile
 +            } else {
-+                expected
-+            })
-+            .arg(if uses_alias { "set" } else { "" });
++                "inherited-profile"
++            });
 +            assert!(
 +                cmd.status().await.unwrap().success(),
-+                "{id}: {validation:?}, prepared {prepared:?}, inherited {inherited:?}"
++                "{id}: {validation:?}, capture {capture:?}, tmux {tmux:?}"
 +            );
 +        }
 +    }
@@ -1464,11 +1702,61 @@ index 70509db..0d07a71 100644
      /// A desired plugin with no running worker is launched; nothing is torn down.
      #[test]
      fn plan_reconcile_launches_missing() {
+@@ -3887,25 +4451,6 @@ variables = []
+         assert!(truncated);
+     }
+ 
+-    /// A disable clears the crash tombstone (reconcile's `crashed.retain` step),
+-    /// so a subsequent enable relaunches the plugin: an off then on is a retry.
+-    #[test]
+-    fn crash_tombstone_cleared_on_disable_allows_retry() {
+-        let mut crashed = set(&["a"]);
+-
+-        // Disable: `a` leaves the desired set, so reconcile drops its tombstone.
+-        let desired_off = set(&[]);
+-        crashed.retain(|id| desired_off.contains(id));
+-        assert!(
+-            crashed.is_empty(),
+-            "disable must forget the crash tombstone"
+-        );
+-
+-        // Re-enable: `a` is desired, no longer tombstoned, not running -> launch.
+-        let (launch, _, _) = plan_reconcile(&set(&["a"]), &set(&[]), &crashed, MAX_WORKERS);
+-        assert_eq!(launch, vec!["a".to_string()]);
+-    }
+-
+     fn queue_test_host() -> (tempfile::TempDir, Arc<PluginHost>) {
+         let tmp = tempfile::tempdir().unwrap();
+         let host = PluginHost::new(
 diff --git a/src/plugin/install.rs b/src/plugin/install.rs
-index 9690b0a..d2c6a9f 100644
+index 9690b0a..5d9e15f 100644
 --- a/src/plugin/install.rs
 +++ b/src/plugin/install.rs
-@@ -903,9 +903,7 @@ async fn prepare_install(
+@@ -617,6 +617,15 @@ pub(crate) fn begin_operation() -> Result<Arc<StorageFlock>> {
+ }
+ 
+ pub fn set_enabled(plugin_id: &str, enabled: bool) -> Result<()> {
++    set_enabled_on_commit(plugin_id, enabled, || {})
++}
++
++/// Notify the live host after publishing intent, before another operation can supersede it.
++pub(crate) fn set_enabled_on_commit(
++    plugin_id: &str,
++    enabled: bool,
++    on_commit: impl FnOnce(),
++) -> Result<()> {
+     let _operation = begin_operation()?;
+     let registry = super::reload_registry();
+     if registry.get(plugin_id).is_none() {
+@@ -624,6 +633,7 @@ pub fn set_enabled(plugin_id: &str, enabled: bool) -> Result<()> {
+     }
+     enable_in_config(plugin_id, enabled)?;
+     super::reload_registry();
++    on_commit();
+     tracing::info!(target: "plugin.host", plugin = %plugin_id, enabled, "plugin toggled");
+     Ok(())
+ }
+@@ -903,9 +913,7 @@ async fn prepare_install(
          reject_reserved_or_builtin(&fetched.manifest, gate, dev)?;
          reject_incompatible_host(&fetched.manifest)?;
  
@@ -1479,7 +1767,7 @@ index 9690b0a..d2c6a9f 100644
  
          let capabilities = capability_strings(&fetched.manifest)?;
          let manifest_hash = PluginManifest::hash_bytes(&fetched.manifest_bytes);
-@@ -995,20 +993,22 @@ impl PriorMetadata {
+@@ -995,20 +1003,22 @@ impl PriorMetadata {
      }
  }
  
@@ -1510,7 +1798,7 @@ index 9690b0a..d2c6a9f 100644
  
      log.line(&format!(
          "installing {} {}",
-@@ -1378,6 +1378,7 @@ async fn prepare_update(
+@@ -1378,6 +1388,7 @@ async fn prepare_update(
      operation: Option<Arc<StorageFlock>>,
  ) -> Result<Prepared> {
      let config = Config::load()?;
@@ -1518,7 +1806,7 @@ index 9690b0a..d2c6a9f 100644
      let plugin_config = config
          .plugins
          .get(id)
-@@ -1581,6 +1582,7 @@ fn apply_prepared(
+@@ -1581,6 +1592,7 @@ fn apply_prepared(
      log: &OperationLog,
  ) -> Result<InstallReport> {
      let id = prepared.id.as_str();
@@ -1526,7 +1814,7 @@ index 9690b0a..d2c6a9f 100644
      let final_dir = super::plugins_dir()?.join(id);
      ensure_approved(id, prepared.needs_consent, grant.as_ref())?;
      log.line(&format!(
-@@ -1886,13 +1888,23 @@ pub struct ReapproveConsent {
+@@ -1886,13 +1898,23 @@ pub struct ReapproveConsent {
  }
  
  pub fn reapprove_consent(id: &str) -> Result<ReapproveConsent> {
@@ -1551,7 +1839,7 @@ index 9690b0a..d2c6a9f 100644
      let unknown: Vec<&str> = plugin
          .manifest
          .capabilities
-@@ -2000,6 +2012,7 @@ pub fn nudge_daemon_enabled(changes: Vec<(String, bool)>) {
+@@ -2000,6 +2022,7 @@ pub fn nudge_daemon_enabled(changes: Vec<(String, bool)>) {
  
  pub fn dismiss_update(id: &str, fingerprint: &str) -> Result<()> {
      let _operation = begin_operation()?;
@@ -1559,7 +1847,7 @@ index 9690b0a..d2c6a9f 100644
      update_config(|config| {
          let Some(entry) = config.plugins.get_mut(id) else {
              bail!("{id} is not an installed external plugin");
-@@ -2043,7 +2056,14 @@ pub fn uninstall(id: &str) -> Result<()> {
+@@ -2043,7 +2066,14 @@ pub fn uninstall(id: &str) -> Result<()> {
      PluginId::new(id.to_string()).map_err(|e| anyhow!("{e}"))?;
      let _operation = begin_operation()?;
      let result = super::execution::catch_panic(|| {
@@ -1575,7 +1863,7 @@ index 9690b0a..d2c6a9f 100644
              bail!("{id} is not an installed external plugin");
          }
          let version = super::registry()
-@@ -2060,15 +2080,6 @@ pub fn uninstall(id: &str) -> Result<()> {
+@@ -2060,15 +2090,6 @@ pub fn uninstall(id: &str) -> Result<()> {
      result
  }
  
@@ -1591,7 +1879,7 @@ index 9690b0a..d2c6a9f 100644
  /// Drop the plugin's directory, config entry and lock entry.
  fn remove_external(id: &str) -> Result<()> {
      // Outside the daemon the store is not ours to write: only the obligation is
-@@ -2077,7 +2088,16 @@ fn remove_external(id: &str) -> Result<()> {
+@@ -2077,7 +2098,16 @@ fn remove_external(id: &str) -> Result<()> {
      persist_suggestions_cleanup(id, true)?;
      let dir = super::plugins_dir()?.join(id);
      remove_owned_tree(&dir).with_context(|| format!("removing {}", dir.display()))?;
@@ -1609,7 +1897,7 @@ index 9690b0a..d2c6a9f 100644
      let mut lock = Lockfile::load()?;
      if lock.remove(id) {
          lock.save()?;
-@@ -2086,6 +2106,14 @@ fn remove_external(id: &str) -> Result<()> {
+@@ -2086,6 +2116,14 @@ fn remove_external(id: &str) -> Result<()> {
      Ok(())
  }
  
@@ -1773,10 +2061,10 @@ index 1ae28ed..66fcf3d 100644
          let env = node_env_for(Path::new("/opt/aoe/node/bin/node"));
 diff --git a/src/plugin/nix_catalog.rs b/src/plugin/nix_catalog.rs
 new file mode 100644
-index 0000000..2765274
+index 0000000..bb85d59
 --- /dev/null
 +++ b/src/plugin/nix_catalog.rs
-@@ -0,0 +1,571 @@
+@@ -0,0 +1,589 @@
 +//! Discovery and validation of the package-relative immutable Nix plugin catalog.
 +
 +use std::collections::BTreeMap;
@@ -1794,17 +2082,11 @@ index 0000000..2765274
 +
 +struct Catalog {
 +    root: PathBuf,
++    executable: PathBuf,
 +    fallback_validity: parking_lot::Mutex<BTreeMap<String, bool>>,
 +}
 +
 +impl Catalog {
-+    fn new(root: PathBuf) -> Self {
-+        Self {
-+            root,
-+            fallback_validity: parking_lot::Mutex::default(),
-+        }
-+    }
-+
 +    fn cached_fallback(&self, id: &str, validate: impl FnOnce() -> bool) -> bool {
 +        let mut validity = self.fallback_validity.lock();
 +        if let Some(&valid) = validity.get(id) {
@@ -1819,7 +2101,7 @@ index 0000000..2765274
 +fn catalog() -> Option<&'static Catalog> {
 +    static CATALOG: LazyLock<Option<Catalog>> = LazyLock::new(|| {
 +        let store = Path::new(option_env!("NIX_STORE_DIR")?);
-+        package_catalog(&std::env::current_exe().ok()?, store).map(Catalog::new)
++        package_catalog(&std::env::current_exe().ok()?, store)
 +    });
 +    CATALOG.as_ref()
 +}
@@ -1828,7 +2110,22 @@ index 0000000..2765274
 +    catalog().map(|catalog| catalog.root.as_path())
 +}
 +
-+fn package_catalog(exe: &Path, store: &Path) -> Option<PathBuf> {
++pub(super) fn executable() -> Option<&'static Path> {
++    if let Some(catalog) = catalog() {
++        return Some(&catalog.executable);
++    }
++    // A unit fixture can insert a Nix-managed plugin without a package catalog.
++    #[cfg(test)]
++    {
++        static EXECUTABLE: LazyLock<Option<PathBuf>> =
++            LazyLock::new(|| std::env::current_exe().ok()?.canonicalize().ok());
++        EXECUTABLE.as_deref()
++    }
++    #[cfg(not(test))]
++    None
++}
++
++fn package_catalog(exe: &Path, store: &Path) -> Option<Catalog> {
 +    let store = store.canonicalize().ok()?;
 +    let exe = exe.canonicalize().ok()?;
 +    let bin = exe.parent()?;
@@ -1842,7 +2139,11 @@ index 0000000..2765274
 +        .join("share/aoe/plugin-catalog")
 +        .canonicalize()
 +        .ok()?;
-+    (catalog != store && catalog.starts_with(&store) && catalog.is_dir()).then_some(catalog)
++    (catalog != store && catalog.starts_with(&store) && catalog.is_dir()).then(|| Catalog {
++        root: catalog,
++        executable: exe,
++        fallback_validity: parking_lot::Mutex::default(),
++    })
 +}
 +
 +fn contains(root: &Path, id: &str) -> bool {
@@ -2133,13 +2434,13 @@ index 0000000..2765274
 +        assert!(package_catalog(&exe, &store).is_none());
 +        std::fs::remove_file(&link).unwrap();
 +        std::os::unix::fs::symlink(&catalog, &link).unwrap();
-+        assert_eq!(
-+            package_catalog(&exe, &store).as_deref(),
-+            Some(catalog.canonicalize().unwrap().as_path())
-+        );
-+
 +        let outside = temp.path().join("bin/aoe");
 +        std::fs::create_dir(outside.parent().unwrap()).unwrap();
++        std::os::unix::fs::symlink(&exe, &outside).unwrap();
++        let discovered = package_catalog(&outside, &store).unwrap();
++        assert_eq!(discovered.root, catalog.canonicalize().unwrap());
++        assert_eq!(discovered.executable, exe.canonicalize().unwrap());
++        std::fs::remove_file(&outside).unwrap();
 +        std::fs::copy(&exe, &outside).unwrap();
 +        std::fs::create_dir_all(temp.path().join("share/aoe")).unwrap();
 +        std::os::unix::fs::symlink(&catalog, temp.path().join("share/aoe/plugin-catalog")).unwrap();
@@ -2254,8 +2555,13 @@ index 0000000..2765274
 +            )
 +        };
 +
++        let catalog_fixture = || Catalog {
++            root: catalog.path().to_path_buf(),
++            executable: std::env::current_exe().unwrap(),
++            fallback_validity: parking_lot::Mutex::default(),
++        };
 +        assert!(!fallback(None));
-+        let cached = Catalog::new(catalog.path().to_path_buf());
++        let cached = catalog_fixture();
 +        assert!(fallback(Some(&cached)));
 +        assert!(fallback(Some(&cached)));
 +        assert_eq!(validations.get(), 1);
@@ -2266,7 +2572,7 @@ index 0000000..2765274
 +        );
 +        std::fs::create_dir(&manual_dir).unwrap();
 +        std::fs::write(&manifest_path, text.replace("Fallback", "Changed")).unwrap();
-+        assert!(!fallback(Some(&Catalog::new(catalog.path().to_path_buf()))));
++        assert!(!fallback(Some(&catalog_fixture())));
 +    }
 +
 +    #[test]
@@ -2810,7 +3116,7 @@ index d0555de..25b2e92 100644
      }
  
 diff --git a/src/server/api/plugins.rs b/src/server/api/plugins.rs
-index a3753e9..4ac7930 100644
+index a3753e9..b445a87 100644
 --- a/src/server/api/plugins.rs
 +++ b/src/server/api/plugins.rs
 @@ -84,12 +84,19 @@ fn source_gate(source: &str, dev: bool, principal: Option<&Principal>) -> Result
@@ -2909,16 +3215,36 @@ index a3753e9..4ac7930 100644
          Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
      }
  }
-@@ -1004,7 +1039,7 @@ pub async fn set_plugin_enabled(
-             // without a daemon restart. reconcile is async, so it runs after
-             // the sync spawn_blocking returns, never inside it.
-             if let Some(host) = state.plugin_host.clone() {
+@@ -995,16 +1030,20 @@ pub async fn set_plugin_enabled(
+     }
+     let plugin = id.clone();
+     let enabled = body.enabled;
+-    let result =
+-        tokio::task::spawn_blocking(move || plugin::install::set_enabled(&id, body.enabled)).await;
++    let disable_host = state.plugin_host.as_ref().filter(|_| !enabled).cloned();
++    let result = tokio::task::spawn_blocking(move || {
++        plugin::install::set_enabled_on_commit(&id, enabled, || {
++            if let Some(host) = disable_host {
++                host.record_committed_disable(&id);
++            }
++        })
++    })
++    .await;
+     match result {
+         Ok(Ok(())) => {
+-            // set_enabled reloaded the on-disk registry; reconcile the live
+-            // host so enabling launches the worker and disabling tears it down
+-            // without a daemon restart. reconcile is async, so it runs after
+-            // the sync spawn_blocking returns, never inside it.
+-            if let Some(host) = state.plugin_host.clone() {
 -                host.reconcile(&crate::plugin::registry()).await;
++            // Apply the latest registry intent without holding the installer lock.
++            if let Some(host) = &state.plugin_host {
 +                host.reconcile().await;
              }
              list_plugins(State(state)).await
          }
-@@ -1036,13 +1071,12 @@ pub async fn restart_plugin_worker(
+@@ -1036,13 +1075,12 @@ pub async fn restart_plugin_worker(
      if let Err(resp) = mutation_gate(&state, session.as_deref(), loopback.as_deref()).await {
          return resp;
      }
@@ -2936,7 +3262,7 @@ index a3753e9..4ac7930 100644
      }
      (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
  }
-@@ -1233,6 +1267,9 @@ pub async fn preview_plugin_install(
+@@ -1233,6 +1271,9 @@ pub async fn preview_plugin_install(
  
  fn preview_failure(error: anyhow::Error) -> Response {
      use plugin::install::ReservedNamespaceRefusal as Refusal;
@@ -2946,7 +3272,7 @@ index a3753e9..4ac7930 100644
      let already_installed = error.is::<plugin::install::PluginAlreadyInstalled>();
      let code = if already_installed {
          crate::daemon::ApiErrorCode::PluginAlreadyInstalled
-@@ -1281,7 +1318,7 @@ pub async fn start_plugin_install(
+@@ -1281,7 +1322,7 @@ pub async fn start_plugin_install(
          move |log| async move {
              plugin::install::apply_install(&source, &fingerprint, body.dev, log).await?;
              if let Some(host) = host {
@@ -2955,7 +3281,7 @@ index a3753e9..4ac7930 100644
              }
              Ok(())
          },
-@@ -1302,13 +1339,31 @@ pub async fn start_plugin_uninstall(
+@@ -1302,13 +1343,31 @@ pub async fn start_plugin_uninstall(
          return resp;
      }
      let plugin_id = id.clone();
@@ -2988,7 +3314,7 @@ index a3753e9..4ac7930 100644
          }
          Ok(())
      })
-@@ -2109,6 +2164,9 @@ while not (p/'finish').exists():
+@@ -2109,6 +2168,9 @@ while not (p/'finish').exists():
                  .version,
              "3.0.0"
          );
@@ -2998,7 +3324,7 @@ index a3753e9..4ac7930 100644
          let response = start_plugin_uninstall(
              State(state.clone()),
              None,
-@@ -2125,6 +2183,10 @@ while not (p/'finish').exists():
+@@ -2125,6 +2187,10 @@ while not (p/'finish').exists():
              .unwrap()
              .plugins
              .contains_key("aoe.dev-fixture"));
@@ -3031,8 +3357,99 @@ index c31bdff..6467fe6 100644
      #[serde(default, skip_serializing_if = "Option::is_none")]
      pub grant: Option<CapabilityGrant>,
  
+diff --git a/src/telemetry/plugins.rs b/src/telemetry/plugins.rs
+index 0be0f45..5ac21e0 100644
+--- a/src/telemetry/plugins.rs
++++ b/src/telemetry/plugins.rs
+@@ -1,10 +1,17 @@
+ //! Plugin census: installed count per source, and active state for builtin and featured
+-//! ids only. `Featured` is re-derived from the embedded index, so an id collision cannot reach it.
++//! ids only. Featured validation checks the embedded index, so an id collision cannot reach it.
+ 
+ use std::collections::BTreeMap;
+ 
+ use crate::plugin::registry::{LoadedPlugin, ValidationState};
+ 
++pub(super) fn permits_plugin_identity(validation: ValidationState) -> bool {
++    matches!(
++        validation,
++        ValidationState::Builtin | ValidationState::Featured | ValidationState::NixFeatured
++    )
++}
++
+ pub fn census(plugins: &[LoadedPlugin]) -> (BTreeMap<String, u32>, BTreeMap<String, bool>) {
+     let mut by_source: BTreeMap<String, u32> = BTreeMap::new();
+     let mut active: BTreeMap<String, bool> = BTreeMap::new();
+@@ -12,10 +19,7 @@ pub fn census(plugins: &[LoadedPlugin]) -> (BTreeMap<String, u32>, BTreeMap<Stri
+         *by_source
+             .entry(p.validation.as_str().to_string())
+             .or_insert(0) += 1;
+-        if matches!(
+-            p.validation,
+-            ValidationState::Builtin | ValidationState::Featured
+-        ) {
++        if permits_plugin_identity(p.validation) {
+             active.insert(p.id().to_string(), p.active());
+         }
+     }
+@@ -53,6 +57,7 @@ mod tests {
+         let plugins = vec![
+             plugin("aoe.web", ValidationState::Builtin, true, true),
+             plugin("acme.featured", ValidationState::Featured, true, true),
++            plugin("acme.packaged", ValidationState::NixFeatured, true, false),
+             plugin("acme.community", ValidationState::Community, true, true),
+             plugin("acme.local", ValidationState::Local, true, true),
+             plugin("acme.other", ValidationState::Community, true, true),
+@@ -60,15 +65,16 @@ mod tests {
+         let (by_source, active) = census(&plugins);
+ 
+         assert_eq!(by_source.get("builtin"), Some(&1));
+-        assert_eq!(by_source.get("featured"), Some(&1));
++        assert_eq!(by_source.get("featured"), Some(&2));
+         assert_eq!(by_source.get("community"), Some(&2));
+         assert_eq!(by_source.get("local"), Some(&1));
+ 
+         assert_eq!(active.get("aoe.web"), Some(&true));
+         assert_eq!(active.get("acme.featured"), Some(&true));
++        assert_eq!(active.get("acme.packaged"), Some(&false));
+         assert_eq!(active.get("acme.community"), None);
+         assert_eq!(active.get("acme.local"), None);
+-        assert_eq!(active.len(), 2, "{active:?}");
++        assert_eq!(active.len(), 3, "{active:?}");
+     }
+ 
+     #[test]
+diff --git a/src/telemetry/suggestions.rs b/src/telemetry/suggestions.rs
+index 971247a..632339d 100644
+--- a/src/telemetry/suggestions.rs
++++ b/src/telemetry/suggestions.rs
+@@ -7,8 +7,6 @@ use std::sync::Mutex;
+ 
+ use serde_json::Value;
+ 
+-use crate::plugin::registry::ValidationState;
+-
+ /// Distinct `provider/kind` keys held between snapshots; the rest count as `other`.
+ const MAX_KINDS: usize = 32;
+ 
+@@ -22,12 +20,9 @@ fn kinds() -> std::sync::MutexGuard<'static, BTreeMap<String, u32>> {
+ /// and kinds are its own text and never leave the machine.
+ fn kind_key(provider_id: &str, criterion: &str) -> String {
+     let known = provider_id == crate::plugin::suggestions::AGENT_PROVIDER_ID
+-        || crate::plugin::registry().get(provider_id).is_some_and(|p| {
+-            matches!(
+-                p.validation,
+-                ValidationState::Builtin | ValidationState::Featured
+-            )
+-        });
++        || crate::plugin::registry()
++            .get(provider_id)
++            .is_some_and(|p| super::plugins::permits_plugin_identity(p.validation));
+     if known {
+         format!("{provider_id}/{criterion}")
+     } else {
 diff --git a/src/tmux/mod.rs b/src/tmux/mod.rs
-index 59e4c34..fa3f141 100644
+index 59e4c34..4083caa 100644
 --- a/src/tmux/mod.rs
 +++ b/src/tmux/mod.rs
 @@ -73,12 +73,12 @@ pub mod test_support {
@@ -3105,7 +3522,7 @@ index 59e4c34..fa3f141 100644
  }
  
  /// Which socket namespace this binary belongs to.
-@@ -236,16 +243,16 @@ fn socket_from_config_name(name: Option<String>) -> Option<TmuxSocket> {
+@@ -236,16 +243,21 @@ fn socket_from_config_name(name: Option<String>) -> Option<TmuxSocket> {
  pub(crate) fn tmux_command() -> Command {
      #[cfg(test)]
      fork_probe::record();
@@ -3119,10 +3536,15 @@ index 59e4c34..fa3f141 100644
 -        }
 -        None => {}
 +    let mut cmd = new_tmux_command();
++    #[cfg(unix)]
++    if let Some(route) = freebuf_capture_route() {
++        route.apply(&mut cmd);
++        return cmd;
+     }
 +    if let Some(socket) = tmux_socket() {
 +        let (flag, target) = socket.args();
 +        cmd.arg(flag).arg(target);
-     }
++    }
 +    cmd
 +}
 +
@@ -3131,7 +3553,7 @@ index 59e4c34..fa3f141 100644
      // Attach runs while aoe ignores SIGINT/SIGQUIT, and SIG_IGN survives exec;
      // restore defaults so Ctrl+C still works in a hung tmux child.
      #[cfg(unix)]
-@@ -253,6 +260,80 @@ pub(crate) fn tmux_command() -> Command {
+@@ -253,6 +265,175 @@ pub(crate) fn tmux_command() -> Command {
      cmd
  }
  
@@ -3143,24 +3565,135 @@ index 59e4c34..fa3f141 100644
 +pub(crate) const NIX_FREEBUF_TMUX_ROUTE: &str = "AOE_NIX_FREEBUF_TMUX_ROUTE";
 +
 +#[cfg(unix)]
-+pub(crate) fn nix_freebuf_tmux_route() -> std::io::Result<Option<String>> {
-+    tmux_socket().map(encode_freebuf_tmux_route).transpose()
++pub(crate) const NIX_FREEBUF_CAPTURE_ROUTE: &str = "AOE_NIX_FREEBUF_CAPTURE_ROUTE";
++
++#[cfg(unix)]
++pub(crate) fn nix_freebuf_tmux_route(
++    inherited: impl Fn(&str) -> Option<OsString>,
++) -> std::io::Result<String> {
++    encode_freebuf_tmux_route(tmux_socket(), inherited)
 +}
 +
 +#[cfg(unix)]
-+fn encode_freebuf_tmux_route(socket: &TmuxSocket) -> std::io::Result<String> {
++fn encode_freebuf_tmux_route(
++    socket: Option<&TmuxSocket>,
++    inherited: impl Fn(&str) -> Option<OsString>,
++) -> std::io::Result<String> {
 +    use base64::{engine::general_purpose::STANDARD, Engine};
 +    use std::os::unix::ffi::OsStrExt;
 +
-+    let (flag, target) = socket.args();
++    // Without -S or -L, tmux takes the path before the first comma in $TMUX.
++    let ambient = if socket.is_none() {
++        inherited("TMUX")
++    } else {
++        None
++    };
++    let (flag, target) = socket.map(TmuxSocket::args).unwrap_or_else(|| {
++        ambient
++            .as_deref()
++            .and_then(|value| value.as_bytes().split(|&b| b == b',').next())
++            .filter(|path| !path.is_empty())
++            .map_or(("-L", OsStr::new("default")), |path| {
++                ("-S", OsStr::from_bytes(path))
++            })
++    });
 +    // The worker runs in its plugin directory, not the daemon's working directory.
-+    let absolute = match socket {
-+        TmuxSocket::Path(path) if path.is_relative() => Some(std::path::absolute(path)?),
-+        _ => None,
++    let absolute = if flag == "-S" && std::path::Path::new(target).is_relative() {
++        Some(std::path::absolute(target)?)
++    } else {
++        None
 +    };
 +    let target = absolute.as_ref().map_or(target, |path| path.as_os_str());
-+    // Node's environment uses UTF-8. Preserve the OS bytes of socket paths.
-+    Ok(format!("{flag}:{}", STANDARD.encode(target.as_bytes())))
++    let tmpdir = if flag == "-L" {
++        inherited("TMUX_TMPDIR")
++            .filter(|path| !path.is_empty())
++            .map(std::path::absolute)
++            .transpose()?
++    } else {
++        None
++    };
++
++    // Node's environment uses UTF-8. Preserve the OS bytes of both paths.
++    Ok(format!(
++        "{flag}:{}:{}",
++        STANDARD.encode(target.as_bytes()),
++        tmpdir.map_or_else(String::new, |path| STANDARD
++            .encode(path.as_os_str().as_bytes()))
++    ))
++}
++
++#[cfg(unix)]
++struct FreebufTmuxRoute {
++    flag: &'static str,
++    target: OsString,
++    tmpdir: Option<OsString>,
++}
++
++#[cfg(unix)]
++impl FreebufTmuxRoute {
++    fn decode(route: &str) -> anyhow::Result<Self> {
++        use anyhow::{bail, Context};
++        use base64::{engine::general_purpose::STANDARD, Engine};
++        use std::os::unix::ffi::OsStringExt;
++
++        let (flag, paths) = route
++            .split_once(':')
++            .context("missing FreeBuf tmux socket flag")?;
++        let flag = match flag {
++            "-S" => "-S",
++            "-L" => "-L",
++            _ => bail!("invalid FreeBuf tmux socket flag"),
++        };
++        let (target, tmpdir) = paths
++            .split_once(':')
++            .context("missing FreeBuf tmux socket directory")?;
++        let decode = |value| STANDARD.decode(value).map(OsString::from_vec);
++        Ok(Self {
++            flag,
++            target: decode(target).context("decode FreeBuf tmux socket")?,
++            tmpdir: (!tmpdir.is_empty())
++                .then(|| decode(tmpdir))
++                .transpose()
++                .context("decode FreeBuf tmux socket directory")?,
++        })
++    }
++
++    fn apply(&self, cmd: &mut Command) {
++        cmd.arg(self.flag).arg(&self.target);
++        if self.flag == "-L" {
++            if let Some(tmpdir) = &self.tmpdir {
++                cmd.env("TMUX_TMPDIR", tmpdir);
++            } else {
++                cmd.env_remove("TMUX_TMPDIR");
++            }
++        }
++        cmd.env_remove(NIX_FREEBUF_CAPTURE_ROUTE)
++            .env_remove(NIX_FREEBUF_TMUX_ROUTE);
++    }
++}
++
++#[cfg(unix)]
++fn freebuf_capture_route() -> Option<&'static FreebufTmuxRoute> {
++    static ROUTE: LazyLock<Option<FreebufTmuxRoute>> = LazyLock::new(|| {
++        let route = std::env::var(NIX_FREEBUF_CAPTURE_ROUTE).ok()?;
++        capture_route(&route, std::env::args_os().skip(1))
++    });
++    ROUTE.as_ref()
++}
++
++#[cfg(unix)]
++fn capture_route(
++    route: &str,
++    mut args: impl Iterator<Item = OsString>,
++) -> Option<FreebufTmuxRoute> {
++    // Match the exact invocation made by the pinned FreeBuf worker, not other CLI calls.
++    if args.next().as_deref() == Some(OsStr::new("session"))
++        && args.next().as_deref() == Some(OsStr::new("capture"))
++    {
++        FreebufTmuxRoute::decode(route).ok()
++    } else {
++        None
++    }
 +}
 +
 +#[cfg(unix)]
@@ -3169,21 +3702,8 @@ index 59e4c34..fa3f141 100644
 +    args: impl IntoIterator<Item = OsString>,
 +) -> anyhow::Result<Command> {
 +    use anyhow::{ensure, Context};
-+    use base64::{engine::general_purpose::STANDARD, Engine};
-+    use std::os::unix::ffi::OsStringExt;
 +
-+    let (flag, target) = route
-+        .split_once(':')
-+        .context("missing FreeBuf tmux socket flag")?;
-+    ensure!(
-+        matches!(flag, "-S" | "-L"),
-+        "invalid FreeBuf tmux socket flag"
-+    );
-+    let target = OsString::from_vec(
-+        STANDARD
-+            .decode(target)
-+            .context("decode FreeBuf tmux socket")?,
-+    );
++    let route = FreebufTmuxRoute::decode(route)?;
 +    let mut args = args.into_iter();
 +    let subcommand = args.next().context("missing FreeBuf tmux command")?;
 +    ensure!(
@@ -3191,11 +3711,8 @@ index 59e4c34..fa3f141 100644
 +        "unsupported FreeBuf tmux command"
 +    );
 +    let mut cmd = new_tmux_command();
-+    cmd.arg(flag)
-+        .arg(target)
-+        .arg(subcommand)
-+        .args(args)
-+        .env_remove(NIX_FREEBUF_TMUX_ROUTE);
++    route.apply(&mut cmd);
++    cmd.arg(subcommand).args(args);
 +    Ok(cmd)
 +}
 +
@@ -3212,7 +3729,7 @@ index 59e4c34..fa3f141 100644
  /// Like [`tmux_command`], but pins `LC_MESSAGES=C` so tmux's connection-failure
  /// messages on stderr stay stable English for callers that match them. tmux's
  /// `client.c` prints `error connecting to <socket> (strerror(errno))` for a
-@@ -4957,6 +5038,64 @@ mod tests {
+@@ -4957,6 +5138,94 @@ mod tests {
          );
      }
  
@@ -3222,34 +3739,61 @@ index 59e4c34..fa3f141 100644
 +        use std::os::unix::ffi::OsStrExt;
 +
 +        test_helpers::require_tmux!();
-+        let dir = tempfile::tempdir().unwrap();
-+        let path = dir.path().join(OsStr::from_bytes(b"tmux-\xff socket"));
-+        for (socket, flag, target, session) in [
++        let dir = tempfile::tempdir_in(".").unwrap();
++        let relative = std::path::Path::new(dir.path().file_name().unwrap());
++        let path = relative.join(OsStr::from_bytes(b"s-\xff"));
++        let socket_root = relative.join(OsStr::from_bytes(b"t-\xff"));
++        std::fs::create_dir(&socket_root).unwrap();
++        let worker_dir = dir.path().join("worker");
++        std::fs::create_dir(&worker_dir).unwrap();
++        for (socket, use_ambient, flag, target, session) in [
 +            (
-+                TmuxSocket::Path(path.clone()),
++                Some(TmuxSocket::Path(path.clone())),
++                false,
 +                "-S",
 +                path.as_os_str(),
 +                "aoe_path",
 +            ),
 +            (
-+                TmuxSocket::Name("aoe name".into()),
++                Some(TmuxSocket::Name("aoe name".into())),
++                false,
 +                "-L",
 +                OsStr::new("aoe name"),
 +                "aoe_name",
 +            ),
++            (None, false, "-L", OsStr::new("default"), "aoe_default"),
++            (None, true, "-S", path.as_os_str(), "aoe_ambient"),
 +        ] {
 +            let server = || {
 +                let mut cmd = Command::new("tmux");
 +                cmd.arg(flag)
 +                    .arg(target)
-+                    .env("TMUX_TMPDIR", dir.path())
++                    .env("TMUX_TMPDIR", &socket_root)
 +                    .env_remove("TMUX");
 +                cmd
 +            };
-+            let route = encode_freebuf_tmux_route(&socket).unwrap();
++            let route = encode_freebuf_tmux_route(socket.as_ref(), |name| match name {
++                "TMUX" if use_ambient => {
++                    let mut ambient = path.as_os_str().to_owned();
++                    ambient.push(",1,0");
++                    Some(ambient)
++                }
++                "TMUX_TMPDIR" => Some(socket_root.as_os_str().to_owned()),
++                _ => None,
++            })
++            .unwrap();
 +            let args = ["list-sessions", "-F", "#{session_name}"].map(OsString::from);
 +            let mut list = freebuf_tmux_command(&route, args).unwrap();
-+            list.env("TMUX_TMPDIR", dir.path()).env_remove("TMUX");
++            list.current_dir(&worker_dir).env_remove("TMUX");
++
++            let capture_args = ["session", "capture", session].map(OsString::from);
++            let capture = capture_route(&route, capture_args.into_iter()).unwrap();
++            let mut capture_cmd = new_tmux_command();
++            capture.apply(&mut capture_cmd);
++            capture_cmd
++                .current_dir(&worker_dir)
++                .env_remove("TMUX")
++                .args(["capture-pane", "-p", "-t", &format!("{session}:")]);
 +
 +            let start = run_tmux_command_with_timeout(server().args([
 +                "-f",
@@ -3263,6 +3807,7 @@ index 59e4c34..fa3f141 100644
 +            .unwrap();
 +            assert!(start.status.success(), "start {session}: {start:?}");
 +            let output = run_tmux_command_with_timeout(&mut list);
++            let captured = run_tmux_command_with_timeout(&mut capture_cmd);
 +            let cleanup = run_tmux_command_with_timeout(server().arg("kill-server")).unwrap();
 +            assert!(cleanup.status.success(), "stop {session}: {cleanup:?}");
 +            let output = output.unwrap();
@@ -3271,6 +3816,8 @@ index 59e4c34..fa3f141 100644
 +                String::from_utf8(output.stdout).unwrap(),
 +                format!("{session}\n")
 +            );
++            let captured = captured.unwrap();
++            assert!(captured.status.success(), "capture {session}: {captured:?}");
 +        }
 +    }
 +
@@ -3278,7 +3825,7 @@ index 59e4c34..fa3f141 100644
      fn socket_from_config_name_accepts_bare_names_only() {
          let named = |n: &str| Some(TmuxSocket::Name(n.to_string()));
 diff --git a/src/tui/dialogs/plugin_manager.rs b/src/tui/dialogs/plugin_manager.rs
-index 4d0de44..6ae2acb 100644
+index 4d0de44..d7978f3 100644
 --- a/src/tui/dialogs/plugin_manager.rs
 +++ b/src/tui/dialogs/plugin_manager.rs
 @@ -5,9 +5,10 @@
@@ -3544,7 +4091,23 @@ index 4d0de44..6ae2acb 100644
          self.loading = Some("Checking for updates…");
          self.error = None;
      }
-@@ -1101,9 +1178,27 @@ impl PluginManagerDialog {
+@@ -1010,10 +1087,12 @@ impl PluginManagerDialog {
+             (!trimmed.is_empty()).then(|| trimmed.to_string())
+         };
+         let (tx, rx) = oneshot::channel();
++        let registry = Arc::clone(&self.registry);
+         tokio::spawn(async move {
+-            let result = crate::plugin::discover::discover(query.as_deref())
+-                .await
+-                .map_err(|e| format!("{e:#}"));
++            let result =
++                crate::plugin::discover::discover_with_registry(query.as_deref(), || registry)
++                    .await
++                    .map_err(|e| format!("{e:#}"));
+             let _ = tx.send(result);
+         });
+         self.pending = Some(Pending::Discover(rx));
+@@ -1101,9 +1180,27 @@ impl PluginManagerDialog {
                  crate::plugin::install::uninstall(&blocking_id).map_err(|e| format!("{e:#}"))
              })
              .await
@@ -3575,7 +4138,7 @@ index 4d0de44..6ae2acb 100644
          });
          self.pending_plugin = Some(id);
          self.pending = Some(Pending::Uninstall(rx));
-@@ -1133,17 +1228,27 @@ impl PluginManagerDialog {
+@@ -1133,17 +1230,27 @@ impl PluginManagerDialog {
              return false;
          };
          match pending {
@@ -3609,7 +4172,7 @@ index 4d0de44..6ae2acb 100644
                      } else {
                          match (outdated, errors) {
                              (0, 0) => "All plugins up to date.".to_string(),
-@@ -1190,6 +1295,16 @@ impl PluginManagerDialog {
+@@ -1190,6 +1297,16 @@ impl PluginManagerDialog {
                  Ok(result) => {
                      self.pending = None;
                      self.loading = None;
@@ -3626,7 +4189,7 @@ index 4d0de44..6ae2acb 100644
                      let result = result.map(|(client, preview)| {
                          self.update_client = Some(client);
                          preview
-@@ -1204,23 +1319,16 @@ impl PluginManagerDialog {
+@@ -1204,23 +1321,16 @@ impl PluginManagerDialog {
                              changelog,
                              notice,
                          }) => {
@@ -3660,7 +4223,7 @@ index 4d0de44..6ae2acb 100644
                          }
                          // A dismissed version resurfaces only when a newer
                          // one appears.
-@@ -1751,13 +1859,22 @@ impl PluginManagerDialog {
+@@ -1751,13 +1861,22 @@ impl PluginManagerDialog {
      }
  
      fn render_confirm_uninstall(&self, f: &mut Frame, area: Rect, theme: &Theme, id: &str) {
@@ -3684,7 +4247,7 @@ index 4d0de44..6ae2acb 100644
                  Style::default().fg(theme.dimmed),
              )),
          ];
-@@ -1782,7 +1899,7 @@ impl PluginManagerDialog {
+@@ -1782,7 +1901,7 @@ impl PluginManagerDialog {
          let view = &details.view;
          let state = if !view.enabled {
              "disabled"
@@ -3693,7 +4256,7 @@ index 4d0de44..6ae2acb 100644
              "needs approval"
          } else {
              "enabled"
-@@ -1806,10 +1923,15 @@ impl PluginManagerDialog {
+@@ -1806,10 +1925,15 @@ impl PluginManagerDialog {
                  format!("Source: {source}"),
                  Style::default().fg(theme.dimmed),
              ))),
@@ -3710,7 +4273,7 @@ index 4d0de44..6ae2acb 100644
          }
          if let Some(dir) = &details.dir {
              lines.push(Line::from(Span::styled(
-@@ -2125,8 +2247,8 @@ impl PluginManagerDialog {
+@@ -2125,8 +2249,8 @@ impl PluginManagerDialog {
              .map(|row| {
                  let state = if !row.enabled {
                      ("disabled", theme.dimmed)
@@ -3721,7 +4284,7 @@ index 4d0de44..6ae2acb 100644
                      ("needs approval", theme.waiting)
                  } else {
                      ("enabled", theme.running)
-@@ -2147,7 +2269,7 @@ impl PluginManagerDialog {
+@@ -2147,7 +2271,7 @@ impl PluginManagerDialog {
                      Span::styled(format!("{:<14}", state.0), Style::default().fg(state.1)),
                  ];
                  // Mark a row whose last `c` check found a newer version.
@@ -3730,7 +4293,7 @@ index 4d0de44..6ae2acb 100644
                      spans.push(Span::styled("update! ", Style::default().fg(theme.accent)));
                  }
                  // Distinct slot names only; ids are in the details popup.
-@@ -2278,10 +2400,17 @@ impl PluginManagerDialog {
+@@ -2278,10 +2402,17 @@ impl PluginManagerDialog {
                      theme.dimmed,
                  )
              } else {
@@ -3752,7 +4315,7 @@ index 4d0de44..6ae2acb 100644
              }
          } else {
              let back = if self.embedded {
-@@ -2298,13 +2427,13 @@ impl PluginManagerDialog {
+@@ -2298,13 +2429,13 @@ impl PluginManagerDialog {
                  "r refresh",
              ];
              if let Some(row) = self.rows.get(self.selected) {
@@ -3768,7 +4331,7 @@ index 4d0de44..6ae2acb 100644
                      hints.push("x uninstall");
                  }
              }
-@@ -2388,7 +2517,28 @@ mod wrapped_rows_tests {
+@@ -2388,7 +2519,28 @@ mod wrapped_rows_tests {
  #[cfg(test)]
  mod mouse_tests {
      use super::*;
@@ -3798,7 +4361,7 @@ index 4d0de44..6ae2acb 100644
  
      fn result(slug: &str) -> DiscoveryResult {
          DiscoveryResult {
-@@ -2404,12 +2554,212 @@ mod mouse_tests {
+@@ -2404,12 +2556,262 @@ mod mouse_tests {
          }
      }
  
@@ -3906,6 +4469,56 @@ index 4d0de44..6ae2acb 100644
 +        assert!(crate::plugin::registry().get(ID).is_none());
 +    }
 +
++    #[tokio::test]
++    #[serial_test::serial]
++    async fn discovery_uses_refreshed_embedded_registry() {
++        use crate::session::test_support::EnvGuard;
++
++        let result = serde_json::json!({
++            "items": [{
++                "full_name": "agent-of-empires/plugin-github",
++                "html_url": "https://github.com/agent-of-empires/plugin-github",
++                "description": null,
++                "stargazers_count": 1,
++                "topics": ["aoe-plugin"]
++            }]
++        });
++        let app = axum::Router::new().route(
++            "/search/repositories",
++            axum::routing::get(|| async move { axum::Json(result) }),
++        );
++        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let base = format!("http://{}", listener.local_addr().unwrap());
++        let _env = EnvGuard::set(&[("AOE_UPDATE_API_BASE", base.as_str())]);
++        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
++
++        let _stale = crate::plugin::install_test_registry(vec![crate::plugin::LoadedPlugin {
++            manifest: aoe_plugin_api::PluginManifest::from_toml_str(
++                "id = \"agent-of-empires.github\"\nname = \"GitHub\"\nversion = \"1.0.0\"\napi_version = 14\n",
++            )
++            .unwrap(),
++            enabled: true,
++            trust: aoe_plugin_api::TrustLevel::Community,
++            validation: crate::plugin::registry::ValidationState::Featured,
++            source: Some("gh:agent-of-empires/plugin-github".into()),
++            dir: None,
++            manifest_hash: String::new(),
++            granted: true,
++        }]);
++        let mut dialog = PluginManagerDialog::embedded(crate::plugin::registry());
++        dialog.refresh_from_registry(Arc::new(PluginRegistry::from_test_plugins(Vec::new())));
++        dialog.start_discover();
++        let Some(Pending::Discover(rx)) = &mut dialog.pending else {
++            panic!("discovery did not start");
++        };
++        let results = rx.await.unwrap().unwrap();
++        server.abort();
++        let [result] = results.as_slice() else {
++            panic!("expected one discovery result, got {results:?}");
++        };
++        assert_eq!(result.badge, DiscoveryBadge::Featured);
++    }
++
 +    #[test]
 +    #[serial_test::serial]
 +    fn update_check_distinguishes_nix_managed_from_no_external_plugins() {
@@ -4011,7 +4624,7 @@ index 4d0de44..6ae2acb 100644
              let changelog = UpdateChangelog::unavailable("No changelog");
              let notice = "Unverified source: explicit reference may change.".to_owned();
              let preview = if expands_access {
-@@ -2694,7 +3044,7 @@ mod daemon_update_tests {
+@@ -2694,7 +3096,7 @@ mod daemon_update_tests {
              },
          );
          let host = state.plugin_host.as_ref().unwrap();
@@ -4940,66 +5553,3 @@ index 75bcf21..fb7a57b 100644
              }
          }
      }
-diff --git a/aoe-daemon-client/src/error.rs b/aoe-daemon-client/src/error.rs
-index 18f1c9d..15ad725 100644
---- a/aoe-daemon-client/src/error.rs
-+++ b/aoe-daemon-client/src/error.rs
-@@ -22,6 +22,7 @@ pub enum ApiErrorCode {
-     PluginTreeHashMismatch,
-     PluginJobActive,
-     PluginAlreadyInstalled,
-+    PluginManagedByNix,
-     LifecycleLocked,
-     TrashIncomplete,
-     LifecycleSuperseded,
-@@ -130,6 +131,7 @@ impl ApiErrorCode {
-             Self::PluginTreeHashMismatch => "plugin_tree_hash_mismatch",
-             Self::PluginJobActive => "plugin_job_active",
-             Self::PluginAlreadyInstalled => "plugin_already_installed",
-+            Self::PluginManagedByNix => "plugin_managed_by_nix",
-             Self::LifecycleLocked => "lifecycle_locked",
-             Self::TrashIncomplete => "trash_incomplete",
-             Self::LifecycleSuperseded => "lifecycle_superseded",
-@@ -238,6 +240,7 @@ impl ApiErrorCode {
-             | Self::AgentHooksNotApproved
-             | Self::PluginJobActive
-             | Self::PluginAlreadyInstalled
-+            | Self::PluginManagedByNix
-             | Self::GroupNotEmpty
-             | Self::SessionNotRunning
-             | Self::SessionRunning
-@@ -345,6 +348,7 @@ impl ApiErrorCode {
-             b"plugin_tree_hash_mismatch" => Self::PluginTreeHashMismatch,
-             b"plugin_job_active" => Self::PluginJobActive,
-             b"plugin_already_installed" => Self::PluginAlreadyInstalled,
-+            b"plugin_managed_by_nix" => Self::PluginManagedByNix,
-             b"lifecycle_locked" => Self::LifecycleLocked,
-             b"trash_incomplete" => Self::TrashIncomplete,
-             b"lifecycle_superseded" => Self::LifecycleSuperseded,
-@@ -811,6 +815,18 @@ mod tests {
-                 Some(ApiErrorCode::PluginJobActive),
-             ),
-             (StatusCode::BAD_GATEWAY, "plugin_job_active", false, None),
-+            (
-+                StatusCode::CONFLICT,
-+                "plugin_managed_by_nix",
-+                false,
-+                Some(ApiErrorCode::PluginManagedByNix),
-+            ),
-+            (
-+                StatusCode::BAD_GATEWAY,
-+                "plugin_managed_by_nix",
-+                false,
-+                None,
-+            ),
-             (
-                 StatusCode::CONFLICT,
-                 "account_swap_unavailable",
-@@ -1104,6 +1120,7 @@ mod tests {
-             PluginTreeHashMismatch,
-             PluginJobActive,
-             PluginAlreadyInstalled,
-+            PluginManagedByNix,
-             LifecycleLocked,
-             TrashIncomplete,
-             LifecycleSuperseded,
