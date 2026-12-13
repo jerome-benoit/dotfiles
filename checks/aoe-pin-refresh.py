@@ -50,12 +50,23 @@ class PinRefreshTests(unittest.TestCase):
             "unrelated": {"version": "1.0.0"},
         }))
         self.original = self.pins.read_bytes()
+        self.host_version = "1.28.0"
+        self.host_api = 38
 
     def plugin_tree(self, name, version):
         root = self.dir / name
         root.mkdir()
-        (root / "aoe-plugin.toml").write_text(f'id = "{PLUGIN}"\nversion = "{version}"\n')
+        self.write_manifest(root, version, 'api_version = 4\naoe_version = ">=1.28.0, <2.0.0"\n')
         return root
+
+    def write_manifest(self, root, version, compatibility):
+        (root / "aoe-plugin.toml").write_text(
+            f'id = "{PLUGIN}"\nname = "GitHub"\nversion = "{version}"\n{compatibility}'
+        )
+
+    def incoming_catalog(self, compatibility):
+        self.write_manifest(self.new, "1.1.0", compatibility)
+        return {PLUGIN: {**self.current[PLUGIN], "versions": {"1.1.0": refresh.tree_hash(self.new)}}}
 
     def invoke(self, mode, *, candidates=(WRONG, NEW), current=None, dependencies=None):
         if current is None:
@@ -65,8 +76,14 @@ class PinRefreshTests(unittest.TestCase):
         output = io.StringIO()
         if dependencies is None:
             dependencies = lambda *_args, **_kwargs: None
+        host_root = f"https://raw.githubusercontent.com/agent-of-empires/agent-of-empires/{NEW_AOE}"
+        upstream = {
+            f"{host_root}/Cargo.toml": f'[package]\nversion = "{self.host_version}"\n',
+            f"{host_root}/aoe-plugin-api/src/lib.rs": f"pub const API_VERSION: u32 = {self.host_api};\n",
+        }
         with (
             patch.object(sys, "argv", argv),
+            patch.object(refresh, "urlopen", side_effect=lambda url, **_: io.BytesIO(upstream[url].encode())),
             patch.object(refresh, "featured", side_effect={OLD_AOE: self.previous, NEW_AOE: current}.__getitem__),
             patch.object(refresh, "tag_commits", return_value=candidates),
             patch.object(refresh, "prefetch", side_effect=lambda _repo, rev: source[rev]),
@@ -121,6 +138,70 @@ class PinRefreshTests(unittest.TestCase):
         self.assertEqual(self.pins.read_bytes(), self.original)
         self.assertEqual(self.invoke("--update")[0], 0)
         self.assertEqual(json.loads(self.pins.read_bytes())["plugins"][PLUGIN]["rev"], NEW)
+
+    def test_update_rejects_attested_incompatible_incoming_without_writing(self):
+        for compatibility, expected in (
+            ('api_version = 39\n', "api_version 39 is not supported"),
+            ('api_version = 4\naoe_version = ">=1.28.1"\n', "excludes pinned AoE 1.28.0"),
+            ('api_version = 4\naoe_version = ">=1.0.0, <1.28.0"\n', "excludes pinned AoE 1.28.0"),
+        ):
+            with self.subTest(compatibility=compatibility):
+                current = self.incoming_catalog(compatibility)
+                status, message = self.invoke("--update", current=current)
+                self.assertEqual(status, 1)
+                self.assertIn(expected, message)
+                self.assertEqual(self.pins.read_bytes(), self.original)
+
+    def test_both_modes_reject_retained_pins_incompatible_with_selected_host(self):
+        for version, api, expected in (
+            ("1.28.0", 3, "api_version 4 is not supported"),
+            ("2.0.0", 38, "excludes pinned AoE 2.0.0"),
+        ):
+            self.host_version, self.host_api = version, api
+            for mode in ("--check", "--update"):
+                with self.subTest(version=version, api=api, mode=mode):
+                    status, message = self.invoke(mode, current=self.previous)
+                    self.assertEqual(status, 1)
+                    self.assertIn(expected, message)
+                    self.assertEqual(self.pins.read_bytes(), self.original)
+
+    def test_update_replaces_pin_incompatible_with_selected_host(self):
+        self.host_version = "2.0.0+build.9"
+        current = self.incoming_catalog('api_version = 38\naoe_version = ">=2.0.0, <3.0.0"\n')
+        self.assertEqual(self.invoke("--update", current=current)[0], 0)
+        self.assertEqual(self.invoke("--check", current=current)[0], 0)
+
+    def test_update_accepts_manifest_without_optional_host_range(self):
+        current = self.incoming_catalog('api_version = 1\n')
+        self.assertEqual(self.invoke("--update", current=current)[0], 0)
+        self.assertEqual(self.invoke("--check", current=current)[0], 0)
+
+    def test_update_fails_closed_outside_supported_compatibility_shape(self):
+        for compatibility, expected in (
+            ('api_version = true\n', "api_version True is not supported"),
+            ('api_version = 0\n', "api_version 0 is not supported"),
+            ('api_version = 3\naoe_version = ">=1.0.0"\n', "aoe_version requires api_version >= 4"),
+            ('api_version = 4\naoe_version = 1\n', "unsupported aoe_version"),
+            ('api_version = 4\naoe_version = "^1.0.0"\n', "unsupported aoe_version"),
+            ('api_version = 4\naoe_version = ">=1.0.0 <2.0.0"\n', "unsupported aoe_version"),
+            ('api_version = 4\naoe_version = ">=\\t1.0.0"\n', "unsupported aoe_version"),
+            ('api_version = 4\naoe_version = ">=1.0"\n', "unsupported aoe_version"),
+            ('api_version = 4\naoe_version = ">=1.28.0-rc.1"\n', "unsupported aoe_version"),
+            ('api_version = 4\naoe_version = "<18446744073709551616.0.0"\n', "SemVer component exceeds u64"),
+        ):
+            with self.subTest(compatibility=compatibility):
+                current = self.incoming_catalog(compatibility)
+                status, message = self.invoke("--update", current=current)
+                self.assertEqual(status, 1)
+                self.assertIn(expected, message)
+                self.assertEqual(self.pins.read_bytes(), self.original)
+
+    def test_nightly_host_rejected_without_writing(self):
+        self.host_version = "1.28.1-nightly.20261214"
+        status, message = self.invoke("--update")
+        self.assertEqual(status, 1)
+        self.assertIn("expected stable SemVer", message)
+        self.assertEqual(self.pins.read_bytes(), self.original)
 
     def test_noop_when_only_featured_metadata_changes(self):
         current = {PLUGIN: {**self.previous[PLUGIN], "suggestions": True}}

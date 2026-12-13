@@ -15,7 +15,7 @@ import tomllib
 from pathlib import Path
 from urllib.request import urlopen
 
-from aoe_featured_version import version_key
+from aoe_featured_version import matches_stable_host, stable_host_core, version_key
 from aoe_plugin_dependencies import refresh_dependencies
 
 
@@ -26,6 +26,7 @@ REV = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
 TREE_HASH = re.compile(r"sha256:[0-9a-f]{64}")
 NAR_HASH = re.compile(r"sha256-[A-Za-z0-9+/]{43}=")
+HOST_API = re.compile(r"^pub const API_VERSION: u32 = ([1-9][0-9]{0,9});$", re.MULTILINE)
 
 
 class InvalidSource(ValueError):
@@ -36,12 +37,45 @@ def run(*args):
     return subprocess.run(args, check=True, stdout=subprocess.PIPE, text=True, timeout=300).stdout
 
 
-def featured(revision):
+def upstream_file(revision, path):
     if not REV.fullmatch(revision):
         raise ValueError(f"invalid AoE revision: {revision!r}")
-    url = f"https://raw.githubusercontent.com/{AOE}/{revision}/plugins/featured.toml"
+    url = f"https://raw.githubusercontent.com/{AOE}/{revision}/{path}"
     with urlopen(url, timeout=30) as response:
-        return tomllib.loads(response.read().decode())["plugins"]
+        return response.read().decode()
+
+
+def featured(revision):
+    return tomllib.loads(upstream_file(revision, "plugins/featured.toml"))["plugins"]
+
+
+def _host_validator(revision):
+    version = tomllib.loads(upstream_file(revision, "Cargo.toml"))["package"]["version"]
+    host = stable_host_core(version)
+    api_source = upstream_file(revision, "aoe-plugin-api/src/lib.rs")
+    apis = HOST_API.findall(api_source)
+    if len(apis) != 1 or int(apis[0]) >= 2**32:
+        raise ValueError(f"cannot determine AoE plugin API version at {revision}")
+    host_api = int(apis[0])
+
+    def validate(plugin_id, manifest):
+        context = f"{plugin_id} {manifest['version']}"
+        api = manifest.get("api_version")
+        # PluginManifest uses u32, rejects zero, and gates aoe_version on API 4.
+        if type(api) is not int or not 1 <= api <= host_api:
+            raise ValueError(f"{context}: api_version {api!r} is not supported (host supports 1..={host_api})")
+        if "aoe_version" in manifest:
+            requirement = manifest["aoe_version"]
+            if api < 4:
+                raise ValueError(f"{context}: aoe_version requires api_version >= 4")
+            try:
+                compatible = matches_stable_host(host, requirement)
+            except ValueError as error:
+                raise ValueError(f"{context}: {error}") from error
+            if not compatible:
+                raise ValueError(f"{context}: aoe_version {requirement!r} excludes pinned AoE {version}")
+
+    return validate
 
 
 def latest(entry, source):
@@ -111,16 +145,18 @@ def raise_walk_error(error):
     raise error
 
 
-def valid_source(path, plugin_id, version, digest):
+def _attested_manifest(path, plugin_id, version, digest):
     if os.path.lexists(path / ".aoe-build"):
         raise InvalidSource(f"{plugin_id} {version} ships an unattested .aoe-build directory")
     if tree_hash(path) != digest:
-        return False
+        return None
     try:
         manifest = tomllib.loads((path / "aoe-plugin.toml").read_text())
     except (FileNotFoundError, UnicodeError, tomllib.TOMLDecodeError) as error:
         raise InvalidSource(f"{plugin_id} {version} has no valid manifest") from error
-    return manifest.get("id") == plugin_id and manifest.get("version") == version
+    if manifest.get("id") == plugin_id and manifest.get("version") == version:
+        return manifest
+    return None
 
 
 def select_source(plugin_id, repo, version, digest):
@@ -129,8 +165,9 @@ def select_source(plugin_id, repo, version, digest):
     for revision in tag_commits(repo, version):
         path, nar_hash = prefetch(repo, revision)
         try:
-            if valid_source(path, plugin_id, version, digest):
-                matches.append((revision, nar_hash, path))
+            manifest = _attested_manifest(path, plugin_id, version, digest)
+            if manifest is not None:
+                matches.append((revision, nar_hash, path, manifest))
         except InvalidSource as error:
             rejected.append(f"{revision}: {error}")
     if len(matches) != 1:
@@ -156,9 +193,11 @@ def selected_pins(pins, current):
 
 def pinned_source(plugin_id, pin):
     path, nar_hash = prefetch(pin["repo"], pin["rev"])
-    if nar_hash != pin["hash"] or not valid_source(path, plugin_id, pin["version"], pin["treeHash"]):
-        raise ValueError(f"{plugin_id}: fetched source does not match the recorded pin")
-    return path
+    if nar_hash == pin["hash"]:
+        manifest = _attested_manifest(path, plugin_id, pin["version"], pin["treeHash"])
+        if manifest is not None:
+            return path, manifest
+    raise ValueError(f"{plugin_id}: fetched source does not match the recorded pin")
 
 
 def verify_dependencies(pins, sources, *, root):
@@ -170,23 +209,29 @@ def verify_dependencies(pins, sources, *, root):
         raise ValueError("AoE plugin dependency pins do not match the selected source locks")
 
 
-def verify(pins, current, *, root):
+def verify(pins, current, *, root, check_compatibility):
     selected = list(selected_pins(pins, current))
     for plugin_id, pin, target in selected:
         if (pin["version"], pin["treeHash"]) != target:
             raise ValueError(f"{plugin_id}: AoE plugin pins need refreshing")
-    sources = {plugin_id: pinned_source(plugin_id, pin) for plugin_id, pin, _ in selected}
+    sources = {}
+    for plugin_id, pin, _ in selected:
+        path, manifest = pinned_source(plugin_id, pin)
+        check_compatibility(plugin_id, manifest)
+        sources[plugin_id] = path
     verify_dependencies(pins, sources, root=root)
 
 
-def refresh(pins, previous, current, *, root):
+def refresh(pins, previous, current, *, root, check_compatibility):
     changes = {}
     retained = {}
     for plugin_id, pin, new in selected_pins(pins, current):
         repo = pin["repo"]
         local = (pin["version"], pin["treeHash"])
         if local == new:
-            retained[plugin_id] = pinned_source(plugin_id, pin)
+            path, manifest = pinned_source(plugin_id, pin)
+            check_compatibility(plugin_id, manifest)
+            retained[plugin_id] = path
             continue
         if plugin_id not in previous:
             raise ValueError(f"{plugin_id}: newly featured plugin requires a recipe review")
@@ -195,8 +240,9 @@ def refresh(pins, previous, current, *, root):
             raise ValueError(f"{plugin_id}: local pin is not the previous or selected attestation")
         if version_key(new[0]) < version_key(old[0]):
             raise ValueError(f"{plugin_id}: selected index would downgrade {old[0]} to {new[0]}; review the pin")
-        old_path = pinned_source(plugin_id, pin)
-        new_rev, new_hash, new_path = select_source(plugin_id, repo, *new)
+        old_path, _ = pinned_source(plugin_id, pin)
+        new_rev, new_hash, new_path, manifest = select_source(plugin_id, repo, *new)
+        check_compatibility(plugin_id, manifest)
         pin.update(version=new[0], rev=new_rev, hash=new_hash, treeHash=new[1])
         changes[plugin_id] = (old_path, new_path)
         print(f"{plugin_id}: {old[0]} → {new[0]} ({new_rev})")
@@ -231,12 +277,13 @@ def main():
     try:
         pins = json.loads(args.pins.read_text())
         current = featured(args.aoe_rev)
+        check_compatibility = _host_validator(args.aoe_rev)
         if args.check:
-            verify(pins, current, root=ROOT)
+            verify(pins, current, root=ROOT, check_compatibility=check_compatibility)
             print("AoE plugin sources and dependency pins match the selected featured catalog")
             return 0
         previous = current if args.previous_aoe_rev == args.aoe_rev else featured(args.previous_aoe_rev)
-        if refresh(pins, previous, current, root=ROOT):
+        if refresh(pins, previous, current, root=ROOT, check_compatibility=check_compatibility):
             atomic_write(args.pins, pins)
         else:
             print("AoE plugin pins match the selected featured catalog")

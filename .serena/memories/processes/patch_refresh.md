@@ -15,8 +15,10 @@ Agent of Empires patches follow the `agent-of-empires` input in `flake.lock`.
 Its `plugins/featured.toml` also controls the version and tree hash selected
 for each package-managed plugin. `scripts/refresh-aoe-plugins.py` compares the
 previous and selected AoE revisions and updates `pins/aoe-plugins.json` only for
-sources that match the selected attestations. Renovate lock updates call it
-through `scripts/fix-nix-hashes.sh`. For a manual refresh, run
+sources that match the selected attestations and support the selected AoE
+version and plugin API. The refresher accepts explicit stable `>=` and `<`
+bounds; other compatibility ranges require manual review. Renovate lock
+updates call it through `scripts/fix-nix-hashes.sh`. For a manual refresh, run
 `nix shell --impure --file scripts/aoe-refresh-python.nix --command python3 -B scripts/refresh-aoe-plugins.py`
 from the repository root. Pass `--check` or `--update`, the previous and
 selected revisions, and the pin file. Review catalog membership or packaging

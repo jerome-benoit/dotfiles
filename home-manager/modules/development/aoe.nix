@@ -151,8 +151,9 @@ in
       description = ''
         External plugin IDs delivered by the default AoE package. Null selects
         all featured plugins supported on this platform. An empty list selects none.
-        Package-managed plugins are read-only. Manual installations with the same
-        ID take precedence; removing them preserves settings and the enabled state.
+        AoE cannot update or uninstall a package-managed copy. Its settings and
+        enabled state remain editable. Manual installations with the same ID take
+        precedence; removing them preserves settings and the enabled state.
         Delivery does not install companion agent extensions. Apply the generation
         and restart the AoE daemon to load catalog changes. Reminders requires
         Apple Silicon, macOS 14 or later, and permission to access Reminders.

@@ -68,8 +68,10 @@ let
             local_plugin_jobs_pin_consent_and_preserve_dev_source plugin_manager::mouse_tests \
             lifecycle_jobs_start_and_stop_live_workers daemon_update_survives_tui_runtime_shutdown \
             plugin::host::tests::restart_worker plugin::host::tests::reconcile_ \
+            stale_supervisor_keeps_its_slot_for_reconcile \
             settings_selectors_share_registry_snapshot_after_open_and_resync \
             settings_default_tool_round_trips_plugin_id_and_keeps_unavailable_default \
+            settings_profile_agent_choices_follow_effective_command nix_catalog_details_explain_missing_grant \
             session_events_reach_only_the_published_copy_after_nix_fallback \
             same_manifest_update_is_reconciled_once \
             installed_selection_follows_nix_fallback_then_clamps_when_id_disappears \

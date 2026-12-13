@@ -233,7 +233,7 @@ index 305d33b..40e153f 100644
                  </div>
                );
 diff --git i/src/components/settings/PluginsSettings.tsx w/src/components/settings/PluginsSettings.tsx
-index a98d373..b4c39bd 100644
+index a98d373..c3bd848 100644
 --- i/src/components/settings/PluginsSettings.tsx
 +++ w/src/components/settings/PluginsSettings.tsx
 @@ -17,11 +17,13 @@ import { PluginInstallConsentModal } from "./PluginInstallConsentModal";
@@ -252,7 +252,7 @@ index a98d373..b4c39bd 100644
  
  /** Plugin management: installed list with toggles and lifecycle jobs, plus the
   *  marketplace. Mutations need an elevated session; the fetch interceptor
-@@ -31,47 +33,112 @@ export function PluginsSettings({
+@@ -31,47 +33,113 @@ export function PluginsSettings({
    initialMarketplaceFilter,
  }: { readOnly?: boolean; initialMarketplaceFilter?: "suggestions" } = {}) {
    const [data, setData] = useState<PluginListResponse | null>(null);
@@ -277,7 +277,7 @@ index a98d373..b4c39bd 100644
 +  const updates = usePluginUpdates(setActionError, setJob);
 +  const { syncPlugins } = updates;
 +  const market = usePluginMarketplace(setJob, initialMarketplaceFilter === "suggestions", tab === "marketplace");
-+  const { discoverInitially, invalidateDiscovery } = market;
++  const { discoverInitially, invalidateDiscovery, reconcileInitialList } = market;
 +  const owners = useRef<Map<string, PluginView> | null>(null);
 +  const listRequests = useRef({ started: 0, latestRead: 0, adopted: 0, invalidatedReadsThrough: 0 });
 +  const pendingReads = useRef(0);
@@ -319,13 +319,14 @@ index a98d373..b4c39bd 100644
 -      setError(null);
 -    } else {
 -      setError("Failed to load plugins.");
-+      // The first successful list establishes the ownership baseline.
 +      if (refreshDiscovery || (previousOwners && (changed || previousOwners.size !== nextOwners.size))) {
 +        invalidateDiscovery();
++      } else if (!previousOwners) {
++        reconcileInitialList(nextOwners.values());
 +      }
 +      return true;
 +    },
-+    [invalidateDiscovery, syncPlugins],
++    [invalidateDiscovery, reconcileInitialList, syncPlugins],
 +  );
 +
 +  const reload = useCallback(
@@ -391,7 +392,7 @@ index a98d373..b4c39bd 100644
  
    useEffect(() => {
      if (!confirmUninstall) return;
-@@ -88,14 +155,19 @@ export function PluginsSettings({
+@@ -88,14 +156,19 @@ export function PluginsSettings({
    }, [confirmUninstall]);
  
    const onToggle = async (plugin: PluginView, enabled: boolean) => {
@@ -414,7 +415,7 @@ index a98d373..b4c39bd 100644
        }
      } finally {
        setBusy(false);
-@@ -106,16 +178,16 @@ export function PluginsSettings({
+@@ -106,16 +179,16 @@ export function PluginsSettings({
      if (!confirmUninstall) return;
      const plugin = confirmUninstall;
      setConfirmUninstall(null);
@@ -436,7 +437,7 @@ index a98d373..b4c39bd 100644
    return (
      <div className="space-y-4">
        {/* Read-only (CityHall) hides the marketplace and every lifecycle control. */}
-@@ -127,7 +199,10 @@ export function PluginsSettings({
+@@ -127,7 +200,10 @@ export function PluginsSettings({
                type="button"
                role="tab"
                aria-selected={tab === t}
@@ -448,7 +449,7 @@ index a98d373..b4c39bd 100644
                data-testid={`plugins-tab-${t}`}
                className={`-mb-px min-h-9 max-md:min-h-11 cursor-pointer border-b-2 md:text-body max-md:text-[15px] capitalize transition-colors ${
                  tab === t
-@@ -144,16 +219,26 @@ export function PluginsSettings({
+@@ -144,16 +220,26 @@ export function PluginsSettings({
        {tab === "marketplace" && (
          <PluginMarketplace
            market={market}
@@ -479,7 +480,7 @@ index a98d373..b4c39bd 100644
              </PanelMessage>
            )}
  
-@@ -165,7 +250,7 @@ export function PluginsSettings({
+@@ -165,7 +251,7 @@ export function PluginsSettings({
              </Notice>
            )}
  
@@ -488,7 +489,7 @@ index a98d373..b4c39bd 100644
              <button
                type="button"
                className={BUTTON_SECONDARY}
-@@ -214,7 +299,17 @@ export function PluginsSettings({
+@@ -214,7 +300,17 @@ export function PluginsSettings({
          </div>
        )}
  
@@ -507,7 +508,7 @@ index a98d373..b4c39bd 100644
  
        {review && (
          <PluginUpdateConsentModal
-@@ -265,9 +360,13 @@ export function PluginsSettings({
+@@ -265,9 +361,13 @@ export function PluginsSettings({
          >
            <div className={`w-full max-w-sm ${DIALOG} p-5 text-sm`} onClick={(e) => e.stopPropagation()}>
              <h2 className="mb-2 text-[15px] font-semibold text-text-primary">Uninstall {confirmUninstall.name}?</h2>
@@ -523,7 +524,7 @@ index a98d373..b4c39bd 100644
              </p>
              <div className="flex justify-end gap-2">
                <button
-@@ -295,10 +394,8 @@ export function PluginsSettings({
+@@ -295,10 +395,8 @@ export function PluginsSettings({
          <PluginJobProgressModal
            jobId={job.id}
            title={job.title}
@@ -537,7 +538,7 @@ index a98d373..b4c39bd 100644
        )}
      </div>
 diff --git i/src/components/settings/__tests__/PluginsSettings.test.tsx w/src/components/settings/__tests__/PluginsSettings.test.tsx
-index e28435f..7934c0e 100644
+index e28435f..14de479 100644
 --- i/src/components/settings/__tests__/PluginsSettings.test.tsx
 +++ w/src/components/settings/__tests__/PluginsSettings.test.tsx
 @@ -1,12 +1,16 @@
@@ -759,7 +760,7 @@ index e28435f..7934c0e 100644
    it("discloses plugin agent commands when they are the only install access", async () => {
      if (installConsent.kind !== "ok") throw new Error("expected an install consent fixture");
      api.previewPluginInstall.mockResolvedValue({
-@@ -647,33 +770,220 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -647,33 +770,277 @@ describe("marketplace suggestions badge and filter", () => {
      expect(api.discoverPlugins).toHaveBeenCalledTimes(1);
    });
  
@@ -908,6 +909,63 @@ index e28435f..7934c0e 100644
 +    expect(api.discoverPlugins.mock.calls).toEqual([[""]]);
 +  });
 +
++  const manualWidget = { ...EXAMPLE, id: "acme.widget", source: "gh:Acme/Widget@v1.0.0" };
++  const suggestedWidget = { ...WIDGET, suggestions: true };
++
++  it("reconciles an installable result when the first list confirms a manual install", async () => {
++    const initialList = Promise.withResolvers<PluginListResponse>();
++    const refresh = Promise.withResolvers<DiscoverResult>();
++    api.fetchPlugins.mockReturnValueOnce(initialList.promise);
++    api.discoverPlugins
++      .mockResolvedValueOnce({ kind: "ok", results: [suggestedWidget] })
++      .mockReturnValueOnce(refresh.promise);
++    render(<PluginsSettings initialMarketplaceFilter="suggestions" />);
++
++    await screen.findByTestId(`plugins-install-${WIDGET.slug}`);
++    await click(`plugins-discover-open-${WIDGET.slug}`);
++    const detail = within(await screen.findByTestId("plugin-detail-modal"));
++    expect(detail.getByText(WIDGET.install_command)).toBeTruthy();
++
++    await act(async () => initialList.resolve(list([STATUS, manualWidget])));
++    expect(screen.queryByTestId(`plugins-install-${WIDGET.slug}`)).toBeNull();
++    expect(detail.queryByText(WIDGET.install_command)).toBeNull();
++    expect(api.discoverPlugins.mock.calls).toEqual([[""], [""]]);
++
++    await act(async () => refresh.resolve({
++      kind: "ok",
++      results: [{ ...suggestedWidget, badge: "installed" }],
++    }));
++    expect(detail.queryByText(WIDGET.install_command)).toBeNull();
++    await click("plugin-detail-close");
++    const row = within(await screen.findByTestId(`plugins-discover-result-${WIDGET.slug}`));
++    expect(row.getByText("Installed.")).toBeTruthy();
++    expect(row.queryByRole("button", { name: "Install" })).toBeNull();
++  });
++
++  it("does not replay or mask a later search when the first list reports an older install", async () => {
++    const initialList = Promise.withResolvers<PluginListResponse>();
++    const laterSearch = Promise.withResolvers<DiscoverResult>();
++    api.fetchPlugins.mockReturnValueOnce(initialList.promise);
++    api.discoverPlugins
++      .mockResolvedValueOnce({ kind: "ok", results: [suggestedWidget] })
++      .mockReturnValueOnce(laterSearch.promise);
++    render(<PluginsSettings initialMarketplaceFilter="suggestions" />);
++
++    await screen.findByTestId(`plugins-install-${WIDGET.slug}`);
++    const query = screen.getByTestId("plugins-discover-query");
++    fireEvent.change(query, { target: { value: "widget" } });
++    fireEvent.keyDown(query, { key: "Enter" });
++    await act(async () => initialList.resolve(list([STATUS, manualWidget])));
++    await act(async () => laterSearch.resolve({
++      kind: "ok",
++      results: [{ ...suggestedWidget, description: "Result from the later search." }],
++    }));
++
++    expect(screen.getByText("Result from the later search.")).toBeTruthy();
++    expect(screen.getByTestId(`plugins-install-${WIDGET.slug}`)).toBeTruthy();
++    expect(api.discoverPlugins.mock.calls).toEqual([[""], ["widget"]]);
++  });
++
 +  it("still discovers from a Suggestions deep link when the list fails", async () => {
 +    api.fetchPlugins.mockResolvedValueOnce(null);
 +    api.discoverPlugins.mockResolvedValueOnce({ kind: "ok", results: [TRACKER] });
@@ -988,7 +1046,7 @@ index e28435f..7934c0e 100644
    it("explains an empty filtered list", async () => {
      api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [WIDGET] });
      renderWith();
-@@ -685,27 +995,254 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -685,27 +1052,254 @@ describe("marketplace suggestions badge and filter", () => {
  });
  
  describe("uninstall and job progress", () => {
@@ -1248,7 +1306,7 @@ index e28435f..7934c0e 100644
  
    it("shows a failed job's error, bounded tail and actual Daemon-host log path", async () => {
 diff --git i/src/components/settings/pluginFlows.ts w/src/components/settings/pluginFlows.ts
-index 107502e..3894ef7 100644
+index 107502e..6fb4d6f 100644
 --- i/src/components/settings/pluginFlows.ts
 +++ w/src/components/settings/pluginFlows.ts
 @@ -1,4 +1,4 @@
@@ -1428,7 +1486,7 @@ index 107502e..3894ef7 100644
      check,
      preview,
      approve,
-@@ -150,8 +201,19 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -150,8 +201,25 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
  /** The `gh:owner/repo` source taken from a discovery row's install command. */
  export const sourceFromCommand = (command: string) => command.replace(/^.*\binstall\s+/, "").trim();
  
@@ -1437,6 +1495,12 @@ index 107502e..3894ef7 100644
 +/** Use the discovery snapshot for installability; the installed tab can be stale. */
 +export function marketplaceInstallCommand(result: PluginDiscoveryResult) {
 +  return result.badge === "conflict" || result.badge === "installed" ? undefined : result.install_command;
++}
++
++interface DiscoveryRequest {
++  query: string;
++  stale: boolean;
++  results?: PluginDiscoveryResult[];
 +}
 +
  /** GitHub discovery and the preview, consent and install flow. */
@@ -1449,7 +1513,7 @@ index 107502e..3894ef7 100644
    const [query, setQuery] = useState("");
    const [suggestionsOnly, setSuggestionsOnly] = useState(initialSuggestionsOnly);
    const [results, setResults] = useState<PluginDiscoveryResult[] | null>(null);
-@@ -162,13 +224,15 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+@@ -162,22 +230,67 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
    const [installBusy, setInstallBusy] = useState(false);
    const [installError, setInstallError] = useState<string | null>(null);
  
@@ -1457,9 +1521,9 @@ index 107502e..3894ef7 100644
 -  const discover = async () => {
 -    const id = ++latestDiscover.current;
 +  const discoveryActive = useRef(initiallyDiscoveryActive);
-+  const lastSearch = useRef<{ query: string; stale: boolean } | null>(null);
++  const lastSearch = useRef<DiscoveryRequest | null>(null);
 +  const search = useCallback(async (submittedQuery: string) => {
-+    const request = { query: submittedQuery, stale: false };
++    const request: DiscoveryRequest = { query: submittedQuery, stale: false };
 +    lastSearch.current = request;
      setDiscovering(true);
      setError(null);
@@ -1468,9 +1532,10 @@ index 107502e..3894ef7 100644
 +    const res = await discoverPlugins(submittedQuery);
 +    if (lastSearch.current !== request || request.stale) return;
      if (res.kind === "ok") {
++      request.results = res.results;
        setResults(res.results);
      } else {
-@@ -176,8 +240,32 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+       setResults(null);
        setError(res.message);
      }
      setDiscovering(false);
@@ -1500,10 +1565,28 @@ index 107502e..3894ef7 100644
 +    }
 +  }, [search]);
 +
++  const reconcileInitialList = useCallback((plugins: Iterable<PluginView>) => {
++    const previous = lastSearch.current;
++    const rows = previous?.results;
++    if (previous?.stale || !rows?.length) return;
++    // The list can confirm a manual install, but cannot rule out Nix copies or conflicts.
++    // Requery only on a contradiction; never override badges or supersede an in-flight search.
++    for (const plugin of plugins) {
++      const source = plugin.source?.trim();
++      if (plugin.nix_managed || !source?.startsWith("gh:")) continue;
++      const ref = source.indexOf("@");
++      const slug = (ref === -1 ? source : source.slice(0, ref)).toLowerCase();
++      if (rows.some((row) => marketplaceInstallCommand(row) !== undefined && row.slug.toLowerCase() === slug)) {
++        invalidateDiscovery();
++        return;
++      }
++    }
++  }, [invalidateDiscovery]);
++
    /** Resolves `true` when the preview opened a consent. */
    const install = async (source: string): Promise<boolean> => {
      setPreviewingSource(source);
-@@ -222,7 +310,10 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+@@ -222,7 +335,11 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
      consent,
      installBusy,
      installError,
@@ -1512,6 +1595,7 @@ index 107502e..3894ef7 100644
 +    discoverInitially,
 +    setDiscoveryActive,
 +    invalidateDiscovery,
++    reconcileInitialList,
      install,
      approveInstall,
      closeConsent: () => setConsent(null),

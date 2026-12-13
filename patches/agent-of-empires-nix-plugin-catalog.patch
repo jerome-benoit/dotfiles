@@ -827,7 +827,7 @@ index ba448f6..d3ffa8c 100644
          let probes = HashMap::from([
              ("gh:acme/a".to_string(), ManifestProbe::Missing),
 diff --git i/src/plugin/host.rs w/src/plugin/host.rs
-index 70509db..2a961a9 100644
+index 70509db..bc51236 100644
 --- i/src/plugin/host.rs
 +++ w/src/plugin/host.rs
 @@ -3,7 +3,7 @@
@@ -864,7 +864,7 @@ index 70509db..2a961a9 100644
  /// A worker request that stays pending until [`TEST_HOLD`] gets permits, standing in for a
  /// session RPC that waits on a worker launch.
  #[cfg(test)]
-@@ -86,19 +89,55 @@ fn new_request_permits() -> Arc<Semaphore> {
+@@ -86,19 +89,58 @@ fn new_request_permits() -> Arc<Semaphore> {
      Arc::new(Semaphore::new(MAX_QUEUED_HOST_REQUESTS))
  }
  
@@ -921,10 +921,13 @@ index 70509db..2a961a9 100644
 -    /// not delivered to it. Empty until it is launched.
 -    manifest_hash: String,
 +    identity: WorkerIdentity,
++    /// A supervisor that declined to spawn leaves its slot for reconciliation,
++    /// even if a later publication restores the same identity.
++    needs_replacement: bool,
      /// Lets teardown retire UI state from this worker generation only.
      ui_generation: Option<u64>,
      /// Hash of the `[suggestions]` spec this worker launched with.
-@@ -113,11 +152,27 @@ struct RunningWorker {
+@@ -113,11 +155,27 @@ struct RunningWorker {
      dropped_events: u64,
  }
  
@@ -954,7 +957,7 @@ index 70509db..2a961a9 100644
      next_supervisor_id: u64,
  }
  
-@@ -134,6 +189,49 @@ fn inactive_launch_diagnostic(enabled: bool, granted: bool) -> (tracing::Level,
+@@ -134,6 +192,49 @@ fn inactive_launch_diagnostic(enabled: bool, granted: bool) -> (tracing::Level,
      }
  }
  
@@ -1004,7 +1007,7 @@ index 70509db..2a961a9 100644
  fn wants_session_status(api_version: u32, granted: &[String]) -> bool {
      api_version >= SESSION_STATUS_API_VERSION && granted.iter().any(|c| c == CAP_SESSION_READ)
  }
-@@ -170,6 +268,10 @@ pub struct PluginHost {
+@@ -170,6 +271,10 @@ pub struct PluginHost {
      sandbox: Arc<dyn SandboxBackend>,
      workers_dir: PathBuf,
      state: Mutex<WorkerTable>,
@@ -1015,7 +1018,7 @@ index 70509db..2a961a9 100644
      /// Worker concurrency cap: [`MAX_WORKERS`] outside tests.
      max_workers: usize,
      /// Missing when the automation ledger could not open or in reduced tests.
-@@ -203,9 +305,15 @@ impl PluginHost {
+@@ -203,9 +308,15 @@ impl PluginHost {
              workers_dir,
              state: Mutex::new(WorkerTable {
                  running: HashMap::new(),
@@ -1032,7 +1035,7 @@ index 70509db..2a961a9 100644
              max_workers: MAX_WORKERS,
              session_rpc,
              work,
-@@ -395,7 +503,7 @@ impl PluginHost {
+@@ -395,7 +506,7 @@ impl PluginHost {
      /// Push a fire-and-forget JSON-RPC notification (no id, so the worker sends
      /// no reply) to a running worker's stdin. Used to forward a dashboard UI
      /// action (e.g. a pane's "Refresh" button) to the worker method the plugin
@@ -1041,7 +1044,7 @@ index 70509db..2a961a9 100644
      /// worker is the trust boundary: it acts only on methods it implements and
      /// ignores the rest (the honest-plugin model, D8).
      pub async fn notify_worker(&self, plugin_id: &str, method: &str, params: Value) -> bool {
-@@ -403,20 +511,22 @@ impl PluginHost {
+@@ -403,20 +514,22 @@ impl PluginHost {
              .to_string()
              + "\n";
          let table = self.state.lock().await;
@@ -1073,7 +1076,7 @@ index 70509db..2a961a9 100644
      pub async fn request_worker(
          &self,
          worker: WorkerRef<'_>,
-@@ -455,7 +565,10 @@ impl PluginHost {
+@@ -455,7 +568,10 @@ impl PluginHost {
                  table.running.get(plugin_id).and_then(|w| {
                      w.inbound.clone().map(|tx| {
                          (
@@ -1085,7 +1088,7 @@ index 70509db..2a961a9 100644
                              w.supervisor_id,
                              tx,
                              w.request_permits.clone(),
-@@ -491,14 +604,21 @@ impl PluginHost {
+@@ -491,14 +607,21 @@ impl PluginHost {
          };
          let queued = {
              let table = self.state.lock().await;
@@ -1115,7 +1118,7 @@ index 70509db..2a961a9 100644
          };
          if !queued {
              return Err(WorkerRequestError::WorkerGone);
-@@ -607,7 +727,16 @@ impl PluginHost {
+@@ -607,7 +730,16 @@ impl PluginHost {
              if lifecycle && !worker.lifecycle_events {
                  continue;
              }
@@ -1133,7 +1136,7 @@ index 70509db..2a961a9 100644
                  Ok(()) => {
                      if worker.dropped_events > 0 {
                          tracing::warn!(
-@@ -650,7 +779,7 @@ impl PluginHost {
+@@ -650,7 +782,7 @@ impl PluginHost {
      /// handler calls it to recover a worker without a full restart.
      pub async fn start(self: &Arc<Self>, registry: &PluginRegistry) {
          Self::log_start_observability(registry);
@@ -1142,7 +1145,7 @@ index 70509db..2a961a9 100644
      }
  
      /// WARN every registry load error and every runtime-declaring plugin that
-@@ -692,66 +821,224 @@ impl PluginHost {
+@@ -692,66 +824,225 @@ impl PluginHost {
          }
      }
  
@@ -1288,7 +1291,8 @@ index 70509db..2a961a9 100644
 +                        let plugin = registry.get(id);
 +                        let changed =
 +                            plugin.is_some_and(|p| !worker.identity.matches(&registry, p));
-+                        let replace = changed || force == Some(id.as_str());
++                        let replace =
++                            worker.needs_replacement || changed || force == Some(id.as_str());
 +                        (!desired.contains(id) || replace).then(|| (id.clone(), replace))
 +                    })
 +                    .collect();
@@ -1418,7 +1422,7 @@ index 70509db..2a961a9 100644
          }
      }
  
-@@ -785,115 +1072,77 @@ impl PluginHost {
+@@ -785,115 +1076,78 @@ impl PluginHost {
          }
      }
  
@@ -1571,10 +1575,11 @@ index 70509db..2a961a9 100644
                  request_permits: new_request_permits(),
 -                manifest_hash: String::new(),
 +                identity: WorkerIdentity::new(plugin, registry.worker_generation(plugin)),
++                needs_replacement: false,
                  ui_generation: None,
                  suggestions_hash: None,
                  events_inbound: None,
-@@ -903,42 +1152,61 @@ impl PluginHost {
+@@ -903,77 +1157,89 @@ impl PluginHost {
          );
      }
  
@@ -1655,53 +1660,124 @@ index 70509db..2a961a9 100644
 +                    tracing::debug!(target: "plugin.host", plugin = %plugin_id, "stopped plugin worker");
                  }
 -                tracing::debug!(target: "plugin.host", plugin = %plugin_id, "stopped plugin worker");
--            }
--        }))
--        .await;
 +            }))
 +            .await;
 +        });
 +        Some(done)
-     }
- 
-     /// Remove this supervisor's entry only if it still owns the slot. A stale
-@@ -970,8 +1238,8 @@ impl PluginHost {
-             .get(plugin_id)
-             .is_some_and(|w| w.supervisor_id == supervisor_id);
-         if current {
++    }
++
++    /// Release the slot on launch failure or exhausted respawns, but leave an
++    /// obsolete slot for reconciliation. Record any crash tombstone atomically
++    /// with removal so reconciliation cannot relaunch that copy.
++    async fn finish_supervisor(&self, plugin_id: &str, supervisor_id: u64, crashed: bool) -> bool {
++        let mut table = self.state.lock().await;
++        if self.is_stopping(&table) {
++            return false;
++        }
++        super::with_published_registry(|registry| {
++            let Some(worker) = table
++                .running
++                .get_mut(plugin_id)
++                .filter(|w| w.supervisor_id == supervisor_id)
++            else {
++                return false;
++            };
++            if !worker.accepts_dispatch(registry, plugin_id) {
++                worker.needs_replacement = true;
++                return false;
+             }
+-        }))
+-        .await;
+-    }
+-
+-    /// Remove this supervisor's entry only if it still owns the slot. A stale
+-    /// supervisor (its worker torn down, the plugin relaunched under a new id)
+-    /// must not remove the newer entry.
+-    async fn remove_if_current(&self, plugin_id: &str, supervisor_id: u64) {
+-        let mut table = self.state.lock().await;
+-        if table
+-            .running
+-            .get(plugin_id)
+-            .is_some_and(|w| w.supervisor_id == supervisor_id)
+-        {
+-            table.running.remove(plugin_id);
+-        }
+-    }
+-
+-    /// Give-up transition: if this supervisor still owns the slot, remove it and
+-    /// record the crash tombstone atomically, so a concurrent reconcile never
+-    /// sees the slot free without the tombstone (which would spuriously
+-    /// relaunch). Returns whether this supervisor was still current.
+-    async fn mark_crashed_and_remove_if_current(
+-        &self,
+-        plugin_id: &str,
+-        supervisor_id: u64,
+-    ) -> bool {
+-        let mut table = self.state.lock().await;
+-        let current = table
+-            .running
+-            .get(plugin_id)
+-            .is_some_and(|w| w.supervisor_id == supervisor_id);
+-        if current {
 -            table.running.remove(plugin_id);
 -            table.crashed.insert(plugin_id.to_string());
+-        }
+-        current
 +            let (id, worker) = table.running.remove_entry(plugin_id).unwrap();
-+            table.crashed.insert(id, worker.identity);
-         }
-         current
++            if crashed {
++                table.crashed.insert(id, worker.identity);
++            }
++            true
++        })
      }
-@@ -983,7 +1251,11 @@ impl PluginHost {
+ 
+     /// Drive one plugin's worker: spawn, serve, respawn within budget.
+@@ -983,16 +1249,18 @@ impl PluginHost {
          let mut restarts: Vec<Instant> = Vec::new();
          loop {
              match self.spawn_once(&plugin_id, supervisor_id).await {
 -                Ok(()) => {}
 +                Ok(true) => {}
-+                Ok(false) => {
-+                    self.remove_if_current(&plugin_id, supervisor_id).await;
-+                    return;
-+                }
++                // Reconciliation or shutdown owns teardown. Do not reconcile
++                // from this task: the reaper joins the retired supervisor.
++                Ok(false) => return,
                  Err(e) => {
                      tracing::error!(
                          target: "plugin.host",
-@@ -1036,8 +1308,9 @@ impl PluginHost {
+                         plugin = %plugin_id,
+                         "failed to launch plugin worker: {e:#}"
+                     );
+-                    // Drop the entry so a dead worker does not count against the
+-                    // concurrency cap or block a later retry.
+-                    self.remove_if_current(&plugin_id, supervisor_id).await;
++                    self.finish_supervisor(&plugin_id, supervisor_id, false)
++                        .await;
+                     return;
+                 }
+             }
+@@ -1010,7 +1278,7 @@ impl PluginHost {
+                 // crash-looping plugin, and surface the give-up to the dashboard
+                 // (the log alone was invisible in #2769). Only if still current.
+                 if self
+-                    .mark_crashed_and_remove_if_current(&plugin_id, supervisor_id)
++                    .finish_supervisor(&plugin_id, supervisor_id, true)
+                     .await
+                 {
+                     self.notify_host(
+@@ -1036,8 +1304,10 @@ impl PluginHost {
      /// Spawn the worker process once and run its protocol loop until it exits.
      /// Resolution and the granted-capability list are recomputed from the live
      /// registry each spawn so an enable/disable/regrant between restarts is
 -    /// honored.
 -    async fn spawn_once(&self, plugin_id: &str, supervisor_id: u64) -> Result<()> {
 +    /// honored. A supervisor must never launch a different loaded copy from
-+    /// the one assigned to it. Returns false if its slot is no longer current.
++    /// the one assigned to it. Returns false when teardown belongs to
++    /// reconciliation or shutdown.
 +    async fn spawn_once(&self, plugin_id: &str, supervisor_id: u64) -> Result<bool> {
          let registry = crate::plugin::registry();
          let plugin = registry
              .get(plugin_id)
-@@ -1054,7 +1327,6 @@ impl PluginHost {
+@@ -1054,7 +1324,6 @@ impl PluginHost {
              .map(|c| c.as_str().to_string())
              .collect();
          let session_status = wants_session_status(plugin.manifest.api_version, &granted);
@@ -1709,7 +1785,7 @@ index 70509db..2a961a9 100644
          let session_lifecycle = wants_session_lifecycle(plugin.manifest.api_version, &granted);
          let ui_contributions: HashSet<(UiSlot, String)> = plugin
              .manifest
-@@ -1070,8 +1342,15 @@ impl PluginHost {
+@@ -1070,8 +1339,15 @@ impl PluginHost {
              .map(|u| u.id.clone())
              .collect();
  
@@ -1727,7 +1803,7 @@ index 70509db..2a961a9 100644
          } else {
              crate::plugin::NodeEnv::new()
          };
-@@ -1079,6 +1358,18 @@ impl PluginHost {
+@@ -1079,6 +1355,18 @@ impl PluginHost {
          let prepared = self.sandbox.prepare(&launch)?;
  
          let worker_id = uuid::Uuid::new_v4().to_string();
@@ -1746,7 +1822,7 @@ index 70509db..2a961a9 100644
          let log_path = worker_logs::log_path(&self.workers_dir, plugin_id, &worker_id)?;
          let log = std::fs::OpenOptions::new()
              .create(true)
-@@ -1086,18 +1377,12 @@ impl PluginHost {
+@@ -1086,18 +1374,12 @@ impl PluginHost {
              .open(&log_path)
              .with_context(|| format!("open worker log {}", log_path.display()))?;
  
@@ -1765,7 +1841,7 @@ index 70509db..2a961a9 100644
          // New session so the worker and any helpers it forks share one process
          // group, reapable in one signal.
          #[cfg(unix)]
-@@ -1108,6 +1393,28 @@ impl PluginHost {
+@@ -1108,6 +1390,29 @@ impl PluginHost {
              });
          }
  
@@ -1787,6 +1863,7 @@ index 70509db..2a961a9 100644
 +        if !w.identity.matches(&registry, plugin)
 +            || !super::with_published_registry(|published| w.accepts_dispatch(published, plugin_id))
 +        {
++            w.needs_replacement = true;
 +            let _ = std::fs::remove_file(&log_path);
 +            return Ok(false);
 +        }
@@ -1794,7 +1871,7 @@ index 70509db..2a961a9 100644
          if !plugin.builtin() {
              if let Err(error) = super::install::check_recovery_evidence() {
                  let _ = std::fs::remove_file(&log_path);
-@@ -1123,12 +1430,6 @@ impl PluginHost {
+@@ -1123,12 +1428,6 @@ impl PluginHost {
                  return Err(e).with_context(|| format!("spawn worker for {plugin_id}"));
              }
          };
@@ -1807,7 +1884,7 @@ index 70509db..2a961a9 100644
          let pid = child.id().unwrap_or(0);
          let started = Instant::now();
  
-@@ -1153,47 +1454,28 @@ impl PluginHost {
+@@ -1153,47 +1452,28 @@ impl PluginHost {
          // generation that this worker's cleanup will not touch.
          let ui_generation = self.api.begin_ui_generation(plugin_id);
  
@@ -1877,7 +1954,7 @@ index 70509db..2a961a9 100644
  
          tracing::info!(
              target: "plugin.host",
-@@ -1223,31 +1505,40 @@ impl PluginHost {
+@@ -1223,31 +1503,40 @@ impl PluginHost {
              },
          )
          .await;
@@ -1941,7 +2018,7 @@ index 70509db..2a961a9 100644
          }
          let uptime_s = started.elapsed().as_secs();
          match child.wait().await {
-@@ -1261,19 +1552,35 @@ impl PluginHost {
+@@ -1261,19 +1550,35 @@ impl PluginHost {
                  tracing::warn!(target: "plugin.host", plugin = %plugin_id, pid, %error, uptime_s, "plugin worker exit status unavailable");
              }
          }
@@ -1984,7 +2061,7 @@ index 70509db..2a961a9 100644
  /// Pure diff for [`PluginHost::reconcile`]: given the desired active-runtime
  /// set, the currently-running ids, the crash tombstones, and the worker cap,
  /// decide what to launch and what to tear down. Returns `(to_launch,
-@@ -1283,7 +1590,7 @@ impl PluginHost {
+@@ -1283,7 +1588,7 @@ impl PluginHost {
  fn plan_reconcile(
      desired: &HashSet<String>,
      running_ids: &HashSet<String>,
@@ -1993,7 +2070,7 @@ index 70509db..2a961a9 100644
      cap: usize,
  ) -> (Vec<String>, Vec<String>, bool) {
      let mut to_teardown: Vec<String> = running_ids.difference(desired).cloned().collect();
-@@ -1291,7 +1598,7 @@ fn plan_reconcile(
+@@ -1291,7 +1596,7 @@ fn plan_reconcile(
  
      let mut candidates: Vec<String> = desired
          .iter()
@@ -2002,7 +2079,7 @@ index 70509db..2a961a9 100644
          .cloned()
          .collect();
      candidates.sort();
-@@ -1575,8 +1882,33 @@ async fn serve_connection(
+@@ -1575,8 +1880,33 @@ async fn serve_connection(
      }
  }
  
@@ -2036,7 +2113,7 @@ index 70509db..2a961a9 100644
      /// Registers a fake worker and returns the receiver of its session-event queue. `None` models a
      /// plugin that did not opt in, so the receiver never gets a line.
      pub(crate) async fn register_test_worker(
-@@ -1605,6 +1937,10 @@ impl PluginHost {
+@@ -1605,6 +1935,10 @@ impl PluginHost {
          lifecycle_events: bool,
      ) -> mpsc::Receiver<String> {
          let (tx, rx) = mpsc::channel(event_capacity.unwrap_or(1));
@@ -2047,7 +2124,7 @@ index 70509db..2a961a9 100644
          let mut table = self.state.lock().await;
          let supervisor_id = table.next_supervisor_id;
          table.next_supervisor_id += 1;
-@@ -1612,11 +1948,11 @@ impl PluginHost {
+@@ -1612,11 +1946,12 @@ impl PluginHost {
              plugin_id.to_string(),
              RunningWorker {
                  supervisor_id,
@@ -2058,10 +2135,11 @@ index 70509db..2a961a9 100644
                  request_permits: new_request_permits(),
 -                manifest_hash: String::new(),
 +                identity: WorkerIdentity::new(plugin, registry.worker_generation(plugin)),
++                needs_replacement: false,
                  ui_generation: None,
                  suggestions_hash: None,
                  events_inbound: event_capacity.map(|_| tx),
-@@ -1627,6 +1963,14 @@ impl PluginHost {
+@@ -1627,6 +1962,14 @@ impl PluginHost {
          rx
      }
  
@@ -2076,7 +2154,7 @@ index 70509db..2a961a9 100644
      /// Publishes session-scoped UI entries as the plugin's live worker would.
      pub(crate) fn set_test_ui_entries(
          &self,
-@@ -1657,54 +2001,27 @@ impl PluginHost {
+@@ -1657,54 +2000,28 @@ impl PluginHost {
          )
      }
  
@@ -2136,6 +2214,7 @@ index 70509db..2a961a9 100644
 -                request_permits: new_request_permits(),
 -                manifest_hash: String::new(),
 +                identity: WorkerIdentity::new(plugin, generation),
++                needs_replacement: false,
                  ui_generation: None,
                  suggestions_hash: None,
                  events_inbound: None,
@@ -2494,10 +2573,78 @@ index 70509db..2a961a9 100644
          wait_until("a replacement worker", || async {
              worker_pid(&host, plugin_id)
                  .await
-@@ -3219,6 +3674,364 @@ rl.on('line', (line) => {
+@@ -3219,6 +3674,432 @@ rl.on('line', (line) => {
          host.shutdown().await;
      }
  
++    #[cfg(unix)]
++    #[tokio::test]
++    #[serial_test::serial]
++    async fn stale_supervisor_keeps_its_slot_for_reconcile() {
++        let _reload = crate::plugin::ReloadRegistryOnDrop;
++        let _home = crate::session::test_support::isolate_app_dir();
++        let id = "acme.sleeper";
++        let waiting = "acme.aaa";
++        // Keep the process alive after closing stdout so EOF requires a group reap.
++        install_worker(id, r#"["sh", "-c", "read line; exec sleep 60 >&-"]"#);
++        let registry = crate::plugin::reload_registry();
++
++        let mut host = PluginHost::new(
++            &crate::session::get_app_dir().unwrap(),
++            "default",
++            None,
++            Arc::new(crate::server::runtime::RuntimeWork::default()),
++        )
++        .unwrap();
++        Arc::get_mut(&mut host).unwrap().max_workers = 1;
++        host.start(&registry).await;
++        wait_until("original worker", || async {
++            worker_pid(&host, id).await.is_some()
++        })
++        .await;
++        let old_pid = worker_pid(&host, id).await.unwrap();
++
++        // On this single-thread runtime the queued request cannot reach the
++        // worker until we yield, so the new copy is published before respawn.
++        let mut request = std::pin::pin!(host.request_worker(
++            worker_ref(id, &registry.get(id).unwrap().manifest_hash),
++            "mcp.rewrite",
++            json!({}),
++            Duration::from_secs(60),
++        ));
++        assert!(futures_util::poll!(request.as_mut()).is_pending());
++        install_sleeper(waiting);
++        install_sleeper(id);
++        crate::plugin::reload_registry();
++        assert!(matches!(
++            tokio::time::timeout(Duration::from_secs(5), request).await,
++            Ok(Err(WorkerRequestError::WorkerGone))
++        ));
++        wait_until("stale supervisor exit", || async {
++            host.state
++                .lock()
++                .await
++                .running
++                .get(id)
++                .is_none_or(|worker| worker.task.is_finished())
++        })
++        .await;
++        assert!(!worker::is_process_group_alive(old_pid));
++
++        tokio::time::timeout(Duration::from_secs(5), host.reconcile())
++            .await
++            .expect("reconciliation must not wait on itself while reaping the stale slot");
++        wait_until("the worker selected by reconciliation", || async {
++            worker_pid(&host, id).await.is_some() || worker_pid(&host, waiting).await.is_some()
++        })
++        .await;
++        let replacement_running = worker_pid(&host, id).await.is_some();
++        let competitor_running = worker_pid(&host, waiting).await.is_some();
++        host.shutdown().await;
++        assert!(replacement_running, "the replacement must inherit the slot");
++        assert!(!competitor_running, "the cap must still apply");
++    }
++
 +    #[cfg(unix)]
 +    #[tokio::test]
 +    #[serial_test::serial]
@@ -2859,7 +3006,7 @@ index 70509db..2a961a9 100644
      /// A reply that names the request but lacks the JSON-RPC 2.0 envelope must fail the call,
      /// so a caller's failure path runs instead of applying its result.
      #[cfg(unix)]
-@@ -3439,7 +4252,7 @@ rl.on('line', (line) => {
+@@ -3439,7 +4320,7 @@ rl.on('line', (line) => {
          })
          .await;
  
@@ -2868,7 +3015,7 @@ index 70509db..2a961a9 100644
          let (result, elapsed) = waiter.await.unwrap();
          assert!(
              matches!(result, Err(WorkerRequestError::WorkerGone)),
-@@ -3592,8 +4405,8 @@ variables = []
+@@ -3592,8 +4473,8 @@ variables = []
          };
  
          let first = worker_pid(&host, plugin_id).await.unwrap();
@@ -2879,7 +3026,7 @@ index 70509db..2a961a9 100644
          wait_until("the replacement", || async {
              worker_pid(&host, plugin_id)
                  .await
-@@ -3603,8 +4416,8 @@ variables = []
+@@ -3603,8 +4484,8 @@ variables = []
          assert_eq!(published(), 1, "the same spec keeps what was published");
  
          let second = worker_pid(&host, plugin_id).await.unwrap();
@@ -2890,7 +3037,7 @@ index 70509db..2a961a9 100644
          wait_until("the second replacement", || async {
              worker_pid(&host, plugin_id)
                  .await
-@@ -3629,8 +4442,8 @@ variables = []
+@@ -3629,8 +4510,8 @@ variables = []
              .unwrap();
          });
          let third = worker_pid(&host, plugin_id).await.unwrap();
@@ -2901,7 +3048,7 @@ index 70509db..2a961a9 100644
          wait_until("the third replacement", || async {
              worker_pid(&host, plugin_id)
                  .await
-@@ -3694,12 +4507,14 @@ variables = []
+@@ -3694,12 +4575,14 @@ variables = []
          });
  
          update_config(|config| config.plugins.get_mut(plugin_id).unwrap().enabled = false).unwrap();
@@ -2918,7 +3065,7 @@ index 70509db..2a961a9 100644
          wait_until("the worker again", || async {
              worker_pid(&host, plugin_id).await.is_some()
          })
-@@ -3710,7 +4525,8 @@ variables = []
+@@ -3710,7 +4593,8 @@ variables = []
          crate::plugin::install::persist_suggestions_cleanup(plugin_id, true).unwrap();
          update_config(|config| config.plugins.remove(plugin_id)).unwrap();
          std::fs::remove_dir_all(crate::plugin::plugins_dir().unwrap().join(plugin_id)).unwrap();
@@ -2928,7 +3075,7 @@ index 70509db..2a961a9 100644
          assert!(host.state.lock().await.running.is_empty());
          assert_eq!(published(), 0);
          assert!(!crate::plugin::install::suggestions_cleanup_owed(plugin_id));
-@@ -3764,6 +4580,172 @@ variables = []
+@@ -3764,6 +4648,172 @@ variables = []
          host.shutdown().await;
      }
  
@@ -3101,7 +3248,7 @@ index 70509db..2a961a9 100644
      /// A marker whose worker is not running is settled by the next reconcile:
      /// for an uninstalled provider that was disabled, and for a same-ID
      /// reinstall, before the fresh worker launches.
-@@ -3816,14 +4798,16 @@ variables = []
+@@ -3816,14 +4866,16 @@ variables = []
          publish_and_owe();
          update_config(|config| config.plugins.remove(plugin_id)).unwrap();
          std::fs::remove_dir_all(crate::plugin::plugins_dir().unwrap().join(plugin_id)).unwrap();
@@ -3120,7 +3267,7 @@ index 70509db..2a961a9 100644
          wait_until("the fresh worker", || async {
              worker_pid(&host, plugin_id).await.is_some()
          })
-@@ -3837,11 +4821,218 @@ variables = []
+@@ -3837,11 +4889,218 @@ variables = []
          ids.iter().map(|s| s.to_string()).collect()
      }
  
@@ -3340,7 +3487,7 @@ index 70509db..2a961a9 100644
          assert_eq!(launch, vec!["a".to_string(), "b".to_string()]);
          assert!(teardown.is_empty());
          assert!(!truncated);
-@@ -3851,7 +5042,7 @@ variables = []
+@@ -3851,7 +5110,7 @@ variables = []
      #[test]
      fn plan_reconcile_tears_down_extras() {
          let (launch, teardown, truncated) =
@@ -3349,7 +3496,7 @@ index 70509db..2a961a9 100644
          assert!(launch.is_empty());
          assert_eq!(teardown, vec!["b".to_string()]);
          assert!(!truncated);
-@@ -3861,7 +5052,7 @@ variables = []
+@@ -3861,7 +5120,7 @@ variables = []
      #[test]
      fn plan_reconcile_idempotent() {
          let (launch, teardown, truncated) =
@@ -3358,7 +3505,7 @@ index 70509db..2a961a9 100644
          assert!(launch.is_empty());
          assert!(teardown.is_empty());
          assert!(!truncated);
-@@ -3871,7 +5062,7 @@ variables = []
+@@ -3871,7 +5130,7 @@ variables = []
      #[test]
      fn plan_reconcile_skips_crashed() {
          let (launch, teardown, truncated) =
@@ -3367,7 +3514,7 @@ index 70509db..2a961a9 100644
          assert!(launch.is_empty(), "crashed plugin must not be relaunched");
          assert!(teardown.is_empty());
          assert!(!truncated);
-@@ -3881,31 +5072,12 @@ variables = []
+@@ -3881,31 +5140,12 @@ variables = []
      #[test]
      fn plan_reconcile_cap_truncates() {
          let (launch, teardown, truncated) =
@@ -3400,7 +3547,7 @@ index 70509db..2a961a9 100644
      fn queue_test_host() -> (tempfile::TempDir, Arc<PluginHost>) {
          let tmp = tempfile::tempdir().unwrap();
          let host = PluginHost::new(
-@@ -3929,9 +5101,14 @@ variables = []
+@@ -3929,9 +5169,14 @@ variables = []
      /// A request whose caller timed out while the worker was not reading never reaches stdin,
      /// but live requests queued around it do.
      #[tokio::test]
@@ -3416,7 +3563,7 @@ index 70509db..2a961a9 100644
          let call = |method: &'static str, timeout: Duration| {
              let host = host.clone();
              tokio::spawn(async move {
-@@ -3974,9 +5151,14 @@ variables = []
+@@ -3974,9 +5219,14 @@ variables = []
      /// Timed-out requests keep their frame queued behind a stalled worker, so the count of
      /// queued requests is capped instead of growing with every abandoned call.
      #[tokio::test]
@@ -6526,7 +6673,7 @@ index a3b470b..3338dff 100644
          self.theme_palette_mode = palette_mode;
          self.needs_redraw = true;
 diff --git i/src/tui/dialogs/plugin_manager.rs w/src/tui/dialogs/plugin_manager.rs
-index 4d0de44..5f52b3f 100644
+index 4d0de44..1fa41f6 100644
 --- i/src/tui/dialogs/plugin_manager.rs
 +++ w/src/tui/dialogs/plugin_manager.rs
 @@ -5,9 +5,10 @@
@@ -7010,7 +7157,20 @@ index 4d0de44..5f52b3f 100644
          }
          if let Some(dir) = &details.dir {
              lines.push(Line::from(Span::styled(
-@@ -2125,8 +2257,8 @@ impl PluginManagerDialog {
+@@ -1817,6 +1949,12 @@ impl PluginManagerDialog {
+                 Style::default().fg(theme.dimmed),
+             )));
+         }
++        if view.nix_managed && !view.granted {
++            lines.push(Line::from(Span::styled(
++                "Set modules.development.aoe.pluginGrants for this plugin to its reviewed source tree hash.",
++                Style::default().fg(theme.waiting),
++            )));
++        }
+         lines.push(Line::from(""));
+         if view.capabilities.is_empty() {
+             lines.push(Line::from(Span::styled(
+@@ -2125,8 +2263,8 @@ impl PluginManagerDialog {
              .map(|row| {
                  let state = if !row.enabled {
                      ("disabled", theme.dimmed)
@@ -7021,7 +7181,7 @@ index 4d0de44..5f52b3f 100644
                      ("needs approval", theme.waiting)
                  } else {
                      ("enabled", theme.running)
-@@ -2147,7 +2279,7 @@ impl PluginManagerDialog {
+@@ -2147,7 +2285,7 @@ impl PluginManagerDialog {
                      Span::styled(format!("{:<14}", state.0), Style::default().fg(state.1)),
                  ];
                  // Mark a row whose last `c` check found a newer version.
@@ -7030,7 +7190,7 @@ index 4d0de44..5f52b3f 100644
                      spans.push(Span::styled("update! ", Style::default().fg(theme.accent)));
                  }
                  // Distinct slot names only; ids are in the details popup.
-@@ -2226,7 +2358,11 @@ impl PluginManagerDialog {
+@@ -2226,7 +2364,11 @@ impl PluginManagerDialog {
                  let mut spans = vec![
                      Span::styled(
                          format!("{:<10}", r.badge.as_str()),
@@ -7043,7 +7203,7 @@ index 4d0de44..5f52b3f 100644
                      ),
                      Span::styled(
                          format!("{:<6}", format!("★{}", r.stars)),
-@@ -2234,6 +2370,12 @@ impl PluginManagerDialog {
+@@ -2234,6 +2376,12 @@ impl PluginManagerDialog {
                      ),
                      Span::styled(format!("{:<30}", r.slug), Style::default().fg(theme.text)),
                  ];
@@ -7056,7 +7216,7 @@ index 4d0de44..5f52b3f 100644
                  spans.push(Span::styled(
                      format!("{:<14}", if r.suggestions { "✦ Suggestions" } else { "" }),
                      Style::default().fg(theme.accent),
-@@ -2278,10 +2420,17 @@ impl PluginManagerDialog {
+@@ -2278,10 +2426,17 @@ impl PluginManagerDialog {
                      theme.dimmed,
                  )
              } else {
@@ -7078,7 +7238,7 @@ index 4d0de44..5f52b3f 100644
              }
          } else {
              let back = if self.embedded {
-@@ -2298,13 +2447,13 @@ impl PluginManagerDialog {
+@@ -2298,13 +2453,13 @@ impl PluginManagerDialog {
                  "r refresh",
              ];
              if let Some(row) = self.rows.get(self.selected) {
@@ -7094,7 +7254,7 @@ index 4d0de44..5f52b3f 100644
                      hints.push("x uninstall");
                  }
              }
-@@ -2388,7 +2537,28 @@ mod wrapped_rows_tests {
+@@ -2388,7 +2543,56 @@ mod wrapped_rows_tests {
  #[cfg(test)]
  mod mouse_tests {
      use super::*;
@@ -7121,10 +7281,38 @@ index 4d0de44..5f52b3f 100644
 +            needs_reapproval: false,
 +        }
 +    }
++
++    #[test]
++    fn nix_catalog_details_explain_missing_grant() {
++        const OPTION: &str = "modules.development.aoe.pluginGrants";
++        let mut dialog = PluginManagerDialog::from_registry(
++            Arc::new(PluginRegistry::from_test_plugins(Vec::new())),
++            false,
++        );
++        for (nix_managed, granted) in [(true, false), (true, true), (false, false)] {
++            dialog.open_popup(Popup::Details(Box::new(Details {
++                view: PluginView {
++                    nix_managed,
++                    granted,
++                    ..plugin_row("acme.widget")
++                },
++                commands: Vec::new(),
++                keybinds: Vec::new(),
++                runtime: None,
++                settings: Vec::new(),
++                dir: None,
++            })));
++            let buffer = draw(120, 40, |frame, theme| {
++                dialog.render(frame, frame.area(), theme)
++            });
++            find(&buffer, "Plugin details");
++            assert_eq!(text(&buffer).contains(OPTION), nix_managed && !granted);
++        }
++    }
  
      fn result(slug: &str) -> DiscoveryResult {
          DiscoveryResult {
-@@ -2404,12 +2574,378 @@ mod mouse_tests {
+@@ -2404,12 +2608,378 @@ mod mouse_tests {
          }
      }
  
@@ -7503,7 +7691,7 @@ index 4d0de44..5f52b3f 100644
              let changelog = UpdateChangelog::unavailable("No changelog");
              let notice = "Unverified source: explicit reference may change.".to_owned();
              let preview = if expands_access {
-@@ -2526,6 +3062,35 @@ mod mouse_tests {
+@@ -2526,6 +3096,35 @@ mod mouse_tests {
          assert_ne!(marked, find(&buf, "owner/plain").1);
      }
  
@@ -7539,7 +7727,7 @@ index 4d0de44..5f52b3f 100644
      #[test]
      #[serial_test::serial]
      fn rows_select_then_open_and_only_the_open_popup_s_hints_click() {
-@@ -2694,7 +3259,7 @@ mod daemon_update_tests {
+@@ -2694,7 +3293,7 @@ mod daemon_update_tests {
              },
          );
          let host = state.plugin_host.as_ref().unwrap();
@@ -7549,7 +7737,7 @@ index 4d0de44..5f52b3f 100644
          let submissions = Arc::new(AtomicUsize::new(0));
          let server = crate::server::test_support::serve_local_plugin_fixture(
 diff --git i/src/tui/settings/fields.rs w/src/tui/settings/fields.rs
-index 80a6a52..da0bc51 100644
+index 80a6a52..0ae1ec2 100644
 --- i/src/tui/settings/fields.rs
 +++ w/src/tui/settings/fields.rs
 @@ -11,12 +11,14 @@
@@ -7619,30 +7807,50 @@ index 80a6a52..da0bc51 100644
              }
          }
          WidgetKind::List => FieldValue::List(json_to_list(current)),
-@@ -498,7 +505,7 @@ fn value_from_json(widget: &WidgetKind, current: Option<&Value>) -> FieldValue {
+@@ -498,7 +505,9 @@ fn value_from_json(widget: &WidgetKind, current: Option<&Value>) -> FieldValue {
              };
              FieldValue::Text(text)
          }
 -        WidgetKind::Custom { id } => custom_value_from_json(id, current),
-+        WidgetKind::Custom { id } => custom_value_from_json(id, current, ctx.config, ctx.registry),
++        WidgetKind::Custom { id } => {
++            custom_value_from_json(id, current, ctx.effective_json, ctx.registry)
++        }
      }
  }
  
-@@ -523,10 +530,9 @@ fn json_to_list(current: &Value) -> Vec<String> {
+@@ -522,11 +531,27 @@ fn json_to_list(current: &Value) -> Vec<String> {
+     }
  }
  
- /// Render from the last availability snapshot without waiting for background probes.
+-/// Render from the last availability snapshot without waiting for background probes.
 -fn installed_oneshot_agents() -> Vec<String> {
 -    let defs: Vec<&crate::agents::AgentDef<'_>> = crate::agents::oneshot_capable_names()
--        .into_iter()
++fn custom_agent_names(config: &Value) -> impl Iterator<Item = &str> {
++    json_at(config, "session", "custom_agents")
++        .and_then(Value::as_object)
+         .into_iter()
 -        .filter_map(crate::agents::get_agent)
-+fn installed_oneshot_agents(config: &Config, registry: &PluginRegistry) -> Vec<String> {
++        .flatten()
++        .filter(|(name, command)| {
++            !name.is_empty() && command.as_str().is_some_and(|s| !s.trim().is_empty())
++        })
++        .map(|(name, _)| name.as_str())
++}
++
++fn command_overrides(config: &Value) -> Option<&serde_json::Map<String, Value>> {
++    json_at(config, "session", "agent_command_override").and_then(Value::as_object)
++}
++
++/// Render from the last availability snapshot without waiting for background probes.
++fn installed_oneshot_agents(config: &Value, registry: &PluginRegistry) -> Vec<String> {
++    let overrides = command_overrides(config);
++    let is_overridden = |tool: &str| overrides.is_some_and(|map| map.contains_key(tool));
 +    let defs: Vec<_> = crate::agents::listed_agents_in(registry)
-+        .filter(|agent| agent.oneshot_flag.is_some())
++        .filter(|agent| agent.oneshot_flag.is_some() && !is_overridden(agent.name))
          .collect();
      let available = crate::tmux::agent_availability_snapshot(&defs);
      let mut names: Vec<String> = defs
-@@ -534,18 +540,7 @@ fn installed_oneshot_agents() -> Vec<String> {
+@@ -534,18 +559,10 @@ fn installed_oneshot_agents() -> Vec<String> {
          .filter(|d| available.contains(d.name))
          .map(|d| d.name.to_string())
          .collect();
@@ -7659,47 +7867,64 @@ index 80a6a52..da0bc51 100644
 -            .map(|(name, _)| name.as_str()),
 -    ) {
 +    for plugin in plugin_tools(config, registry) {
++        if is_overridden(plugin.tool) {
++            continue;
++        }
          let has_oneshot = registry.get(plugin.plugin).is_some_and(|owner| {
              owner.manifest.agent_integrations.iter().any(|entry| {
                  entry.tool == plugin.tool
-@@ -567,34 +562,83 @@ fn installed_oneshot_agents() -> Vec<String> {
+@@ -567,51 +584,122 @@ fn installed_oneshot_agents() -> Vec<String> {
      names
  }
  
 +fn plugin_tools<'a>(
-+    config: &Config,
++    config: &Value,
 +    registry: &'a PluginRegistry,
 +) -> Vec<crate::plugin::agent_integration::PluginAgent<'a>> {
 +    crate::plugin::agent_integration::catalog(
 +        registry,
 +        crate::agents::builtin_tool_names(),
-+        config
-+            .session
-+            .custom_agents
-+            .iter()
-+            .filter(|(_, command)| !command.trim().is_empty())
-+            .map(|(name, _)| name.as_str()),
++        custom_agent_names(config),
 +    )
 +}
 +
 +fn default_tool_value(
 +    current: Option<&str>,
-+    config: &Config,
++    config: &Value,
 +    registry: &PluginRegistry,
 +) -> FieldValue {
 +    // Auto has no stored ID. Keep the ID and label from the same snapshot.
 +    let mut ids = vec![None];
 +    let mut options = vec!["Auto (first available)".to_string()];
-+    for (id, label) in crate::agents::listed_agents_in(registry)
-+        .map(|agent| (agent.name, agent.display_name))
-+        .chain(
-+            plugin_tools(config, registry)
-+                .into_iter()
-+                .map(|agent| (agent.tool, agent.display_name)),
-+        )
-+    {
++    for agent in crate::agents::listed_agents_in(registry) {
++        ids.push(Some(agent.name.to_owned()));
++        options.push(agent.display_name.to_owned());
++    }
++    let mut custom: Vec<_> = custom_agent_names(config)
++        .filter(|name| !ids.iter().any(|id| id.as_deref() == Some(*name)))
++        .collect();
++    custom.sort_unstable();
++    let mut push = |id: &str, label: &str| {
 +        ids.push(Some(id.to_owned()));
 +        options.push(label.to_owned());
++    };
++    for name in custom {
++        push(name, name);
++    }
++    let overrides = command_overrides(config);
++    for agent in plugin_tools(config, registry) {
++        let overridden = overrides
++            .and_then(|map| map.get(agent.tool))
++            .and_then(Value::as_str)
++            .is_some_and(|command| !command.trim().is_empty());
++        push(
++            agent.tool,
++            if overridden {
++                agent.tool
++            } else {
++                agent.display_name
++            },
++        );
 +    }
 +    let selected = if let Some(id) = current {
 +        ids.iter()
@@ -7727,7 +7952,7 @@ index 80a6a52..da0bc51 100644
 +fn custom_value_from_json(
 +    id: &str,
 +    current: &Value,
-+    config: &Config,
++    config: &Value,
 +    registry: &PluginRegistry,
 +) -> FieldValue {
      match id {
@@ -7766,11 +7991,17 @@ index 80a6a52..da0bc51 100644
              let current = current.as_str().unwrap_or("").trim();
              if !current.is_empty() && !names.iter().any(|name| name == current) {
                  names.push(current.to_string());
-@@ -606,12 +650,20 @@ fn custom_value_from_json(id: &str, current: &Value) -> FieldValue {
+             }
+-            let mut options = vec!["Same as session".to_string()];
+-            options.extend(names.iter().cloned());
+             let selected = if current.is_empty() {
+                 0
              } else {
                  names.iter().position(|n| n == current).map_or(0, |i| i + 1)
              };
 -            FieldValue::Select { selected, options }
++            let mut options = vec!["Same as session".to_string()];
++            options.extend(names);
 +            FieldValue::Select {
 +                selected,
 +                options,
@@ -7789,7 +8020,7 @@ index 80a6a52..da0bc51 100644
          }
          "acp-defaults" => {
              // Raw JSON inline; commit validation rejects non-objects.
-@@ -711,21 +763,30 @@ fn schema_value_to_json(
+@@ -711,21 +799,30 @@ fn schema_value_to_json(
  /// Convert a `custom:*` widget's `FieldValue` back to its JSON leaf.
  fn custom_value_to_json(id: &str, value: &FieldValue) -> Value {
      match (id, value) {
@@ -7832,7 +8063,7 @@ index 80a6a52..da0bc51 100644
              // Index 0 is "Same as session" (empty string), the rest agent
              // names. Persist from the rendered `options`, so an installed-set
              // change between render and save cannot shift the pick.
-@@ -738,7 +799,12 @@ fn custom_value_to_json(id: &str, value: &FieldValue) -> Value {
+@@ -738,7 +835,12 @@ fn custom_value_to_json(id: &str, value: &FieldValue) -> Value {
                      .unwrap_or_else(|| json!(""))
              }
          }
@@ -7846,7 +8077,7 @@ index 80a6a52..da0bc51 100644
              .get(*selected)
              .map(|s| json!(volume_from_option(s)))
              .unwrap_or(Value::Null),
-@@ -772,13 +838,22 @@ fn custom_value_to_json(id: &str, value: &FieldValue) -> Value {
+@@ -772,13 +874,22 @@ fn custom_value_to_json(id: &str, value: &FieldValue) -> Value {
  // Building the rows for a category
  // ---------------------------------------------------------------------------
  
@@ -7870,16 +8101,15 @@ index 80a6a52..da0bc51 100644
  ) -> Vec<SettingField> {
      let base_json = serde_json::to_value(base).unwrap_or_else(|_| json!({}));
      let over_json = serde_json::to_value(overrides).unwrap_or_else(|_| json!({}));
-@@ -793,6 +868,8 @@ pub fn build_fields_for_category(
+@@ -793,6 +904,7 @@ pub fn build_fields_for_category(
  
      let ctx = BuildCtx {
          scope,
-+        config: base,
 +        registry,
          base_json: &base_json,
          over_json: &over_json,
          effective_json: &effective_json,
-@@ -827,8 +904,14 @@ pub fn build_fields_for_category(
+@@ -827,8 +939,14 @@ pub fn build_fields_for_category(
          });
      }
  
@@ -7896,7 +8126,7 @@ index 80a6a52..da0bc51 100644
          .filter(|d| d.category == category.schema_name())
          // Global-only fields (e.g. the theme) are not profile-overridable, so
          // only surface them under Global scope. Otherwise a Profile/Repo edit
-@@ -851,7 +934,7 @@ pub fn build_fields_for_category(
+@@ -851,7 +969,7 @@ pub fn build_fields_for_category(
              primary.extend(build_logging_target_rows(category, &ctx));
              continue;
          }
@@ -7905,16 +8135,15 @@ index 80a6a52..da0bc51 100644
          if desc.advanced {
              advanced.push(row);
          } else {
-@@ -887,6 +970,8 @@ pub fn build_fields_for_category(
+@@ -887,6 +1005,7 @@ pub fn build_fields_for_category(
  /// Shared inputs for building rows in one category/scope pass.
  struct BuildCtx<'a> {
      scope: SettingsScope,
-+    config: &'a Config,
 +    registry: &'a PluginRegistry,
      base_json: &'a Value,
      over_json: &'a Value,
      effective_json: &'a Value,
-@@ -920,12 +1005,13 @@ fn build_schema_row(
+@@ -920,12 +1039,13 @@ fn build_schema_row(
          .or(desc.default.as_ref()),
          None => json_at(ctx.effective_json, &desc.section, &desc.field),
      };
@@ -7929,7 +8158,7 @@ index 80a6a52..da0bc51 100644
          );
          Some(schema_value_display(
              &desc.section,
-@@ -1145,6 +1231,7 @@ fn build_logging_target_rows(category: SettingsCategory, ctx: &BuildCtx) -> Vec<
+@@ -1145,6 +1265,7 @@ fn build_logging_target_rows(category: SettingsCategory, ctx: &BuildCtx) -> Vec<
                          .iter()
                          .map(|s| s.to_string())
                          .collect(),
@@ -7937,7 +8166,7 @@ index 80a6a52..da0bc51 100644
                  },
                  category,
                  has_override: false,
-@@ -1262,7 +1349,10 @@ fn apply_logging_target(global: &mut Config, idx: usize, value: &FieldValue) {
+@@ -1262,7 +1383,10 @@ fn apply_logging_target(global: &mut Config, idx: usize, value: &FieldValue) {
      let Some(target) = crate::logging::KNOWN_SUB_TARGETS.get(idx) else {
          return;
      };
@@ -7949,7 +8178,7 @@ index 80a6a52..da0bc51 100644
          let level = options.get(*selected).cloned().unwrap_or_default();
          if level.is_empty() || level == "(default)" {
              global.logging.targets.remove(*target);
-@@ -1341,6 +1431,14 @@ fn clear_override_path(profile: &mut ProfileConfig, section: &str, field: &str)
+@@ -1341,6 +1465,14 @@ fn clear_override_path(profile: &mut ProfileConfig, section: &str, field: &str)
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -7957,14 +8186,14 @@ index 80a6a52..da0bc51 100644
 +        super::custom_value_from_json(
 +            id,
 +            current,
-+            &Config::default(),
++            &Value::Null,
 +            &PluginRegistry::from_test_plugins(Vec::new()),
 +        )
 +    }
  
      #[test]
      fn agent_clear_alias_entries_round_trip_as_a_map_not_an_array() {
-@@ -1383,7 +1481,14 @@ mod tests {
+@@ -1383,7 +1515,14 @@ mod tests {
          scope: SettingsScope,
          profile: &ProfileConfig,
      ) -> Vec<SettingField> {
@@ -7980,7 +8209,7 @@ index 80a6a52..da0bc51 100644
      }
  
      fn idents(fields: &[SettingField]) -> Vec<String> {
-@@ -1454,6 +1559,8 @@ mod tests {
+@@ -1454,6 +1593,8 @@ mod tests {
                  SettingsScope::Global,
                  &config,
                  profile,
@@ -7989,7 +8218,7 @@ index 80a6a52..da0bc51 100644
              );
              assert!(rows
                  .iter()
-@@ -1661,7 +1768,7 @@ mod tests {
+@@ -1661,7 +1802,7 @@ mod tests {
          // whatever agents this host has installed.
          assert!(matches!(
              custom_value_from_json("smart-rename-agent", &json!("")),
@@ -7998,7 +8227,7 @@ index 80a6a52..da0bc51 100644
          ));
          assert!(matches!(
              custom_value_from_json("smart-rename-agent", &Value::Null),
-@@ -1682,6 +1789,7 @@ mod tests {
+@@ -1682,6 +1823,7 @@ mod tests {
                      &FieldValue::Select {
                          selected,
                          options: options.clone(),
@@ -8006,7 +8235,7 @@ index 80a6a52..da0bc51 100644
                      },
                  ),
                  json!(want),
-@@ -1719,12 +1827,15 @@ mod tests {
+@@ -1719,12 +1861,15 @@ mod tests {
  
          // A global change never promotes an inheriting profile row.
          let mut global = Config::default();
@@ -8022,7 +8251,7 @@ index 80a6a52..da0bc51 100644
          );
          assert!(!field(&fields, "updates.update_check_mode").has_override);
  
-@@ -1735,6 +1846,8 @@ mod tests {
+@@ -1735,6 +1880,8 @@ mod tests {
              SettingsScope::Global,
              &global,
              &ProfileConfig::default(),
@@ -8031,7 +8260,7 @@ index 80a6a52..da0bc51 100644
          );
          assert!(matches!(
              field(&fields, "worktree.enabled").value,
-@@ -1840,8 +1953,16 @@ mod tests {
+@@ -1840,8 +1987,16 @@ mod tests {
          );
          assert!(crate::agents::get_agent("claude").is_none());
  
@@ -8040,7 +8269,7 @@ index 80a6a52..da0bc51 100644
 +        let value = super::custom_value_from_json(
 +            "default-tool",
 +            &json!("claude"),
-+            &Config::default(),
++            &Value::Null,
 +            &crate::plugin::registry(),
 +        );
 +        let FieldValue::Select {
@@ -8050,7 +8279,7 @@ index 80a6a52..da0bc51 100644
              panic!("default tool should be a Select");
          };
          assert_ne!(*selected, 0, "{options:?}");
-@@ -1852,7 +1973,7 @@ mod tests {
+@@ -1852,7 +2007,7 @@ mod tests {
      }
  
      #[test]
@@ -8059,7 +8288,7 @@ index 80a6a52..da0bc51 100644
          let fields = build(
              SettingsCategory::Agents,
              SettingsScope::Global,
-@@ -1862,9 +1983,9 @@ mod tests {
+@@ -1862,9 +2017,9 @@ mod tests {
          else {
              panic!("default tool should be a Select");
          };
@@ -8072,7 +8301,7 @@ index 80a6a52..da0bc51 100644
              .collect();
          assert_eq!(tool_options, display_names);
 diff --git i/src/tui/settings/input.rs w/src/tui/settings/input.rs
-index 44c0c1c..82e119b 100644
+index 44c0c1c..a1fdfce 100644
 --- i/src/tui/settings/input.rs
 +++ w/src/tui/settings/input.rs
 @@ -259,18 +259,18 @@ impl SettingsView {
@@ -8137,8 +8366,23 @@ index 44c0c1c..82e119b 100644
                                  if let Some(name) = options.get(*selected) {
                                      return SettingsAction::PreviewTheme(name.clone());
                                  }
+@@ -543,6 +544,14 @@ impl SettingsView {
+         match key.code {
+             KeyCode::Esc => {
+                 self.list_edit_state = None;
++                if matches!(
++                    self.fields[self.selected_field].ident().as_str(),
++                    "session.custom_agents" | "session.agent_command_override"
++                ) {
++                    let scroll = self.fields_scroll_offset;
++                    self.rebuild_fields();
++                    self.fields_scroll_offset = scroll;
++                }
+                 self.clamp_fields_scroll();
+                 return SettingsAction::Continue;
+             }
 diff --git i/src/tui/settings/mod.rs w/src/tui/settings/mod.rs
-index 75bcf21..788d5e8 100644
+index 75bcf21..7d01e18 100644
 --- i/src/tui/settings/mod.rs
 +++ w/src/tui/settings/mod.rs
 @@ -4,12 +4,18 @@ mod fields;
@@ -8837,7 +9081,7 @@ index 75bcf21..788d5e8 100644
                  let category = if editor == "unrelated" {
                      SettingsCategory::Worktree
                  } else {
-@@ -1835,87 +2164,313 @@ mod dirty_tracking_tests {
+@@ -1835,87 +2164,436 @@ mod dirty_tracking_tests {
          }
      }
  
@@ -8908,6 +9152,25 @@ index 75bcf21..788d5e8 100644
 +        assert!(view.error_message.is_none());
 +    }
 +
++    fn open_agent_fields(scope: SettingsScope) -> SettingsView {
++        let mut view = SettingsView::new("test", None).unwrap();
++        view.scope = scope;
++        view.rebuild_categories_for_scope();
++        view.selected_category = view
++            .categories
++            .iter()
++            .position(|row| row.as_tab() == Some(SettingsCategory::Agents))
++            .unwrap();
++        view.rebuild_fields();
++        view.selected_field = view
++            .fields
++            .iter()
++            .position(|field| field.ident() == "session.default_tool")
++            .unwrap();
++        view.focus = SettingsFocus::Fields;
++        view
++    }
++
 +    #[test]
 +    #[serial]
 +    fn settings_default_tool_round_trips_plugin_id_and_keeps_unavailable_default() {
@@ -8931,24 +9194,7 @@ index 75bcf21..788d5e8 100644
 +"#,
 +        );
 +
-+        fn open_agent_fields() -> SettingsView {
-+            let mut view = SettingsView::new("test", None).unwrap();
-+            view.selected_category = view
-+                .categories
-+                .iter()
-+                .position(|row| row.as_tab() == Some(SettingsCategory::Agents))
-+                .unwrap();
-+            view.rebuild_fields();
-+            view.selected_field = view
-+                .fields
-+                .iter()
-+                .position(|field| field.ident() == "session.default_tool")
-+                .unwrap();
-+            view.focus = SettingsFocus::Fields;
-+            view
-+        }
-+
-+        let mut view = open_agent_fields();
++        let mut view = open_agent_fields(SettingsScope::Global);
 +        let fields::FieldValue::Select { options, .. } = &view.fields[view.selected_field].value
 +        else {
 +            panic!("default tool is not a selector");
@@ -8964,7 +9210,7 @@ index 75bcf21..788d5e8 100644
 +            Some(TOOL)
 +        );
 +
-+        let view = open_agent_fields();
++        let view = open_agent_fields(SettingsScope::Global);
 +        let fields::FieldValue::Select {
 +            selected, options, ..
 +        } = &view.fields[view.selected_field].value
@@ -8974,7 +9220,7 @@ index 75bcf21..788d5e8 100644
 +        assert_eq!(options[*selected], LABEL);
 +
 +        update_config(|config| config.plugins.get_mut(ID).unwrap().enabled = false).unwrap();
-+        let mut view = open_agent_fields();
++        let mut view = open_agent_fields(SettingsScope::Global);
 +        let fields::FieldValue::Select {
 +            selected, options, ..
 +        } = &view.fields[view.selected_field].value
@@ -8993,6 +9239,127 @@ index 75bcf21..788d5e8 100644
 +        view.handle_key(enter);
 +        view.save().unwrap();
 +        assert_eq!(Config::load().unwrap().session.default_tool, None);
++    }
++
++    #[cfg(unix)]
++    #[test]
++    #[serial]
++    fn settings_profile_agent_choices_follow_effective_command() {
++        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
++        const ID: &str = "acme.profile-agent";
++        const TOOL: &str = "zzfixture";
++        const LABEL: &str = "Profile Agent Plugin";
++        const DEFAULT: &str = "session.default_tool";
++        const RENAME: &str = "session.smart_rename_agent";
++        let _reload = crate::plugin::ReloadRegistryOnDrop;
++        let (_home, _temp, _) = fresh_view();
++        crate::session::test_support::install_agent_plugin(
++            ID,
++            r#"
++id = "acme.profile-agent"
++name = "Profile Agent Plugin"
++version = "1.0.0"
++api_version = 33
++[[agent_integrations]]
++tool = "zzfixture"
++command = "/bin/sh"
++display_name = "Profile Agent Plugin"
++[agent_integrations.launch]
++oneshot_flag = "-c"
++"#,
++        );
++
++        fn field_index(view: &SettingsView, ident: &str) -> usize {
++            view.fields
++                .iter()
++                .position(|field| field.ident() == ident)
++                .unwrap()
++        }
++        fn choices<'a>(view: &'a SettingsView, ident: &str) -> (usize, &'a [String]) {
++            let fields::FieldValue::Select {
++                selected, options, ..
++            } = &view.fields[field_index(view, ident)].value
++            else {
++                panic!("{ident} is not a selector");
++            };
++            (*selected, options)
++        }
++        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
++        let mut view = open_agent_fields(SettingsScope::Profile);
++        for (ident, label) in [(DEFAULT, LABEL), (RENAME, TOOL)] {
++            view.selected_field = field_index(&view, ident);
++            let (selected, options) = choices(&view, ident);
++            let target = options.iter().position(|option| option == label).unwrap();
++            for _ in 0..(target + options.len() - selected) % options.len() {
++                view.handle_key(enter);
++            }
++        }
++        view.save().unwrap();
++        let global = Config::load().unwrap();
++        let profile = load_profile_config("test").unwrap();
++        let resolved = merge_configs(global.clone(), &profile);
++        assert!(global.session.default_tool.is_none());
++        assert!(global.session.smart_rename_agent.is_empty());
++        assert_eq!(resolved.session.default_tool.as_deref(), Some(TOOL));
++        assert_eq!(resolved.session.smart_rename_agent, TOOL);
++
++        for ident in ["session.custom_agents", "session.agent_command_override"] {
++            crate::session::save_profile_config("test", &profile).unwrap();
++            let mut view = open_agent_fields(SettingsScope::Profile);
++            for (ident, label) in [(DEFAULT, LABEL), (RENAME, TOOL)] {
++                let (selected, options) = choices(&view, ident);
++                assert_eq!(options[selected], label);
++            }
++            // Clear the saved rename target: the picker otherwise retains it
++            // as an unavailable value so users do not lose their settings.
++            view.selected_field = field_index(&view, RENAME);
++            view.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
++
++            if ident == "session.custom_agents" {
++                view.selected_field = field_index(&view, ident);
++                view.handle_key(enter);
++                view.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
++                for ch in format!("{TOOL}=/bin/false").chars() {
++                    view.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
++                }
++                view.handle_key(enter);
++                view.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
++            } else {
++                // Direct config edits can replace a plugin command. The list
++                // editor only accepts built-in tool IDs for this field.
++                view.save().unwrap();
++                update_profile_config("test", |profile| {
++                    let session = profile.overrides.get_mut("session").unwrap();
++                    session["agent_command_override"] = serde_json::json!({ (TOOL): "/bin/false" });
++                    Ok(())
++                })
++                .unwrap();
++                view = open_agent_fields(SettingsScope::Profile);
++            }
++            let assert_shadowed = |view: &SettingsView| {
++                let (selected, options) = choices(view, DEFAULT);
++                assert_eq!(options[selected], TOOL);
++                assert!(!options.iter().any(|option| option == LABEL));
++                let (_, options) = choices(view, RENAME);
++                assert!(!options.iter().any(|option| option == TOOL));
++            };
++            assert_shadowed(&view);
++            view.save().unwrap();
++            let resolved = merge_configs(global.clone(), &load_profile_config("test").unwrap());
++            assert_eq!(resolved.session.default_tool.as_deref(), Some(TOOL));
++            assert_eq!(resolved.session.launch_command_for(TOOL), "/bin/false");
++            assert_shadowed(&open_agent_fields(SettingsScope::Profile));
++        }
++
++        let global_view = open_agent_fields(SettingsScope::Global);
++        assert!(choices(&global_view, DEFAULT)
++            .1
++            .iter()
++            .any(|option| option == LABEL));
++        assert!(choices(&global_view, RENAME)
++            .1
++            .iter()
++            .any(|option| option == TOOL));
 +    }
 +
 +    #[cfg(unix)]
