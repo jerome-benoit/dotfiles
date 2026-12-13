@@ -53,9 +53,12 @@ Manager. `null` selects all supported entries; `[]` selects none.
 
 Package-managed plugins are read-only and do not receive capabilities by default.
 Review the plugin and its tree hash with `aoe plugin info <id>`, then set that
-hash in `modules.development.aoe.pluginGrants."<id>"`. Reapprove a changed tree
-explicitly. The hash attests the source tree, not the workers or dependencies
-provided by the Nix package. The package supplies the default executables.
+hash in `modules.development.aoe.pluginGrants."<id>"`. If a manual installation
+masks the Nix copy, review the repository and revision in the
+[plugin pins](home-manager/modules/development/pins/aoe-plugins.json) and use
+that entry's `treeHash`. Reapprove a changed tree explicitly. The hash attests
+the source tree, not the workers or dependencies provided by the Nix package.
+The package supplies the default executables.
 Explicit overrides, such as Board's ACP Node setting or FreeBuf's `AOE_BIN`,
 can select executables outside the package.
 Apply the generation and restart the AoE daemon to load changes. Changing the

@@ -200,10 +200,17 @@ index ba448f6..0ecc2fc 100644
      fn classify_maps_only_404_to_missing() {
          let cases = [
 diff --git a/src/plugin/host.rs b/src/plugin/host.rs
-index 70509db..9207d77 100644
+index 70509db..0d561e3 100644
 --- a/src/plugin/host.rs
 +++ b/src/plugin/host.rs
-@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, Mutex, Semaphore};
+@@ -16,12 +16,13 @@ use aoe_plugin_api::UiSlot;
+ use futures_util::stream::{FuturesUnordered, StreamExt};
+ use serde_json::Value;
+ use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+-use tokio::sync::{mpsc, Mutex, Semaphore};
++use tokio::sync::{mpsc, Mutex, MutexGuard, Semaphore};
++use tokio_util::sync::CancellationToken;
+ 
  use crate::plugin::host_api::{dispatch, HostApiState, PluginRpcContext, CAP_SESSION_READ};
  use crate::plugin::launch::{resolve_launch, OsLaunchResolver};
  use crate::plugin::protocol::{self, codes, RpcResponse};
@@ -212,16 +219,55 @@ index 70509db..9207d77 100644
  use crate::plugin::sandbox::{NoSandbox, SandboxBackend};
  use crate::plugin::worker_logs;
  use crate::plugin::worker_requests::{
-@@ -134,6 +134,21 @@ fn inactive_launch_diagnostic(enabled: bool, granted: bool) -> (tracing::Level,
+@@ -86,11 +87,18 @@ fn new_request_permits() -> Arc<Semaphore> {
+     Arc::new(Semaphore::new(MAX_QUEUED_HOST_REQUESTS))
+ }
+ 
++enum WorkerGroup {
++    Running(u32),
++    /// The supervisor already handed off this group. Teardown must join that
++    /// reap rather than signal the PID again.
++    Reaping(CancellationToken),
++}
++
+ struct RunningWorker {
+     /// Gates writes from an aborted supervisor that has not yielded yet, which
+     /// could otherwise mutate its replacement's slot.
+     supervisor_id: u64,
+-    pid: u32,
++    group: Option<WorkerGroup>,
+     task: tokio::task::JoinHandle<()>,
+     /// Sender for host notifications, present only while a generation runs.
+     inbound: Option<mpsc::UnboundedSender<WorkerInput>>,
+@@ -116,6 +124,9 @@ struct RunningWorker {
+ /// One lock makes lifecycle and tombstone transitions atomic.
+ struct WorkerTable {
+     running: HashMap<String, RunningWorker>,
++    stopping: bool,
++    /// Reaps already scheduled for workers no longer in `running`.
++    reaps: Vec<CancellationToken>,
+     /// Crash tombstones clear after disable or daemon restart.
+     crashed: HashSet<String>,
+     next_supervisor_id: u64,
+@@ -134,6 +145,30 @@ fn inactive_launch_diagnostic(enabled: bool, granted: bool) -> (tracing::Level,
      }
  }
  
 +fn configure_nix_freebuf_aoe_bin(
 +    cmd: &mut tokio::process::Command,
 +    plugin: &LoadedPlugin,
-+    has_override: impl FnOnce() -> bool,
++    prepared: Option<&str>,
++    inherited: impl FnOnce() -> Option<std::ffi::OsString>,
 +) -> Result<()> {
-+    if plugin.nix_managed() && plugin.id() == "agent-of-empires.aoe-freebuf" && !has_override() {
++    if !plugin.nix_managed() || plugin.id() != "agent-of-empires.aoe-freebuf" {
++        return Ok(());
++    }
++    // A prepared value shadows the inherited environment, even when empty.
++    let use_default = prepared.map_or_else(
++        || inherited().is_none_or(|path| path.is_empty()),
++        str::is_empty,
++    );
++    if use_default {
 +        // Use the owning AoE executable, even when the daemon's PATH has no aoe.
 +        cmd.env(
 +            "AOE_BIN",
@@ -234,25 +280,29 @@ index 70509db..9207d77 100644
  fn wants_session_status(api_version: u32, granted: &[String]) -> bool {
      api_version >= SESSION_STATUS_API_VERSION && granted.iter().any(|c| c == CAP_SESSION_READ)
  }
-@@ -170,6 +185,9 @@ pub struct PluginHost {
+@@ -170,6 +205,8 @@ pub struct PluginHost {
      sandbox: Arc<dyn SandboxBackend>,
      workers_dir: PathBuf,
      state: Mutex<WorkerTable>,
-+    /// Serializes reconciliation, replacement and shutdown across off-table reaps.
-+    /// The flag is set once shutdown starts.
-+    lifecycle: Mutex<bool>,
++    /// Serializes reconciliation and replacement across off-table reaps.
++    lifecycle: Mutex<()>,
      /// Worker concurrency cap: [`MAX_WORKERS`] outside tests.
      max_workers: usize,
      /// Missing when the automation ledger could not open or in reduced tests.
-@@ -206,6 +224,7 @@ impl PluginHost {
+@@ -203,9 +240,12 @@ impl PluginHost {
+             workers_dir,
+             state: Mutex::new(WorkerTable {
+                 running: HashMap::new(),
++                stopping: false,
++                reaps: Vec::new(),
                  crashed: HashSet::new(),
                  next_supervisor_id: 1,
              }),
-+            lifecycle: Mutex::new(false),
++            lifecycle: Mutex::new(()),
              max_workers: MAX_WORKERS,
              session_rpc,
              work,
-@@ -650,7 +669,7 @@ impl PluginHost {
+@@ -650,7 +690,7 @@ impl PluginHost {
      /// handler calls it to recover a worker without a full restart.
      pub async fn start(self: &Arc<Self>, registry: &PluginRegistry) {
          Self::log_start_observability(registry);
@@ -261,7 +311,7 @@ index 70509db..9207d77 100644
      }
  
      /// WARN every registry load error and every runtime-declaring plugin that
-@@ -692,34 +711,46 @@ impl PluginHost {
+@@ -692,34 +732,73 @@ impl PluginHost {
          }
      }
  
@@ -276,14 +326,35 @@ index 70509db..9207d77 100644
 -            .filter(|p| p.manifest.runtime.is_some())
 -            .map(|p| p.id().to_string())
 -            .collect();
++    fn is_stopping(&self, table: &WorkerTable) -> bool {
++        table.stopping || self.work.shutdown.is_cancelled()
++    }
+ 
++    async fn begin_lifecycle(&self) -> Option<MutexGuard<'_, ()>> {
++        let lifecycle = self.lifecycle.lock().await;
++        let reaps = {
++            let mut table = self.state.lock().await;
++            if self.is_stopping(&table) {
++                return None;
++            }
++            table.reaps.retain(|done| !done.is_cancelled());
++            table.reaps.clone()
++        };
++        // A cancelled caller may have left a reap running. Do not reuse its
++        // slot or clear its publication until the worker is gone.
++        for done in reaps {
++            done.cancelled().await;
++        }
++        Some(lifecycle)
++    }
++
 +    /// Idempotently reconcile the running set against the current registry.
 +    pub async fn reconcile(self: &Arc<Self>) {
-+        let stopping = self.lifecycle.lock().await;
-+        if !*stopping {
++        if let Some(_lifecycle) = self.begin_lifecycle().await {
 +            self.reconcile_workers(None).await;
 +        }
 +    }
- 
++
 +    /// Requires the lifecycle lock. Never hold the table lock while reaping:
 +    /// supervisors and worker notifications must still be able to use it.
 +    async fn reconcile_workers(self: &Arc<Self>, replaced: Option<&str>) {
@@ -294,12 +365,14 @@ index 70509db..9207d77 100644
 -        for id in crate::plugin::install::owed_suggestions_cleanups() {
 -            if !running.contains(&id) {
 -                self.settle_owed_cleanup(&id, false).await;
--            }
 +        // disabled provider cannot republish behind a later clear. Replacement
 +        // has already dealt with its retired worker's cleanup.
 +        let mut owed = crate::plugin::install::owed_suggestions_cleanups();
-+        if !owed.is_empty() {
++        {
 +            let table = self.state.lock().await;
++            if self.is_stopping(&table) {
++                return;
+             }
 +            owed.retain(|id| Some(id.as_str()) != replaced && !table.running.contains_key(id));
 +        }
 +        for id in owed {
@@ -307,8 +380,11 @@ index 70509db..9207d77 100644
          }
  
 -        let to_teardown: Vec<(String, RunningWorker)> = {
-+        let (to_teardown, uninstalled) = {
++        let (reap, uninstalled) = {
              let mut table = self.state.lock().await;
++            if self.is_stopping(&table) {
++                return;
++            }
 +            // An install or toggle can publish during cleanup or replacement.
 +            // Read the current intent only once we can act on it.
 +            let registry = crate::plugin::registry();
@@ -326,7 +402,7 @@ index 70509db..9207d77 100644
              let running_ids: HashSet<String> = table.running.keys().cloned().collect();
              let (to_launch, teardown_ids, truncated) =
                  plan_reconcile(&desired, &running_ids, &table.crashed, self.max_workers);
-@@ -733,22 +764,21 @@ impl PluginHost {
+@@ -733,23 +812,24 @@ impl PluginHost {
              }
  
              let mut drained = Vec::with_capacity(teardown_ids.len());
@@ -343,7 +419,7 @@ index 70509db..9207d77 100644
                  self.launch_locked(&mut table, id);
              }
 -            drained
-+            (drained, uninstalled)
++            (self.schedule_reap(&mut table, drained), uninstalled)
          };
  
 -        let uninstalled: Vec<String> = to_teardown
@@ -351,10 +427,14 @@ index 70509db..9207d77 100644
 -            .map(|(id, _)| id.clone())
 -            .filter(|id| registry.get(id).is_none())
 -            .collect();
-         self.teardown_workers(to_teardown).await;
+-        self.teardown_workers(to_teardown).await;
++        if let Some(done) = reap {
++            done.cancelled().await;
++        }
          for id in uninstalled {
              self.settle_owed_cleanup(&id, true).await;
-@@ -803,72 +833,39 @@ impl PluginHost {
+         }
+@@ -803,79 +883,53 @@ impl PluginHost {
      }
  
      /// Replace one plugin's worker so it runs the build now on disk, clearing its
@@ -364,17 +444,8 @@ index 70509db..9207d77 100644
 -    /// plugin `registry` does not want running stays stopped.
 -    pub async fn restart_worker(self: &Arc<Self>, plugin_id: &str, registry: &PluginRegistry) {
 -        let replaced = {
-+    /// crash tombstone so an update also retries a crashed worker. A worker
-+    /// waiting on the cap cannot take the replaced worker's slot during teardown.
-+    pub async fn restart_worker(self: &Arc<Self>, plugin_id: &str) {
-+        let stopping = self.lifecycle.lock().await;
-+        if *stopping {
-+            return;
-+        }
-+
-+        let stale = {
-             let mut table = self.state.lock().await;
-             table.crashed.remove(plugin_id);
+-            let mut table = self.state.lock().await;
+-            table.crashed.remove(plugin_id);
 -            table.running.remove(plugin_id).map(|stale| {
 -                let reservation = table.next_supervisor_id;
 -                table.next_supervisor_id += 1;
@@ -396,7 +467,11 @@ index 70509db..9207d77 100644
 -                );
 -                (stale, reservation)
 -            })
-+            table.running.remove(plugin_id)
++    /// crash tombstone so an update also retries a crashed worker. A worker
++    /// waiting on the cap cannot take the replaced worker's slot during teardown.
++    pub async fn restart_worker(self: &Arc<Self>, plugin_id: &str) {
++        let Some(_lifecycle) = self.begin_lifecycle().await else {
++            return;
          };
 -        let new_spec = registry.get(plugin_id).and_then(|p| {
 -            p.manifest
@@ -410,10 +485,26 @@ index 70509db..9207d77 100644
 -        }
 -        if let Some((stale, reservation)) = replaced {
 -            let old_spec = stale.suggestions_hash.clone();
-+        let replaced = if let Some(mut stale) = stale {
-+            let old_spec = stale.suggestions_hash.take();
-             self.teardown_workers(vec![(plugin_id.to_string(), stale)])
-                 .await;
+-            self.teardown_workers(vec![(plugin_id.to_string(), stale)])
+-                .await;
++
++        let retirement = {
++            let mut table = self.state.lock().await;
++            if self.is_stopping(&table) {
++                return;
++            }
++            table.crashed.remove(plugin_id);
++            table
++                .running
++                .remove_entry(plugin_id)
++                .map(|(id, mut stale)| {
++                    let old_spec = stale.suggestions_hash.take();
++                    let done = self.schedule_reap(&mut table, vec![(id, stale)]).unwrap();
++                    (old_spec, done)
++                })
++        };
++        let replaced = if let Some((old_spec, done)) = retirement {
++            done.cancelled().await;
 +            let new_spec = crate::plugin::registry().get(plugin_id).and_then(|p| {
 +                p.manifest
 +                    .suggestions
@@ -450,7 +541,139 @@ index 70509db..9207d77 100644
      }
  
      /// Insert a placeholder entry and spawn its supervisor under the held table
-@@ -1070,14 +1067,26 @@ impl PluginHost {
+     /// lock, so `spawn_once`'s first registration sees the entry (and its
+     /// supervisor id) already present.
+     fn launch_locked(self: &Arc<Self>, table: &mut WorkerTable, plugin_id: String) {
+-        if table.running.contains_key(&plugin_id) {
++        if self.is_stopping(table) || table.running.contains_key(&plugin_id) {
+             return;
+         }
+         let supervisor_id = table.next_supervisor_id;
+@@ -889,7 +943,7 @@ impl PluginHost {
+             plugin_id,
+             RunningWorker {
+                 supervisor_id,
+-                pid: 0,
++                group: None,
+                 task,
+                 inbound: None,
+                 request_permits: new_request_permits(),
+@@ -903,42 +957,61 @@ impl PluginHost {
+         );
+     }
+ 
+-    /// Abort each supervisor, retire its UI generation, and reap its group.
+-    /// Reaps in parallel and off the table lock; each escalating reap awaits up
+-    /// to [`REAP_GRACE`] before SIGKILL, so join_all bounds the whole thing to
+-    /// one grace period. Aborting the task, and waiting for it to stop, keeps it
+-    /// from respawning or signalling the worker we are about to reap.
+-    async fn teardown_workers(&self, workers: Vec<(String, RunningWorker)>) {
++    /// Register a reap in the same table transaction that removed its workers.
++    /// The task owns teardown so dropping a caller cannot strand a process group.
++    fn schedule_reap(
++        &self,
++        table: &mut WorkerTable,
++        workers: Vec<(String, RunningWorker)>,
++    ) -> Option<CancellationToken> {
++        if workers.is_empty() {
++            return None;
++        }
++        let done = CancellationToken::new();
++        table.reaps.push(done.clone());
++        let complete = done.clone().drop_guard();
++        let pending = self.pending.clone();
++        let api = self.api.clone();
+         let session_service = self
+             .session_rpc
+             .as_ref()
+             .map(|deps| deps.session_service.clone());
+-        futures_util::future::join_all(workers.into_iter().map(|(plugin_id, w)| {
+-            let session_service = session_service.clone();
+-            async move {
+-                w.task.abort();
+-                let _ = w.task.await;
+-                self.pending.fail_worker(&plugin_id, w.supervisor_id);
+-                if let Some(generation) = w.ui_generation {
+-                    self.api.clear_ui(&plugin_id, generation);
+-                }
+-                if w.pid != 0 {
+-                    worker::reap_group_escalating(w.pid, REAP_GRACE).await;
+-                }
+-                // The worker is gone, so no session it was reviving will ever report a real
+-                // status again; apply_status_intent has nothing left to clear this on.
+-                if let Some(session_service) = session_service {
+-                    let mut instances = session_service.instances.write().await;
+-                    for inst in instances.iter_mut() {
+-                        if inst.created_by_plugin.as_deref() == Some(plugin_id.as_str()) {
+-                            inst.plugin_revival_pending = false;
++        tokio::spawn(async move {
++            let _complete = complete;
++            // Reap all groups in parallel, off the table lock. Join each aborted
++            // supervisor first so it can no longer respawn or signal the group.
++            futures_util::future::join_all(workers.into_iter().map(|(plugin_id, w)| {
++                let (pending, api, session_service) = (&pending, &api, &session_service);
++                async move {
++                    w.task.abort();
++                    let _ = w.task.await;
++                    pending.fail_worker(&plugin_id, w.supervisor_id);
++                    if let Some(generation) = w.ui_generation {
++                        api.clear_ui(&plugin_id, generation);
++                    }
++                    match w.group {
++                        Some(WorkerGroup::Running(pid)) => {
++                            worker::reap_group_escalating(pid, REAP_GRACE).await;
++                        }
++                        Some(WorkerGroup::Reaping(done)) => done.cancelled().await,
++                        None => {}
++                    }
++                    // The worker is gone, so no session it was reviving will ever report a real
++                    // status again; apply_status_intent has nothing left to clear this on.
++                    if let Some(session_service) = session_service {
++                        let mut instances = session_service.instances.write().await;
++                        for inst in instances.iter_mut() {
++                            if inst.created_by_plugin.as_deref() == Some(plugin_id.as_str()) {
++                                inst.plugin_revival_pending = false;
++                            }
+                         }
+                     }
++                    tracing::debug!(target: "plugin.host", plugin = %plugin_id, "stopped plugin worker");
+                 }
+-                tracing::debug!(target: "plugin.host", plugin = %plugin_id, "stopped plugin worker");
+-            }
+-        }))
+-        .await;
++            }))
++            .await;
++        });
++        Some(done)
+     }
+ 
+     /// Remove this supervisor's entry only if it still owns the slot. A stale
+@@ -983,7 +1056,11 @@ impl PluginHost {
+         let mut restarts: Vec<Instant> = Vec::new();
+         loop {
+             match self.spawn_once(&plugin_id, supervisor_id).await {
+-                Ok(()) => {}
++                Ok(true) => {}
++                Ok(false) => {
++                    self.remove_if_current(&plugin_id, supervisor_id).await;
++                    return;
++                }
+                 Err(e) => {
+                     tracing::error!(
+                         target: "plugin.host",
+@@ -1036,8 +1113,8 @@ impl PluginHost {
+     /// Spawn the worker process once and run its protocol loop until it exits.
+     /// Resolution and the granted-capability list are recomputed from the live
+     /// registry each spawn so an enable/disable/regrant between restarts is
+-    /// honored.
+-    async fn spawn_once(&self, plugin_id: &str, supervisor_id: u64) -> Result<()> {
++    /// honored. Returns false if shutdown or retirement has closed the slot.
++    async fn spawn_once(&self, plugin_id: &str, supervisor_id: u64) -> Result<bool> {
+         let registry = crate::plugin::registry();
+         let plugin = registry
+             .get(plugin_id)
+@@ -1070,8 +1147,15 @@ impl PluginHost {
              .map(|u| u.id.clone())
              .collect();
  
@@ -468,35 +691,242 @@ index 70509db..9207d77 100644
          } else {
              crate::plugin::NodeEnv::new()
          };
-         let launch = resolve_launch(plugin, &OsLaunchResolver::new(node_env.clone()))?;
+@@ -1079,6 +1163,17 @@ impl PluginHost {
          let prepared = self.sandbox.prepare(&launch)?;
  
-+        let mut cmd = tokio::process::Command::new(&prepared.program);
-+        configure_nix_freebuf_aoe_bin(&mut cmd, plugin, || {
-+            prepared.env.contains_key("AOE_BIN") || std::env::var_os("AOE_BIN").is_some()
-+        })?;
-+
          let worker_id = uuid::Uuid::new_v4().to_string();
++        let mut cmd = tokio::process::Command::new(&prepared.program);
++        cmd.env("AOE_PLUGIN_WORKER_ID", &worker_id)
++            .envs(node_env)
++            .envs(&prepared.env);
++        configure_nix_freebuf_aoe_bin(
++            &mut cmd,
++            plugin,
++            prepared.env.get("AOE_BIN").map(String::as_str),
++            || std::env::var_os("AOE_BIN"),
++        )?;
++
          let log_path = worker_logs::log_path(&self.workers_dir, plugin_id, &worker_id)?;
          let log = std::fs::OpenOptions::new()
-@@ -1086,7 +1095,6 @@ impl PluginHost {
+             .create(true)
+@@ -1086,18 +1181,12 @@ impl PluginHost {
              .open(&log_path)
              .with_context(|| format!("open worker log {}", log_path.display()))?;
  
 -        let mut cmd = tokio::process::Command::new(&prepared.program);
          cmd.args(&prepared.args)
              .current_dir(&prepared.cwd)
-             .env("AOE_PLUGIN_WORKER_ID", &worker_id)
-@@ -1266,6 +1274,8 @@ impl PluginHost {
+-            .env("AOE_PLUGIN_WORKER_ID", &worker_id)
+             .stdin(Stdio::piped())
+             .stdout(Stdio::piped())
+             .stderr(Stdio::from(log))
+             .kill_on_drop(true);
+-        cmd.envs(node_env);
+-        for (k, v) in &prepared.env {
+-            cmd.env(k, v);
+-        }
+         // New session so the worker and any helpers it forks share one process
+         // group, reapable in one signal.
+         #[cfg(unix)]
+@@ -1108,6 +1197,22 @@ impl PluginHost {
+             });
+         }
  
-     /// Reap every running worker. Called on daemon shutdown.
++        // Fence actual process creation (including respawns) and publish its
++        // PID in the same transaction. Shutdown must see every spawned group.
++        let mut table = self.state.lock().await;
++        if self.is_stopping(&table) {
++            let _ = std::fs::remove_file(&log_path);
++            return Ok(false);
++        }
++        let Some(w) = table
++            .running
++            .get_mut(plugin_id)
++            .filter(|w| w.supervisor_id == supervisor_id)
++        else {
++            let _ = std::fs::remove_file(&log_path);
++            return Ok(false);
++        };
++
+         if !plugin.builtin() {
+             if let Err(error) = super::install::check_recovery_evidence() {
+                 let _ = std::fs::remove_file(&log_path);
+@@ -1123,12 +1228,6 @@ impl PluginHost {
+                 return Err(e).with_context(|| format!("spawn worker for {plugin_id}"));
+             }
+         };
+-        worker_logs::prune_plugin(
+-            &self.workers_dir,
+-            plugin_id,
+-            &log_path,
+-            worker_logs::KEEP_PER_PLUGIN,
+-        );
+         let pid = child.id().unwrap_or(0);
+         let started = Instant::now();
+ 
+@@ -1153,47 +1252,29 @@ impl PluginHost {
+         // generation that this worker's cleanup will not touch.
+         let ui_generation = self.api.begin_ui_generation(plugin_id);
+ 
+-        // Register pid, inbound, and generation under the lock, but only if this
+-        // supervisor still owns the slot. If a reconcile tore the slot down
+-        // between spawn and here, do not leak the child: reap it and bail.
+-        // ponytail: spawn is not held under the lock, so this narrow window can
+-        // spawn then reap a child; kill_on_drop plus this explicit reap covers
+-        // the direct child, and the worker forks no process group in practice.
+-        // Hold under the same lock only if a forking worker ever needs the group
+-        // reaped in every race.
+-        let accepted = {
+-            let mut table = self.state.lock().await;
+-            match table.running.get_mut(plugin_id) {
+-                Some(w) if w.supervisor_id == supervisor_id => {
+-                    // Before the channel is visible, so no request reaches this worker while
+-                    // its generation still reads as ended.
+-                    self.pending.reopen(plugin_id, supervisor_id);
+-                    w.pid = pid;
+-                    w.inbound = Some(inbound_tx.clone());
+-                    w.request_permits = new_request_permits();
+-                    w.manifest_hash = manifest_hash.clone();
+-                    w.ui_generation = Some(ui_generation);
+-                    w.suggestions_hash = plugin
+-                        .manifest
+-                        .suggestions
+-                        .as_ref()
+-                        .map(crate::plugin::suggestions::spec_hash);
+-                    w.events_inbound = status_tx;
+-                    w.lifecycle_events = session_lifecycle;
+-                    true
+-                }
+-                _ => false,
+-            }
+-        };
+-        if !accepted {
+-            writer.abort();
+-            self.api.clear_ui(plugin_id, ui_generation);
+-            if pid != 0 {
+-                worker::reap_group_escalating(pid, REAP_GRACE).await;
+-            }
+-            let _ = child.wait().await;
+-            anyhow::bail!("plugin {plugin_id} worker slot was torn down before registration");
+-        }
++        // Before the channel is visible, so no request reaches this worker while
++        // its generation still reads as ended.
++        self.pending.reopen(plugin_id, supervisor_id);
++        w.group = child.id().map(WorkerGroup::Running);
++        w.inbound = Some(inbound_tx.clone());
++        w.request_permits = new_request_permits();
++        w.manifest_hash = manifest_hash;
++        w.ui_generation = Some(ui_generation);
++        w.suggestions_hash = plugin
++            .manifest
++            .suggestions
++            .as_ref()
++            .map(crate::plugin::suggestions::spec_hash);
++        w.events_inbound = status_tx;
++        w.lifecycle_events = session_lifecycle;
++        drop(table);
++
++        worker_logs::prune_plugin(
++            &self.workers_dir,
++            plugin_id,
++            &log_path,
++            worker_logs::KEEP_PER_PLUGIN,
++        );
+ 
+         tracing::info!(
+             target: "plugin.host",
+@@ -1223,31 +1304,40 @@ impl PluginHost {
+             },
+         )
+         .await;
+-        // Serving ended; stop accepting host-initiated pushes and tear down the
+-        // stdin writer so it does not outlive the worker. Only if still current,
+-        // so a stale supervisor cannot blank a newer entry's channel.
+-        {
+-            let mut table = self.state.lock().await;
+-            if let Some(w) = table.running.get_mut(plugin_id) {
+-                if w.supervisor_id == supervisor_id {
+-                    w.inbound = None;
+-                    w.events_inbound = None;
+-                    w.lifecycle_events = false;
+-                    w.ui_generation = None;
+-                }
+-            }
+-        }
+-        self.pending.fail_worker(plugin_id, supervisor_id);
++        // Serving ended. Close this generation and start reaping the whole
++        // group before respawning. If teardown already took the slot, it owns
++        // the group; if it takes the slot next, it will join this same reap.
+         writer.abort();
+-
+-        // The loop returned: the worker closed its stdout (exited or crashed).
+-        // Drop this generation's UI state (a respawn repopulates it); guarded by
+-        // the generation so it never wipes a newer worker's state. Then reap the
+-        // whole group so no forked helper is left behind, and let the caller
+-        // decide whether to respawn.
++        let reap = {
++            let mut table = self.state.lock().await;
++            let Some(w) = table
++                .running
++                .get_mut(plugin_id)
++                .filter(|w| w.supervisor_id == supervisor_id)
++            else {
++                return Ok(false);
++            };
++            w.inbound = None;
++            w.events_inbound = None;
++            w.lifecycle_events = false;
++            w.ui_generation = None;
++            if let Some(WorkerGroup::Running(pid)) = w.group.take() {
++                let done = CancellationToken::new();
++                let complete = done.clone().drop_guard();
++                tokio::spawn(async move {
++                    let _complete = complete;
++                    worker::reap_group_escalating(pid, REAP_GRACE).await;
++                });
++                w.group = Some(WorkerGroup::Reaping(done.clone()));
++                Some(done)
++            } else {
++                None
++            }
++        };
++        self.pending.fail_worker(plugin_id, supervisor_id);
+         self.api.clear_ui(plugin_id, ui_generation);
+-        if pid != 0 {
+-            worker::reap_group_escalating(pid, REAP_GRACE).await;
++        if let Some(done) = reap {
++            done.cancelled().await;
+         }
+         let uptime_s = started.elapsed().as_secs();
+         match child.wait().await {
+@@ -1261,19 +1351,34 @@ impl PluginHost {
+                 tracing::warn!(target: "plugin.host", plugin = %plugin_id, pid, %error, uptime_s, "plugin worker exit status unavailable");
+             }
+         }
+-        Ok(())
++        Ok(true)
+     }
+ 
+-    /// Reap every running worker. Called on daemon shutdown.
++    /// Reap running and previously retired workers. Called on daemon shutdown.
      pub async fn shutdown(&self) {
-+        let mut stopping = self.lifecycle.lock().await;
-+        *stopping = true;
-         // Drain under the lock, then reap without holding it: the escalating
-         // reap awaits a grace period, and we must not hold the table lock
-         // across that await. Reuses the same teardown path as reconcile.
-@@ -1274,6 +1284,14 @@ impl PluginHost {
+-        // Drain under the lock, then reap without holding it: the escalating
+-        // reap awaits a grace period, and we must not hold the table lock
+-        // across that await. Reuses the same teardown path as reconcile.
+-        let workers: Vec<_> = self.state.lock().await.running.drain().collect();
+-        self.teardown_workers(workers).await;
++        let reaps = {
++            let mut table = self.state.lock().await;
++            table.stopping = true;
++            let workers = table.running.drain().collect();
++            // Start the active groups' grace period without waiting for any
++            // replacement or reconcile already reaping retired groups.
++            self.schedule_reap(&mut table, workers);
++            table.reaps.clone()
++        };
++        for done in reaps {
++            done.cancelled().await;
++        }
      }
  }
  
@@ -511,7 +941,50 @@ index 70509db..9207d77 100644
  /// Pure diff for [`PluginHost::reconcile`]: given the desired active-runtime
  /// set, the currently-running ids, the crash tombstones, and the worker cap,
  /// decide what to launch and what to tear down. Returns `(to_launch,
-@@ -3112,7 +3130,7 @@ rl.on('line', (line) => {
+@@ -1612,7 +1717,7 @@ impl PluginHost {
+             plugin_id.to_string(),
+             RunningWorker {
+                 supervisor_id,
+-                pid: 0,
++                group: None,
+                 task: tokio::spawn(async {}),
+                 inbound: None,
+                 request_permits: new_request_permits(),
+@@ -1672,7 +1777,7 @@ impl PluginHost {
+             plugin_id.to_string(),
+             RunningWorker {
+                 supervisor_id,
+-                pid: 0,
++                group: None,
+                 task: tokio::spawn(async {}),
+                 inbound: Some(tx),
+                 request_permits: new_request_permits(),
+@@ -1700,7 +1805,7 @@ impl PluginHost {
+             plugin_id.to_string(),
+             RunningWorker {
+                 supervisor_id,
+-                pid: 0,
++                group: None,
+                 task: tokio::spawn(async {}),
+                 inbound: Some(tx),
+                 request_permits: new_request_permits(),
+@@ -3046,11 +3151,10 @@ rl.on('line', (line) => {
+ 
+     async fn worker_pid(host: &PluginHost, plugin_id: &str) -> Option<u32> {
+         let table = host.state.lock().await;
+-        table
+-            .running
+-            .get(plugin_id)
+-            .map(|w| w.pid)
+-            .filter(|pid| *pid != 0)
++        match table.running.get(plugin_id)?.group.as_ref()? {
++            WorkerGroup::Running(pid) => Some(*pid),
++            WorkerGroup::Reaping(_) => None,
++        }
+     }
+ 
+     async fn wait_until<F, Fut>(what: &str, mut done: F)
+@@ -3112,7 +3216,7 @@ rl.on('line', (line) => {
              .unwrap();
              for restart in [false, true] {
                  if restart {
@@ -520,7 +993,7 @@ index 70509db..9207d77 100644
                  } else {
                      host.start(&registry).await;
                  }
-@@ -3129,7 +3147,7 @@ rl.on('line', (line) => {
+@@ -3129,7 +3233,7 @@ rl.on('line', (line) => {
              }
              if !persistence_fails {
                  std::fs::remove_file(&marker).unwrap();
@@ -529,7 +1002,7 @@ index 70509db..9207d77 100644
                  wait_until("worker after explicit recovery", || async {
                      worker_pid(&host, id).await.is_some()
                  })
-@@ -3190,17 +3208,17 @@ rl.on('line', (line) => {
+@@ -3190,17 +3294,17 @@ rl.on('line', (line) => {
          .await;
          let first = worker_pid(&host, plugin_id).await.unwrap();
  
@@ -551,7 +1024,7 @@ index 70509db..9207d77 100644
          wait_until("a replacement worker", || async {
              worker_pid(&host, plugin_id)
                  .await
-@@ -3219,6 +3237,53 @@ rl.on('line', (line) => {
+@@ -3219,6 +3323,138 @@ rl.on('line', (line) => {
          host.shutdown().await;
      }
  
@@ -580,7 +1053,7 @@ index 70509db..9207d77 100644
 +        .await;
 +
 +        // Poll the same replacement used for a Nix fallback. On this single-thread
-+        // runtime, the aborted worker's task cannot finish until we yield.
++        // runtime, its reaper cannot finish until we yield.
 +        let mut restart = std::pin::pin!(host.restart_worker(fallback_id));
 +        assert!(futures_util::poll!(restart.as_mut()).is_pending());
 +        super::super::install::set_enabled(fallback_id, false).unwrap();
@@ -602,10 +1075,95 @@ index 70509db..9207d77 100644
 +        host.shutdown().await;
 +    }
 +
++    #[cfg(unix)]
++    #[tokio::test]
++    #[serial_test::serial]
++    async fn nix_catalog_shutdown_reaps_active_and_retiring_groups_in_one_grace() {
++        struct Groups(Vec<u32>);
++        impl Drop for Groups {
++            fn drop(&mut self) {
++                for &pid in &self.0 {
++                    worker::kill_process_group(pid);
++                }
++            }
++        }
++
++        for cancel_restart in [false, true] {
++            let _reload = crate::plugin::ReloadRegistryOnDrop;
++            let _home = crate::session::test_support::isolate_app_dir();
++            let root = crate::session::get_app_dir().unwrap();
++            let active = "acme.active";
++            let retiring = "acme.retiring";
++            for id in [active, retiring] {
++                // Ignoring TERM survives exec in the child. Even if kill_on_drop
++                // kills the leader, escalation must still reach its descendant.
++                let command = json!([
++                    "sh",
++                    "-c",
++                    "trap '' TERM; sleep 600 & printf 'ready\\n' > \"$1\"; wait",
++                    "worker",
++                    root.join(format!("{id}.ready")),
++                ]);
++                install_worker(id, &command.to_string());
++            }
++            let work = Arc::new(crate::server::runtime::RuntimeWork::default());
++            let host = PluginHost::new(&root, "default", None, work.clone()).unwrap();
++            host.start(&crate::plugin::reload_registry()).await;
++
++            let mut groups = Groups(Vec::new());
++            for id in [active, retiring] {
++                wait_until("worker group registration", || async {
++                    worker_pid(&host, id).await.is_some()
++                })
++                .await;
++                groups.0.push(worker_pid(&host, id).await.unwrap());
++                wait_until("TERM-resistant descendant", || async {
++                    std::fs::read_to_string(root.join(format!("{id}.ready")))
++                        .is_ok_and(|ready| ready == "ready\n")
++                })
++                .await;
++            }
++            let old_log = worker_logs::latest(&host.workers_dir, retiring).unwrap();
++
++            tokio::time::pause();
++            let mut restart = Box::pin(host.restart_worker(retiring));
++            assert!(futures_util::poll!(restart.as_mut()).is_pending());
++            assert!(worker_pid(&host, retiring).await.is_none());
++            work.shutdown.cancel();
++
++            // Single-threaded paused time: two sequential grace periods must
++            // exceed this deadline, independent of OS process exit timing.
++            let reap = tokio::time::timeout(REAP_GRACE + REAP_GRACE / 2, host.shutdown());
++            let result = if cancel_restart {
++                drop(restart);
++                reap.await
++            } else {
++                tokio::join!(reap, restart).0
++            };
++            tokio::time::resume();
++            result.expect("shutdown must not wait a second grace for active groups");
++
++            wait_until("both process groups to exit", || async {
++                groups
++                    .0
++                    .iter()
++                    .all(|pid| !worker::is_process_group_alive(*pid))
++            })
++            .await;
++            groups.0.clear();
++            host.reconcile().await;
++            assert!(host.state.lock().await.running.is_empty());
++            assert_eq!(
++                worker_logs::latest(&host.workers_dir, retiring),
++                Some(old_log)
++            );
++        }
++    }
++
      /// A reply that names the request but lacks the JSON-RPC 2.0 envelope must fail the call,
      /// so a caller's failure path runs instead of applying its result.
      #[cfg(unix)]
-@@ -3439,7 +3504,7 @@ rl.on('line', (line) => {
+@@ -3439,7 +3675,7 @@ rl.on('line', (line) => {
          })
          .await;
  
@@ -614,7 +1172,7 @@ index 70509db..9207d77 100644
          let (result, elapsed) = waiter.await.unwrap();
          assert!(
              matches!(result, Err(WorkerRequestError::WorkerGone)),
-@@ -3592,8 +3657,8 @@ variables = []
+@@ -3592,8 +3828,8 @@ variables = []
          };
  
          let first = worker_pid(&host, plugin_id).await.unwrap();
@@ -625,7 +1183,7 @@ index 70509db..9207d77 100644
          wait_until("the replacement", || async {
              worker_pid(&host, plugin_id)
                  .await
-@@ -3603,8 +3668,8 @@ variables = []
+@@ -3603,8 +3839,8 @@ variables = []
          assert_eq!(published(), 1, "the same spec keeps what was published");
  
          let second = worker_pid(&host, plugin_id).await.unwrap();
@@ -636,7 +1194,7 @@ index 70509db..9207d77 100644
          wait_until("the second replacement", || async {
              worker_pid(&host, plugin_id)
                  .await
-@@ -3629,8 +3694,8 @@ variables = []
+@@ -3629,8 +3865,8 @@ variables = []
              .unwrap();
          });
          let third = worker_pid(&host, plugin_id).await.unwrap();
@@ -647,7 +1205,7 @@ index 70509db..9207d77 100644
          wait_until("the third replacement", || async {
              worker_pid(&host, plugin_id)
                  .await
-@@ -3694,12 +3759,14 @@ variables = []
+@@ -3694,12 +3930,14 @@ variables = []
          });
  
          update_config(|config| config.plugins.get_mut(plugin_id).unwrap().enabled = false).unwrap();
@@ -664,7 +1222,7 @@ index 70509db..9207d77 100644
          wait_until("the worker again", || async {
              worker_pid(&host, plugin_id).await.is_some()
          })
-@@ -3710,7 +3777,8 @@ variables = []
+@@ -3710,7 +3948,8 @@ variables = []
          crate::plugin::install::persist_suggestions_cleanup(plugin_id, true).unwrap();
          update_config(|config| config.plugins.remove(plugin_id)).unwrap();
          std::fs::remove_dir_all(crate::plugin::plugins_dir().unwrap().join(plugin_id)).unwrap();
@@ -674,7 +1232,7 @@ index 70509db..9207d77 100644
          assert!(host.state.lock().await.running.is_empty());
          assert_eq!(published(), 0);
          assert!(!crate::plugin::install::suggestions_cleanup_owed(plugin_id));
-@@ -3816,14 +3884,16 @@ variables = []
+@@ -3816,14 +4055,16 @@ variables = []
          publish_and_owe();
          update_config(|config| config.plugins.remove(plugin_id)).unwrap();
          std::fs::remove_dir_all(crate::plugin::plugins_dir().unwrap().join(plugin_id)).unwrap();
@@ -693,7 +1251,7 @@ index 70509db..9207d77 100644
          wait_until("the fresh worker", || async {
              worker_pid(&host, plugin_id).await.is_some()
          })
-@@ -3837,6 +3907,127 @@ variables = []
+@@ -3837,6 +4078,145 @@ variables = []
          ids.iter().map(|s| s.to_string()).collect()
      }
  
@@ -759,7 +1317,7 @@ index 70509db..9207d77 100644
 +
 +    #[cfg(unix)]
 +    #[tokio::test]
-+    async fn nix_freebuf_uses_host_executable_with_empty_path() {
++    async fn nix_catalog_freebuf_uses_host_executable_without_effective_override() {
 +        use std::ffi::OsStr;
 +
 +        use aoe_plugin_api::{PluginManifest, TrustLevel};
@@ -769,22 +1327,37 @@ index 70509db..9207d77 100644
 +        let temp = tempfile::tempdir().unwrap();
 +        let freebuf_id = "agent-of-empires.aoe-freebuf";
 +        let host_exe = std::env::current_exe().unwrap();
-+        let explicit = OsStr::new("/explicit/aoe");
-+        for (id, validation, override_path, expected) in [
++        let host_path = host_exe.as_os_str();
++        let inherited_path = "/inherited/aoe";
++        let prepared_path = "/prepared/aoe";
++        let nix = ValidationState::NixFeatured;
++        for (id, validation, prepared, inherited, expected) in [
++            (freebuf_id, nix, None, None, host_path),
++            (freebuf_id, nix, None, Some(""), host_path),
++            (freebuf_id, nix, Some(""), None, host_path),
++            (freebuf_id, nix, Some(""), Some(inherited_path), host_path),
 +            (
 +                freebuf_id,
-+                ValidationState::NixFeatured,
++                nix,
 +                None,
-+                Some(host_exe.as_os_str()),
++                Some(inherited_path),
++                OsStr::new(inherited_path),
 +            ),
 +            (
 +                freebuf_id,
-+                ValidationState::NixFeatured,
-+                Some(explicit),
-+                Some(explicit),
++                nix,
++                Some(prepared_path),
++                Some(inherited_path),
++                OsStr::new(prepared_path),
 +            ),
-+            (freebuf_id, ValidationState::Featured, None, None),
-+            ("acme.other", ValidationState::NixFeatured, None, None),
++            (
++                freebuf_id,
++                ValidationState::Featured,
++                None,
++                None,
++                OsStr::new(""),
++            ),
++            ("acme.other", nix, None, None, OsStr::new("")),
 +        ] {
 +            let plugin = LoadedPlugin {
 +                manifest: PluginManifest::from_toml_str(&format!(
@@ -801,19 +1374,22 @@ index 70509db..9207d77 100644
 +            };
 +            let mut cmd = tokio::process::Command::new("/bin/sh");
 +            cmd.env_clear().env("PATH", "").current_dir(temp.path());
-+            if let Some(path) = override_path {
-+                cmd.env("AOE_BIN", path);
++            if let Some(value) = prepared.or(inherited) {
++                cmd.env("AOE_BIN", value);
 +            }
-+            configure_nix_freebuf_aoe_bin(&mut cmd, &plugin, || override_path.is_some()).unwrap();
++            configure_nix_freebuf_aoe_bin(&mut cmd, &plugin, prepared, || {
++                inherited.map(std::ffi::OsString::from)
++            })
++            .unwrap();
 +            cmd.args([
 +                "-c",
 +                "test -z \"$PATH\" && test \"${AOE_BIN-}\" = \"$1\"",
 +                "worker",
 +            ])
-+            .arg(expected.unwrap_or_else(|| OsStr::new("")));
++            .arg(expected);
 +            assert!(
 +                cmd.status().await.unwrap().success(),
-+                "{id}: {validation:?}"
++                "{id}: {validation:?}, prepared {prepared:?}, inherited {inherited:?}"
 +            );
 +        }
 +    }
@@ -2273,7 +2849,7 @@ index c31bdff..6467fe6 100644
      pub grant: Option<CapabilityGrant>,
  
 diff --git a/src/tui/dialogs/plugin_manager.rs b/src/tui/dialogs/plugin_manager.rs
-index 4d0de44..2689bcc 100644
+index 4d0de44..8e37883 100644
 --- a/src/tui/dialogs/plugin_manager.rs
 +++ b/src/tui/dialogs/plugin_manager.rs
 @@ -5,7 +5,7 @@
@@ -2331,11 +2907,59 @@ index 4d0de44..2689bcc 100644
      load_errors: Vec<String>,
      selected: usize,
      error: Option<String>,
-@@ -497,13 +502,65 @@ impl PluginManagerDialog {
+@@ -410,6 +415,10 @@ fn setting_type_label(t: aoe_plugin_api::SettingType) -> &'static str {
+ 
+ impl PluginManagerDialog {
+     pub fn new() -> Self {
++        Self::from_registry(&crate::plugin::reload_registry(), false)
++    }
++
++    fn from_registry(registry: &crate::plugin::PluginRegistry, embedded: bool) -> Self {
+         let mut dialog = Self {
+             rows: Vec::new(),
+             load_errors: Vec::new(),
+@@ -417,7 +426,7 @@ impl PluginManagerDialog {
+             error: None,
+             info: None,
+             mutated: false,
+-            embedded: false,
++            embedded,
+             has_settings_pane: false,
+             mode: Mode::Browse,
+             pending: None,
+@@ -436,16 +445,12 @@ impl PluginManagerDialog {
+             popup_user_scrolled: false,
+             mouse: RefCell::default(),
+         };
+-        dialog.reload();
+-        dialog.mutated = false; // Initial load is not a user mutation.
++        dialog.refresh_from_registry(registry);
+         dialog
+     }
+ 
+-    /// A manager hosted inside the settings screen; only the footer differs.
+-    pub fn embedded() -> Self {
+-        let mut dialog = Self::new();
+-        dialog.embedded = true;
+-        dialog
++    pub(in crate::tui) fn embedded(registry: &crate::plugin::PluginRegistry) -> Self {
++        Self::from_registry(registry, true)
+     }
+ 
+     /// Take and clear the "config mutated" flag.
+@@ -496,14 +501,72 @@ impl PluginManagerDialog {
+     fn reload(&mut self) {
          // Only a config-mutating action reloads, so flag the mutation here.
          self.mutated = true;
-         let registry = crate::plugin::reload_registry();
+-        let registry = crate::plugin::reload_registry();
 -        self.rows = registry.all().iter().map(|p| p.view()).collect();
++        self.refresh_from_registry(&crate::plugin::reload_registry());
++    }
++
++    pub(in crate::tui) fn refresh_from_registry(
++        &mut self,
++        registry: &crate::plugin::PluginRegistry,
++    ) {
 +        self.replace_rows(registry.all().iter().map(|p| p.view()).collect());
          self.load_errors = registry.load_errors().to_vec();
 +    }
@@ -2398,7 +3022,7 @@ index 4d0de44..2689bcc 100644
      fn open_popup(&mut self, popup: Popup) {
          self.popup = Some(popup);
          self.popup_scroll.set(0);
-@@ -586,7 +643,7 @@ impl PluginManagerDialog {
+@@ -586,7 +649,7 @@ impl PluginManagerDialog {
              // Only when the last `c` check found an update available.
              KeyCode::Char('u') => {
                  if let Some(row) = self.rows.get(self.selected) {
@@ -2407,7 +3031,7 @@ index 4d0de44..2689bcc 100644
                          self.start_preview(row.id.clone());
                      }
                  }
-@@ -596,6 +653,9 @@ impl PluginManagerDialog {
+@@ -596,6 +659,9 @@ impl PluginManagerDialog {
                  if let Some(row) = self.rows.get(self.selected) {
                      if row.builtin {
                          self.info = Some(format!("{} is builtin; disable it instead.", row.id));
@@ -2417,7 +3041,7 @@ index 4d0de44..2689bcc 100644
                      } else {
                          self.open_popup(Popup::ConfirmUninstall { id: row.id.clone() });
                      }
-@@ -707,6 +767,10 @@ impl PluginManagerDialog {
+@@ -707,6 +773,10 @@ impl PluginManagerDialog {
      /// Keys for the update review popup. The caller took it out of
      /// `self.popup`; put it back unless the key decided it.
      fn handle_review_key(&mut self, key: KeyEvent, review: Review) -> DialogResult<()> {
@@ -2428,7 +3052,7 @@ index 4d0de44..2689bcc 100644
          match key.code {
              KeyCode::Char('y') | KeyCode::Enter => {
                  self.start_apply(review.id, Some(review.fingerprint));
-@@ -908,6 +972,10 @@ impl PluginManagerDialog {
+@@ -908,6 +978,10 @@ impl PluginManagerDialog {
          let Some(row) = self.rows.get(self.selected) else {
              return;
          };
@@ -2439,7 +3063,7 @@ index 4d0de44..2689bcc 100644
          if !row.needs_reapproval {
              self.info = Some(format!("{} does not need approval.", row.id));
              return;
-@@ -926,7 +994,10 @@ impl PluginManagerDialog {
+@@ -926,7 +1000,10 @@ impl PluginManagerDialog {
          tokio::spawn(async move {
              let _ = tx.send(crate::plugin::update_check::outdated().await);
          });
@@ -2451,7 +3075,7 @@ index 4d0de44..2689bcc 100644
          self.loading = Some("Checking for updates…");
          self.error = None;
      }
-@@ -1101,9 +1172,27 @@ impl PluginManagerDialog {
+@@ -1101,9 +1178,27 @@ impl PluginManagerDialog {
                  crate::plugin::install::uninstall(&blocking_id).map_err(|e| format!("{e:#}"))
              })
              .await
@@ -2482,7 +3106,7 @@ index 4d0de44..2689bcc 100644
          });
          self.pending_plugin = Some(id);
          self.pending = Some(Pending::Uninstall(rx));
-@@ -1133,17 +1222,27 @@ impl PluginManagerDialog {
+@@ -1133,17 +1228,27 @@ impl PluginManagerDialog {
              return false;
          };
          match pending {
@@ -2516,7 +3140,7 @@ index 4d0de44..2689bcc 100644
                      } else {
                          match (outdated, errors) {
                              (0, 0) => "All plugins up to date.".to_string(),
-@@ -1190,6 +1289,16 @@ impl PluginManagerDialog {
+@@ -1190,6 +1295,16 @@ impl PluginManagerDialog {
                  Ok(result) => {
                      self.pending = None;
                      self.loading = None;
@@ -2533,7 +3157,7 @@ index 4d0de44..2689bcc 100644
                      let result = result.map(|(client, preview)| {
                          self.update_client = Some(client);
                          preview
-@@ -1204,23 +1313,16 @@ impl PluginManagerDialog {
+@@ -1204,23 +1319,16 @@ impl PluginManagerDialog {
                              changelog,
                              notice,
                          }) => {
@@ -2567,7 +3191,7 @@ index 4d0de44..2689bcc 100644
                          }
                          // A dismissed version resurfaces only when a newer
                          // one appears.
-@@ -1751,13 +1853,22 @@ impl PluginManagerDialog {
+@@ -1751,13 +1859,22 @@ impl PluginManagerDialog {
      }
  
      fn render_confirm_uninstall(&self, f: &mut Frame, area: Rect, theme: &Theme, id: &str) {
@@ -2591,7 +3215,7 @@ index 4d0de44..2689bcc 100644
                  Style::default().fg(theme.dimmed),
              )),
          ];
-@@ -1782,7 +1893,7 @@ impl PluginManagerDialog {
+@@ -1782,7 +1899,7 @@ impl PluginManagerDialog {
          let view = &details.view;
          let state = if !view.enabled {
              "disabled"
@@ -2600,7 +3224,7 @@ index 4d0de44..2689bcc 100644
              "needs approval"
          } else {
              "enabled"
-@@ -1806,10 +1917,15 @@ impl PluginManagerDialog {
+@@ -1806,10 +1923,15 @@ impl PluginManagerDialog {
                  format!("Source: {source}"),
                  Style::default().fg(theme.dimmed),
              ))),
@@ -2617,7 +3241,7 @@ index 4d0de44..2689bcc 100644
          }
          if let Some(dir) = &details.dir {
              lines.push(Line::from(Span::styled(
-@@ -2125,8 +2241,8 @@ impl PluginManagerDialog {
+@@ -2125,8 +2247,8 @@ impl PluginManagerDialog {
              .map(|row| {
                  let state = if !row.enabled {
                      ("disabled", theme.dimmed)
@@ -2628,7 +3252,7 @@ index 4d0de44..2689bcc 100644
                      ("needs approval", theme.waiting)
                  } else {
                      ("enabled", theme.running)
-@@ -2147,7 +2263,7 @@ impl PluginManagerDialog {
+@@ -2147,7 +2269,7 @@ impl PluginManagerDialog {
                      Span::styled(format!("{:<14}", state.0), Style::default().fg(state.1)),
                  ];
                  // Mark a row whose last `c` check found a newer version.
@@ -2637,7 +3261,7 @@ index 4d0de44..2689bcc 100644
                      spans.push(Span::styled("update! ", Style::default().fg(theme.accent)));
                  }
                  // Distinct slot names only; ids are in the details popup.
-@@ -2278,10 +2394,17 @@ impl PluginManagerDialog {
+@@ -2278,10 +2400,17 @@ impl PluginManagerDialog {
                      theme.dimmed,
                  )
              } else {
@@ -2659,7 +3283,7 @@ index 4d0de44..2689bcc 100644
              }
          } else {
              let back = if self.embedded {
-@@ -2298,13 +2421,13 @@ impl PluginManagerDialog {
+@@ -2298,13 +2427,13 @@ impl PluginManagerDialog {
                  "r refresh",
              ];
              if let Some(row) = self.rows.get(self.selected) {
@@ -2675,7 +3299,7 @@ index 4d0de44..2689bcc 100644
                      hints.push("x uninstall");
                  }
              }
-@@ -2388,7 +2511,28 @@ mod wrapped_rows_tests {
+@@ -2388,7 +2517,28 @@ mod wrapped_rows_tests {
  #[cfg(test)]
  mod mouse_tests {
      use super::*;
@@ -2705,7 +3329,7 @@ index 4d0de44..2689bcc 100644
  
      fn result(slug: &str) -> DiscoveryResult {
          DiscoveryResult {
-@@ -2404,12 +2548,169 @@ mod mouse_tests {
+@@ -2404,12 +2554,169 @@ mod mouse_tests {
          }
      }
  
@@ -2875,7 +3499,7 @@ index 4d0de44..2689bcc 100644
              let changelog = UpdateChangelog::unavailable("No changelog");
              let notice = "Unverified source: explicit reference may change.".to_owned();
              let preview = if expands_access {
-@@ -2694,7 +2995,7 @@ mod daemon_update_tests {
+@@ -2694,7 +3001,7 @@ mod daemon_update_tests {
              },
          );
          let host = state.plugin_host.as_ref().unwrap();
@@ -2884,11 +3508,107 @@ index 4d0de44..2689bcc 100644
          let socket = effects.path().join("daemon.sock");
          let submissions = Arc::new(AtomicUsize::new(0));
          let server = crate::server::test_support::serve_local_plugin_fixture(
+diff --git a/src/tui/settings/fields.rs b/src/tui/settings/fields.rs
+index 80a6a52..4cc0c3d 100644
+--- a/src/tui/settings/fields.rs
++++ b/src/tui/settings/fields.rs
+@@ -12,7 +12,8 @@
+ use serde_json::{json, Value};
+ 
+ use crate::session::config::settings_schema::{
+-    clear_path, merge_json, FieldDescriptor, ValidationKind, WidgetKind,
++    clear_path, merge_json, plugin_field_descriptors, schema_ref, FieldDescriptor, ValidationKind,
++    WidgetKind,
+ };
+ use crate::session::{validate_snooze_duration, Config, ProfileConfig};
+ use crate::sound::{volume_from_option, volume_options, volume_to_index};
+@@ -772,13 +773,21 @@ fn custom_value_to_json(id: &str, value: &FieldValue) -> Value {
+ // Building the rows for a category
+ // ---------------------------------------------------------------------------
+ 
++pub(super) fn plugin_fields(registry: &crate::plugin::PluginRegistry) -> Vec<FieldDescriptor> {
++    registry
++        .active()
++        .flat_map(|plugin| plugin_field_descriptors(plugin.id(), &plugin.manifest.settings))
++        .collect()
++}
++
+ /// Build a category's fields. In Repo scope `base` is the resolved
+ /// global+profile config and `overrides` the repo config as a `ProfileConfig`.
+-pub fn build_fields_for_category(
++pub(super) fn build_fields_for_category(
+     category: SettingsCategory,
+     scope: SettingsScope,
+     base: &Config,
+     overrides: &ProfileConfig,
++    plugin_fields: &[FieldDescriptor],
+ ) -> Vec<SettingField> {
+     let base_json = serde_json::to_value(base).unwrap_or_else(|_| json!({}));
+     let over_json = serde_json::to_value(overrides).unwrap_or_else(|_| json!({}));
+@@ -827,8 +836,14 @@ pub fn build_fields_for_category(
+         });
+     }
+ 
+-    for desc in crate::session::config::settings_schema::runtime_schema()
+-        .into_iter()
++    let plugin_fields = if category == SettingsCategory::Plugins {
++        plugin_fields
++    } else {
++        &[]
++    };
++    for desc in schema_ref()
++        .iter()
++        .chain(plugin_fields)
+         .filter(|d| d.category == category.schema_name())
+         // Global-only fields (e.g. the theme) are not profile-overridable, so
+         // only surface them under Global scope. Otherwise a Profile/Repo edit
+@@ -851,7 +866,7 @@ pub fn build_fields_for_category(
+             primary.extend(build_logging_target_rows(category, &ctx));
+             continue;
+         }
+-        let row = build_schema_row(category, &desc, &ctx);
++        let row = build_schema_row(category, desc, &ctx);
+         if desc.advanced {
+             advanced.push(row);
+         } else {
+@@ -1383,7 +1398,7 @@ mod tests {
+         scope: SettingsScope,
+         profile: &ProfileConfig,
+     ) -> Vec<SettingField> {
+-        build_fields_for_category(cat, scope, &Config::default(), profile)
++        build_fields_for_category(cat, scope, &Config::default(), profile, &[])
+     }
+ 
+     fn idents(fields: &[SettingField]) -> Vec<String> {
+@@ -1454,6 +1469,7 @@ mod tests {
+                 SettingsScope::Global,
+                 &config,
+                 profile,
++                &[],
+             );
+             assert!(rows
+                 .iter()
+@@ -1725,6 +1741,7 @@ mod tests {
+             SettingsScope::Profile,
+             &global,
+             &ProfileConfig::default(),
++            &[],
+         );
+         assert!(!field(&fields, "updates.update_check_mode").has_override);
+ 
+@@ -1735,6 +1752,7 @@ mod tests {
+             SettingsScope::Global,
+             &global,
+             &ProfileConfig::default(),
++            &[],
+         );
+         assert!(matches!(
+             field(&fields, "worktree.enabled").value,
 diff --git a/src/tui/settings/mod.rs b/src/tui/settings/mod.rs
-index 75bcf21..54ee56f 100644
+index 75bcf21..1eb921a 100644
 --- a/src/tui/settings/mod.rs
 +++ b/src/tui/settings/mod.rs
-@@ -4,12 +4,16 @@ mod fields;
+@@ -4,12 +4,17 @@ mod fields;
  mod input;
  mod render;
  
@@ -2897,6 +3617,7 @@ index 75bcf21..54ee56f 100644
  use tui_input::Input;
  
 +use crate::plugin::registry::PluginRegistry;
++use crate::session::config::settings_schema::FieldDescriptor;
  use crate::session::{
      list_profiles_for_display, load_profile_config, load_repo_config, merge_configs,
      profile_to_repo_config, repo_config_to_profile, save_repo_config, sort_profiles_for_display,
@@ -2906,25 +3627,60 @@ index 75bcf21..54ee56f 100644
  };
  use crate::tui::dialogs::CustomInstructionDialog;
  
-@@ -188,6 +192,9 @@ pub struct SettingsView {
+@@ -188,6 +193,10 @@ pub struct SettingsView {
      pub(super) baseline_profile: serde_json::Value,
      pub(super) baseline_repo: serde_json::Value,
  
 +    /// Effective owners visible when the plugin baseline was captured.
 +    baseline_plugin_owners: PluginOwners,
++    plugin_fields: Vec<FieldDescriptor>,
 +
      pub(super) show_help: bool,
  
      pub(super) error_message: Option<String>,
-@@ -303,6 +310,7 @@ impl SettingsView {
+@@ -277,6 +286,7 @@ impl SettingsView {
+         let baseline_global = config_to_json(&global_config);
+         let baseline_profile = config_to_json(&profile_config);
+         let baseline_repo = config_to_json(&repo_config);
++        let plugin_registry = PluginRegistry::load(&global_config);
+ 
+         let mut view = Self {
+             profile: profile.to_string(),
+@@ -303,6 +313,8 @@ impl SettingsView {
              baseline_global,
              baseline_profile,
              baseline_repo,
-+            baseline_plugin_owners: plugin_owners(&crate::plugin::registry()),
++            baseline_plugin_owners: plugin_owners(&plugin_registry),
++            plugin_fields: fields::plugin_fields(&plugin_registry),
              show_help: false,
              error_message: None,
              success_message: None,
-@@ -535,23 +543,24 @@ impl SettingsView {
+@@ -320,7 +332,7 @@ impl SettingsView {
+             mouse_pos: None,
+             list_edit_hits: ListEditHits::default(),
+             list_hover: Default::default(),
+-            plugin_manager: crate::tui::dialogs::PluginManagerDialog::embedded(),
++            plugin_manager: crate::tui::dialogs::PluginManagerDialog::embedded(&plugin_registry),
+             plugins_fields_focus: false,
+         };
+ 
+@@ -487,8 +499,13 @@ impl SettingsView {
+     pub(super) fn rebuild_fields(&mut self) {
+         let category = self.current_category();
+         let (scope_for_fields, global_ref, profile_ref) = self.field_build_inputs();
+-        let built =
+-            fields::build_fields_for_category(category, scope_for_fields, global_ref, profile_ref);
++        let built = fields::build_fields_for_category(
++            category,
++            scope_for_fields,
++            global_ref,
++            profile_ref,
++            &self.plugin_fields,
++        );
+         self.fields = built;
+         // Master-detail on the Plugins tab: the fields pane tracks the
+         // manager's selected plugin, so only that plugin's settings render
+@@ -535,23 +552,25 @@ impl SettingsView {
          // `settings`) carry staged diffs; the lifecycle-owned fields
          // (`source`, `grant`, `dismissed_update`) always take the disk value,
          // so a staged toggle can never wipe a grant the operation just wrote.
@@ -2935,7 +3691,8 @@ index 75bcf21..54ee56f 100644
              .cloned()
              .and_then(|v| serde_json::from_value(v).ok())
              .unwrap_or_default();
-+        let fresh_owners = plugin_owners(&PluginRegistry::load(&disk));
++        let registry = PluginRegistry::load(&disk);
++        let fresh_owners = plugin_owners(&registry);
          let editor = if self.editing_input.is_some() || self.list_edit_state.is_some() {
              self.fields.get(self.selected_field).map(|field| {
                  let owner = field
@@ -2955,39 +3712,74 @@ index 75bcf21..54ee56f 100644
                  });
                  (field.ident(), valid)
              })
-@@ -560,7 +569,14 @@ impl SettingsView {
+@@ -560,7 +579,22 @@ impl SettingsView {
          };
          let staged = std::mem::take(&mut self.global_config.plugins);
          let baseline_val = serde_json::to_value(&disk.plugins);
 -        self.global_config.plugins = merge_staged_plugins(&old_baseline, &staged, disk.plugins);
-+        self.global_config.plugins = merge_staged_plugins(
++        let (plugins, refused) = merge_staged_plugins(
 +            &old_baseline,
 +            &staged,
 +            disk.plugins,
 +            &self.baseline_plugin_owners,
 +            &fresh_owners,
 +        );
++        self.global_config.plugins = plugins;
 +        self.baseline_plugin_owners = fresh_owners;
++        self.refresh_plugin_pane(&registry);
++        for (id, config) in &self.global_config.plugins {
++            self.plugin_manager.set_row_enabled(id, config.enabled);
++        }
++        if !refused.is_empty() {
++            self.report_plugin_conflicts(&refused);
++        }
          if let (Some(obj), Ok(plugins_val)) = (self.baseline_global.as_object_mut(), baseline_val) {
              obj.insert("plugins".to_string(), plugins_val);
          }
-@@ -904,6 +920,7 @@ impl SettingsView {
-         self.baseline_global = config_to_json(&self.global_config);
-         self.baseline_profile = config_to_json(&self.profile_config);
-         self.baseline_repo = config_to_json(&self.repo_config);
-+        self.baseline_plugin_owners = plugin_owners(&crate::plugin::registry());
-         self.has_changes = false;
+@@ -586,6 +620,20 @@ impl SettingsView {
+         }
      }
  
-@@ -921,6 +938,7 @@ impl SettingsView {
++    fn refresh_plugin_pane(&mut self, registry: &PluginRegistry) {
++        self.plugin_manager.refresh_from_registry(registry);
++        self.plugin_fields = fields::plugin_fields(registry);
++    }
++
++    fn report_plugin_conflicts(&mut self, refused: &[String]) {
++        self.success_message = None;
++        self.success_message_expires_at = None;
++        self.error_message = Some(format!(
++            "Plugin edits not saved (plugin changed): {}",
++            refused.join(", ")
++        ));
++    }
++
+     /// Advance `selected_field` to the first interactive field
+     /// (`!is_section_header`) at or after the current index. Used
+     /// after a category change so we don't land on a non-editable
+@@ -880,7 +928,11 @@ impl SettingsView {
+             self.rebuild_fields();
+             self.recompute_dirty();
+         }
+-        self.success_message = Some("Settings saved".to_string());
++        self.show_success("Telemetry setting saved");
++    }
++
++    fn show_success(&mut self, message: &str) {
++        self.success_message = Some(message.to_owned());
+         self.success_message_expires_at = Some(std::time::Instant::now() + SUCCESS_MESSAGE_TTL);
+     }
+ 
+@@ -921,6 +973,8 @@ impl SettingsView {
          }
  
          let mut accepted_toggles = Vec::new();
++        let mut refused_plugin_edits = Vec::new();
 +        let mut plugin_owners_changed = false;
          let mut consent_pending = false;
          match self.scope {
              SettingsScope::Global => {
-@@ -953,10 +971,7 @@ impl SettingsView {
+@@ -953,10 +1007,7 @@ impl SettingsView {
                  ) {
                      *slot = saved.clone();
                  }
@@ -2999,7 +3791,7 @@ index 75bcf21..54ee56f 100644
                      baseline
                          .get("plugins")
                          .cloned()
-@@ -964,7 +979,7 @@ impl SettingsView {
+@@ -964,7 +1015,7 @@ impl SettingsView {
                  )?;
                  let staged_plugins = self.global_config.plugins.clone();
                  let plugin_edits = staged_plugins.iter().any(|(id, edited)| {
@@ -3008,7 +3800,7 @@ index 75bcf21..54ee56f 100644
                      let base = baseline_plugins.get(id).unwrap_or(&default);
                      edited.enabled != base.enabled || edited.settings != base.settings
                  });
-@@ -977,8 +992,21 @@ impl SettingsView {
+@@ -977,8 +1028,23 @@ impl SettingsView {
                  };
                  self.global_config = update_config(|c| -> anyhow::Result<Config> {
                      let before = serde_json::to_value(&c.plugins)?;
@@ -3019,30 +3811,66 @@ index 75bcf21..54ee56f 100644
 +                    let plugins = if plugin_edits {
 +                        let fresh_owners = plugin_owners(&PluginRegistry::load(c));
 +                        plugin_owners_changed = fresh_owners != self.baseline_plugin_owners;
-+                        merge_staged_plugins(
++                        let (plugins, refused) = merge_staged_plugins(
 +                            &baseline_plugins,
 +                            &staged_plugins,
 +                            c.plugins.clone(),
 +                            &self.baseline_plugin_owners,
 +                            &fresh_owners,
-+                        )
++                        );
++                        refused_plugin_edits = refused;
++                        plugins
 +                    } else {
 +                        c.plugins.clone()
 +                    };
                      let mut fresh = serde_json::to_value(&*c)?;
                      let mut baseline = baseline.clone();
                      let mut edited = edited.clone();
-@@ -1064,7 +1092,8 @@ impl SettingsView {
+@@ -1064,8 +1130,14 @@ impl SettingsView {
          // wrote config wholesale, which a daemon never watches.
          if self.scope == SettingsScope::Global {
              let now_plugins = serde_json::to_value(&self.global_config.plugins).ok();
 -            if now_plugins.as_ref() != self.baseline_global.get("plugins") {
-+            if plugin_owners_changed || now_plugins.as_ref() != self.baseline_global.get("plugins")
-+            {
++            let plugins_changed = now_plugins.as_ref() != self.baseline_global.get("plugins");
++            if plugin_owners_changed || plugins_changed {
                  crate::plugin::reload_registry();
++            }
++            if plugin_owners_changed || plugins_changed || !refused_plugin_edits.is_empty() {
++                let registry = PluginRegistry::load(&self.global_config);
++                self.baseline_plugin_owners = plugin_owners(&registry);
++                self.refresh_plugin_pane(&registry);
                  // The active set changed, so the virtual `plugin:<id>`
                  // settings sections may have too.
-@@ -1240,34 +1269,82 @@ impl SettingsView {
+                 self.rebuild_fields();
+@@ -1077,14 +1149,16 @@ impl SettingsView {
+ 
+         // The just-written state is the new clean baseline.
+         self.snapshot_baseline();
+-        if consent_pending || crate::tui::telemetry::consent_in_flight() {
++        self.error_message = None;
++        if !refused_plugin_edits.is_empty() {
++            self.report_plugin_conflicts(&refused_plugin_edits);
++        } else if consent_pending || crate::tui::telemetry::consent_in_flight() {
+             // Held until the Daemon answers; see `consent_saved` and `consent_not_saved`.
+             self.success_message = Some("Saving telemetry setting…".to_string());
+             self.success_message_expires_at = None;
+         } else {
+-            self.consent_saved();
++            self.show_success("Settings saved");
+         }
+-        self.error_message = None;
+         Ok(())
+     }
+ 
+@@ -1162,6 +1236,7 @@ impl SettingsView {
+                 scope_for_fields,
+                 global_ref,
+                 profile_ref,
++                &self.plugin_fields,
+             );
+             for field in fields {
+                 if field.is_section_header() {
+@@ -1240,34 +1315,84 @@ impl SettingsView {
      }
  }
  
@@ -3116,7 +3944,8 @@ index 75bcf21..54ee56f 100644
 +    mut fresh: BTreeMap<String, PluginConfig>,
 +    baseline_owners: &PluginOwners,
 +    fresh_owners: &PluginOwners,
-+) -> BTreeMap<String, PluginConfig> {
++) -> (BTreeMap<String, PluginConfig>, Vec<String>) {
++    let mut refused = Vec::new();
      for (id, edited) in staged {
 -        let default = crate::session::PluginConfig::default();
 -        let base = baseline.get(id).unwrap_or(&default);
@@ -3139,14 +3968,19 @@ index 75bcf21..54ee56f 100644
 +            fresh.get(id),
 +            retained_owner(id, baseline_owners, fresh_owners),
 +        ) {
++            refused.push(id.clone());
 +            continue;
          }
          let current = fresh.entry(id.clone()).or_default();
          if edited.enabled != base.enabled {
-@@ -1285,6 +1362,167 @@ fn merge_staged_plugins(
-     fresh
- }
- 
+@@ -1282,7 +1407,170 @@ fn merge_staged_plugins(
+         );
+         current.settings = serde_json::from_value(settings).expect("merged TOML settings");
+     }
+-    fresh
++    (fresh, refused)
++}
++
 +#[cfg(test)]
 +mod plugin_settings_merge_tests {
 +    use super::*;
@@ -3178,7 +4012,7 @@ index 75bcf21..54ee56f 100644
 +                .map(|plugin| (ID.into(), plugin))
 +                .into_iter()
 +                .collect();
-+            let merged = merge_staged_plugins(
++            let (merged, refused) = merge_staged_plugins(
 +                &BTreeMap::new(),
 +                &BTreeMap::from([(ID.into(), edited.clone())]),
 +                fresh,
@@ -3186,6 +4020,7 @@ index 75bcf21..54ee56f 100644
 +                &nix_owners(),
 +            );
 +            assert_eq!(merged[ID], expected);
++            assert!(refused.is_empty());
 +        }
 +    }
 +
@@ -3198,7 +4033,7 @@ index 75bcf21..54ee56f 100644
 +        let mut peer = PluginConfig::default();
 +        peer.settings
 +            .insert("from_peer".into(), toml::Value::Boolean(true));
-+        let merged = merge_staged_plugins(
++        let (merged, refused) = merge_staged_plugins(
 +            &BTreeMap::new(),
 +            &BTreeMap::from([(ID.into(), edited)]),
 +            BTreeMap::from([(ID.into(), peer.clone())]),
@@ -3207,6 +4042,7 @@ index 75bcf21..54ee56f 100644
 +        );
 +        peer.enabled = false;
 +        assert_eq!(merged[ID], peer);
++        assert!(refused.is_empty());
 +    }
 +
 +    #[test]
@@ -3242,7 +4078,7 @@ index 75bcf21..54ee56f 100644
 +                &nix_owners(),
 +                &nix_owners(),
 +            );
-+            assert_eq!(merged, fresh);
++            assert_eq!(merged, (fresh, vec![ID.into()]));
 +        }
 +    }
 +
@@ -3297,27 +4133,38 @@ index 75bcf21..54ee56f 100644
 +            for (before, after) in [(&nix, &local), (&local, &nix), (&nix, &missing)] {
 +                assert_eq!(
 +                    merge_staged_plugins(&baseline, &staged, baseline.clone(), before, after),
-+                    baseline
++                    (baseline.clone(), vec![ID.into()])
 +                );
 +            }
 +            assert_eq!(
 +                merge_staged_plugins(&baseline, &staged, baseline.clone(), &local, &local),
-+                staged
++                (staged.clone(), Vec::new())
 +            );
 +        }
 +    }
-+}
-+
+ }
+ 
  /// Report accepted enabled changes; removal is not an implicit enable.
- fn plugin_enabled_changes(
-     before: Option<&serde_json::Value>,
-@@ -1669,10 +1907,18 @@ mod dirty_tracking_tests {
+@@ -1512,7 +1800,10 @@ mod dirty_tracking_tests {
+         assert!(!reopened.global_config.telemetry.enabled);
+         crate::session::update_config(|c| c.telemetry.enabled = true).unwrap();
+         view.consent_saved();
+-        assert_eq!(view.success_message.as_deref(), Some("Settings saved"));
++        assert_eq!(
++            view.success_message.as_deref(),
++            Some("Telemetry setting saved")
++        );
+         assert!(view.global_config.telemetry.enabled);
+         reopened.consent_saved();
+         assert!(reopened.global_config.telemetry.enabled);
+@@ -1669,10 +1960,17 @@ mod dirty_tracking_tests {
      #[test]
      #[serial]
      fn resync_after_plugin_mutation_preserves_staged_edits() {
+-        let (_home, _temp, mut view) = fresh_view();
+-        view.scope = SettingsScope::Global;
 +        let _reload = crate::plugin::ReloadRegistryOnDrop;
-         let (_home, _temp, mut view) = fresh_view();
-         view.scope = SettingsScope::Global;
++        let (_home, _temp, _) = fresh_view();
 +        let plugin_dir = crate::plugin::plugins_dir().unwrap().join("acme.resync");
 +        std::fs::create_dir_all(&plugin_dir).unwrap();
 +        std::fs::write(
@@ -3331,13 +4178,13 @@ index 75bcf21..54ee56f 100644
              a.source = Some("/fixture/a".into());
              a.grant = Some(crate::session::CapabilityGrant {
                  manifest_hash: "sha256:abc".into(),
-@@ -1682,20 +1928,21 @@ mod dirty_tracking_tests {
+@@ -1682,20 +1980,19 @@ mod dirty_tracking_tests {
              });
          })
          .unwrap();
-+        crate::plugin::reload_registry();
-         view.global_config = Config::load().unwrap();
-         view.snapshot_baseline();
+-        view.global_config = Config::load().unwrap();
+-        view.snapshot_baseline();
++        let mut view = SettingsView::new("test", None).unwrap();
  
          view.global_config
              .plugins
@@ -3356,7 +4203,7 @@ index 75bcf21..54ee56f 100644
              a.dismissed_update = Some("fresh-fingerprint".into());
              c.plugins.entry("b".to_string()).or_default().enabled = true;
          })
-@@ -1703,7 +1950,7 @@ mod dirty_tracking_tests {
+@@ -1703,7 +2000,7 @@ mod dirty_tracking_tests {
  
          view.resync_after_plugin_mutation();
  
@@ -3365,6 +4212,213 @@ index 75bcf21..54ee56f 100644
          assert!(!a.enabled, "the staged toggle must survive the resync");
          assert_eq!(a.dismissed_update.as_deref(), Some("fresh-fingerprint"));
          assert!(
+@@ -1724,17 +2021,14 @@ mod dirty_tracking_tests {
+         let _reload = crate::plugin::ReloadRegistryOnDrop;
+         for editor in ["text", "list", "unrelated"] {
+             for mutation in ["replacement", "removal", "field-disappearance", "unchanged"] {
+-                let (_home, _temp, mut view) = fresh_view();
++                let (_home, _temp, _) = fresh_view();
+                 let source = tempfile::tempdir().unwrap();
+                 let manifest = "id = \"acme.editor\"\nname = \"Editor\"\nversion = \"1.0.0\"\napi_version = 14\n[[settings]]\nkey = \"text\"\nlabel = \"Text\"\ntype = \"string\"\ndefault = \"old\"\n[[settings]]\nkey = \"items\"\nlabel = \"Items\"\ntype = \"string_list\"\ndefault = []\n";
+                 std::fs::write(source.path().join("aoe-plugin.toml"), manifest).unwrap();
+                 crate::plugin::install::install(source.path().to_str().unwrap(), true, false)
+                     .await
+                     .unwrap();
+-                view.scope = SettingsScope::Global;
+-                view.global_config = Config::load().unwrap();
+-                view.snapshot_baseline();
+-                view.plugin_manager = crate::tui::dialogs::PluginManagerDialog::embedded();
++                let mut view = SettingsView::new("test", None).unwrap();
+                 let category = if editor == "unrelated" {
+                     SettingsCategory::Worktree
+                 } else {
+@@ -1835,87 +2129,133 @@ mod dirty_tracking_tests {
+         }
+     }
+ 
++    #[test]
++    #[serial]
++    fn settings_loads_manual_plugin_missing_from_registry_cache() {
++        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
++        const ID: &str = "acme.settings-cache";
++        const FIELD: &str = "plugin:acme.settings-cache.label";
++        const MANIFEST: &str = "\
++id = \"acme.settings-cache\"
++name = \"Settings cache\"
++version = \"1.0.0\"
++api_version = 14
++[[settings]]
++key = \"label\"
++label = \"Label\"
++type = \"string\"
++default = \"old\"
++";
++        let _reload = crate::plugin::ReloadRegistryOnDrop;
++        let (_home, _temp, _) = fresh_view();
++        crate::plugin::reload_registry();
++        let dir = crate::plugin::plugins_dir().unwrap().join(ID);
++        std::fs::create_dir_all(&dir).unwrap();
++        std::fs::write(dir.join("aoe-plugin.toml"), MANIFEST).unwrap();
++        update_config(|config| {
++            config.plugins.entry(ID.into()).or_default().grant =
++                Some(crate::session::CapabilityGrant {
++                    manifest_hash: aoe_plugin_api::PluginManifest::hash_bytes(MANIFEST.as_bytes()),
++                    capabilities: Vec::new(),
++                    env_policy: None,
++                    granted_at: crate::time::Timestamp::now(),
++                });
++        })
++        .unwrap();
++        assert!(crate::plugin::registry().get(ID).is_none());
++
++        let mut view = SettingsView::new("test", None).unwrap();
++        view.selected_category = view
++            .categories
++            .iter()
++            .position(|row| row.as_tab() == Some(SettingsCategory::Plugins))
++            .unwrap();
++        assert!(view.plugin_manager.select_plugin_owning_ident(FIELD));
++        view.rebuild_fields();
++        view.selected_field = view.fields.iter().position(|f| f.ident() == FIELD).unwrap();
++        view.focus = SettingsFocus::Fields;
++        view.plugins_fields_focus = true;
++        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
++        view.handle_key(key(KeyCode::Enter));
++        view.handle_key(key(KeyCode::Char('z')));
++        view.handle_key(key(KeyCode::Enter));
++        view.save().unwrap();
++
++        assert_eq!(
++            Config::load().unwrap().plugins[ID].settings["label"].as_str(),
++            Some("oldz")
++        );
++        assert!(view.error_message.is_none());
++    }
++
+     #[tokio::test]
+     #[serial]
+-    async fn settings_save_and_resync_discard_removed_or_replaced_plugins() {
++    async fn settings_reports_conflicts_without_losing_other_edits() {
++        const ID: &str = "acme.settings-race";
++        const OTHER: &str = "acme.settings-other";
++        const WARNING: &str = "Plugin edits not saved (plugin changed): acme.settings-race";
+         for resync in [false, true] {
+             for reinstall in [false, true] {
+-                let (_home, _temp, mut view) = fresh_view();
+                 let _reload = crate::plugin::ReloadRegistryOnDrop;
++                let (_home, _temp, _) = fresh_view();
+                 let source = tempfile::tempdir().unwrap();
+-                std::fs::write(source.path().join("aoe-plugin.toml"),
+-                    "id = \"acme.settings-race\"\nname = \"Settings race\"\nversion = \"1.0.0\"\napi_version = 2\n").unwrap();
++                let manifest = |version| {
++                    format!(
++                        "id = \"{ID}\"\nname = \"Settings race\"\nversion = \"{version}\"\napi_version = 2\n"
++                    )
++                };
++                std::fs::write(source.path().join("aoe-plugin.toml"), manifest("1.0.0")).unwrap();
+                 let input = source.path().to_str().unwrap();
+                 crate::plugin::install::install(input, true, false)
+                     .await
+                     .unwrap();
+-                view.scope = SettingsScope::Global;
+-                view.global_config = Config::load().unwrap();
+-                view.snapshot_baseline();
+-                let original = view.global_config.plugins["acme.settings-race"].clone();
+-                let staged = view
+-                    .global_config
+-                    .plugins
+-                    .get_mut("acme.settings-race")
+-                    .unwrap();
++                crate::session::test_support::install_agent_plugin(
++                    OTHER,
++                    "id = \"acme.settings-other\"\nname = \"Other\"\nversion = \"1.0.0\"\napi_version = 4\n",
++                );
++                let mut view = SettingsView::new("test", None).unwrap();
++                let staged = view.global_config.plugins.get_mut(ID).unwrap();
+                 staged.enabled = false;
+                 staged
+                     .settings
+                     .insert("stale".into(), toml::Value::Boolean(true));
++                view.global_config.plugins.get_mut(OTHER).unwrap().enabled = false;
+                 view.global_config.default_profile = "unrelated-staged-edit".into();
+                 view.recompute_dirty();
+-                crate::plugin::install::uninstall("acme.settings-race").unwrap();
+-                assert!(!Config::load()
+-                    .unwrap()
+-                    .plugins
+-                    .contains_key("acme.settings-race"));
++                crate::plugin::install::uninstall(ID).unwrap();
+                 if reinstall {
++                    std::fs::write(source.path().join("aoe-plugin.toml"), manifest("2.0.0"))
++                        .unwrap();
+                     crate::plugin::install::install(input, true, false)
+                         .await
+                         .unwrap();
+-                    assert_ne!(
+-                        serde_json::to_value(original.grant).unwrap(),
+-                        serde_json::to_value(
+-                            &Config::load().unwrap().plugins["acme.settings-race"].grant
+-                        )
+-                        .unwrap()
+-                    );
+                 }
+-                let fresh = Config::load().unwrap().plugins;
++
++                let mut expected = Config::load().unwrap().plugins;
++                expected.get_mut(OTHER).unwrap().enabled = false;
+                 if resync {
+                     view.resync_after_plugin_mutation();
+-                    assert_eq!(
+-                        serde_json::to_value(&view.global_config.plugins).unwrap(),
+-                        serde_json::to_value(&fresh).unwrap()
+-                    );
+-                    assert!(view.has_changes, "unrelated edit stays staged");
++                    assert_eq!(view.global_config.plugins, expected);
++                    assert!(view.has_changes, "unrelated edits stay staged");
++                    assert_eq!(view.error_message.as_deref(), Some(WARNING));
++                    assert!(view.success_message.is_none());
+                 }
+                 view.save().unwrap();
+                 let persisted = Config::load().unwrap();
+                 assert_eq!(persisted.default_profile, "unrelated-staged-edit");
+-                assert_eq!(
+-                    serde_json::to_value(&persisted.plugins).unwrap(),
+-                    serde_json::to_value(&fresh).unwrap()
+-                );
+-                assert_eq!(
+-                    serde_json::to_value(&view.global_config.plugins).unwrap(),
+-                    serde_json::to_value(&fresh).unwrap()
+-                );
++                assert_eq!(persisted.plugins, expected);
++                assert_eq!(view.global_config.plugins, expected);
+                 assert!(!view.has_changes);
+-                assert_eq!(
+-                    crate::plugin::plugins_dir()
+-                        .unwrap()
+-                        .join("acme.settings-race")
+-                        .exists(),
+-                    reinstall
+-                );
+-                assert_eq!(
+-                    crate::plugin::lockfile::Lockfile::load()
+-                        .unwrap()
+-                        .get("acme.settings-race")
+-                        .is_some(),
+-                    reinstall
+-                );
++                if !resync {
++                    assert_eq!(view.error_message.as_deref(), Some(WARNING));
++                    assert!(view.success_message.is_none());
++                }
++                if reinstall {
++                    assert!(view
++                        .plugin_manager
++                        .select_plugin_owning_ident("plugin:acme.settings-race.field"));
++                    assert!(view.plugin_manager.selected().unwrap().enabled);
++                }
+             }
+         }
+     }
 diff --git a/aoe-daemon-client/src/error.rs b/aoe-daemon-client/src/error.rs
 index 18f1c9d..15ad725 100644
 --- a/aoe-daemon-client/src/error.rs

@@ -51,6 +51,8 @@ let
       (previousAttrs: {
         patches = package.aoeUnwrapped.patches;
         env = (previousAttrs.env or { }) // (package.aoeUnwrapped.env or { });
+        # The HTTP client error-header regression binds a loopback listener.
+        __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
         checkPhase = ''
           runHook preCheck
           cargoWithProfile test --locked --package agent-of-empires --package aoe-daemon-client --lib -- \
@@ -61,6 +63,9 @@ let
             lifecycle_jobs_start_and_stop_live_workers daemon_update_survives_tui_runtime_shutdown \
             plugin::host::tests::restart_worker plugin::host::tests::reconcile_ \
             legacy_dev_install_unlinks_only_a_corroborated_entry \
+            settings_loads_manual_plugin_missing_from_registry_cache \
+            settings_reports_conflicts_without_losing_other_edits \
+            plugin_resync_invalidates_affected_editors_and_rebinds_unrelated_fields \
             --test-threads=1
           runHook postCheck
         '';
@@ -104,6 +109,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         mkdir -m 700 -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" "$TMUX_TMPDIR"
         python3 - ${lib.getExe package} ${package.aoePluginCatalog} ${expected} \
           ${inputs.agent-of-empires}/plugins/featured.toml ${darwin} <<'PY'
+        import asyncio
         import http.client
         import json
         import os
@@ -140,6 +146,54 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
             assert managed[plugin].endswith(state), managed[plugin]
             root = catalog / "plugins" / plugin
             assert aoe("hash", str(root)).stdout.strip() == metadata["treeHash"], plugin
+
+        # Exercise the actual packaged launchers in an isolated home.
+        # Board gets a real host below.
+        probe_env = {key: os.environ[key] for key in
+                     ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "TMPDIR")}
+        probe_env["PATH"] = ""
+
+        def probe(command, cwd):
+            result = subprocess.run(
+                command, cwd=cwd, env=probe_env, stdin=subprocess.DEVNULL,
+                capture_output=True, text=True, timeout=10,
+            )
+            assert result.returncode == 0, (command, result.returncode, result.stdout, result.stderr)
+            return result.stdout
+
+        async def probe_cron(command, cwd):
+            # Cron reads its jobs setting before exiting on EOF. Wait for the
+            # request so closing stdin cannot race the pending RPC registration.
+            worker = await asyncio.create_subprocess_exec(
+                *command, cwd=cwd, env=probe_env, stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                request = json.loads(await asyncio.wait_for(worker.stdout.readline(), 10))
+                assert request["method"] == "config.get" and request["params"] == {"key": "jobs"}, request
+                reply = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"value": []}})
+                stdout, stderr = await asyncio.wait_for(worker.communicate((reply + "\n").encode()), 10)
+                assert worker.returncode == 0, (command, worker.returncode, stdout, stderr)
+            finally:
+                if worker.returncode is None:
+                    worker.kill()
+                    await worker.wait()
+
+        for plugin in sorted(expected.keys() - {"${kanban}"}):
+            root = catalog / "plugins" / plugin
+            runtime = tomllib.loads((root / "aoe-plugin.toml").read_text()).get("runtime")
+            if runtime is not None:
+                command, *args = runtime["command"]
+                command = [root / command, *args]
+                if plugin == "agent-of-empires.cron":
+                    asyncio.run(probe_cron(command, root))
+                else:
+                    probe(command, root)
+                print(f"{plugin}: packaged worker started and exited on EOF")
+
+        if platform == "darwin":
+            root = catalog / "plugins/agent-of-empires.reminders"
+            assert "remindctl" in probe([root / ".aoe-build/bin/remindctl", "--help"], root)
 
         class UnixConnection(http.client.HTTPConnection):
             def __init__(self, path):
