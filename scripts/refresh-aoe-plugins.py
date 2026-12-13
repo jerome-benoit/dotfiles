@@ -15,6 +15,7 @@ import tomllib
 from pathlib import Path
 from urllib.request import urlopen
 
+from aoe_featured_version import version_key
 from aoe_plugin_dependencies import refresh_dependencies
 
 
@@ -23,7 +24,6 @@ AOE = "agent-of-empires/agent-of-empires"
 OWNER = "agent-of-empires"
 REV = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
-VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 TREE_HASH = re.compile(r"sha256:[0-9a-f]{64}")
 NAR_HASH = re.compile(r"sha256-[A-Za-z0-9+/]{43}=")
 
@@ -42,12 +42,6 @@ def featured(revision):
     url = f"https://raw.githubusercontent.com/{AOE}/{revision}/plugins/featured.toml"
     with urlopen(url, timeout=30) as response:
         return tomllib.loads(response.read().decode())["plugins"]
-
-
-def version_key(version):
-    if not VERSION.fullmatch(version):
-        raise ValueError(f"expected stable featured version, found {version!r}")
-    return tuple(map(int, version.split(".")))
 
 
 def latest(entry, source):

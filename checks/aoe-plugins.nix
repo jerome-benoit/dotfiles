@@ -65,6 +65,7 @@ let
             local_plugin_jobs_pin_consent_and_preserve_dev_source plugin_manager::mouse_tests \
             lifecycle_jobs_start_and_stop_live_workers daemon_update_survives_tui_runtime_shutdown \
             plugin::host::tests::restart_worker plugin::host::tests::reconcile_ \
+            settings_selectors_share_registry_snapshot_after_open_and_resync \
             session_events_reach_only_the_published_copy_after_nix_fallback \
             same_manifest_update_is_reconciled_once \
             installed_selection_follows_nix_fallback_then_clamps_when_id_disappears \
@@ -74,7 +75,7 @@ let
             settings_reports_conflicts_without_losing_other_edits \
             plugin_resync_invalidates_affected_editors_and_rebinds_unrelated_fields \
             update_check_uses_refreshed_embedded_registry discovery_uses_refreshed_embedded_registry \
-            telemetry::plugins::tests \
+            telemetry::plugins::tests server::plugin_status::tests \
             --test-threads=1
           runHook postCheck
         '';
@@ -103,11 +104,14 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
     let
       sources = pkgs.writeText "aoe-worker-sources.json" (
         builtins.toJSON (
-          lib.genAttrs [
-            freebuf
-            github
-            "agent-of-empires.linear"
-          ] (id: "${packages.${id}.src}")
+          lib.genAttrs (
+            [
+              freebuf
+              github
+              "agent-of-empires.linear"
+            ]
+            ++ lib.optional (darwin == "darwin") "agent-of-empires.reminders"
+          ) (id: "${packages.${id}.src}")
         )
       );
     in
@@ -151,11 +155,12 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         unset TMUX TMUX_PANE AOE_BIN AOE_TMUX AOE_TMUX_SOCKET AGENT_OF_EMPIRES_PROFILE
         mkdir -m 700 -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR"
         python3 - ${lib.getExe package} ${package.aoePluginCatalog} ${expected} \
-          ${inputs.agent-of-empires}/plugins/featured.toml ${darwin} <<'PY'
+          ${inputs.agent-of-empires}/plugins/featured.toml ${darwin} ${../scripts/aoe_featured_version.py} <<'PY'
         import asyncio
         import http.client
         import json
         import os
+        import runpy
         import shutil
         import socket
         import subprocess
@@ -166,7 +171,8 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         import tomllib
         from pathlib import Path
 
-        binary, catalog, expected_file, featured_file, platform = sys.argv[1:]
+        binary, catalog, expected_file, featured_file, platform, version_helper = sys.argv[1:]
+        version_key = runpy.run_path(version_helper)["version_key"]
         catalog = Path(catalog)
         expected = json.loads(Path(expected_file).read_text())
         featured = tomllib.loads(Path(featured_file).read_text())["plugins"]
@@ -187,7 +193,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         assert aoe("outdated").stdout.strip() == "No plugins can be updated through AoE."
         for plugin, metadata in expected.items():
             versions = featured[plugin]["versions"]
-            latest = max(versions, key=lambda version: tuple(map(int, version.split("."))))
+            latest = max(versions, key=version_key)
             assert metadata == {"version": latest, "treeHash": versions[latest]}, (plugin, metadata)
             assert managed[plugin].split()[:3] == [plugin, latest, "featured"], managed[plugin]
             state = "enabled" if plugin in approved else "needs approval"

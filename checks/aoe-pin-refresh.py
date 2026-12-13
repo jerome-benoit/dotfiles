@@ -146,10 +146,30 @@ class PinRefreshTests(unittest.TestCase):
         self.assertIn("unsupported new worker layout", message)
         self.assertEqual(self.pins.read_bytes(), self.original)
 
-    def test_annotated_tag_uses_peeled_commit(self):
-        tag_list = f"{WRONG}\trefs/tags/v1.1.0\n{NEW}\trefs/tags/v1.1.0^{{}}\n{NEW}\trefs/tags/1.1.0\n"
-        with patch.object(refresh, "run", return_value=tag_list):
-            self.assertEqual(refresh.tag_commits(REPO, "1.1.0"), (NEW,))
+    def test_refresh_accepts_current_and_historical_build_metadata(self):
+        version = "1.1.0+build.10"
+        self.new = self.plugin_tree("metadata", version)
+        digest = refresh.tree_hash(self.new)
+        current = {PLUGIN: {**self.previous[PLUGIN], "versions": {
+            "1.0.0+old": self.old_attestation,
+            "1.1.0+build.9": self.new_attestation,
+            version: digest,
+        }}}
+        self.assertEqual(self.invoke("--update", current=current)[0], 0)
+        pin = json.loads(self.pins.read_bytes())["plugins"][PLUGIN]
+        self.assertEqual((pin["version"], pin["treeHash"]), (version, digest))
+        self.assertEqual(self.invoke("--check", current=current)[0], 0)
+
+    def test_annotated_tag_uses_peeled_commit_without_dropping_metadata(self):
+        version = "1.1.0+build.10"
+        ref = f"refs/tags/v{version}"
+        plain = f"refs/tags/{version}"
+        tag_list = f"{WRONG}\t{ref}\n{NEW}\t{ref}^{{}}\n{NEW}\t{plain}\n"
+        with patch.object(refresh, "run", return_value=tag_list) as git:
+            self.assertEqual(refresh.tag_commits(REPO, version), (NEW,))
+            git.assert_called_once_with("git", "ls-remote", "--tags",
+                                        f"https://github.com/agent-of-empires/{REPO}.git",
+                                        ref, ref + "^{}", plain, plain + "^{}")
 
     def test_tree_hash_covers_bytes_and_rejects_symlink(self):
         root = self.dir / "hash-fixture"

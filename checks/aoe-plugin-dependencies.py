@@ -65,6 +65,13 @@ wheels = [{wheels}]
 '''
 
 
+def _write_python_worker(source, worker, code="raise RuntimeError('worker module must not execute')\n"):
+    entry = source / f"src/aoe_{worker}_plugin/main.py"
+    entry.parent.mkdir(parents=True)
+    entry.write_text(code)
+    return entry
+
+
 class DependencyRefreshTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -79,6 +86,23 @@ class DependencyRefreshTests(unittest.TestCase):
 
     def refresh(self, plugin, *, verify=False):
         refresh_dependencies(self.pins, {_PREFIX + plugin: (self.old, self.new)}, root=self.root, verify=verify)
+
+    def assert_rejects_moved_python_worker(self, worker, entry):
+        plugin = _PREFIX + worker
+        sources = {plugin: self.new}
+        check_lock_pins(self.pins, sources)
+        before = deepcopy(self.pins)
+        moved = entry.with_name("worker.py")
+        entry.rename(moved)
+        try:
+            error = rf"{plugin}: Nix worker requires a regular source file: src/aoe_{worker}_plugin/main\.py"
+            with self.assertRaisesRegex(ValueError, error):
+                check_lock_pins(self.pins, sources)
+            with self.assertRaisesRegex(ValueError, error):
+                self.refresh(worker)
+            self.assertEqual(self.pins, before)
+        finally:
+            moved.rename(entry)
 
     def set_up_cron(self):
         for source in (self.old, self.new):
@@ -162,6 +186,7 @@ class DependencyRefreshTests(unittest.TestCase):
             self.refresh("aoe-freebuf")
 
     def test_python_repartitions_shared_wheels_and_selects_cpython_313(self):
+        entry = _write_python_worker(self.new, "linear")
         (self.new / "pyproject.toml").write_text('''
 [project]
 name = "aoe-linear-plugin"
@@ -203,8 +228,8 @@ dependencies = [
         self.assertEqual(wheels["github"], [_wheel("httpx", "0.28.1")])
         self.assertEqual(wheels["linear"], [_wheel("httpx", "0.29.0"), _wheel("newcompat", "1.0.0")])
 
+        self.assert_rejects_moved_python_worker("linear", entry)
         offline_sources = {_PREFIX + "linear": self.new}
-        check_lock_pins(self.pins, offline_sources)
         before = deepcopy(self.pins)
         (self.new / "uv.lock").write_text(lock.replace("newcompat-1.0.0", "newcompat-1.0.1")
                                            .replace('version = "1.0.0"', 'version = "1.0.1"'))
@@ -218,6 +243,7 @@ dependencies = [
         self.assertEqual(self.pins["pythonWheels"]["linear"], wheels["linear"])
 
     def test_python_checks_direct_constraints_even_on_inactive_lock_edges(self):
+        _write_python_worker(self.new, "linear")
         manifest_path = self.new / "pyproject.toml"
         lock_path = self.new / "uv.lock"
         self.pins["pythonWheels"] = {"shared": [], "github": [], "linear": [], "pyyaml": {}}
@@ -261,6 +287,7 @@ requires-dist = [{{ name = "httpx", specifier = "{spec}" }}]
                     self.assertEqual(self.pins, before)
 
     def test_github_selects_only_curated_platform_wheels(self):
+        entry = _write_python_worker(self.new, "github")
         (self.new / "pyproject.toml").write_text('''
 [project]
 name = "aoe-github-plugin"
@@ -297,6 +324,7 @@ requires-dist = [{ name = "pyyaml", specifier = ">=6.0.2" }]
             "x86_64-linux": _wheel("pyyaml", "6.0.4", linux),
         })
 
+        self.assert_rejects_moved_python_worker("github", entry)
         lock_path.write_text(lock + _uv_package("pyyaml", "6.0.4", (*alternatives, linux)))
         with self.assertRaisesRegex(ValueError, "expected one cp313"):
             self.refresh("github")
@@ -346,8 +374,7 @@ requires-dist = [{ name = "pyyaml", specifier = ">=6.0.2" }]
         for source in (self.old, self.new):
             (source / "scripts").mkdir()
             (source / "scripts/write_worker_launcher.py").write_text("# launcher\n")
-            (source / "src").mkdir()
-            (source / "src/reminders.py").write_text('COMMAND = ["remindctl", "show", "all"]\n')
+            _write_python_worker(source, "reminders", 'COMMAND = ["remindctl", "show", "all"]\n')
             (source / "README.md").write_text("Requires remindctl.\n")
         pin = {
             "url": "https://github.com/openclaw/remindctl/releases/download/v0.4.0/remindctl-macos.zip",
@@ -372,7 +399,9 @@ requires-dist = [{ name = "pyyaml", specifier = ">=6.0.2" }]
                 prefetch.assert_called_once_with(command, check=True, stdout=subprocess.DEVNULL, timeout=300)
                 self.assertEqual(self.pins.pop("remindctl"), pin)
         self.pins["remindctl"] = pin
-        (self.new / "src/reminders.py").write_text('COMMAND = ["remindctl", "list", "--new-flag"]\n')
+        entry = self.new / "src/aoe_reminders_plugin/main.py"
+        self.assert_rejects_moved_python_worker("reminders", entry)
+        entry.write_text('COMMAND = ["remindctl", "list", "--new-flag"]\n')
         with self.assertRaisesRegex(ValueError, "review the independent remindctl pin"):
             self.refresh("reminders")
 

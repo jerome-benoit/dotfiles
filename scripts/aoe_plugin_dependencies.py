@@ -45,9 +45,12 @@ def _require(condition, detail):
         raise ValueError(detail)
 
 
+def _is_regular_source_file(path):
+    return path.is_file() and not path.is_symlink() and path.resolve() == path.absolute()
+
+
 def _file(path):
-    _require(path.is_file() and not path.is_symlink() and path.resolve() == path.absolute(),
-             f"expected a regular source file: {path.name}")
+    _require(_is_regular_source_file(path), f"expected a regular source file: {path.name}")
     return path.read_bytes()
 
 
@@ -201,7 +204,14 @@ def _wheel(package, tag):
     return {"url": url, "hash": sha}
 
 
+def _check_python_worker_layout(source, worker):
+    # The Nix wrapper sets PYTHONPATH to src and runs this module directly.
+    entry = f"src/aoe_{worker}_plugin/main.py"
+    _require(_is_regular_source_file(source / entry), f"Nix worker requires a regular source file: {entry}")
+
+
 def _python_wheels(source, worker):
+    _check_python_worker_layout(source, worker)
     project = _toml(source / "pyproject.toml")["project"]
     lock = _toml(source / "uv.lock")
     name = f"aoe-{worker}-plugin"
@@ -272,16 +282,18 @@ def _python_pins(pins, updated, yaml):
 
 
 def check_lock_pins(pins, sources):
-    """Check npm and Python pins for the supplied plugin sources without changing pins."""
+    """Check dependency pins and Python worker layouts for the supplied plugin sources."""
     python = {}
     yaml = None
-    for plugin in (_FREEBUF, *(_PREFIX + worker for worker in _PYTHON)):
+    for plugin in (_FREEBUF, *(_PREFIX + worker for worker in _PYTHON), _REMINDERS):
         if plugin not in sources:
             continue
         try:
             if plugin == _FREEBUF:
                 _require(_freebuf(sources[plugin]) == pins["freebufBuildDependencies"],
                          "npm dependency pins do not match package-lock.json")
+            elif plugin == _REMINDERS:
+                _check_python_worker_layout(sources[plugin], "reminders")
             else:
                 worker = plugin.removeprefix(_PREFIX)
                 python[worker], platforms = _python_wheels(sources[plugin], worker)
@@ -443,6 +455,7 @@ def refresh_dependencies(pins, changes, *, root, verify=False):
                 if platforms is not None:
                     yaml = platforms
             elif plugin == _REMINDERS:
+                _check_python_worker_layout(new, worker)
                 _require(_reminders_contract(old) == _reminders_contract(new),
                          "Reminders runtime inputs changed; review the independent remindctl pin")
                 _verify_remindctl(pins.get("remindctl"))
