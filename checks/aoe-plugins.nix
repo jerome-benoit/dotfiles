@@ -45,103 +45,154 @@ let
   empty = configure { plugins = [ ]; };
   subset = configure { plugins = [ github ]; };
   unknown = configure { plugins = [ "does.not.exist" ]; };
+  ungranted = configure { enableWeb = true; };
+  rust =
+    inputs.agent-of-empires.checks.${pkgs.stdenv.hostPlatform.system}.aoe-test.overrideAttrs
+      (previousAttrs: {
+        patches = package.aoeUnwrapped.patches;
+        env = (previousAttrs.env or { }) // (package.aoeUnwrapped.env or { });
+        checkPhaseCargoCommand = lib.concatStringsSep " " [
+          "cargoWithProfile test --locked --package agent-of-empires --package aoe-daemon-client --lib --"
+          "nix_catalog_ nix_featured_discovery ownership_change_ plugin_settings_merge_tests"
+          "managed_worker_ managed_plugin_refusal plugin_failures_use_fixed_headers"
+          "reconcile_plans_only_exactly_granted_nix_workers nix_freebuf_ every_error_code_round_trips"
+          "local_plugin_jobs_pin_consent_and_preserve_dev_source plugin_manager::mouse_tests"
+          "--test-threads=1"
+        ];
+      });
+  web = package.aoeWebFrontend.overrideAttrs (previousAttrs: {
+    pname = "${previousAttrs.pname}-test";
+    buildPhase = ''
+      runHook preBuild
+      npm run test:unit -- \
+        src/components/settings/__tests__/{PluginsSettings,PluginJobProgressModal}.test.tsx
+      runHook postBuild
+    '';
+    installPhase = ''touch "$out"'';
+  });
 in
 assert empty.aoePluginCatalog == null && empty.aoePlugins == { };
 assert builtins.attrNames subset.aoePlugins == [ github ];
 assert !(builtins.tryEval (toString unknown.aoePluginCatalog)).success;
-pkgs.runCommand "check-aoe-plugins"
-  {
-    nativeBuildInputs = [
-      pkgs.python3
-      pkgs.tmux
-    ];
-    __darwinAllowLocalNetworking = true;
-  }
-  ''
-    export HOME="$TMPDIR/home"
-    export XDG_CONFIG_HOME="$HOME/.config"
-    export XDG_DATA_HOME="$HOME/.local/share"
-    export XDG_CACHE_HOME="$HOME/.cache"
-    export XDG_RUNTIME_DIR="$TMPDIR/run"
-    export TMUX_TMPDIR="$TMPDIR/tmux"
-    unset TMUX
-    mkdir -m 700 -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" "$TMUX_TMPDIR"
-    python3 - ${lib.getExe package} ${package.aoePluginCatalog} ${expected} \
-      ${inputs.agent-of-empires}/plugins/featured.toml ${darwin} <<'PY'
-    import json
-    import socket
-    import subprocess
-    import sys
-    import time
-    import tomllib
-    from urllib.request import ProxyHandler, build_opener
-    from pathlib import Path
+assert package.aoeUnwrapped.drvPath == ungranted.aoeUnwrapped.drvPath;
+assert package.aoePluginCatalog.drvPath != ungranted.aoePluginCatalog.drvPath;
+assert empty.aoeUnwrapped.drvPath == subset.aoeUnwrapped.drvPath;
+assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
+{
+  aoe-plugins =
+    pkgs.runCommand "check-aoe-plugins"
+      {
+        nativeBuildInputs = [
+          pkgs.python3
+          pkgs.tmux
+        ];
+      }
+      ''
+        export HOME="$TMPDIR/home"
+        # Keep the daemon socket below the Darwin sockaddr_un limit.
+        export XDG_CONFIG_HOME="$TMPDIR/c"
+        export XDG_DATA_HOME="$HOME/.local/share"
+        export XDG_CACHE_HOME="$HOME/.cache"
+        export XDG_RUNTIME_DIR="$TMPDIR/run"
+        export TMUX_TMPDIR="$TMPDIR/tmux"
+        unset TMUX
+        mkdir -m 700 -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" "$TMUX_TMPDIR"
+        python3 - ${lib.getExe package} ${package.aoePluginCatalog} ${expected} \
+          ${inputs.agent-of-empires}/plugins/featured.toml ${darwin} <<'PY'
+        import http.client
+        import json
+        import os
+        import socket
+        import subprocess
+        import sys
+        import time
+        import tomllib
+        from pathlib import Path
 
-    binary, catalog, expected_file, featured_file, platform = sys.argv[1:]
-    catalog = Path(catalog)
-    expected = json.loads(Path(expected_file).read_text())
-    featured = tomllib.loads(Path(featured_file).read_text())["plugins"]
-    if platform != "darwin":
-        featured.pop("agent-of-empires.reminders")
-    assert expected.keys() == featured.keys(), (expected.keys(), featured.keys())
+        binary, catalog, expected_file, featured_file, platform = sys.argv[1:]
+        catalog = Path(catalog)
+        expected = json.loads(Path(expected_file).read_text())
+        featured = tomllib.loads(Path(featured_file).read_text())["plugins"]
+        if platform != "darwin":
+            featured.pop("agent-of-empires.reminders")
+        assert expected.keys() == featured.keys(), (expected.keys(), featured.keys())
 
-    def aoe(*args):
-        return subprocess.run([binary, "plugin", *args], check=True, capture_output=True, text=True)
+        def aoe(*args):
+            return subprocess.run([binary, "plugin", *args], check=True, capture_output=True, text=True)
 
-    result = aoe("list")
-    assert not any(line.startswith("warning:") for line in result.stderr.splitlines()), result.stderr
-    managed = {line.split()[0]: line for line in result.stdout.splitlines()
-               if line.startswith("agent-of-empires.")}
-    assert set(managed) == set(expected), result.stdout
-    for plugin, metadata in expected.items():
-        versions = featured[plugin]["versions"]
-        latest = max(versions, key=lambda version: tuple(map(int, version.split("."))))
-        assert metadata == {"version": latest, "treeHash": versions[latest]}, (plugin, metadata)
-        assert managed[plugin].split()[:3] == [plugin, latest, "featured"], managed[plugin]
-        state = "enabled" if plugin == "${kanban}" else "needs approval"
-        assert managed[plugin].endswith(state), managed[plugin]
-        root = catalog / "plugins" / plugin
-        assert aoe("hash", str(root)).stdout.strip() == metadata["treeHash"], plugin
+        result = aoe("list")
+        assert not any(line.startswith("warning:") for line in result.stderr.splitlines()), result.stderr
+        managed = {line.split()[0]: line for line in result.stdout.splitlines()
+                   if line.startswith("agent-of-empires.")}
+        assert set(managed) == set(expected), result.stdout
+        for plugin, metadata in expected.items():
+            versions = featured[plugin]["versions"]
+            latest = max(versions, key=lambda version: tuple(map(int, version.split("."))))
+            assert metadata == {"version": latest, "treeHash": versions[latest]}, (plugin, metadata)
+            assert managed[plugin].split()[:3] == [plugin, latest, "featured"], managed[plugin]
+            state = "enabled" if plugin == "${kanban}" else "needs approval"
+            assert managed[plugin].endswith(state), managed[plugin]
+            root = catalog / "plugins" / plugin
+            assert aoe("hash", str(root)).stdout.strip() == metadata["treeHash"], plugin
 
-    # Only the approved Board worker can publish this entry over its AoE RPC channel.
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    opener = build_opener(ProxyHandler({}))
-    log_path = Path("aoe-daemon.log")
-    with log_path.open("w") as log, subprocess.Popen(
-        [binary, "serve", "--foreground", "--no-open", "--host", "127.0.0.1",
-         "--port", str(port), "--no-auth", "--behind-proxy", "--allowed-host", "127.0.0.1"],
-        stdout=log, stderr=subprocess.STDOUT,
-    ) as daemon:
-        try:
-            deadline = time.monotonic() + 30
-            while time.monotonic() < deadline and daemon.poll() is None:
-                try:
-                    with opener.open(f"http://127.0.0.1:{port}/api/plugins/ui-state", timeout=1) as response:
-                        snapshot = json.load(response)
-                    if any(entry["plugin_id"] == "${kanban}" and entry["slot"] == "page"
-                           and entry["id"] == "board" for entry in snapshot["entries"]):
-                        break
-                except OSError:
-                    pass
-                time.sleep(0.1)
-            else:
-                raise AssertionError(log_path.read_text())
-            assert not any(
-                entry["plugin_id"] != "${kanban}" for entry in snapshot["entries"]
-            ), snapshot
-            worker_logs = list(Path.home().rglob("plugin-workers/*.log"))
-            assert [p.name.split("_", 1)[0] for p in worker_logs] == ["${kanban}"], worker_logs
-            print("AoE daemon: approved Board published its state; no unapproved workers launched")
-        finally:
-            if daemon.poll() is None:
-                daemon.terminate()
-                try:
-                    daemon.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    daemon.kill()
-                    daemon.wait()
-    PY
-    touch "$out"
-  ''
+        class UnixConnection(http.client.HTTPConnection):
+            def __init__(self, path):
+                super().__init__("localhost", timeout=1)
+                self.path = path
+
+            def connect(self):
+                self.sock = socket.socket(socket.AF_UNIX)
+                self.sock.settimeout(self.timeout)
+                self.sock.connect(str(self.path))
+
+        def get(path, route):
+            connection = UnixConnection(path)
+            try:
+                connection.request("GET", route)
+                response = connection.getresponse()
+                assert response.status == 200, (route, response.status)
+                return json.load(response)
+            finally:
+                connection.close()
+
+        # Only the approved Board worker can publish this entry over its AoE RPC channel.
+        log_path = Path("aoe-daemon.log")
+        with log_path.open("w") as log, subprocess.Popen(
+            [binary, "serve", "--foreground", "--core-only"],
+            stdout=log, stderr=subprocess.STDOUT,
+        ) as daemon:
+            try:
+                deadline = time.monotonic() + 30
+                endpoint = Path(os.environ["XDG_CONFIG_HOME"]) / "agent-of-empires/daemon/api.sock"
+                while time.monotonic() < deadline and daemon.poll() is None:
+                    try:
+                        snapshot = get(endpoint, "/api/plugins/ui-state")
+                        if any(entry["plugin_id"] == "${kanban}" and entry["slot"] == "page"
+                               and entry["id"] == "board" for entry in snapshot["entries"]):
+                            break
+                    except OSError:
+                        pass
+                    time.sleep(0.1)
+                else:
+                    raise AssertionError(log_path.read_text())
+                assert not any(
+                    entry["plugin_id"] != "${kanban}" for entry in snapshot["entries"]
+                ), snapshot
+                grants = {plugin["id"] for plugin in get(endpoint, "/api/plugins")["plugins"] if plugin["granted"]
+                          and plugin["id"] in expected}
+                assert grants == {"${kanban}"}, grants
+                print("AoE daemon: approved Board published its state; only Board has a valid grant")
+            finally:
+                if daemon.poll() is None:
+                    daemon.terminate()
+                    try:
+                        daemon.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        daemon.kill()
+                        daemon.wait()
+        PY
+        touch "$out"
+      '';
+  aoe-plugins-rust = rust;
+  aoe-plugins-web = web;
+}

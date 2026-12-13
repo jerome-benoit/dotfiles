@@ -45,49 +45,67 @@ let
   });
   # Workaround: Nixpkgs installs Cursor as cursor-agent, not the generic agent.
   # Remove when Nixpkgs exports an agent alias or upstream detects and launches cursor-agent.
-  aoePackage =
+  aoeUnwrapped =
     if baseAoePackage == null then
       null
     else
       baseAoePackage.overrideAttrs (
         previousAttrs:
         {
-          patches =
-            (previousAttrs.patches or [ ])
-            ++ [
-              ../../../patches/agent-of-empires-cursor-executable.patch
-              # Workaround: upstream truncates serve.url in place and keeps stale URLs across restarts.
-              # Remove when upstream publishes serve.url atomically and invalidates it on restart.
-              ../../../patches/agent-of-empires-serve-url-safety.patch
-            ]
+          patches = (previousAttrs.patches or [ ]) ++ [
+            ../../../patches/agent-of-empires-cursor-executable.patch
+            # Workaround: upstream truncates serve.url in place and keeps stale URLs across restarts.
+            # Remove when upstream publishes serve.url atomically and invalidates it on restart.
+            ../../../patches/agent-of-empires-serve-url-safety.patch
             # Workaround: upstream has no read-only catalog for package-managed plugins.
             # Remove when AoE can load a declarative catalog without granting capabilities.
-            ++ lib.optional (pluginCatalog != null) ../../../patches/agent-of-empires-nix-plugin-catalog.patch;
-          env =
-            (previousAttrs.env or { })
-            // {
-              NIX_AOE_WHICH = "${pkgs.which}/bin/which";
-            }
-            // lib.optionalAttrs (pluginCatalog != null) {
-              AOE_NIX_PLUGIN_CATALOG = "${pluginCatalog}";
-            }
-            // lib.optionalAttrs (selectedPlugins ? "agent-of-empires.kanban") {
-              AOE_NIX_PLUGIN_NODE = "${pkgs.nodejs-slim_22}/bin/node";
-            };
+            ../../../patches/agent-of-empires-nix-plugin-catalog.patch
+          ];
+          env = (previousAttrs.env or { }) // {
+            NIX_AOE_WHICH = "${pkgs.which}/bin/which";
+            NIX_STORE_DIR = builtins.storeDir;
+            AOE_NIX_PLUGIN_NODE = "${pkgs.nodejs-slim_22}/bin/node";
+          };
           passthru =
             (previousAttrs.passthru or { })
-            // {
-              aoePluginCatalog = pluginCatalog;
-              aoePlugins = selectedPlugins;
-            }
-            // lib.optionalAttrs (cfg.enableWeb && pluginCatalog != null) {
+            // lib.optionalAttrs cfg.enableWeb {
               inherit (pluginWebFrontend) npmDeps;
+              aoeWebFrontend = pluginWebFrontend;
             };
         }
-        // lib.optionalAttrs (cfg.enableWeb && pluginCatalog != null) {
+        // lib.optionalAttrs cfg.enableWeb {
           AOE_WEB_DIST = "${pluginWebFrontend}/dist";
         }
       );
+
+  aoePackage =
+    if aoeUnwrapped == null then
+      null
+    else
+      pkgs.stdenvNoCC.mkDerivation {
+        inherit (aoeUnwrapped) pname version meta;
+        passthru = aoeUnwrapped.passthru // {
+          inherit aoeUnwrapped;
+          aoePluginCatalog = pluginCatalog;
+          aoePlugins = selectedPlugins;
+        };
+        dontUnpack = true;
+        dontConfigure = true;
+        dontBuild = true;
+        dontFixup = true;
+        installPhase = ''
+          runHook preInstall
+          # AoE locates the catalog relative to the running executable.
+          cp -a "${aoeUnwrapped}/." "$out"
+          ${lib.optionalString (pluginCatalog != null) ''
+            chmod u+w "$out" "$out/share"
+            mkdir -p "$out/share/aoe"
+            chmod u+w "$out/share/aoe"
+            ln -s "${pluginCatalog}" "$out/share/aoe/plugin-catalog"
+          ''}
+          runHook postInstall
+        '';
+      };
 
   aoeConfig = ''
     [theme]

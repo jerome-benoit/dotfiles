@@ -1,5 +1,3 @@
-# base: agent-of-empires/agent-of-empires 455f0604bae0f983e08085bda534f64483fdc443
-# intent: expose Nix-provisioned featured plugins without writing manual installation metadata.
 diff --git a/src/components/settings/PluginCard.tsx b/src/components/settings/PluginCard.tsx
 index 02458da..4f1ba31 100644
 --- a/src/components/settings/PluginCard.tsx
@@ -43,43 +41,94 @@ index 02458da..4f1ba31 100644
            {update?.needs_update && (
              <div className="mt-1 flex flex-wrap items-center gap-2">
                <span className="text-meta text-text-secondary">
+diff --git a/src/components/settings/PluginJobProgressModal.tsx b/src/components/settings/PluginJobProgressModal.tsx
+index a3df934..c6cf690 100644
+--- a/src/components/settings/PluginJobProgressModal.tsx
++++ b/src/components/settings/PluginJobProgressModal.tsx
+@@ -7,12 +7,14 @@ import { PluginModal } from "./PluginModal";
+ interface PluginJobProgressModalProps {
+   jobId: string;
+   title: string;
+-  /** Closing mid-run only stops polling; the job keeps running. `succeeded` is false for a failed or vanished job. */
++  /** Called when polling observes a terminal state or the job is no longer available. */
++  onSettled?: () => void;
++  /** `succeeded` is false for a failed or vanished job. */
+   onClose: (succeeded: boolean) => void;
+ }
+ 
+ /// Polls a plugin lifecycle job and its log tail until it finishes.
+-export function PluginJobProgressModal({ jobId, title, onClose }: PluginJobProgressModalProps) {
++export function PluginJobProgressModal({ jobId, title, onClose, onSettled }: PluginJobProgressModalProps) {
+   const [job, setJob] = useState<PluginJob | null>(null);
+   const [error, setError] = useState<string | null>(null);
+   // A 404 (e.g. daemon restart) is terminal, so Close is not stuck disabled.
+@@ -31,10 +33,13 @@ export function PluginJobProgressModal({ jobId, title, onClose }: PluginJobProgr
+         setError(null);
+         if (res.job.job.status.state === "running") {
+           timer = setTimeout(() => void poll(), 1000);
++        } else {
++          onSettled?.();
+         }
+       } else if (res.status === 404) {
+         setGone(true);
+         setError(res.message);
++        onSettled?.();
+       } else {
+         setError(res.message);
+         timer = setTimeout(() => void poll(), 2000);
+@@ -45,7 +50,7 @@ export function PluginJobProgressModal({ jobId, title, onClose }: PluginJobProgr
+       cancelled = true;
+       if (timer) clearTimeout(timer);
+     };
+-  }, [jobId]);
++  }, [jobId, onSettled]);
+ 
+   useEffect(() => {
+     const el = logRef.current;
 diff --git a/src/components/settings/PluginMarketplace.tsx b/src/components/settings/PluginMarketplace.tsx
-index 305d33b..b19b1ce 100644
+index 305d33b..94c6822 100644
 --- a/src/components/settings/PluginMarketplace.tsx
 +++ b/src/components/settings/PluginMarketplace.tsx
-@@ -9,7 +9,7 @@ import { isImeComposing } from "../../lib/ime";
+@@ -3,13 +3,13 @@ import { Sparkles } from "lucide-react";
+ import { BUTTON_PRIMARY_SM, BUTTON_SECONDARY, CARD, INPUT } from "../../lib/surfaces";
+ import { PanelMessage } from "../panelParts";
+ import { PILL } from "./PluginCard";
+-import { sourceFromCommand, type PluginMarketplaceState } from "./pluginFlows";
++import { marketplaceInstallCommand, sourceFromCommand, type PluginMarketplaceState } from "./pluginFlows";
+ import { isImeComposing } from "../../lib/ime";
+ 
  interface Props {
    market: PluginMarketplaceState;
-   installedSources: Set<string | null>;
+-  installedSources: Set<string | null>;
 -  onOpenDetail: (target: { source: string; title: string; installCommand: string }) => void;
-+  onOpenDetail: (target: { source: string; title: string; installCommand?: string }) => void;
++  installedSources: ReadonlySet<string>;
++  onOpenDetail: (source: string) => void;
  }
  
  /** The marketplace tab: GitHub search results, each installable in-app. */
-@@ -102,6 +102,7 @@ export function PluginMarketplace({ market, installedSources, onOpenDetail }: Pr
+@@ -101,7 +101,9 @@ export function PluginMarketplace({ market, installedSources, onOpenDetail }: Pr
+             </PanelMessage>
            ) : (
              shown.map((r) => {
-               const source = sourceFromCommand(r.install_command);
-+              const installed = r.badge === "installed" || installedSources.has(source);
+-              const source = sourceFromCommand(r.install_command);
++              const installCommand = marketplaceInstallCommand(r, installedSources);
++              const installed = installCommand === undefined;
++              const source = installed ? "" : sourceFromCommand(installCommand);
                return (
                  <div
                    key={r.slug}
-@@ -122,7 +123,13 @@ export function PluginMarketplace({ market, installedSources, onOpenDetail }: Pr
+@@ -122,16 +124,16 @@ export function PluginMarketplace({ market, installedSources, onOpenDetail }: Pr
                      <button
                        type="button"
                        className="cursor-pointer font-medium text-text-primary hover:underline"
 -                      onClick={() => onOpenDetail({ source: r.slug, title: r.slug, installCommand: r.install_command })}
-+                      onClick={() =>
-+                        onOpenDetail({
-+                          source: r.slug,
-+                          title: r.slug,
-+                          installCommand: installed ? undefined : r.install_command,
-+                        })
-+                      }
++                      onClick={() => onOpenDetail(r.slug)}
                        data-testid={`plugins-discover-open-${r.slug}`}
                      >
                        {r.slug}
-@@ -131,7 +138,7 @@ export function PluginMarketplace({ market, installedSources, onOpenDetail }: Pr
+                     </button>
+-                    <span className={`${PILL} bg-accent-500/20 text-accent-500`}>{r.badge}</span>
++                    <span className={`${PILL} bg-accent-500/20 text-accent-500`}>{installed ? "installed" : r.badge}</span>
                      {r.suggestions && (
                        <span
                          className={`${PILL} inline-flex items-center gap-1 border border-brand-600/60 text-brand-400`}
@@ -88,7 +137,7 @@ index 305d33b..b19b1ce 100644
                          data-testid={`plugins-suggestions-chip-${r.slug}`}
                        >
                          <Sparkles className="size-3" aria-hidden="true" />
-@@ -150,22 +157,24 @@ export function PluginMarketplace({ market, installedSources, onOpenDetail }: Pr
+@@ -150,22 +152,24 @@ export function PluginMarketplace({ market, installedSources, onOpenDetail }: Pr
                    </div>
                    {r.description && <p className="mt-1 leading-normal text-text-secondary">{r.description}</p>}
                    <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -116,7 +165,7 @@ index 305d33b..b19b1ce 100644
 +                          {previewingSource === source ? "Checking…" : "Install"}
 +                        </button>
 +                        <span className="text-meta text-text-secondary">
-+                          or in a terminal: <code>{r.install_command}</code>
++                          or in a terminal: <code>{installCommand}</code>
 +                        </span>
 +                      </>
                      )}
@@ -127,41 +176,94 @@ index 305d33b..b19b1ce 100644
                  </div>
                );
 diff --git a/src/components/settings/PluginsSettings.tsx b/src/components/settings/PluginsSettings.tsx
-index a98d373..8a8cb82 100644
+index a98d373..d77a2ce 100644
 --- a/src/components/settings/PluginsSettings.tsx
 +++ b/src/components/settings/PluginsSettings.tsx
-@@ -42,6 +42,7 @@ export function PluginsSettings({
+@@ -1,4 +1,4 @@
+-import { useCallback, useEffect, useRef, useState } from "react";
++import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+ 
+ import {
+   fetchPlugins,
+@@ -17,11 +17,13 @@ import { PluginInstallConsentModal } from "./PluginInstallConsentModal";
+ import { PluginJobProgressModal } from "./PluginJobProgressModal";
+ import { PluginMarketplace } from "./PluginMarketplace";
+ import { PluginUpdateConsentModal } from "./PluginUpdateConsentModal";
+-import { usePluginMarketplace, usePluginUpdates, type PluginJobRef } from "./pluginFlows";
++import { marketplaceInstallCommand, usePluginMarketplace, usePluginUpdates, type PluginJobRef } from "./pluginFlows";
+ 
+ const WEB_PLUGIN_ID = "aoe.web";
+ 
+-type DetailTarget = Pick<Parameters<typeof PluginDetailModal>[0], "source" | "title" | "fallback" | "installCommand">;
++type DetailTarget = Pick<Parameters<typeof PluginDetailModal>[0], "source" | "title" | "fallback"> & {
++  marketplace?: true;
++};
+ 
+ /** Plugin management: installed list with toggles and lifecycle jobs, plus the
+  *  marketplace. Mutations need an elevated session; the fetch interceptor
+@@ -42,8 +44,17 @@ export function PluginsSettings({
    const [confirmWebOff, setConfirmWebOff] = useState<PluginView | null>(null);
    const [job, setJob] = useState<PluginJobRef | null>(null);
    const updates = usePluginUpdates(setError, setJob);
+-  const market = usePluginMarketplace(setJob, initialMarketplaceFilter === "suggestions");
+-  const { discover } = market;
 +  const { syncPlugins } = updates;
-   const market = usePluginMarketplace(setJob, initialMarketplaceFilter === "suggestions");
-   const { discover } = market;
++  const market = usePluginMarketplace(setJob, initialMarketplaceFilter === "suggestions", tab === "marketplace");
++  const { discover, invalidateDiscovery } = market;
++  const owners = useRef<Map<string, PluginView> | null>(null);
++  const installedSources = useMemo(() => {
++    const sources = new Set<string>();
++    for (const plugin of data?.plugins ?? []) {
++      if (plugin.source) sources.add(plugin.source.toLowerCase());
++    }
++    return sources;
++  }, [data?.plugins]);
  
-@@ -55,15 +56,20 @@ export function PluginsSettings({
+   useEffect(() => {
+     if (!initialMarketplaceFilter || readOnly) return;
+@@ -55,15 +66,38 @@ export function PluginsSettings({
      // eslint-disable-next-line react-hooks/exhaustive-deps
    }, []);
  
-+  const adoptList = useCallback((next: PluginListResponse) => {
+-  const reload = useCallback(async () => {
++  const adoptList = useCallback((next: PluginListResponse, discoveryInvalidated = false) => {
++    const previousOwners = owners.current;
++    const nextOwners = new Map<string, PluginView>();
++    let changed = false;
++    for (const plugin of next.plugins) {
++      if (plugin.builtin) continue;
++      nextOwners.set(plugin.id, plugin);
++      const previous = previousOwners?.get(plugin.id);
++      if (!previous || previous.source !== plugin.source || !!previous.nix_managed !== !!plugin.nix_managed) {
++        changed = true;
++      }
++    }
++    owners.current = nextOwners;
 +    syncPlugins(next.plugins);
 +    setData(next);
-+  }, [syncPlugins]);
++    if (!discoveryInvalidated && previousOwners && (changed || previousOwners.size !== nextOwners.size)) {
++      invalidateDiscovery();
++    }
++  }, [invalidateDiscovery, syncPlugins]);
 +
-   const reload = useCallback(async () => {
++  const reload = useCallback(async (jobSettled = false) => {
++    if (jobSettled) invalidateDiscovery();
      const next = await fetchPlugins();
      if (next) {
 -      setData(next);
-+      adoptList(next);
++      adoptList(next, jobSettled);
        setError(null);
      } else {
        setError("Failed to load plugins.");
      }
 -  }, []);
-+  }, [adoptList]);
++  }, [adoptList, invalidateDiscovery]);
++
++  const onJobSettled = useCallback(() => void reload(true), [reload]);
  
    useEffect(() => {
      // Deferred so the effect body does not set state synchronously.
-@@ -93,7 +99,7 @@ export function PluginsSettings({
+@@ -93,7 +127,7 @@ export function PluginsSettings({
      try {
        const result = await setPluginEnabled(plugin.id, enabled);
        if (result.kind === "ok") {
@@ -170,11 +272,119 @@ index a98d373..8a8cb82 100644
        } else {
          setError(result.message);
        }
+@@ -116,6 +150,8 @@ export function PluginsSettings({
+   }
+ 
+   const review = updates.review;
++  const detailResult = detail?.marketplace ? market.results?.find((row) => row.slug === detail.source) : undefined;
++  const detailCommand = detailResult && marketplaceInstallCommand(detailResult, installedSources);
+   return (
+     <div className="space-y-4">
+       {/* Read-only (CityHall) hides the marketplace and every lifecycle control. */}
+@@ -127,7 +163,10 @@ export function PluginsSettings({
+               type="button"
+               role="tab"
+               aria-selected={tab === t}
+-              onClick={() => setTab(t)}
++              onClick={() => {
++                market.setDiscoveryActive(t === "marketplace");
++                setTab(t);
++              }}
+               data-testid={`plugins-tab-${t}`}
+               className={`-mb-px min-h-9 max-md:min-h-11 cursor-pointer border-b-2 md:text-body max-md:text-[15px] capitalize transition-colors ${
+                 tab === t
+@@ -144,8 +183,8 @@ export function PluginsSettings({
+       {tab === "marketplace" && (
+         <PluginMarketplace
+           market={market}
+-          installedSources={new Set(data?.plugins.map((p) => p.source))}
+-          onOpenDetail={setDetail}
++          installedSources={installedSources}
++          onOpenDetail={(source) => setDetail({ source, title: source, marketplace: true })}
+         />
+       )}
+ 
+@@ -214,7 +253,16 @@ export function PluginsSettings({
+         </div>
+       )}
+ 
+-      {detail && <PluginDetailModal key={detail.source} {...detail} onClose={() => setDetail(null)} />}
++      {detail && (
++        <PluginDetailModal
++          key={detail.source}
++          source={detail.source}
++          title={detail.title}
++          fallback={detail.fallback}
++          installCommand={detailCommand}
++          onClose={() => setDetail(null)}
++        />
++      )}
+ 
+       {review && (
+         <PluginUpdateConsentModal
+@@ -265,9 +313,13 @@ export function PluginsSettings({
+         >
+           <div className={`w-full max-w-sm ${DIALOG} p-5 text-sm`} onClick={(e) => e.stopPropagation()}>
+             <h2 className="mb-2 text-[15px] font-semibold text-text-primary">Uninstall {confirmUninstall.name}?</h2>
++            <p className="mb-2 text-[13px] md:text-body leading-normal text-text-secondary">
++              {confirmUninstall.nix_fallback
++                ? "This removes the manual installation. The Nix-managed copy takes over, keeping the plugin settings and enabled state. It runs only if enabled and granted access in the Nix catalog."
++                : "This removes the plugin's files, config entry, and lockfile entry from the host. You can reinstall it later from the marketplace."}
++            </p>
+             <p className="mb-4 text-[13px] md:text-body leading-normal text-text-secondary">
+-              This removes the plugin's files, config entry, and lockfile entry from the host. You can reinstall it
+-              later from the marketplace.
++              Disable the plugin instead if you want to stop it without changing the installation.
+             </p>
+             <div className="flex justify-end gap-2">
+               <button
+@@ -295,10 +347,8 @@ export function PluginsSettings({
+         <PluginJobProgressModal
+           jobId={job.id}
+           title={job.title}
+-          onClose={() => {
+-            setJob(null);
+-            void reload();
+-          }}
++          onSettled={onJobSettled}
++          onClose={() => setJob(null)}
+         />
+       )}
+     </div>
 diff --git a/src/components/settings/__tests__/PluginsSettings.test.tsx b/src/components/settings/__tests__/PluginsSettings.test.tsx
-index e28435f..ee92899 100644
+index e28435f..95eef0c 100644
 --- a/src/components/settings/__tests__/PluginsSettings.test.tsx
 +++ b/src/components/settings/__tests__/PluginsSettings.test.tsx
-@@ -315,21 +315,26 @@ describe("detail modal", () => {
+@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
+ import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+ 
+ import type {
++  DiscoverResult,
++  PluginDiscoveryResult,
+   PluginInstallPreviewResult,
+   PluginJobResult,
+   PluginListResponse,
+@@ -111,7 +113,7 @@ const details = (over: Record<string, unknown> = {}) =>
+     detail: { source: "gh:acme/widget", manifest: manifest(), manifest_error: null, release_tags: [], ...over },
+   });
+ 
+-const WIDGET = {
++const WIDGET: PluginDiscoveryResult = {
+   slug: "gh:acme/widget",
+   html_url: "https://github.com/acme/widget",
+   description: "A widget plugin.",
+@@ -119,8 +121,9 @@ const WIDGET = {
+   badge: "unvetted",
+   suggestions: false,
+   install_command: "aoe plugin install gh:acme/widget",
++  source_avatar_url: "https://github.com/acme.png?size=64",
+ };
+-const TRACKER = {
++const TRACKER: PluginDiscoveryResult = {
+   ...WIDGET,
+   slug: "gh:acme/tracker",
+   description: "A tracker plugin.",
+@@ -315,21 +318,26 @@ describe("detail modal", () => {
  });
  
  describe("updates", () => {
@@ -215,7 +425,7 @@ index e28435f..ee92899 100644
    const consentPreview = (over: Record<string, unknown> = {}): PluginUpdatePreviewResult =>
      ({
        kind: "ok",
-@@ -379,6 +384,50 @@ describe("updates", () => {
+@@ -379,6 +387,50 @@ describe("updates", () => {
      expect(screen.getByTestId("plugin-example.plugin").textContent).toContain("abc1234 → def5678");
    });
  
@@ -266,7 +476,7 @@ index e28435f..ee92899 100644
    it("Check for updates surfaces a per-plugin error", async () => {
      outdated({ current: "", available: null, needs_update: false, error: "git not found" });
      renderWith();
-@@ -647,15 +696,21 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -647,15 +699,21 @@ describe("marketplace suggestions badge and filter", () => {
      expect(api.discoverPlugins).toHaveBeenCalledTimes(1);
    });
  
@@ -290,8 +500,154 @@ index e28435f..ee92899 100644
    });
  
    it("a later search wins over a slower deep-link search", async () => {
+@@ -674,6 +732,79 @@ describe("marketplace suggestions badge and filter", () => {
+     expect(screen.getByTestId("plugins-discover-result-gh:acme/tracker")).toBeTruthy();
+   });
+ 
++  const nixWidget: PluginView = {
++    ...EXAMPLE,
++    id: "acme.widget",
++    nix_managed: true,
++    source: null,
++    validation: "featured",
++  };
++
++  function pendingToggle() {
++    const toggle = Promise.withResolvers<{ kind: "ok"; data: PluginListResponse }>();
++    api.setPluginEnabled.mockReturnValueOnce(toggle.promise);
++    return toggle;
++  }
++
++  it.each([true, false])("refreshes rows and open details when Nix ownership changes (incoming: %s)", async (incoming) => {
++    const refresh = Promise.withResolvers<DiscoverResult>();
++    const row: PluginDiscoveryResult = { ...WIDGET, badge: incoming ? "featured" : "installed" };
++    api.discoverPlugins.mockResolvedValueOnce({ kind: "ok", results: [row] }).mockReturnValueOnce(refresh.promise);
++    renderWith(incoming ? [STATUS] : [STATUS, nixWidget]);
++    await click("plugins-tab-marketplace");
++    const query = await screen.findByTestId("plugins-discover-query");
++    fireEvent.change(query, { target: { value: "widget" } });
++    await click("plugins-discover");
++    await screen.findByTestId(`plugins-discover-result-${row.slug}`);
++    fireEvent.change(query, { target: { value: "unsubmitted draft" } });
++
++    await click("plugins-tab-installed");
++    const toggle = pendingToggle();
++    fireEvent.click(await screen.findByLabelText(`Enable ${STATUS.name}`));
++    await click("plugins-tab-marketplace");
++    await click(`plugins-discover-open-${row.slug}`);
++    const detail = within(await screen.findByTestId("plugin-detail-modal"));
++    expect(!!detail.queryByText(row.install_command)).toBe(incoming);
++
++    await act(async () => toggle.resolve({
++      kind: "ok",
++      data: list(incoming ? [{ ...STATUS, enabled: false }, nixWidget] : [{ ...STATUS, enabled: false }]),
++    }));
++    expect(api.discoverPlugins.mock.calls).toEqual([["widget"], ["widget"]]);
++    expect(detail.queryByText(row.install_command)).toBeNull();
++    await act(async () => refresh.resolve({
++      kind: "ok",
++      results: [{ ...row, badge: incoming ? "installed" : "featured" }],
++    }));
++    expect(!!detail.queryByText(row.install_command)).toBe(!incoming);
++    await click("plugin-detail-close");
++    const refreshedRow = within(await screen.findByTestId(`plugins-discover-result-${row.slug}`));
++    expect(!!refreshedRow.queryByText("Installed.")).toBe(incoming);
++    expect(!!refreshedRow.queryByRole("button", { name: "Install" })).toBe(!incoming);
++  });
++
++  it("discards a discovery response started before an observed ownership change", async () => {
++    const stale = Promise.withResolvers<DiscoverResult>();
++    api.discoverPlugins
++      .mockReturnValueOnce(stale.promise)
++      .mockResolvedValueOnce({ kind: "ok", results: [{ ...WIDGET, badge: "installed" }] });
++    renderWith([STATUS]);
++    await click("plugins-tab-marketplace");
++    await click("plugins-discover");
++    await click("plugins-tab-installed");
++    const toggle = pendingToggle();
++    fireEvent.click(await screen.findByLabelText(`Enable ${STATUS.name}`));
++    await act(async () => toggle.resolve({ kind: "ok", data: list([{ ...STATUS, enabled: false }, nixWidget]) }));
++    expect(api.discoverPlugins).toHaveBeenCalledTimes(1);
++
++    await click("plugins-tab-marketplace");
++    const row = within(await screen.findByTestId(`plugins-discover-result-${WIDGET.slug}`));
++    expect(row.getByText("Installed.")).toBeTruthy();
++    await act(async () => stale.resolve({ kind: "ok", results: [WIDGET, TRACKER] }));
++    expect(screen.queryByTestId(`plugins-discover-result-${TRACKER.slug}`)).toBeNull();
++    expect(row.getByText("Installed.")).toBeTruthy();
++  });
++
+   it("explains an empty filtered list", async () => {
+     api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [WIDGET] });
+     renderWith();
+@@ -691,21 +822,61 @@ describe("uninstall and job progress", () => {
+     await screen.findByTestId("plugin-uninstall-confirm");
+   }
+ 
+-  it("cancelling starts no job; confirming follows the job log and closes to a refreshed list", async () => {
++  it("cancelling starts no job; confirming follows the job log and refreshes the list on completion", async () => {
+     api.fetchPluginJob.mockResolvedValue(jobResult("succeeded", "uninstalled example.plugin"));
+     await uninstall();
+     await click("plugin-uninstall-cancel");
+     await waitFor(() => expect(screen.queryByTestId("plugin-uninstall-confirm")).toBeNull());
+     expect(api.startPluginUninstall).not.toHaveBeenCalled();
++    api.fetchPlugins.mockResolvedValue(list([STATUS]));
+     await click("plugin-uninstall-example.plugin");
+     await click("plugin-uninstall-confirm-button");
+     await waitFor(() => expect(api.startPluginUninstall).toHaveBeenCalledWith("example.plugin"));
+     const log = await screen.findByTestId("plugin-job-log");
+     await waitFor(() => expect(log.textContent).toContain("uninstalled example.plugin"));
+-    const before = api.fetchPlugins.mock.calls.length;
++    await waitFor(() => expect(screen.queryByTestId("plugin-example.plugin")).toBeNull());
+     await click("plugin-job-close");
+-    await waitFor(() => expect(screen.queryByTestId("plugin-job-modal")).toBeNull());
+-    await waitFor(() => expect(api.fetchPlugins.mock.calls.length).toBeGreaterThan(before));
++    await click("plugins-tab-marketplace");
++    expect(api.discoverPlugins).not.toHaveBeenCalled();
++  });
++
++  it("refreshes a prior Marketplace search after uninstall without searching the hidden tab", async () => {
++    const row: PluginDiscoveryResult = {
++      ...WIDGET,
++      slug: "gh:example/plugin",
++      badge: "installed",
++      install_command: "aoe plugin install gh:example/plugin",
++    };
++    api.discoverPlugins
++      .mockResolvedValueOnce({ kind: "ok", results: [row] })
++      .mockResolvedValueOnce({ kind: "ok", results: [{ ...row, badge: "unvetted" }] });
++    renderWith();
++    await click("plugins-tab-marketplace");
++    await click("plugins-discover");
++    expect(await screen.findByText("Installed.")).toBeTruthy();
++    await click("plugins-tab-installed");
++    api.fetchPlugins.mockResolvedValue(list([STATUS]));
++    await click("plugin-uninstall-example.plugin");
++    await click("plugin-uninstall-confirm-button");
++    await screen.findByTestId("plugin-job-done");
++    await click("plugin-job-close");
++    expect(api.discoverPlugins).toHaveBeenCalledTimes(1);
++
++    await click("plugins-tab-marketplace");
++    expect(await screen.findByTestId(`plugins-install-${row.slug}`)).toBeTruthy();
++    expect(screen.queryByText("Installed.")).toBeNull();
++  });
++
++  it("uninstalling a manual override discloses the Nix fallback and how to disable instead", async () => {
++    renderWith([STATUS, { ...EXAMPLE, nix_fallback: true }]);
++    await click("plugin-uninstall-example.plugin");
++    const dialog = within(await screen.findByTestId("plugin-uninstall-confirm"));
++    expect(dialog.getByText(/Nix-managed copy takes over/).textContent).toMatch(
++      /keeping the plugin settings and enabled state/,
++    );
++    expect(dialog.getByText(/only if enabled and granted access in the Nix catalog/)).toBeTruthy();
++    expect(dialog.getByText(/Disable the plugin instead/)).toBeTruthy();
++    expect(dialog.queryByText(/config entry/)).toBeNull();
+   });
+ 
+   it("shows a failed job's error, bounded tail and actual Daemon-host log path", async () => {
 diff --git a/src/components/settings/pluginFlows.ts b/src/components/settings/pluginFlows.ts
-index 107502e..bb52a72 100644
+index 107502e..fab3daa 100644
 --- a/src/components/settings/pluginFlows.ts
 +++ b/src/components/settings/pluginFlows.ts
 @@ -1,4 +1,4 @@
@@ -471,15 +827,98 @@ index 107502e..bb52a72 100644
      check,
      preview,
      approve,
+@@ -150,8 +201,19 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+ /** The `gh:owner/repo` source taken from a discovery row's install command. */
+ export const sourceFromCommand = (command: string) => command.replace(/^.*\binstall\s+/, "").trim();
+ 
++/** Discovery also recognizes installed Nix sources, which the installed list does not expose. */
++export function marketplaceInstallCommand(result: PluginDiscoveryResult, installedSources: ReadonlySet<string>) {
++  return result.badge === "installed" || installedSources.has(result.slug.toLowerCase())
++    ? undefined
++    : result.install_command;
++}
++
+ /** GitHub discovery and the preview, consent and install flow. */
+-export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, initialSuggestionsOnly = false) {
++export function usePluginMarketplace(
++  startJob: (job: PluginJobRef) => void,
++  initialSuggestionsOnly = false,
++  initiallyDiscoveryActive = true,
++) {
+   const [query, setQuery] = useState("");
+   const [suggestionsOnly, setSuggestionsOnly] = useState(initialSuggestionsOnly);
+   const [results, setResults] = useState<PluginDiscoveryResult[] | null>(null);
+@@ -162,13 +224,15 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+   const [installBusy, setInstallBusy] = useState(false);
+   const [installError, setInstallError] = useState<string | null>(null);
+ 
+-  const latestDiscover = useRef(0);
+-  const discover = async () => {
+-    const id = ++latestDiscover.current;
++  const discoveryActive = useRef(initiallyDiscoveryActive);
++  const lastSearch = useRef<{ query: string; stale: boolean } | null>(null);
++  const search = useCallback(async (submittedQuery: string) => {
++    const request = { query: submittedQuery, stale: false };
++    lastSearch.current = request;
+     setDiscovering(true);
+     setError(null);
+-    const res = await discoverPlugins(query);
+-    if (id !== latestDiscover.current) return;
++    const res = await discoverPlugins(submittedQuery);
++    if (lastSearch.current !== request || request.stale) return;
+     if (res.kind === "ok") {
+       setResults(res.results);
+     } else {
+@@ -176,8 +240,27 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+       setError(res.message);
+     }
+     setDiscovering(false);
++  }, []);
++
++  const setDiscoveryActive = (active: boolean) => {
++    discoveryActive.current = active;
++    const previous = lastSearch.current;
++    if (active && previous?.stale) void search(previous.query);
+   };
+ 
++  const invalidateDiscovery = useCallback(() => {
++    const previous = lastSearch.current;
++    if (!previous) return;
++    previous.stale = true;
++    setResults(null);
++    if (discoveryActive.current) {
++      void search(previous.query);
++    } else {
++      setDiscovering(false);
++      setError(null);
++    }
++  }, [search]);
++
+   /** Resolves `true` when the preview opened a consent. */
+   const install = async (source: string): Promise<boolean> => {
+     setPreviewingSource(source);
+@@ -222,7 +305,9 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+     consent,
+     installBusy,
+     installError,
+-    discover,
++    discover: () => search(query),
++    setDiscoveryActive,
++    invalidateDiscovery,
+     install,
+     approveInstall,
+     closeConsent: () => setConsent(null),
 diff --git a/src/lib/api.ts b/src/lib/api.ts
-index de4165e..5643fe9 100644
+index de4165e..a558243 100644
 --- a/src/lib/api.ts
 +++ b/src/lib/api.ts
-@@ -786,6 +786,7 @@ export interface PluginView {
+@@ -786,6 +786,9 @@ export interface PluginView {
    icon_asset_url: string | null;
    enabled: boolean;
    builtin: boolean;
 +  nix_managed?: boolean;
++  /** A Nix-managed copy can take over when this manual installation is removed. */
++  nix_fallback?: boolean;
    /** Validation provenance: "builtin" | "featured" | "community" | "local" | "dev". */
    validation: string;
    source: string | null;
