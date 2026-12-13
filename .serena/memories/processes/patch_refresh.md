@@ -12,6 +12,14 @@ The `opencode` input supplies the Desktop recipe and Electron pin. Desktop
 inherits its source, dependencies, and patches from the selected CLI package,
 which also supplies the bundled executable and staging identity.
 Agent of Empires patches follow the `agent-of-empires` input in `flake.lock`.
+Its `plugins/featured.toml` also controls the version and tree hash selected
+for each package-managed plugin. `scripts/refresh-aoe-plugins.py` compares the
+previous and selected AoE revisions and updates `pins/aoe-plugins.json` only for
+sources that match the selected attestations. Renovate lock updates call it
+through `scripts/fix-nix-hashes.sh`. For a manual refresh, pass the previous
+and selected revisions and the pin file to `--check` or `--update`. Review
+catalog membership or packaging changes manually when the refresh refuses
+them. Capability grants and patches are not updated by this script.
 Colibri's CUDA and UI integration follows the `colibri` input in `flake.lock`.
 Herdr Desktop patches follow the locked nixpkgs `herdr-desktop` source.
 The `hermes-agent` input sets the base of the provider snapshot and terminal mise patches.

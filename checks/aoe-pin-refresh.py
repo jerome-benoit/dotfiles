@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+spec = importlib.util.spec_from_file_location("refresh_aoe_plugins", ROOT / "scripts/refresh-aoe-plugins.py")
+refresh = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(refresh)
+
+PLUGIN = "agent-of-empires.github"
+REPO = "plugin-github"
+OLD = "a" * 40
+NEW = "b" * 40
+WRONG = "c" * 40
+OLD_AOE = "d" * 40
+NEW_AOE = "e" * 40
+OLD_HASH = "sha256-" + "A" * 43 + "="
+NEW_HASH = "sha256-" + "B" * 43 + "="
+
+
+class PinRefreshTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dir = Path(temp.name)
+        self.old = self.plugin_tree("old", "1.0.0")
+        self.new = self.plugin_tree("new", "1.1.0")
+        self.wrong = self.plugin_tree("wrong", "1.1.0")
+        (self.wrong / "extra.txt").write_text("retagged content\n")
+        self.old_attestation = refresh.tree_hash(self.old)
+        self.new_attestation = refresh.tree_hash(self.new)
+        source = f"gh:agent-of-empires/{REPO}"
+        self.previous = {PLUGIN: {"source": source, "versions": {"1.0.0": self.old_attestation}}}
+        self.current = {PLUGIN: {"source": source, "versions": {"1.0.0": self.old_attestation, "1.1.0": self.new_attestation}}}
+        self.pins = self.dir / "pins.json"
+        self.pins.write_text(json.dumps({
+            "plugins": {PLUGIN: {
+                "repo": REPO, "version": "1.0.0", "rev": OLD, "hash": OLD_HASH,
+                "treeHash": self.old_attestation,
+            }},
+            "unrelated": {"version": "1.0.0"},
+        }))
+        self.original = self.pins.read_bytes()
+
+    def plugin_tree(self, name, version):
+        root = self.dir / name
+        root.mkdir()
+        (root / "aoe-plugin.toml").write_text(f'id = "{PLUGIN}"\nversion = "{version}"\n')
+        return root
+
+    def invoke(self, mode, *, candidates=(WRONG, NEW), current=None, dependencies=None):
+        if current is None:
+            current = self.current
+        source = {OLD: (self.old, OLD_HASH), NEW: (self.new, NEW_HASH), WRONG: (self.wrong, NEW_HASH)}
+        argv = ["refresh-aoe-plugins.py", mode, "--previous-aoe-rev", OLD_AOE, "--aoe-rev", NEW_AOE, "--pins", str(self.pins)]
+        output = io.StringIO()
+        if dependencies is None:
+            dependencies = lambda *_args, **_kwargs: None
+        with (
+            patch.object(sys, "argv", argv),
+            patch.object(refresh, "featured", side_effect={OLD_AOE: self.previous, NEW_AOE: current}.__getitem__),
+            patch.object(refresh, "tag_commits", return_value=candidates),
+            patch.object(refresh, "prefetch", side_effect=lambda _repo, rev: source[rev]),
+            patch.object(refresh, "refresh_dependencies", side_effect=dependencies),
+            contextlib.redirect_stderr(output),
+            contextlib.redirect_stdout(output),
+        ):
+            return refresh.main(), output.getvalue()
+
+    def test_check_is_read_only_and_update_selects_attested_tag(self):
+        self.assertEqual(self.invoke("--check")[0], 1)
+        self.assertEqual(self.pins.read_bytes(), self.original)
+        self.assertEqual(self.invoke("--update")[0], 0)
+        result = json.loads(self.pins.read_bytes())
+        self.assertEqual(result["plugins"][PLUGIN], {
+            "repo": REPO, "version": "1.1.0", "rev": NEW, "hash": NEW_HASH,
+            "treeHash": self.new_attestation,
+        })
+        self.assertEqual(result["unrelated"], {"version": "1.0.0"})
+        updated = self.pins.read_bytes()
+        self.assertEqual(self.invoke("--update", candidates=())[0], 0)
+        self.assertEqual(self.pins.read_bytes(), updated)
+        self.assertEqual(self.invoke("--check", candidates=())[0], 0)
+
+    def test_noop_when_only_featured_metadata_changes(self):
+        current = {PLUGIN: {**self.previous[PLUGIN], "suggestions": True}}
+        self.assertEqual(self.invoke("--update", candidates=(), current=current)[0], 0)
+        self.assertEqual(self.pins.read_bytes(), self.original)
+
+    def test_wrong_tree_and_new_recipe_fail_without_writing(self):
+        status, message = self.invoke("--update", candidates=(WRONG,))
+        self.assertEqual(status, 1)
+        self.assertIn("matching", message)
+        self.assertEqual(self.pins.read_bytes(), self.original)
+        status, message = self.invoke("--update", current={**self.current, "agent-of-empires.new": {}})
+        self.assertEqual(status, 1)
+        self.assertIn("review the packaging recipes", message)
+        self.assertEqual(self.pins.read_bytes(), self.original)
+
+    def test_failed_recipe_refresh_does_not_publish_source_pin(self):
+        def reject(*_args, **_kwargs):
+            raise ValueError("unsupported new worker layout")
+
+        status, message = self.invoke("--update", dependencies=reject)
+        self.assertEqual(status, 1)
+        self.assertIn("unsupported new worker layout", message)
+        self.assertEqual(self.pins.read_bytes(), self.original)
+
+    def test_annotated_tag_uses_peeled_commit(self):
+        tag_list = f"{WRONG}\trefs/tags/v1.1.0\n{NEW}\trefs/tags/v1.1.0^{{}}\n{NEW}\trefs/tags/1.1.0\n"
+        with patch.object(refresh, "run", return_value=tag_list):
+            self.assertEqual(refresh.tag_commits(REPO, "1.1.0"), (NEW,))
+
+    def test_tree_hash_covers_bytes_and_rejects_symlink(self):
+        root = self.dir / "hash-fixture"
+        root.mkdir()
+        (root / "a").write_bytes(b"abc")
+        expected = hashlib.sha256(b"aoe-plugin-tree-hash-v1\0file\0a\0\x03\0\0\0\0\0\0\0abc").hexdigest()
+        self.assertEqual(refresh.tree_hash(root), f"sha256:{expected}")
+        (root / "link").symlink_to(root / "a")
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            refresh.tree_hash(root)
+
+
+if __name__ == "__main__":
+    unittest.main()

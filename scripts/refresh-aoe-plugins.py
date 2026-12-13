@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Refresh the package catalog against the AoE revision selected in flake.lock."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+from urllib.request import urlopen
+
+from aoe_plugin_dependencies import refresh_dependencies
+
+
+ROOT = Path(__file__).resolve().parents[1]
+AOE = "agent-of-empires/agent-of-empires"
+OWNER = "agent-of-empires"
+REV = re.compile(r"[0-9a-f]{40}")
+REPO = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
+VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
+TREE_HASH = re.compile(r"sha256:[0-9a-f]{64}")
+NAR_HASH = re.compile(r"sha256-[A-Za-z0-9+/]{43}=")
+
+
+def run(*args):
+    return subprocess.run(args, check=True, stdout=subprocess.PIPE, text=True, timeout=300).stdout
+
+
+def featured(revision):
+    if not REV.fullmatch(revision):
+        raise ValueError(f"invalid AoE revision: {revision!r}")
+    url = f"https://raw.githubusercontent.com/{AOE}/{revision}/plugins/featured.toml"
+    with urlopen(url, timeout=30) as response:
+        return tomllib.loads(response.read().decode())["plugins"]
+
+
+def version_key(version):
+    if not VERSION.fullmatch(version):
+        raise ValueError(f"expected stable featured version, found {version!r}")
+    return tuple(map(int, version.split(".")))
+
+
+def latest(entry, source):
+    if entry["source"] != source:
+        raise ValueError(f"featured source changed: expected {source}, found {entry['source']}")
+    versions = entry["versions"]
+    version = max(versions, key=version_key)
+    digest = versions[version]
+    if not TREE_HASH.fullmatch(digest):
+        raise ValueError(f"invalid attestation for {source} {version}")
+    return version, digest
+
+
+def tag_commits(repo, version):
+    url = f"https://github.com/{OWNER}/{repo}.git"
+    tags = [f"refs/tags/{tag}" for tag in (f"v{version}", version)]
+    patterns = [ref for tag in tags for ref in (tag, f"{tag}^{{}}")]
+    refs = {
+        ref: sha
+        for line in run("git", "ls-remote", "--tags", url, *patterns).splitlines()
+        for sha, ref in [line.split("\t")]
+    }
+    return tuple(dict.fromkeys(refs.get(f"{tag}^{{}}", refs[tag]) for tag in tags if tag in refs))
+
+
+def prefetch(repo, revision):
+    if not REV.fullmatch(revision):
+        raise ValueError(f"invalid revision for {repo}: {revision!r}")
+    url = f"https://github.com/{OWNER}/{repo}/archive/{revision}.tar.gz"
+    result = json.loads(run("nix", "store", "prefetch-file", "--unpack", "--json", url))
+    if not NAR_HASH.fullmatch(result["hash"]):
+        raise ValueError(f"invalid Nix source hash for {repo} at {revision}")
+    return Path(result["storePath"]), result["hash"]
+
+
+def tree_hash(root):
+    """Match aoe-plugin-api/src/integrity.rs (aoe-plugin-tree-hash-v1)."""
+    files = []
+    for directory, dirs, names in os.walk(root, onerror=raise_walk_error):
+        directory = Path(directory)
+        skipped = {".git", ".aoe-build"} if directory == root else {".git"}
+        dirs[:] = [name for name in dirs if name not in skipped]
+        for name in dirs:
+            if (directory / name).is_symlink():
+                raise ValueError(f"symlink in plugin source: {directory / name}")
+        for name in names:
+            if name in skipped:
+                continue
+            path = directory / name
+            st = path.lstat()
+            if stat.S_ISLNK(st.st_mode):
+                raise ValueError(f"symlink in plugin source: {path}")
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError(f"non-regular file in plugin source: {path}")
+            relative = path.relative_to(root).as_posix().replace("\\", "/").encode()
+            files.append((relative, path, st.st_size))
+    digest = hashlib.sha256(b"aoe-plugin-tree-hash-v1\0")
+    for relative, path, size in sorted(files):
+        digest.update(b"file\0" + relative + b"\0" + size.to_bytes(8, "little"))
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(block)
+    return f"sha256:{digest.hexdigest()}"
+
+
+def raise_walk_error(error):
+    raise error
+
+
+def valid_source(path, plugin_id, version, digest):
+    if os.path.lexists(path / ".aoe-build"):
+        raise ValueError(f"{plugin_id} {version} ships an unattested .aoe-build directory")
+    if tree_hash(path) != digest:
+        return False
+    manifest = tomllib.loads((path / "aoe-plugin.toml").read_text())
+    return manifest["id"] == plugin_id and manifest["version"] == version
+
+
+def select_source(plugin_id, repo, version, digest):
+    matches = []
+    for revision in tag_commits(repo, version):
+        path, nar_hash = prefetch(repo, revision)
+        if valid_source(path, plugin_id, version, digest):
+            matches.append((revision, nar_hash, path))
+    if len(matches) != 1:
+        raise ValueError(f"{plugin_id} {version}: expected one commit matching {digest}, found {len(matches)}")
+    return matches[0]
+
+
+def refresh(pins, previous, current, *, root):
+    plugins = pins["plugins"]
+    if current.keys() != plugins.keys():
+        added = sorted(current.keys() - plugins.keys())
+        removed = sorted(plugins.keys() - current.keys())
+        raise ValueError(f"featured IDs changed (added: {added}, removed: {removed}); review the packaging recipes")
+    changes = {}
+    for plugin_id, pin in plugins.items():
+        repo = pin["repo"]
+        if not REPO.fullmatch(repo):
+            raise ValueError(f"invalid plugin repository: {repo!r}")
+        source = f"gh:{OWNER}/{repo}"
+        new = latest(current[plugin_id], source)
+        local = (pin["version"], pin["treeHash"])
+        if local == new:
+            continue
+        if plugin_id not in previous:
+            raise ValueError(f"{plugin_id}: newly featured plugin requires a recipe review")
+        old = latest(previous[plugin_id], source)
+        if local != old:
+            raise ValueError(f"{plugin_id}: local pin is not the previous or selected attestation")
+        if version_key(new[0]) < version_key(old[0]):
+            raise ValueError(f"{plugin_id}: selected index would downgrade {old[0]} to {new[0]}; review the pin")
+        old_path, old_hash = prefetch(repo, pin["rev"])
+        if old_hash != pin["hash"] or not valid_source(old_path, plugin_id, *old):
+            raise ValueError(f"{plugin_id}: existing source does not match the previous pin")
+        new_rev, new_hash, new_path = select_source(plugin_id, repo, *new)
+        pin.update(version=new[0], rev=new_rev, hash=new_hash, treeHash=new[1])
+        changes[plugin_id] = (old_path, new_path)
+        print(f"{plugin_id}: {old[0]} → {new[0]} ({new_rev})")
+    if changes:
+        refresh_dependencies(pins, changes, root=root)
+    return bool(changes)
+
+
+def atomic_write(path, pins):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as output:
+        temp = Path(output.name)
+        try:
+            json.dump(pins, output, indent=2)
+            output.write("\n")
+            output.close()
+            temp.chmod(stat.S_IMODE(path.stat().st_mode))
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check", action="store_true", help="report drift without writing pins")
+    mode.add_argument("--update", action="store_true", help="replace the pin file only after validation")
+    parser.add_argument("--previous-aoe-rev", required=True)
+    parser.add_argument("--aoe-rev", required=True)
+    parser.add_argument("--pins", required=True, type=Path)
+    args = parser.parse_args()
+    try:
+        pins = json.loads(args.pins.read_text())
+        current = featured(args.aoe_rev)
+        previous = current if args.previous_aoe_rev == args.aoe_rev else featured(args.previous_aoe_rev)
+        if not refresh(pins, previous, current, root=ROOT):
+            print("AoE plugin pins match the selected featured catalog")
+            return 0
+        if args.check:
+            print("AoE plugin pins need refreshing", file=sys.stderr)
+            return 1
+        atomic_write(args.pins, pins)
+        return 0
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"ERROR: AoE plugin pins: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

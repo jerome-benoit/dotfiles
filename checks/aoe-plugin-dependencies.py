@@ -1,0 +1,239 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from aoe_plugin_dependencies import refresh_dependencies
+
+
+_PREFIX = "agent-of-empires."
+_PYTHONHOST = "https://files.pythonhosted.org/packages/aa/bb/abcd/"
+_CARGO_MANIFEST = '''
+[package]
+name = "plugin-cron"
+version = "1.0.0"
+[[bin]]
+name = "plugin-cron-worker"
+path = "src/main.rs"
+[dependencies]
+serde = "1"
+'''
+_CARGO_LOCK = f'''
+version = 4
+[[package]]
+name = "plugin-cron"
+version = "1.0.0"
+dependencies = ["serde"]
+[[package]]
+name = "serde"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "{'a' * 64}"
+'''
+
+
+def _wheel(name, version, tag="py3-none-any"):
+    return {"url": f"{_PYTHONHOST}{name}-{version}-{tag}.whl", "hash": "sha256:" + "a" * 64}
+
+
+def _uv_package(name, version, tags=("py3-none-any",)):
+    wheels = ", ".join(
+        '{ url = "' + wheel["url"] + '", hash = "' + wheel["hash"] + '" }'
+        for wheel in (_wheel(name, version, tag) for tag in tags)
+    )
+    return f'''
+[[package]]
+name = "{name}"
+version = "{version}"
+source = {{ registry = "https://pypi.org/simple" }}
+wheels = [{wheels}]
+'''
+
+
+class DependencyRefreshTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.old = self.root / "old"
+        self.new = self.root / "new"
+        for source in (self.old, self.new):
+            source.mkdir()
+            (source / "aoe-plugin.toml").write_text('[runtime]\ncommand = ["worker"]\n')
+        self.pins = {"plugins": {}}
+
+    def refresh(self, plugin):
+        refresh_dependencies(self.pins, {_PREFIX + plugin: (self.old, self.new)}, root=self.root)
+
+    def test_freebuf_updates_compiler_and_transitive_pins(self):
+        for source in (self.old, self.new):
+            (source / "scripts").mkdir()
+            (source / "scripts/build.mjs").write_text("// build\n")
+            (source / "scripts/write-aoe-wrapper.mjs").write_text("// launcher\n")
+        root = {"name": "aoe-freebuf", "version": "0.1.3", "bin": {"worker": "dist/main.js"},
+                "devDependencies": {"@types/node": "^22", "typescript": "^5", "eslint": "^9"}}
+        packages = {"": root}
+        dependencies = {"@types/node": "22.1.0", "typescript": "5.1.0", "undici-types": "6.2.0"}
+        for name, version in dependencies.items():
+            packages[f"node_modules/{name}"] = {
+                "version": version, "dev": True, "integrity": "sha512-" + "A" * 86 + "==",
+                "resolved": f"https://registry.npmjs.org/{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz",
+            }
+        packages["node_modules/@types/node"]["dependencies"] = {"undici-types": "^6"}
+        (self.new / "package.json").write_text(json.dumps(root))
+        lock = self.new / "package-lock.json"
+        lock.write_text(json.dumps({"lockfileVersion": 3, "packages": packages}))
+        self.pins["freebufBuildDependencies"] = {"undici-types": {"hash": "stale"}}
+
+        self.refresh("aoe-freebuf")
+        pins = self.pins["freebufBuildDependencies"]
+        self.assertEqual(pins["typescript"]["url"], packages["node_modules/typescript"]["resolved"])
+        self.assertEqual(pins["undici-types"]["hash"], packages["node_modules/undici-types"]["integrity"])
+
+        packages["node_modules/@types/node/node_modules/undici-types"] = packages["node_modules/undici-types"]
+        lock.write_text(json.dumps({"lockfileVersion": 3, "packages": packages}))
+        with self.assertRaisesRegex(ValueError, "unsupported npm installation for @types/node"):
+            self.refresh("aoe-freebuf")
+
+    def test_python_repartitions_shared_wheels_and_selects_cpython_313(self):
+        (self.new / "pyproject.toml").write_text('''
+[project]
+name = "aoe-linear-plugin"
+requires-python = ">=3.10"
+dependencies = ["httpx>=0.27"]
+[project.scripts]
+aoe-linear-worker = "aoe_linear_plugin.main:main"
+''')
+        lock = '''
+version = 1
+revision = 5
+requires-python = ">=3.10"
+resolution-markers = ["python_full_version >= '3.15'", "python_full_version >= '3.11' and python_full_version < '3.15'", "python_full_version < '3.11'"]
+[[package]]
+name = "aoe-linear-plugin"
+source = { editable = "." }
+dependencies = [{ name = "httpx" }]
+[package.metadata]
+requires-dist = [{ name = "httpx", specifier = ">=0.27" }]
+'''
+        lock += _uv_package("httpx", "0.29.0") + '''
+dependencies = [
+    { name = "anyio" },
+    { name = "oldcompat", marker = "python_full_version < '3.13'" },
+    { name = "newcompat", marker = "python_full_version >= '3.13'" },
+]
+'''
+        lock += _uv_package("anyio", "4.1.0") + _uv_package("newcompat", "1.0.0")
+        (self.new / "uv.lock").write_text(lock)
+        self.pins["pythonWheels"] = {
+            "shared": [_wheel("httpx", "0.28.1")],
+            "github": [_wheel("anyio", "4.1.0")],
+            "linear": [_wheel("anyio", "4.0.0")],
+            "pyyaml": {"x86_64-linux": _wheel("pyyaml", "6.0.3", "cp313-cp313-manylinux2014_x86_64")},
+        }
+        self.refresh("linear")
+        wheels = self.pins["pythonWheels"]
+        self.assertEqual(wheels["shared"], [_wheel("anyio", "4.1.0")])
+        self.assertEqual(wheels["github"], [_wheel("httpx", "0.28.1")])
+        self.assertEqual(wheels["linear"], [_wheel("httpx", "0.29.0"), _wheel("newcompat", "1.0.0")])
+
+        (self.new / "uv.lock").write_text(lock.replace('specifier = ">=0.27"', 'specifier = ">=0.26"'))
+        with self.assertRaisesRegex(ValueError, "disagree on runtime requirements"):
+            self.refresh("linear")
+        self.assertEqual(self.pins["pythonWheels"]["linear"], wheels["linear"])
+
+    def test_github_selects_only_curated_platform_wheels(self):
+        (self.new / "pyproject.toml").write_text('''
+[project]
+name = "aoe-github-plugin"
+requires-python = ">=3.10"
+dependencies = ["PyYAML>=6.0.2"]
+[project.scripts]
+aoe-github-worker = "aoe_github_plugin.main:main"
+''')
+        darwin = "cp313-cp313-macosx_11_0_arm64"
+        linux = "cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64"
+        lock = '''
+version = 1
+revision = 5
+requires-python = ">=3.10"
+[[package]]
+name = "aoe-github-plugin"
+source = { editable = "." }
+dependencies = [{ name = "pyyaml" }]
+[package.metadata]
+requires-dist = [{ name = "pyyaml", specifier = ">=6.0.2" }]
+'''
+        alternatives = ("cp313t-cp313t-macosx_11_0_arm64", "cp314-cp314-macosx_11_0_arm64")
+        lock_path = self.new / "uv.lock"
+        lock_path.write_text(lock + _uv_package("pyyaml", "6.0.4", (*alternatives, darwin, linux)))
+        self.pins["pythonWheels"] = {
+            "shared": [],
+            "github": [],
+            "linear": [],
+            "pyyaml": {"aarch64-darwin": _wheel("pyyaml", "6.0.3", darwin)},
+        }
+        self.refresh("github")
+        self.assertEqual(self.pins["pythonWheels"]["pyyaml"], {
+            "aarch64-darwin": _wheel("pyyaml", "6.0.4", darwin),
+            "x86_64-linux": _wheel("pyyaml", "6.0.4", linux),
+        })
+
+        lock_path.write_text(lock + _uv_package("pyyaml", "6.0.4", (*alternatives, linux)))
+        with self.assertRaisesRegex(ValueError, "expected one cp313"):
+            self.refresh("github")
+
+    def test_cron_hash_tracks_raw_lock_bytes_and_refuses_new_registries(self):
+        for source in (self.old, self.new):
+            (source / "Cargo.toml").write_text(_CARGO_MANIFEST)
+        (self.old / "Cargo.lock").write_text(_CARGO_LOCK)
+        (self.new / "Cargo.lock").write_text("# New lock comment\n" + _CARGO_LOCK)
+        self.pins["plugins"][_PREFIX + "cron"] = {"cargoHash": "old-hash"}
+        (self.root / "flake.lock").write_text(json.dumps({
+            "root": "root",
+            "nodes": {
+                "root": {"inputs": {"nixpkgs": "nixpkgs"}},
+                "nixpkgs": {"locked": {
+                    "type": "github", "owner": "nixos", "repo": "nixpkgs", "rev": "b" * 40,
+                    "narHash": "sha256-" + "A" * 43 + "=",
+                }},
+            },
+        }))
+        updated_hash = "sha256-" + "B" * 42 + "A="
+        diagnostic = (
+            "error: hash mismatch in fixed-output derivation '/nix/store/xyz-plugin-cron-worker-vendor-staging.drv':\n"
+            f"         specified: sha256-{'A' * 43}=\n"
+            f"            got:    {updated_hash}\n"
+        )
+        with patch("aoe_plugin_dependencies.subprocess.run",
+                   return_value=subprocess.CompletedProcess(["nix"], 1, stderr=diagnostic)):
+            self.refresh("cron")
+        self.assertEqual(self.pins["plugins"][_PREFIX + "cron"]["cargoHash"], updated_hash)
+
+        (self.new / "Cargo.lock").write_text(_CARGO_LOCK.replace("https://github.com/rust-lang/crates.io-index",
+                                                                "https://registry.example.org/index"))
+        with self.assertRaisesRegex(ValueError, "unsupported Cargo lock package source"):
+            self.refresh("cron")
+
+    def test_reminders_rejects_changes_to_binary_consumer(self):
+        for source in (self.old, self.new):
+            (source / "scripts").mkdir()
+            (source / "scripts/write_worker_launcher.py").write_text("# launcher\n")
+            (source / "src").mkdir()
+            (source / "src/reminders.py").write_text('COMMAND = ["remindctl", "show", "all"]\n')
+            (source / "README.md").write_text("Requires remindctl.\n")
+        self.pins["remindctl"] = {"url": "pinned-archive", "hash": "pinned-hash"}
+        (self.new / "README.md").write_text("Requires remindctl.\n\nExtra documentation.\n")
+        self.refresh("reminders")
+        self.assertEqual(self.pins["remindctl"]["hash"], "pinned-hash")
+        (self.new / "src/reminders.py").write_text('COMMAND = ["remindctl", "list", "--new-flag"]\n')
+        with self.assertRaisesRegex(ValueError, "review the independent remindctl pin"):
+            self.refresh("reminders")
+
+
+if __name__ == "__main__":
+    unittest.main()
