@@ -176,7 +176,7 @@ index 305d33b..94c6822 100644
                  </div>
                );
 diff --git a/src/components/settings/PluginsSettings.tsx b/src/components/settings/PluginsSettings.tsx
-index a98d373..d77a2ce 100644
+index a98d373..e1c0ab9 100644
 --- a/src/components/settings/PluginsSettings.tsx
 +++ b/src/components/settings/PluginsSettings.tsx
 @@ -1,4 +1,4 @@
@@ -201,7 +201,7 @@ index a98d373..d77a2ce 100644
  
  /** Plugin management: installed list with toggles and lifecycle jobs, plus the
   *  marketplace. Mutations need an elevated session; the fetch interceptor
-@@ -42,8 +44,17 @@ export function PluginsSettings({
+@@ -42,8 +44,18 @@ export function PluginsSettings({
    const [confirmWebOff, setConfirmWebOff] = useState<PluginView | null>(null);
    const [job, setJob] = useState<PluginJobRef | null>(null);
    const updates = usePluginUpdates(setError, setJob);
@@ -211,6 +211,7 @@ index a98d373..d77a2ce 100644
 +  const market = usePluginMarketplace(setJob, initialMarketplaceFilter === "suggestions", tab === "marketplace");
 +  const { discover, invalidateDiscovery } = market;
 +  const owners = useRef<Map<string, PluginView> | null>(null);
++  const listRequests = useRef({ started: 0, adopted: 0 });
 +  const installedSources = useMemo(() => {
 +    const sources = new Set<string>();
 +    for (const plugin of data?.plugins ?? []) {
@@ -221,58 +222,79 @@ index a98d373..d77a2ce 100644
  
    useEffect(() => {
      if (!initialMarketplaceFilter || readOnly) return;
-@@ -55,15 +66,38 @@ export function PluginsSettings({
+@@ -55,15 +67,46 @@ export function PluginsSettings({
      // eslint-disable-next-line react-hooks/exhaustive-deps
    }, []);
  
 -  const reload = useCallback(async () => {
-+  const adoptList = useCallback((next: PluginListResponse, discoveryInvalidated = false) => {
-+    const previousOwners = owners.current;
-+    const nextOwners = new Map<string, PluginView>();
-+    let changed = false;
-+    for (const plugin of next.plugins) {
-+      if (plugin.builtin) continue;
-+      nextOwners.set(plugin.id, plugin);
-+      const previous = previousOwners?.get(plugin.id);
-+      if (!previous || previous.source !== plugin.source || !!previous.nix_managed !== !!plugin.nix_managed) {
-+        changed = true;
+-    const next = await fetchPlugins();
+-    if (next) {
++  const adoptList = useCallback(
++    (next: PluginListResponse, request: number, discoveryInvalidated = false) => {
++      // A GET and a toggle both return full snapshots. Failed requests do not replace a snapshot.
++      if (request < listRequests.current.adopted) return;
++      listRequests.current.adopted = request;
++      const previousOwners = owners.current;
++      const nextOwners = new Map<string, PluginView>();
++      let changed = false;
++      for (const plugin of next.plugins) {
++        if (plugin.builtin) continue;
++        nextOwners.set(plugin.id, plugin);
++        const previous = previousOwners?.get(plugin.id);
++        if (!previous || previous.source !== plugin.source || !!previous.nix_managed !== !!plugin.nix_managed) {
++          changed = true;
++        }
 +      }
-+    }
-+    owners.current = nextOwners;
-+    syncPlugins(next.plugins);
-+    setData(next);
-+    if (!discoveryInvalidated && previousOwners && (changed || previousOwners.size !== nextOwners.size)) {
-+      invalidateDiscovery();
-+    }
-+  }, [invalidateDiscovery, syncPlugins]);
-+
-+  const reload = useCallback(async (jobSettled = false) => {
-+    if (jobSettled) invalidateDiscovery();
-     const next = await fetchPlugins();
-     if (next) {
--      setData(next);
-+      adoptList(next, jobSettled);
-       setError(null);
-     } else {
-       setError("Failed to load plugins.");
-     }
++      owners.current = nextOwners;
++      syncPlugins(next.plugins);
+       setData(next);
+-      setError(null);
+-    } else {
+-      setError("Failed to load plugins.");
+-    }
 -  }, []);
-+  }, [adoptList, invalidateDiscovery]);
++      if (!discoveryInvalidated && previousOwners && (changed || previousOwners.size !== nextOwners.size)) {
++        invalidateDiscovery();
++      }
++    },
++    [invalidateDiscovery, syncPlugins],
++  );
++
++  const reload = useCallback(
++    async (jobSettled = false) => {
++      const request = ++listRequests.current.started;
++      if (jobSettled) invalidateDiscovery();
++      const next = await fetchPlugins();
++      if (next) adoptList(next, request, jobSettled);
++      if (request === listRequests.current.started) {
++        setError(next ? null : "Failed to load plugins.");
++      }
++    },
++    [adoptList, invalidateDiscovery],
++  );
 +
 +  const onJobSettled = useCallback(() => void reload(true), [reload]);
  
    useEffect(() => {
      // Deferred so the effect body does not set state synchronously.
-@@ -93,7 +127,7 @@ export function PluginsSettings({
+@@ -88,13 +131,14 @@ export function PluginsSettings({
+   }, [confirmUninstall]);
+ 
+   const onToggle = async (plugin: PluginView, enabled: boolean) => {
++    const request = ++listRequests.current.started;
+     setBusy(true);
+     setError(null);
      try {
        const result = await setPluginEnabled(plugin.id, enabled);
        if (result.kind === "ok") {
 -        setData(result.data);
-+        adoptList(result.data);
-       } else {
+-      } else {
++        adoptList(result.data, request);
++      } else if (request === listRequests.current.started) {
          setError(result.message);
        }
-@@ -116,6 +150,8 @@ export function PluginsSettings({
+     } finally {
+@@ -116,6 +160,8 @@ export function PluginsSettings({
    }
  
    const review = updates.review;
@@ -281,7 +303,7 @@ index a98d373..d77a2ce 100644
    return (
      <div className="space-y-4">
        {/* Read-only (CityHall) hides the marketplace and every lifecycle control. */}
-@@ -127,7 +163,10 @@ export function PluginsSettings({
+@@ -127,7 +173,10 @@ export function PluginsSettings({
                type="button"
                role="tab"
                aria-selected={tab === t}
@@ -293,7 +315,7 @@ index a98d373..d77a2ce 100644
                data-testid={`plugins-tab-${t}`}
                className={`-mb-px min-h-9 max-md:min-h-11 cursor-pointer border-b-2 md:text-body max-md:text-[15px] capitalize transition-colors ${
                  tab === t
-@@ -144,8 +183,8 @@ export function PluginsSettings({
+@@ -144,8 +193,8 @@ export function PluginsSettings({
        {tab === "marketplace" && (
          <PluginMarketplace
            market={market}
@@ -304,7 +326,7 @@ index a98d373..d77a2ce 100644
          />
        )}
  
-@@ -214,7 +253,16 @@ export function PluginsSettings({
+@@ -214,7 +263,16 @@ export function PluginsSettings({
          </div>
        )}
  
@@ -322,7 +344,7 @@ index a98d373..d77a2ce 100644
  
        {review && (
          <PluginUpdateConsentModal
-@@ -265,9 +313,13 @@ export function PluginsSettings({
+@@ -265,9 +323,13 @@ export function PluginsSettings({
          >
            <div className={`w-full max-w-sm ${DIALOG} p-5 text-sm`} onClick={(e) => e.stopPropagation()}>
              <h2 className="mb-2 text-[15px] font-semibold text-text-primary">Uninstall {confirmUninstall.name}?</h2>
@@ -338,7 +360,7 @@ index a98d373..d77a2ce 100644
              </p>
              <div className="flex justify-end gap-2">
                <button
-@@ -295,10 +347,8 @@ export function PluginsSettings({
+@@ -295,10 +357,8 @@ export function PluginsSettings({
          <PluginJobProgressModal
            jobId={job.id}
            title={job.title}
@@ -352,10 +374,10 @@ index a98d373..d77a2ce 100644
        )}
      </div>
 diff --git a/src/components/settings/__tests__/PluginsSettings.test.tsx b/src/components/settings/__tests__/PluginsSettings.test.tsx
-index e28435f..95eef0c 100644
+index e28435f..282e344 100644
 --- a/src/components/settings/__tests__/PluginsSettings.test.tsx
 +++ b/src/components/settings/__tests__/PluginsSettings.test.tsx
-@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
+@@ -4,9 +4,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
  
  import type {
@@ -364,7 +386,11 @@ index e28435f..95eef0c 100644
    PluginInstallPreviewResult,
    PluginJobResult,
    PluginListResponse,
-@@ -111,7 +113,7 @@ const details = (over: Record<string, unknown> = {}) =>
++  PluginToggleResult,
+   PluginUpdateChangelog,
+   PluginUpdatePreviewResult,
+   PluginUpdateStatus,
+@@ -111,7 +114,7 @@ const details = (over: Record<string, unknown> = {}) =>
      detail: { source: "gh:acme/widget", manifest: manifest(), manifest_error: null, release_tags: [], ...over },
    });
  
@@ -373,7 +399,7 @@ index e28435f..95eef0c 100644
    slug: "gh:acme/widget",
    html_url: "https://github.com/acme/widget",
    description: "A widget plugin.",
-@@ -119,8 +121,9 @@ const WIDGET = {
+@@ -119,8 +122,9 @@ const WIDGET = {
    badge: "unvetted",
    suggestions: false,
    install_command: "aoe plugin install gh:acme/widget",
@@ -384,7 +410,20 @@ index e28435f..95eef0c 100644
    ...WIDGET,
    slug: "gh:acme/tracker",
    description: "A tracker plugin.",
-@@ -315,21 +318,26 @@ describe("detail modal", () => {
+@@ -146,6 +150,12 @@ beforeEach(() => {
+ 
+ const click = async (testId: string) => fireEvent.click(await screen.findByTestId(testId));
+ 
++function pendingToggle() {
++  const toggle = Promise.withResolvers<PluginToggleResult>();
++  api.setPluginEnabled.mockReturnValueOnce(toggle.promise);
++  return toggle;
++}
++
+ function renderWith(plugins?: PluginView[], loadErrors?: string[]) {
+   if (plugins || loadErrors) api.fetchPlugins.mockResolvedValue(list(plugins, loadErrors));
+   return render(<PluginsSettings />);
+@@ -315,21 +325,26 @@ describe("detail modal", () => {
  });
  
  describe("updates", () => {
@@ -425,7 +464,7 @@ index e28435f..95eef0c 100644
    const consentPreview = (over: Record<string, unknown> = {}): PluginUpdatePreviewResult =>
      ({
        kind: "ok",
-@@ -379,6 +387,50 @@ describe("updates", () => {
+@@ -379,6 +394,50 @@ describe("updates", () => {
      expect(screen.getByTestId("plugin-example.plugin").textContent).toContain("abc1234 → def5678");
    });
  
@@ -476,7 +515,7 @@ index e28435f..95eef0c 100644
    it("Check for updates surfaces a per-plugin error", async () => {
      outdated({ current: "", available: null, needs_update: false, error: "git not found" });
      renderWith();
-@@ -647,15 +699,21 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -647,15 +706,21 @@ describe("marketplace suggestions badge and filter", () => {
      expect(api.discoverPlugins).toHaveBeenCalledTimes(1);
    });
  
@@ -500,7 +539,7 @@ index e28435f..95eef0c 100644
    });
  
    it("a later search wins over a slower deep-link search", async () => {
-@@ -674,6 +732,79 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -674,6 +739,73 @@ describe("marketplace suggestions badge and filter", () => {
      expect(screen.getByTestId("plugins-discover-result-gh:acme/tracker")).toBeTruthy();
    });
  
@@ -511,12 +550,6 @@ index e28435f..95eef0c 100644
 +    source: null,
 +    validation: "featured",
 +  };
-+
-+  function pendingToggle() {
-+    const toggle = Promise.withResolvers<{ kind: "ok"; data: PluginListResponse }>();
-+    api.setPluginEnabled.mockReturnValueOnce(toggle.promise);
-+    return toggle;
-+  }
 +
 +  it.each([true, false])("refreshes rows and open details when Nix ownership changes (incoming: %s)", async (incoming) => {
 +    const refresh = Promise.withResolvers<DiscoverResult>();
@@ -580,7 +613,16 @@ index e28435f..95eef0c 100644
    it("explains an empty filtered list", async () => {
      api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [WIDGET] });
      renderWith();
-@@ -691,21 +822,61 @@ describe("uninstall and job progress", () => {
+@@ -685,27 +817,115 @@ describe("marketplace suggestions badge and filter", () => {
+ });
+ 
+ describe("uninstall and job progress", () => {
++  const manualOverride = { ...EXAMPLE, nix_fallback: true };
++  const nixFallback = { ...EXAMPLE, source: null, nix_managed: true, validation: "featured" } satisfies PluginView;
++
+   async function uninstall() {
+     renderWith();
+     await click("plugin-uninstall-example.plugin");
      await screen.findByTestId("plugin-uninstall-confirm");
    }
  
@@ -604,6 +646,51 @@ index e28435f..95eef0c 100644
 -    await waitFor(() => expect(api.fetchPlugins.mock.calls.length).toBeGreaterThan(before));
 +    await click("plugins-tab-marketplace");
 +    expect(api.discoverPlugins).not.toHaveBeenCalled();
++  });
++
++  it("keeps the Nix owner when an earlier toggle responds after uninstall", async () => {
++    renderWith([STATUS, manualOverride]);
++    const toggle = pendingToggle();
++    fireEvent.click(await screen.findByRole("switch", { name: `Enable ${EXAMPLE.name}` }));
++
++    api.fetchPlugins.mockResolvedValueOnce(list([STATUS, { ...nixFallback, enabled: true }]));
++    await click(`plugin-uninstall-${EXAMPLE.id}`);
++    await click("plugin-uninstall-confirm-button");
++    await click("plugin-job-done");
++    const card = within(screen.getByTestId(`plugin-${EXAMPLE.id}`));
++    expect(await card.findByText("Nix-managed")).toBeTruthy();
++
++    await act(async () => toggle.resolve({ kind: "ok", data: list([STATUS, { ...manualOverride, enabled: true }]) }));
++    expect(card.getByText("Nix-managed")).toBeTruthy();
++    expect(card.queryByRole("button", { name: "Uninstall" })).toBeNull();
++    expect((card.getByRole("switch") as HTMLInputElement).disabled).toBe(false);
++  });
++
++  it.each(["succeeds", "fails"] as const)("keeps list order when a later toggle %s", async (outcome) => {
++    renderWith([STATUS, manualOverride]);
++    await click(`plugin-uninstall-${EXAMPLE.id}`);
++    const refresh = Promise.withResolvers<PluginListResponse>();
++    api.fetchPlugins.mockReturnValueOnce(refresh.promise);
++    await click("plugin-uninstall-confirm-button");
++    await click("plugin-job-done");
++
++    const toggle = pendingToggle();
++    const status = screen.getByRole("switch", { name: `Enable ${STATUS.name}` }) as HTMLInputElement;
++    fireEvent.click(status);
++    await act(async () =>
++      toggle.resolve(
++        outcome === "succeeds"
++          ? { kind: "ok", data: list([{ ...STATUS, enabled: false }, nixFallback]) }
++          : { kind: "error", message: "Dashboard is read-only." },
++      ),
++    );
++    if (outcome === "fails") expect(screen.getByText("Dashboard is read-only.")).toBeTruthy();
++    else expect(status.checked).toBe(false);
++
++    await act(async () => refresh.resolve(list([STATUS, nixFallback])));
++    expect(screen.getByText("Nix-managed")).toBeTruthy();
++    expect(status.checked).toBe(outcome === "fails");
++    if (outcome === "fails") expect(screen.getByText("Dashboard is read-only.")).toBeTruthy();
 +  });
 +
 +  it("refreshes a prior Marketplace search after uninstall without searching the hidden tab", async () => {
@@ -634,7 +721,7 @@ index e28435f..95eef0c 100644
 +  });
 +
 +  it("uninstalling a manual override discloses the Nix fallback and how to disable instead", async () => {
-+    renderWith([STATUS, { ...EXAMPLE, nix_fallback: true }]);
++    renderWith([STATUS, manualOverride]);
 +    await click("plugin-uninstall-example.plugin");
 +    const dialog = within(await screen.findByTestId("plugin-uninstall-confirm"));
 +    expect(dialog.getByText(/Nix-managed copy takes over/).textContent).toMatch(

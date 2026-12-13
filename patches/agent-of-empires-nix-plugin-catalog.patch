@@ -56,7 +56,7 @@ index 3b9ad48..3a12f8f 100644
                  // back to the generic "check GitHub access" preview hint.
                  (502, "plugin_reserved_namespace", HttpError::PluginReservedNamespace) => {
 diff --git a/src/cli/plugin.rs b/src/cli/plugin.rs
-index 9aa3553..7bb640d 100644
+index 9aa3553..8ef3a8c 100644
 --- a/src/cli/plugin.rs
 +++ b/src/cli/plugin.rs
 @@ -210,7 +210,13 @@ fn run_info(id: &str) -> Result<()> {
@@ -83,6 +83,15 @@ index 9aa3553..7bb640d 100644
                  | HttpError::Daemon(crate::daemon::DaemonClientError::InvalidPathSegment)
          ) || matches!(&error, HttpError::Server { status, .. }
              if status.is_client_error() && *status != reqwest::StatusCode::REQUEST_TIMEOUT) => Err(error.into()),
+@@ -522,7 +528,7 @@ async fn run_discover(query: Option<&str>) -> Result<()> {
+ async fn run_outdated() -> Result<()> {
+     let statuses = crate::plugin::update_check::outdated().await;
+     if statuses.is_empty() {
+-        println!("No external plugins installed.");
++        println!("No plugins can be updated through AoE.");
+         return Ok(());
+     }
+     let mut any_outdated = false;
 @@ -556,6 +562,17 @@ mod tests {
          Arc,
      };
@@ -101,6 +110,19 @@ index 9aa3553..7bb640d 100644
      #[cfg(unix)]
      #[tokio::test]
      #[serial_test::serial]
+diff --git a/src/plugin/auto_update.rs b/src/plugin/auto_update.rs
+index d5651a0..7bfb5d4 100644
+--- a/src/plugin/auto_update.rs
++++ b/src/plugin/auto_update.rs
+@@ -44,7 +44,7 @@ impl UpdateNotifier for super::host::PluginHost {
+         plugin_id: String,
+     ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+         Box::pin(async move {
+-            self.restart_worker(&plugin_id, &super::registry()).await;
++            self.restart_worker(&plugin_id).await;
+         })
+     }
+ }
 diff --git a/src/plugin/discover.rs b/src/plugin/discover.rs
 index ba448f6..0ecc2fc 100644
 --- a/src/plugin/discover.rs
@@ -178,7 +200,7 @@ index ba448f6..0ecc2fc 100644
      fn classify_maps_only_404_to_missing() {
          let cases = [
 diff --git a/src/plugin/host.rs b/src/plugin/host.rs
-index 70509db..1e818e9 100644
+index 70509db..9207d77 100644
 --- a/src/plugin/host.rs
 +++ b/src/plugin/host.rs
 @@ -21,7 +21,7 @@ use tokio::sync::{mpsc, Mutex, Semaphore};
@@ -212,20 +234,223 @@ index 70509db..1e818e9 100644
  fn wants_session_status(api_version: u32, granted: &[String]) -> bool {
      api_version >= SESSION_STATUS_API_VERSION && granted.iter().any(|c| c == CAP_SESSION_READ)
  }
-@@ -698,11 +713,7 @@ impl PluginHost {
-     /// grace period, which must not be held across the mutex, matching
-     /// [`PluginHost::shutdown`]).
-     pub async fn reconcile(self: &Arc<Self>, registry: &PluginRegistry) {
+@@ -170,6 +185,9 @@ pub struct PluginHost {
+     sandbox: Arc<dyn SandboxBackend>,
+     workers_dir: PathBuf,
+     state: Mutex<WorkerTable>,
++    /// Serializes reconciliation, replacement and shutdown across off-table reaps.
++    /// The flag is set once shutdown starts.
++    lifecycle: Mutex<bool>,
+     /// Worker concurrency cap: [`MAX_WORKERS`] outside tests.
+     max_workers: usize,
+     /// Missing when the automation ledger could not open or in reduced tests.
+@@ -206,6 +224,7 @@ impl PluginHost {
+                 crashed: HashSet::new(),
+                 next_supervisor_id: 1,
+             }),
++            lifecycle: Mutex::new(false),
+             max_workers: MAX_WORKERS,
+             session_rpc,
+             work,
+@@ -650,7 +669,7 @@ impl PluginHost {
+     /// handler calls it to recover a worker without a full restart.
+     pub async fn start(self: &Arc<Self>, registry: &PluginRegistry) {
+         Self::log_start_observability(registry);
+-        self.reconcile(registry).await;
++        self.reconcile().await;
+     }
+ 
+     /// WARN every registry load error and every runtime-declaring plugin that
+@@ -692,34 +711,46 @@ impl PluginHost {
+         }
+     }
+ 
+-    /// Idempotently reconcile the running set against `registry.active()`.
+-    /// Diffs under the table lock, drains torn-down workers into a local vec,
+-    /// then reaps them after releasing the lock (the escalating reap awaits a
+-    /// grace period, which must not be held across the mutex, matching
+-    /// [`PluginHost::shutdown`]).
+-    pub async fn reconcile(self: &Arc<Self>, registry: &PluginRegistry) {
 -        let desired: HashSet<String> = registry
 -            .active()
 -            .filter(|p| p.manifest.runtime.is_some())
 -            .map(|p| p.id().to_string())
 -            .collect();
-+        let desired = desired_workers(registry);
++    /// Idempotently reconcile the running set against the current registry.
++    pub async fn reconcile(self: &Arc<Self>) {
++        let stopping = self.lifecycle.lock().await;
++        if !*stopping {
++            self.reconcile_workers(None).await;
++        }
++    }
  
++    /// Requires the lifecycle lock. Never hold the table lock while reaping:
++    /// supervisors and worker notifications must still be able to use it.
++    async fn reconcile_workers(self: &Arc<Self>, replaced: Option<&str>) {
          // A marker whose worker is not running is owed to nobody else: pay it
          // before anything launches, so a same-ID reinstall or an uninstalled
-@@ -1070,14 +1081,26 @@ impl PluginHost {
+-        // disabled provider cannot republish behind a later clear.
+-        let running: HashSet<String> = self.state.lock().await.running.keys().cloned().collect();
+-        for id in crate::plugin::install::owed_suggestions_cleanups() {
+-            if !running.contains(&id) {
+-                self.settle_owed_cleanup(&id, false).await;
+-            }
++        // disabled provider cannot republish behind a later clear. Replacement
++        // has already dealt with its retired worker's cleanup.
++        let mut owed = crate::plugin::install::owed_suggestions_cleanups();
++        if !owed.is_empty() {
++            let table = self.state.lock().await;
++            owed.retain(|id| Some(id.as_str()) != replaced && !table.running.contains_key(id));
++        }
++        for id in owed {
++            self.settle_owed_cleanup(&id, false).await;
+         }
+ 
+-        let to_teardown: Vec<(String, RunningWorker)> = {
++        let (to_teardown, uninstalled) = {
+             let mut table = self.state.lock().await;
++            // An install or toggle can publish during cleanup or replacement.
++            // Read the current intent only once we can act on it.
++            let registry = crate::plugin::registry();
++            let desired = desired_workers(&registry);
+             // Forget the crash tombstone for any plugin that is no longer
+             // desired (an explicit disable), so an off then on relaunches it.
+             table.crashed.retain(|id| desired.contains(id));
+ 
++            // No other lifecycle operation could fill a retired worker's slot.
++            // Give its replacement first claim, but only if still desired.
++            if let Some(id) = replaced.filter(|id| desired.contains(*id)) {
++                self.launch_locked(&mut table, id.to_string());
++            }
++
+             let running_ids: HashSet<String> = table.running.keys().cloned().collect();
+             let (to_launch, teardown_ids, truncated) =
+                 plan_reconcile(&desired, &running_ids, &table.crashed, self.max_workers);
+@@ -733,22 +764,21 @@ impl PluginHost {
+             }
+ 
+             let mut drained = Vec::with_capacity(teardown_ids.len());
++            let mut uninstalled = Vec::new();
+             for id in teardown_ids {
+                 if let Some(w) = table.running.remove(&id) {
++                    if registry.get(&id).is_none() {
++                        uninstalled.push(id.clone());
++                    }
+                     drained.push((id, w));
+                 }
+             }
+             for id in to_launch {
+                 self.launch_locked(&mut table, id);
+             }
+-            drained
++            (drained, uninstalled)
+         };
+ 
+-        let uninstalled: Vec<String> = to_teardown
+-            .iter()
+-            .map(|(id, _)| id.clone())
+-            .filter(|id| registry.get(id).is_none())
+-            .collect();
+         self.teardown_workers(to_teardown).await;
+         for id in uninstalled {
+             self.settle_owed_cleanup(&id, true).await;
+@@ -803,72 +833,39 @@ impl PluginHost {
+     }
+ 
+     /// Replace one plugin's worker so it runs the build now on disk, clearing its
+-    /// crash tombstone so an update also retries a crashed worker. Reconcile
+-    /// alone keeps a running worker. A placeholder holds the worker's slot
+-    /// through teardown, so a plugin waiting on the worker cap cannot take it. A
+-    /// plugin `registry` does not want running stays stopped.
+-    pub async fn restart_worker(self: &Arc<Self>, plugin_id: &str, registry: &PluginRegistry) {
+-        let replaced = {
++    /// crash tombstone so an update also retries a crashed worker. A worker
++    /// waiting on the cap cannot take the replaced worker's slot during teardown.
++    pub async fn restart_worker(self: &Arc<Self>, plugin_id: &str) {
++        let stopping = self.lifecycle.lock().await;
++        if *stopping {
++            return;
++        }
++
++        let stale = {
+             let mut table = self.state.lock().await;
+             table.crashed.remove(plugin_id);
+-            table.running.remove(plugin_id).map(|stale| {
+-                let reservation = table.next_supervisor_id;
+-                table.next_supervisor_id += 1;
+-                table.running.insert(
+-                    plugin_id.to_string(),
+-                    RunningWorker {
+-                        supervisor_id: reservation,
+-                        pid: 0,
+-                        task: tokio::spawn(async {}),
+-                        inbound: None,
+-                        request_permits: new_request_permits(),
+-                        manifest_hash: String::new(),
+-                        ui_generation: None,
+-                        suggestions_hash: None,
+-                        events_inbound: None,
+-                        lifecycle_events: false,
+-                        dropped_events: 0,
+-                    },
+-                );
+-                (stale, reservation)
+-            })
++            table.running.remove(plugin_id)
+         };
+-        let new_spec = registry.get(plugin_id).and_then(|p| {
+-            p.manifest
+-                .suggestions
+-                .as_ref()
+-                .map(crate::plugin::suggestions::spec_hash)
+-        });
+-        if replaced.is_none() {
+-            // No worker runs, so nothing can publish behind a clear an update owes.
+-            self.settle_owed_cleanup(plugin_id, false).await;
+-        }
+-        if let Some((stale, reservation)) = replaced {
+-            let old_spec = stale.suggestions_hash.clone();
++        let replaced = if let Some(mut stale) = stale {
++            let old_spec = stale.suggestions_hash.take();
+             self.teardown_workers(vec![(plugin_id.to_string(), stale)])
+                 .await;
++            let new_spec = crate::plugin::registry().get(plugin_id).and_then(|p| {
++                p.manifest
++                    .suggestions
++                    .as_ref()
++                    .map(crate::plugin::suggestions::spec_hash)
++            });
+             // The old worker is fenced now, so it cannot publish behind this clear:
+             // what it published under another spec, or that an update still owes
+             // a clear for, must not outlive the swap.
+             self.settle_owed_cleanup(plugin_id, old_spec != new_spec)
+                 .await;
+-            let mut table = self.state.lock().await;
+-            // A concurrent reconcile or restart may have claimed the slot since.
+-            if table
+-                .running
+-                .get(plugin_id)
+-                .is_some_and(|w| w.supervisor_id == reservation)
+-            {
+-                table.running.remove(plugin_id);
+-                if registry
+-                    .get(plugin_id)
+-                    .is_some_and(|p| p.active() && p.manifest.runtime.is_some())
+-                {
+-                    self.launch_locked(&mut table, plugin_id.to_string());
+-                }
+-            }
+-        }
+-        self.reconcile(registry).await;
++            Some(plugin_id)
++        } else {
++            None
++        };
++        self.reconcile_workers(replaced).await;
+     }
+ 
+     /// Insert a placeholder entry and spawn its supervisor under the held table
+@@ -1070,14 +1067,26 @@ impl PluginHost {
              .map(|u| u.id.clone())
              .collect();
  
@@ -254,7 +479,7 @@ index 70509db..1e818e9 100644
          let worker_id = uuid::Uuid::new_v4().to_string();
          let log_path = worker_logs::log_path(&self.workers_dir, plugin_id, &worker_id)?;
          let log = std::fs::OpenOptions::new()
-@@ -1086,7 +1109,6 @@ impl PluginHost {
+@@ -1086,7 +1095,6 @@ impl PluginHost {
              .open(&log_path)
              .with_context(|| format!("open worker log {}", log_path.display()))?;
  
@@ -262,7 +487,16 @@ index 70509db..1e818e9 100644
          cmd.args(&prepared.args)
              .current_dir(&prepared.cwd)
              .env("AOE_PLUGIN_WORKER_ID", &worker_id)
-@@ -1274,6 +1296,14 @@ impl PluginHost {
+@@ -1266,6 +1274,8 @@ impl PluginHost {
+ 
+     /// Reap every running worker. Called on daemon shutdown.
+     pub async fn shutdown(&self) {
++        let mut stopping = self.lifecycle.lock().await;
++        *stopping = true;
+         // Drain under the lock, then reap without holding it: the escalating
+         // reap awaits a grace period, and we must not hold the table lock
+         // across that await. Reuses the same teardown path as reconcile.
+@@ -1274,6 +1284,14 @@ impl PluginHost {
      }
  }
  
@@ -277,7 +511,189 @@ index 70509db..1e818e9 100644
  /// Pure diff for [`PluginHost::reconcile`]: given the desired active-runtime
  /// set, the currently-running ids, the crash tombstones, and the worker cap,
  /// decide what to launch and what to tear down. Returns `(to_launch,
-@@ -3837,6 +3867,127 @@ variables = []
+@@ -3112,7 +3130,7 @@ rl.on('line', (line) => {
+             .unwrap();
+             for restart in [false, true] {
+                 if restart {
+-                    host.restart_worker(id, &registry).await;
++                    host.restart_worker(id).await;
+                 } else {
+                     host.start(&registry).await;
+                 }
+@@ -3129,7 +3147,7 @@ rl.on('line', (line) => {
+             }
+             if !persistence_fails {
+                 std::fs::remove_file(&marker).unwrap();
+-                host.restart_worker(id, &registry).await;
++                host.restart_worker(id).await;
+                 wait_until("worker after explicit recovery", || async {
+                     worker_pid(&host, id).await.is_some()
+                 })
+@@ -3190,17 +3208,17 @@ rl.on('line', (line) => {
+         .await;
+         let first = worker_pid(&host, plugin_id).await.unwrap();
+ 
+-        host.reconcile(&registry).await;
++        host.reconcile().await;
+         assert_eq!(worker_pid(&host, plugin_id).await, Some(first));
+ 
+         // Sorts before the target, so it would win a slot the restart freed.
+         let waiting = "acme.aaa";
+         install_sleeper(waiting);
+-        let registry = crate::plugin::reload_registry();
+-        host.reconcile(&registry).await;
++        crate::plugin::reload_registry();
++        host.reconcile().await;
+         assert!(!host.state.lock().await.running.contains_key(waiting));
+ 
+-        host.restart_worker(plugin_id, &registry).await;
++        host.restart_worker(plugin_id).await;
+         wait_until("a replacement worker", || async {
+             worker_pid(&host, plugin_id)
+                 .await
+@@ -3219,6 +3237,53 @@ rl.on('line', (line) => {
+         host.shutdown().await;
+     }
+ 
++    #[cfg(unix)]
++    #[tokio::test]
++    #[serial_test::serial]
++    async fn nix_catalog_restart_reconciles_toggles_published_during_teardown() {
++        let _reload = crate::plugin::ReloadRegistryOnDrop;
++        let _home = crate::session::test_support::isolate_app_dir();
++        let fallback_id = "acme.fallback";
++        let other_id = "acme.other";
++        install_sleeper(fallback_id);
++        install_sleeper(other_id);
++        super::super::install::set_enabled(other_id, false).unwrap();
++        let host = PluginHost::new(
++            &crate::session::get_app_dir().unwrap(),
++            "default",
++            None,
++            Arc::new(crate::server::runtime::RuntimeWork::default()),
++        )
++        .unwrap();
++        host.start(&crate::plugin::registry()).await;
++        wait_until("the worker before fallback", || async {
++            worker_pid(&host, fallback_id).await.is_some()
++        })
++        .await;
++
++        // Poll the same replacement used for a Nix fallback. On this single-thread
++        // runtime, the aborted worker's task cannot finish until we yield.
++        let mut restart = std::pin::pin!(host.restart_worker(fallback_id));
++        assert!(futures_util::poll!(restart.as_mut()).is_pending());
++        super::super::install::set_enabled(fallback_id, false).unwrap();
++        super::super::install::set_enabled(other_id, true).unwrap();
++        let mut toggle_reconcile = std::pin::pin!(host.reconcile());
++        let reconcile_pending = futures_util::poll!(toggle_reconcile.as_mut()).is_pending();
++
++        // Do not let the toggle's reconcile repair a stale decision by the
++        // restart. Its own final pass must already enforce both toggles.
++        restart.await;
++        assert!(!host.state.lock().await.running.contains_key(fallback_id));
++        wait_until("worker enabled during replacement", || async {
++            worker_pid(&host, other_id).await.is_some()
++        })
++        .await;
++        if reconcile_pending {
++            toggle_reconcile.await;
++        }
++        host.shutdown().await;
++    }
++
+     /// A reply that names the request but lacks the JSON-RPC 2.0 envelope must fail the call,
+     /// so a caller's failure path runs instead of applying its result.
+     #[cfg(unix)]
+@@ -3439,7 +3504,7 @@ rl.on('line', (line) => {
+         })
+         .await;
+ 
+-        host.restart_worker(plugin_id, &registry).await;
++        host.restart_worker(plugin_id).await;
+         let (result, elapsed) = waiter.await.unwrap();
+         assert!(
+             matches!(result, Err(WorkerRequestError::WorkerGone)),
+@@ -3592,8 +3657,8 @@ variables = []
+         };
+ 
+         let first = worker_pid(&host, plugin_id).await.unwrap();
+-        host.restart_worker(plugin_id, &install("1.0.1", "Assigned"))
+-            .await;
++        install("1.0.1", "Assigned");
++        host.restart_worker(plugin_id).await;
+         wait_until("the replacement", || async {
+             worker_pid(&host, plugin_id)
+                 .await
+@@ -3603,8 +3668,8 @@ variables = []
+         assert_eq!(published(), 1, "the same spec keeps what was published");
+ 
+         let second = worker_pid(&host, plugin_id).await.unwrap();
+-        host.restart_worker(plugin_id, &install("1.1.0", "Renamed"))
+-            .await;
++        install("1.1.0", "Renamed");
++        host.restart_worker(plugin_id).await;
+         wait_until("the second replacement", || async {
+             worker_pid(&host, plugin_id)
+                 .await
+@@ -3629,8 +3694,8 @@ variables = []
+             .unwrap();
+         });
+         let third = worker_pid(&host, plugin_id).await.unwrap();
+-        host.restart_worker(plugin_id, &install("1.1.1", "Renamed"))
+-            .await;
++        install("1.1.1", "Renamed");
++        host.restart_worker(plugin_id).await;
+         wait_until("the third replacement", || async {
+             worker_pid(&host, plugin_id)
+                 .await
+@@ -3694,12 +3759,14 @@ variables = []
+         });
+ 
+         update_config(|config| config.plugins.get_mut(plugin_id).unwrap().enabled = false).unwrap();
+-        host.reconcile(&crate::plugin::reload_registry()).await;
++        crate::plugin::reload_registry();
++        host.reconcile().await;
+         assert!(host.state.lock().await.running.is_empty());
+         assert_eq!(published(), 1);
+ 
+         update_config(|config| config.plugins.get_mut(plugin_id).unwrap().enabled = true).unwrap();
+-        host.reconcile(&crate::plugin::reload_registry()).await;
++        crate::plugin::reload_registry();
++        host.reconcile().await;
+         wait_until("the worker again", || async {
+             worker_pid(&host, plugin_id).await.is_some()
+         })
+@@ -3710,7 +3777,8 @@ variables = []
+         crate::plugin::install::persist_suggestions_cleanup(plugin_id, true).unwrap();
+         update_config(|config| config.plugins.remove(plugin_id)).unwrap();
+         std::fs::remove_dir_all(crate::plugin::plugins_dir().unwrap().join(plugin_id)).unwrap();
+-        host.reconcile(&crate::plugin::reload_registry()).await;
++        crate::plugin::reload_registry();
++        host.reconcile().await;
+         assert!(host.state.lock().await.running.is_empty());
+         assert_eq!(published(), 0);
+         assert!(!crate::plugin::install::suggestions_cleanup_owed(plugin_id));
+@@ -3816,14 +3884,16 @@ variables = []
+         publish_and_owe();
+         update_config(|config| config.plugins.remove(plugin_id)).unwrap();
+         std::fs::remove_dir_all(crate::plugin::plugins_dir().unwrap().join(plugin_id)).unwrap();
+-        host.reconcile(&crate::plugin::reload_registry()).await;
++        crate::plugin::reload_registry();
++        host.reconcile().await;
+         assert_eq!(published(), 0);
+         assert!(!crate::plugin::install::suggestions_cleanup_owed(plugin_id));
+ 
+         // Reinstalled under the same id while the daemon stays up.
+         publish_and_owe();
+         install_sleeper(plugin_id);
+-        host.reconcile(&crate::plugin::reload_registry()).await;
++        crate::plugin::reload_registry();
++        host.reconcile().await;
+         wait_until("the fresh worker", || async {
+             worker_pid(&host, plugin_id).await.is_some()
+         })
+@@ -3837,6 +3907,127 @@ variables = []
          ids.iter().map(|s| s.to_string()).collect()
      }
  
@@ -707,10 +1123,10 @@ index 1ae28ed..66fcf3d 100644
          let env = node_env_for(Path::new("/opt/aoe/node/bin/node"));
 diff --git a/src/plugin/nix_catalog.rs b/src/plugin/nix_catalog.rs
 new file mode 100644
-index 0000000..0a32770
+index 0000000..2765274
 --- /dev/null
 +++ b/src/plugin/nix_catalog.rs
-@@ -0,0 +1,494 @@
+@@ -0,0 +1,571 @@
 +//! Discovery and validation of the package-relative immutable Nix plugin catalog.
 +
 +use std::collections::BTreeMap;
@@ -799,14 +1215,10 @@ index 0000000..0a32770
 +    }
 +}
 +
-+fn recorded_source<'a>(config: &'a Config, id: &str) -> Option<&'a str> {
-+    config.plugins.get(id)?.source.as_deref()
-+}
-+
-+/// The on-disk installation is identified by its recorded source and canonical
-+/// install directory, not by whether its manifest can still be loaded.
-+fn manual_tree_owns(root: &Path, id: &str, source: Option<&str>) -> bool {
-+    if source.is_none_or(str::is_empty) || PluginId::new(id).is_err() {
++/// The on-disk installation is identified by its recorded source and install
++/// entry, not by whether its manifest can still be loaded.
++fn manual_tree_owns(root: &Path, id: &str, source: &str, dev: bool) -> bool {
++    if source.is_empty() || PluginId::new(id).is_err() {
 +        return false;
 +    }
 +    let Ok(parent) = std::fs::symlink_metadata(root) else {
@@ -815,8 +1227,30 @@ index 0000000..0a32770
 +    if !parent.is_dir() {
 +        return false;
 +    }
-+    std::fs::symlink_metadata(root.join(id)).is_ok_and(|tree| {
-+        tree.is_dir() && tree.uid() == nix::unistd::geteuid().as_raw() && tree.dev() == parent.dev()
++    let path = root.join(id);
++    let Ok(entry) = std::fs::symlink_metadata(&path) else {
++        return false;
++    };
++    if entry.uid() != nix::unistd::geteuid().as_raw() || entry.dev() != parent.dev() {
++        return false;
++    }
++    if entry.is_dir() {
++        return true;
++    }
++    // Old dev installs linked directly to their recorded local source. The
++    // link can still be removed if the source directory no longer exists.
++    let source = Path::new(source);
++    dev && source.is_absolute()
++        && entry.is_symlink()
++        && std::fs::read_link(path).is_ok_and(|target| target == source)
++}
++
++fn configured_tree_owns(root: &Path, id: &str, config: &Config) -> bool {
++    config.plugins.get(id).is_some_and(|plugin| {
++        plugin
++            .source
++            .as_deref()
++            .is_some_and(|source| manual_tree_owns(root, id, source, plugin.dev))
 +    })
 +}
 +
@@ -830,10 +1264,10 @@ index 0000000..0a32770
 +}
 +
 +fn owns_configured_tree(id: &str, config: &Config) -> Result<bool> {
-+    Ok(manual_tree_owns(
++    Ok(configured_tree_owns(
 +        &super::plugins_dir_path()?,
 +        id,
-+        recorded_source(config, id),
++        config,
 +    ))
 +}
 +
@@ -874,9 +1308,12 @@ index 0000000..0a32770
 +    manual_root: impl FnOnce() -> Result<PathBuf>,
 +    validate: impl FnOnce(&Catalog, &Path, &str) -> bool,
 +) -> bool {
-+    if plugin.builtin() || plugin.nix_managed() || plugin.source.is_none() {
++    if plugin.builtin() || plugin.nix_managed() {
 +        return false;
 +    }
++    let Some(source) = plugin.source.as_deref() else {
++        return false;
++    };
 +    let id = plugin.id();
 +    let Some(catalog) = catalog else {
 +        return false;
@@ -889,7 +1326,12 @@ index 0000000..0a32770
 +        return false;
 +    };
 +    if plugin.dir.as_deref() != Some(manual_root.join(id).as_path())
-+        || !manual_tree_owns(&manual_root, id, plugin.source.as_deref())
++        || !manual_tree_owns(
++            &manual_root,
++            id,
++            source,
++            plugin.validation == ValidationState::Dev,
++        )
 +    {
 +        return false;
 +    }
@@ -947,9 +1389,7 @@ index 0000000..0a32770
 +        if plugins.iter().any(|plugin| plugin.id() == id) {
 +            continue;
 +        }
-+        if let Some(root) =
-+            manual_root.filter(|root| manual_tree_owns(root, id, recorded_source(config, id)))
-+        {
++        if let Some(root) = manual_root.filter(|root| configured_tree_owns(root, id, config)) {
 +            load_errors.push(format!(
 +                "Nix plugin {id:?} is hidden by the manual plugin at {}, which could not be loaded",
 +                root.join(id).display()
@@ -1185,28 +1625,81 @@ index 0000000..0a32770
 +        let manual = tempfile::tempdir().unwrap();
 +        let id = "aoe.ownership";
 +        std::fs::create_dir_all(catalog.path().join("plugins").join(id)).unwrap();
-+        let check = |source| {
++        let check = |source: Option<&str>| {
 +            require_mutable_at(Some(catalog.path()), id, || {
-+                Ok(manual_tree_owns(manual.path(), id, source))
++                Ok(source.is_some_and(|source| manual_tree_owns(manual.path(), id, source, false)))
 +            })
 +        };
 +        let source = Some("gh:aoe/test");
 +        assert!(check(source).unwrap_err().is::<ManagedByNix>());
 +
 +        let dir = manual.path().join(id);
-+        let target = tempfile::tempdir().unwrap();
-+        std::os::unix::fs::symlink(target.path(), &dir).unwrap();
-+        assert!(check(source).unwrap_err().is::<ManagedByNix>());
-+        std::fs::remove_file(&dir).unwrap();
-+
 +        std::fs::create_dir(&dir).unwrap();
 +        std::fs::write(dir.join("aoe-plugin.toml"), "invalid = [").unwrap();
 +        assert!(check(None).unwrap_err().is::<ManagedByNix>());
 +        assert!(check(source).is_ok());
 +    }
++
++    #[test]
++    fn legacy_dev_install_unlinks_only_a_corroborated_entry_in_the_real_root() {
++        use std::os::unix::fs::symlink;
++
++        let fixture = tempfile::tempdir().unwrap();
++        let id = "aoe.legacy";
++        let catalog = fixture.path().join("catalog");
++        let manual = fixture.path().join("manual");
++        let alias = fixture.path().join("alias");
++        let source = fixture.path().join("source");
++        std::fs::create_dir_all(catalog.join("plugins").join(id)).unwrap();
++        std::fs::create_dir(&manual).unwrap();
++        std::fs::create_dir(&source).unwrap();
++        let keep = source.join("keep");
++        std::fs::write(&keep, "keep").unwrap();
++        symlink(&manual, &alias).unwrap();
++        let leaf = manual.join(id);
++        symlink(&source, &leaf).unwrap();
++
++        let check = |root: &Path, source: Option<String>, dev| {
++            let mut config = Config::default();
++            config.plugins.insert(
++                id.into(),
++                crate::session::PluginConfig {
++                    source,
++                    dev,
++                    ..Default::default()
++                },
++            );
++            require_mutable_at(Some(&catalog), id, || {
++                Ok(configured_tree_owns(root, id, &config))
++            })
++        };
++        let local = || Some(source.to_str().unwrap().to_owned());
++        for (root, source, dev) in [
++            (manual.as_path(), None, true),
++            (manual.as_path(), Some("gh:aoe/test".into()), true),
++            (manual.as_path(), Some(alias.to_str().unwrap().into()), true),
++            (manual.as_path(), local(), false),
++            (alias.as_path(), local(), true),
++        ] {
++            assert!(check(root, source, dev).unwrap_err().is::<ManagedByNix>());
++        }
++
++        check(&manual, local(), true).unwrap();
++        super::super::install::remove_owned_tree(&leaf).unwrap();
++        assert_eq!(std::fs::read_to_string(&keep).unwrap(), "keep");
++        assert!(check(&manual, local(), true)
++            .unwrap_err()
++            .is::<ManagedByNix>());
++
++        std::fs::remove_dir_all(&source).unwrap();
++        symlink(&source, &leaf).unwrap();
++        check(&manual, local(), true).unwrap();
++        super::super::install::remove_owned_tree(&leaf).unwrap();
++        assert!(std::fs::symlink_metadata(&leaf).is_err());
++    }
 +}
 diff --git a/src/plugin/registry.rs b/src/plugin/registry.rs
-index dff63d6..6761680 100644
+index dff63d6..23dae40 100644
 --- a/src/plugin/registry.rs
 +++ b/src/plugin/registry.rs
 @@ -12,6 +12,7 @@ use crate::session::{CapabilityGrant, Config};
@@ -1250,7 +1743,7 @@ index dff63d6..6761680 100644
 +        )
 +    }
 +
-+    fn load_from(
++    pub(crate) fn load_from(
 +        config: &Config,
 +        manual_root: anyhow::Result<PathBuf>,
 +        nix_root: Option<&Path>,
@@ -1558,7 +2051,7 @@ index d0555de..25b2e92 100644
      }
  
 diff --git a/src/server/api/plugins.rs b/src/server/api/plugins.rs
-index a3753e9..cd55ded 100644
+index a3753e9..4ac7930 100644
 --- a/src/server/api/plugins.rs
 +++ b/src/server/api/plugins.rs
 @@ -84,12 +84,19 @@ fn source_gate(source: &str, dev: bool, principal: Option<&Principal>) -> Result
@@ -1637,6 +2130,15 @@ index a3753e9..cd55ded 100644
  }
  
  /// Resolve a declared plugin file (`icon_asset`, page `entry`) against its
+@@ -935,7 +968,7 @@ pub async fn apply_plugin_update(
+                 .await?;
+         }
+         if let Some(host) = host {
+-            host.restart_worker(&plugin_id, &plugin::registry()).await;
++            host.restart_worker(&plugin_id).await;
+         }
+         Ok(())
+     })
 @@ -972,7 +1005,9 @@ pub async fn dismiss_plugin_update(
              tracing::debug!(target: "plugin.host", %plugin, "plugin update dismissed");
              (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
@@ -1648,7 +2150,34 @@ index a3753e9..cd55ded 100644
          Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
      }
  }
-@@ -1233,6 +1268,9 @@ pub async fn preview_plugin_install(
+@@ -1004,7 +1039,7 @@ pub async fn set_plugin_enabled(
+             // without a daemon restart. reconcile is async, so it runs after
+             // the sync spawn_blocking returns, never inside it.
+             if let Some(host) = state.plugin_host.clone() {
+-                host.reconcile(&crate::plugin::registry()).await;
++                host.reconcile().await;
+             }
+             list_plugins(State(state)).await
+         }
+@@ -1036,13 +1071,12 @@ pub async fn restart_plugin_worker(
+     if let Err(resp) = mutation_gate(&state, session.as_deref(), loopback.as_deref()).await {
+         return resp;
+     }
+-    let registry = match tokio::task::spawn_blocking(plugin::reload_registry).await {
+-        Ok(registry) => registry,
+-        Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
+-    };
++    if let Err(e) = tokio::task::spawn_blocking(plugin::reload_registry).await {
++        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string());
++    }
+     tracing::info!(target: "plugin.host", plugin = %id, "worker restart requested");
+     if let Some(host) = state.plugin_host.clone() {
+-        host.restart_worker(&id, &registry).await;
++        host.restart_worker(&id).await;
+     }
+     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+ }
+@@ -1233,6 +1267,9 @@ pub async fn preview_plugin_install(
  
  fn preview_failure(error: anyhow::Error) -> Response {
      use plugin::install::ReservedNamespaceRefusal as Refusal;
@@ -1658,7 +2187,16 @@ index a3753e9..cd55ded 100644
      let already_installed = error.is::<plugin::install::PluginAlreadyInstalled>();
      let code = if already_installed {
          crate::daemon::ApiErrorCode::PluginAlreadyInstalled
-@@ -1302,13 +1340,32 @@ pub async fn start_plugin_uninstall(
+@@ -1281,7 +1318,7 @@ pub async fn start_plugin_install(
+         move |log| async move {
+             plugin::install::apply_install(&source, &fingerprint, body.dev, log).await?;
+             if let Some(host) = host {
+-                host.reconcile(&plugin::registry()).await;
++                host.reconcile().await;
+             }
+             Ok(())
+         },
+@@ -1302,13 +1339,31 @@ pub async fn start_plugin_uninstall(
          return resp;
      }
      let plugin_id = id.clone();
@@ -1680,19 +2218,18 @@ index a3753e9..cd55ded 100644
              .map_err(|e| anyhow::anyhow!("uninstall task failed: {e}"))??;
          if let Some(host) = host {
 -            host.reconcile(&plugin::registry()).await;
-+            let registry = plugin::registry();
-+            if registry
++            if plugin::registry()
 +                .get(&uninstalled_id)
 +                .is_some_and(|plugin| plugin.nix_managed())
 +            {
-+                host.restart_worker(&uninstalled_id, &registry).await;
++                host.restart_worker(&uninstalled_id).await;
 +            } else {
-+                host.reconcile(&registry).await;
++                host.reconcile().await;
 +            }
          }
          Ok(())
      })
-@@ -2109,6 +2166,9 @@ while not (p/'finish').exists():
+@@ -2109,6 +2164,9 @@ while not (p/'finish').exists():
                  .version,
              "3.0.0"
          );
@@ -1702,7 +2239,7 @@ index a3753e9..cd55ded 100644
          let response = start_plugin_uninstall(
              State(state.clone()),
              None,
-@@ -2125,6 +2185,10 @@ while not (p/'finish').exists():
+@@ -2125,6 +2183,10 @@ while not (p/'finish').exists():
              .unwrap()
              .plugins
              .contains_key("aoe.dev-fixture"));
@@ -1736,7 +2273,7 @@ index c31bdff..6467fe6 100644
      pub grant: Option<CapabilityGrant>,
  
 diff --git a/src/tui/dialogs/plugin_manager.rs b/src/tui/dialogs/plugin_manager.rs
-index 4d0de44..2a57ba1 100644
+index 4d0de44..2689bcc 100644
 --- a/src/tui/dialogs/plugin_manager.rs
 +++ b/src/tui/dialogs/plugin_manager.rs
 @@ -5,7 +5,7 @@
@@ -2338,18 +2875,28 @@ index 4d0de44..2a57ba1 100644
              let changelog = UpdateChangelog::unavailable("No changelog");
              let notice = "Unverified source: explicit reference may change.".to_owned();
              let preview = if expands_access {
+@@ -2694,7 +2995,7 @@ mod daemon_update_tests {
+             },
+         );
+         let host = state.plugin_host.as_ref().unwrap();
+-        host.reconcile(&crate::plugin::registry()).await;
++        host.reconcile().await;
+         let socket = effects.path().join("daemon.sock");
+         let submissions = Arc::new(AtomicUsize::new(0));
+         let server = crate::server::test_support::serve_local_plugin_fixture(
 diff --git a/src/tui/settings/mod.rs b/src/tui/settings/mod.rs
-index 75bcf21..9412dcc 100644
+index 75bcf21..54ee56f 100644
 --- a/src/tui/settings/mod.rs
 +++ b/src/tui/settings/mod.rs
-@@ -4,12 +4,15 @@ mod fields;
+@@ -4,12 +4,16 @@ mod fields;
  mod input;
  mod render;
  
-+use std::collections::{BTreeMap, BTreeSet};
++use std::collections::BTreeMap;
 +
  use tui_input::Input;
  
++use crate::plugin::registry::PluginRegistry;
  use crate::session::{
      list_profiles_for_display, load_profile_config, load_repo_config, merge_configs,
      profile_to_repo_config, repo_config_to_profile, save_repo_config, sort_profiles_for_display,
@@ -2359,25 +2906,25 @@ index 75bcf21..9412dcc 100644
  };
  use crate::tui::dialogs::CustomInstructionDialog;
  
-@@ -188,6 +191,9 @@ pub struct SettingsView {
+@@ -188,6 +192,9 @@ pub struct SettingsView {
      pub(super) baseline_profile: serde_json::Value,
      pub(super) baseline_repo: serde_json::Value,
  
-+    /// Nix owners visible in the registry when the plugin baseline was captured.
-+    baseline_nix_plugins: BTreeSet<String>,
++    /// Effective owners visible when the plugin baseline was captured.
++    baseline_plugin_owners: PluginOwners,
 +
      pub(super) show_help: bool,
  
      pub(super) error_message: Option<String>,
-@@ -303,6 +309,7 @@ impl SettingsView {
+@@ -303,6 +310,7 @@ impl SettingsView {
              baseline_global,
              baseline_profile,
              baseline_repo,
-+            baseline_nix_plugins: nix_plugin_ids(),
++            baseline_plugin_owners: plugin_owners(&crate::plugin::registry()),
              show_help: false,
              error_message: None,
              success_message: None,
-@@ -535,7 +542,7 @@ impl SettingsView {
+@@ -535,23 +543,24 @@ impl SettingsView {
          // `settings`) carry staged diffs; the lifecycle-owned fields
          // (`source`, `grant`, `dismissed_update`) always take the disk value,
          // so a staged toggle can never wipe a grant the operation just wrote.
@@ -2386,7 +2933,12 @@ index 75bcf21..9412dcc 100644
              .baseline_global
              .get("plugins")
              .cloned()
-@@ -547,11 +554,12 @@ impl SettingsView {
+             .and_then(|v| serde_json::from_value(v).ok())
+             .unwrap_or_default();
++        let fresh_owners = plugin_owners(&PluginRegistry::load(&disk));
+         let editor = if self.editing_input.is_some() || self.list_edit_state.is_some() {
+             self.fields.get(self.selected_field).map(|field| {
+                 let owner = field
                      .schema_section()
                      .and_then(crate::session::config::settings_schema::section_plugin_id);
                  let valid = owner.is_none_or(|id| {
@@ -2396,47 +2948,46 @@ index 75bcf21..9412dcc 100644
 -                            .zip(disk.plugins.get(id))
 -                            .is_some_and(|(base, current)| same_plugin_lifecycle(base, current))
 +                    can_merge_plugin_settings(
-+                        id,
 +                        old_baseline.get(id),
 +                        disk.plugins.get(id),
-+                        |id| self.nix_owner_retained(id),
++                        retained_owner(id, &self.baseline_plugin_owners, &fresh_owners),
 +                    )
                  });
                  (field.ident(), valid)
              })
-@@ -560,7 +568,11 @@ impl SettingsView {
+@@ -560,7 +569,14 @@ impl SettingsView {
          };
          let staged = std::mem::take(&mut self.global_config.plugins);
          let baseline_val = serde_json::to_value(&disk.plugins);
 -        self.global_config.plugins = merge_staged_plugins(&old_baseline, &staged, disk.plugins);
-+        self.global_config.plugins =
-+            merge_staged_plugins(&old_baseline, &staged, disk.plugins, |id| {
-+                self.nix_owner_retained(id)
-+            });
-+        self.baseline_nix_plugins = nix_plugin_ids();
++        self.global_config.plugins = merge_staged_plugins(
++            &old_baseline,
++            &staged,
++            disk.plugins,
++            &self.baseline_plugin_owners,
++            &fresh_owners,
++        );
++        self.baseline_plugin_owners = fresh_owners;
          if let (Some(obj), Ok(plugins_val)) = (self.baseline_global.as_object_mut(), baseline_val) {
              obj.insert("plugins".to_string(), plugins_val);
          }
-@@ -904,9 +916,18 @@ impl SettingsView {
+@@ -904,6 +920,7 @@ impl SettingsView {
          self.baseline_global = config_to_json(&self.global_config);
          self.baseline_profile = config_to_json(&self.profile_config);
          self.baseline_repo = config_to_json(&self.repo_config);
-+        self.baseline_nix_plugins = nix_plugin_ids();
++        self.baseline_plugin_owners = plugin_owners(&crate::plugin::registry());
          self.has_changes = false;
      }
  
-+    /// `None` means the plugin was not Nix-owned in the baseline.
-+    fn nix_owner_retained(&self, id: &str) -> Option<bool> {
-+        self.baseline_nix_plugins.contains(id).then(|| {
-+            crate::plugin::nix_catalog::require_mutable(id)
-+                .is_err_and(|error| error.is::<crate::plugin::nix_catalog::ManagedByNix>())
-+        })
-+    }
-+
-     /// Save the current configuration
-     pub fn save(&mut self) -> anyhow::Result<()> {
-         // Validate all fields before saving. Prefix the field's label so the
-@@ -953,10 +974,7 @@ impl SettingsView {
+@@ -921,6 +938,7 @@ impl SettingsView {
+         }
+ 
+         let mut accepted_toggles = Vec::new();
++        let mut plugin_owners_changed = false;
+         let mut consent_pending = false;
+         match self.scope {
+             SettingsScope::Global => {
+@@ -953,10 +971,7 @@ impl SettingsView {
                  ) {
                      *slot = saved.clone();
                  }
@@ -2448,7 +2999,7 @@ index 75bcf21..9412dcc 100644
                      baseline
                          .get("plugins")
                          .cloned()
-@@ -964,7 +982,7 @@ impl SettingsView {
+@@ -964,7 +979,7 @@ impl SettingsView {
                  )?;
                  let staged_plugins = self.global_config.plugins.clone();
                  let plugin_edits = staged_plugins.iter().any(|(id, edited)| {
@@ -2457,58 +3008,97 @@ index 75bcf21..9412dcc 100644
                      let base = baseline_plugins.get(id).unwrap_or(&default);
                      edited.enabled != base.enabled || edited.settings != base.settings
                  });
-@@ -977,8 +995,12 @@ impl SettingsView {
+@@ -977,8 +992,21 @@ impl SettingsView {
                  };
                  self.global_config = update_config(|c| -> anyhow::Result<Config> {
                      let before = serde_json::to_value(&c.plugins)?;
 -                    let plugins =
 -                        merge_staged_plugins(&baseline_plugins, &staged_plugins, c.plugins.clone());
-+                    let plugins = merge_staged_plugins(
-+                        &baseline_plugins,
-+                        &staged_plugins,
-+                        c.plugins.clone(),
-+                        |id| self.nix_owner_retained(id),
-+                    );
++                    // Resolve ownership from the locked disk config without publishing a
++                    // registry that reflects only the pre-save settings.
++                    let plugins = if plugin_edits {
++                        let fresh_owners = plugin_owners(&PluginRegistry::load(c));
++                        plugin_owners_changed = fresh_owners != self.baseline_plugin_owners;
++                        merge_staged_plugins(
++                            &baseline_plugins,
++                            &staged_plugins,
++                            c.plugins.clone(),
++                            &self.baseline_plugin_owners,
++                            &fresh_owners,
++                        )
++                    } else {
++                        c.plugins.clone()
++                    };
                      let mut fresh = serde_json::to_value(&*c)?;
                      let mut baseline = baseline.clone();
                      let mut edited = edited.clone();
-@@ -1240,34 +1262,57 @@ impl SettingsView {
+@@ -1064,7 +1092,8 @@ impl SettingsView {
+         // wrote config wholesale, which a daemon never watches.
+         if self.scope == SettingsScope::Global {
+             let now_plugins = serde_json::to_value(&self.global_config.plugins).ok();
+-            if now_plugins.as_ref() != self.baseline_global.get("plugins") {
++            if plugin_owners_changed || now_plugins.as_ref() != self.baseline_global.get("plugins")
++            {
+                 crate::plugin::reload_registry();
+                 // The active set changed, so the virtual `plugin:<id>`
+                 // settings sections may have too.
+@@ -1240,34 +1269,82 @@ impl SettingsView {
      }
  }
  
 -fn same_plugin_lifecycle(
 -    base: &crate::session::PluginConfig,
 -    current: &crate::session::PluginConfig,
-+fn nix_plugin_ids() -> BTreeSet<String> {
-+    crate::plugin::registry()
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum PluginOwner {
++    Builtin,
++    Manual,
++    Nix,
++}
++
++type PluginOwners = BTreeMap<String, PluginOwner>;
++
++fn plugin_owners(registry: &PluginRegistry) -> PluginOwners {
++    registry
 +        .all()
 +        .iter()
-+        .filter(|plugin| plugin.nix_managed())
-+        .map(|plugin| plugin.id().to_owned())
++        .map(|plugin| {
++            let owner = if plugin.builtin() {
++                PluginOwner::Builtin
++            } else if plugin.nix_managed() {
++                PluginOwner::Nix
++            } else {
++                PluginOwner::Manual
++            };
++            (plugin.id().to_owned(), owner)
++        })
 +        .collect()
 +}
 +
++fn retained_owner(id: &str, baseline: &PluginOwners, fresh: &PluginOwners) -> Option<PluginOwner> {
++    let owner = *baseline.get(id)?;
++    (fresh.get(id) == Some(&owner)).then_some(owner)
++}
++
 +fn can_merge_plugin_settings(
-+    id: &str,
 +    base: Option<&PluginConfig>,
 +    current: Option<&PluginConfig>,
-+    nix_owner_retained: impl FnOnce(&str) -> Option<bool>,
++    owner: Option<PluginOwner>,
  ) -> bool {
 -    current.source == base.source && current.dev == base.dev && current.grant == base.grant
++    match owner {
++        Some(PluginOwner::Builtin) => return true,
++        None => return false,
++        Some(PluginOwner::Manual | PluginOwner::Nix) => {}
++    }
 +    let same_lifecycle = |base: &PluginConfig, current: &PluginConfig| {
 +        current.source == base.source && current.dev == base.dev && current.grant == base.grant
 +    };
-+    if crate::plugin::registry::is_builtin_id(id) {
-+        return true;
-+    }
 +    match (base, current) {
-+        (Some(base), Some(current)) => {
-+            same_lifecycle(base, current) && nix_owner_retained(id) != Some(false)
-+        }
-+        // A peer can materialize Nix settings without changing the owner.
++        (Some(base), Some(current)) => same_lifecycle(base, current),
++        // A peer can materialize settings without changing the owner.
 +        (None, current) => {
 +            current.is_none_or(|current| same_lifecycle(&PluginConfig::default(), current))
-+                && nix_owner_retained(id) == Some(true)
 +        }
 +        (Some(_), None) => false,
 +    }
@@ -2524,7 +3114,8 @@ index 75bcf21..9412dcc 100644
 +    baseline: &BTreeMap<String, PluginConfig>,
 +    staged: &BTreeMap<String, PluginConfig>,
 +    mut fresh: BTreeMap<String, PluginConfig>,
-+    nix_owner_retained: impl Fn(&str) -> Option<bool>,
++    baseline_owners: &PluginOwners,
++    fresh_owners: &PluginOwners,
 +) -> BTreeMap<String, PluginConfig> {
      for (id, edited) in staged {
 -        let default = crate::session::PluginConfig::default();
@@ -2543,12 +3134,16 @@ index 75bcf21..9412dcc 100644
 -            if !baseline.contains_key(id) || !same_plugin_lifecycle(base, current) {
 -                continue;
 -            }
-+        if !can_merge_plugin_settings(id, base_entry, fresh.get(id), &nix_owner_retained) {
++        if !can_merge_plugin_settings(
++            base_entry,
++            fresh.get(id),
++            retained_owner(id, baseline_owners, fresh_owners),
++        ) {
 +            continue;
          }
          let current = fresh.entry(id.clone()).or_default();
          if edited.enabled != base.enabled {
-@@ -1285,6 +1330,127 @@ fn merge_staged_plugins(
+@@ -1285,6 +1362,167 @@ fn merge_staged_plugins(
      fresh
  }
  
@@ -2556,7 +3151,11 @@ index 75bcf21..9412dcc 100644
 +mod plugin_settings_merge_tests {
 +    use super::*;
 +
-+    const ID: &str = "aoe.settings-fixture";
++    const ID: &str = "acme.settings-fixture";
++
++    fn nix_owners() -> PluginOwners {
++        BTreeMap::from([(ID.into(), PluginOwner::Nix)])
++    }
 +
 +    #[test]
 +    fn nix_first_settings_edit_merges_into_concurrent_state_entry() {
@@ -2583,7 +3182,8 @@ index 75bcf21..9412dcc 100644
 +                &BTreeMap::new(),
 +                &BTreeMap::from([(ID.into(), edited.clone())]),
 +                fresh,
-+                |id| (id == ID).then_some(true),
++                &nix_owners(),
++                &nix_owners(),
 +            );
 +            assert_eq!(merged[ID], expected);
 +        }
@@ -2602,80 +3202,169 @@ index 75bcf21..9412dcc 100644
 +            &BTreeMap::new(),
 +            &BTreeMap::from([(ID.into(), edited)]),
 +            BTreeMap::from([(ID.into(), peer.clone())]),
-+            |id| (id == ID).then_some(true),
++            &nix_owners(),
++            &nix_owners(),
 +        );
 +        peer.enabled = false;
 +        assert_eq!(merged[ID], peer);
 +    }
 +
 +    #[test]
-+    fn nix_first_edit_rejects_manual_ownership_changes() {
++    fn nix_first_edit_preserves_concurrent_lifecycle_metadata() {
 +        let edited = PluginConfig {
 +            enabled: false,
 +            ..PluginConfig::default()
 +        };
-+        for (peer, owner_retained) in [
-+            // A readable manual collision can shadow Nix even without config metadata.
-+            (PluginConfig::default(), Some(false)),
-+            (PluginConfig::default(), None),
-+            (
-+                PluginConfig {
-+                    source: Some("gh:acme/manual".into()),
-+                    ..PluginConfig::default()
-+                },
-+                Some(true),
-+            ),
-+            (
-+                PluginConfig {
-+                    dev: true,
-+                    ..PluginConfig::default()
-+                },
-+                Some(true),
-+            ),
-+            (
-+                PluginConfig {
-+                    grant: Some(crate::session::CapabilityGrant {
-+                        manifest_hash: "sha256:abc".into(),
-+                        capabilities: vec!["net".into()],
-+                        env_policy: None,
-+                        granted_at: crate::time::Timestamp::now(),
-+                    }),
-+                    ..PluginConfig::default()
-+                },
-+                Some(true),
-+            ),
++        for peer in [
++            PluginConfig {
++                source: Some("gh:acme/manual".into()),
++                ..PluginConfig::default()
++            },
++            PluginConfig {
++                dev: true,
++                ..PluginConfig::default()
++            },
++            PluginConfig {
++                grant: Some(crate::session::CapabilityGrant {
++                    manifest_hash: "sha256:abc".into(),
++                    capabilities: vec!["net".into()],
++                    env_policy: None,
++                    granted_at: crate::time::Timestamp::now(),
++                }),
++                ..PluginConfig::default()
++            },
 +        ] {
 +            let fresh = BTreeMap::from([(ID.into(), peer)]);
 +            let merged = merge_staged_plugins(
 +                &BTreeMap::new(),
 +                &BTreeMap::from([(ID.into(), edited.clone())]),
 +                fresh.clone(),
-+                |id| if id == ID { owner_retained } else { None },
++                &nix_owners(),
++                &nix_owners(),
 +            );
 +            assert_eq!(merged, fresh);
 +        }
 +    }
 +
 +    #[test]
-+    fn nix_edit_with_existing_state_rejects_manual_collision() {
-+        let baseline = BTreeMap::from([(ID.into(), PluginConfig::default())]);
-+        let edited = PluginConfig {
-+            enabled: false,
-+            ..PluginConfig::default()
-+        };
-+        let merged = merge_staged_plugins(
-+            &baseline,
-+            &BTreeMap::from([(ID.into(), edited)]),
-+            baseline.clone(),
-+            |id| (id == ID).then_some(false),
++    fn settings_follow_the_loaded_owner_even_without_source_metadata() {
++        use crate::plugin::{featured::FeaturedIndex, integrity::tree_hash};
++
++        let fixture = tempfile::tempdir().unwrap();
++        let catalog = fixture.path().join("catalog");
++        let manual = fixture.path().join("manual");
++        let catalog_dir = catalog.join("plugins").join(ID);
++        let manual_dir = manual.join(ID);
++        std::fs::create_dir_all(&catalog_dir).unwrap();
++        let manifest =
++            format!("id = \"{ID}\"\nname = \"Fixture\"\nversion = \"1.0.0\"\napi_version = 4\n");
++        std::fs::write(catalog_dir.join("aoe-plugin.toml"), &manifest).unwrap();
++        let hash = tree_hash(&catalog_dir).unwrap();
++        let index = format!(
++            "[plugins.\"{ID}\"]\nsource = \"gh:acme/fixture\"\nversions = {{ \"1.0.0\" = \"{hash}\" }}"
 +        );
-+        assert_eq!(merged, baseline);
++        let config = Config::default();
++        let load = |nix_root| {
++            let registry = PluginRegistry::load_from(
++                &config,
++                Ok(manual.clone()),
++                nix_root,
++                FeaturedIndex::from_toml_str(&index),
++            );
++            plugin_owners(&registry)
++        };
++        let nix = load(Some(catalog.as_path()));
++        std::fs::create_dir_all(&manual_dir).unwrap();
++        std::fs::write(manual_dir.join("aoe-plugin.toml"), &manifest).unwrap();
++        let local = load(Some(catalog.as_path()));
++        std::fs::remove_dir_all(&manual_dir).unwrap();
++        let missing = load(None);
++        assert!(nix.contains_key(ID));
++        assert!(local.contains_key(ID));
++        assert!(!missing.contains_key(ID));
++
++        let staged = BTreeMap::from([(
++            ID.into(),
++            PluginConfig {
++                enabled: false,
++                ..PluginConfig::default()
++            },
++        )]);
++        for baseline in [
++            BTreeMap::new(),
++            BTreeMap::from([(ID.into(), PluginConfig::default())]),
++        ] {
++            for (before, after) in [(&nix, &local), (&local, &nix), (&nix, &missing)] {
++                assert_eq!(
++                    merge_staged_plugins(&baseline, &staged, baseline.clone(), before, after),
++                    baseline
++                );
++            }
++            assert_eq!(
++                merge_staged_plugins(&baseline, &staged, baseline.clone(), &local, &local),
++                staged
++            );
++        }
 +    }
 +}
 +
  /// Report accepted enabled changes; removal is not an implicit enable.
  fn plugin_enabled_changes(
      before: Option<&serde_json::Value>,
+@@ -1669,10 +1907,18 @@ mod dirty_tracking_tests {
+     #[test]
+     #[serial]
+     fn resync_after_plugin_mutation_preserves_staged_edits() {
++        let _reload = crate::plugin::ReloadRegistryOnDrop;
+         let (_home, _temp, mut view) = fresh_view();
+         view.scope = SettingsScope::Global;
++        let plugin_dir = crate::plugin::plugins_dir().unwrap().join("acme.resync");
++        std::fs::create_dir_all(&plugin_dir).unwrap();
++        std::fs::write(
++            plugin_dir.join("aoe-plugin.toml"),
++            "id = \"acme.resync\"\nname = \"Resync\"\nversion = \"1.0.0\"\napi_version = 4\n",
++        )
++        .unwrap();
+         update_config(|c| {
+-            let a = c.plugins.entry("a".into()).or_default();
++            let a = c.plugins.entry("acme.resync".into()).or_default();
+             a.source = Some("/fixture/a".into());
+             a.grant = Some(crate::session::CapabilityGrant {
+                 manifest_hash: "sha256:abc".into(),
+@@ -1682,20 +1928,21 @@ mod dirty_tracking_tests {
+             });
+         })
+         .unwrap();
++        crate::plugin::reload_registry();
+         view.global_config = Config::load().unwrap();
+         view.snapshot_baseline();
+ 
+         view.global_config
+             .plugins
+-            .entry("a".to_string())
++            .entry("acme.resync".into())
+             .or_default()
+             .enabled = false;
+         view.recompute_dirty();
+         assert!(view.has_changes);
+ 
+-        // A lifecycle operation dismisses an update for "a" and installs "b".
++        // A peer dismisses an update and writes a config entry for another plugin.
+         crate::session::config::update_config(|c| {
+-            let a = c.plugins.entry("a".to_string()).or_default();
++            let a = c.plugins.entry("acme.resync".into()).or_default();
+             a.dismissed_update = Some("fresh-fingerprint".into());
+             c.plugins.entry("b".to_string()).or_default().enabled = true;
+         })
+@@ -1703,7 +1950,7 @@ mod dirty_tracking_tests {
+ 
+         view.resync_after_plugin_mutation();
+ 
+-        let a = view.global_config.plugins.get("a").expect("a survives");
++        let a = view.global_config.plugins.get("acme.resync").unwrap();
+         assert!(!a.enabled, "the staged toggle must survive the resync");
+         assert_eq!(a.dismissed_update.as_deref(), Some("fresh-fingerprint"));
+         assert!(
 diff --git a/aoe-daemon-client/src/error.rs b/aoe-daemon-client/src/error.rs
 index 18f1c9d..15ad725 100644
 --- a/aoe-daemon-client/src/error.rs

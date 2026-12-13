@@ -51,14 +51,19 @@ let
       (previousAttrs: {
         patches = package.aoeUnwrapped.patches;
         env = (previousAttrs.env or { }) // (package.aoeUnwrapped.env or { });
-        checkPhaseCargoCommand = lib.concatStringsSep " " [
-          "cargoWithProfile test --locked --package agent-of-empires --package aoe-daemon-client --lib --"
-          "nix_catalog_ nix_featured_discovery ownership_change_ plugin_settings_merge_tests"
-          "managed_worker_ managed_plugin_refusal plugin_failures_use_fixed_headers"
-          "reconcile_plans_only_exactly_granted_nix_workers nix_freebuf_ every_error_code_round_trips"
-          "local_plugin_jobs_pin_consent_and_preserve_dev_source plugin_manager::mouse_tests"
-          "--test-threads=1"
-        ];
+        checkPhase = ''
+          runHook preCheck
+          cargoWithProfile test --locked --package agent-of-empires --package aoe-daemon-client --lib -- \
+            nix_catalog_ nix_featured_discovery ownership_change_ plugin_settings_merge_tests \
+            managed_worker_ managed_plugin_refusal plugin_failures_use_fixed_headers \
+            reconcile_plans_only_exactly_granted_nix_workers nix_freebuf_ every_error_code_round_trips \
+            local_plugin_jobs_pin_consent_and_preserve_dev_source plugin_manager::mouse_tests \
+            lifecycle_jobs_start_and_stop_live_workers daemon_update_survives_tui_runtime_shutdown \
+            plugin::host::tests::restart_worker plugin::host::tests::reconcile_ \
+            legacy_dev_install_unlinks_only_a_corroborated_entry \
+            --test-threads=1
+          runHook postCheck
+        '';
       });
   web = package.aoeWebFrontend.overrideAttrs (previousAttrs: {
     pname = "${previousAttrs.pname}-test";
@@ -125,6 +130,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         managed = {line.split()[0]: line for line in result.stdout.splitlines()
                    if line.startswith("agent-of-empires.")}
         assert set(managed) == set(expected), result.stdout
+        assert aoe("outdated").stdout.strip() == "No plugins can be updated through AoE."
         for plugin, metadata in expected.items():
             versions = featured[plugin]["versions"]
             latest = max(versions, key=lambda version: tuple(map(int, version.split("."))))
