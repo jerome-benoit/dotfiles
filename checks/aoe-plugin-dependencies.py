@@ -124,6 +124,15 @@ class DependencyRefreshTests(unittest.TestCase):
         offline_sources = {_PREFIX + "aoe-freebuf": self.new, _PREFIX + "cron": self.root / "unavailable"}
         check_lock_pins(self.pins, offline_sources)
         before = deepcopy(self.pins)
+        for hook in ("postinstall", "prepare"):
+            with self.subTest(hook=hook):
+                (self.new / "package.json").write_text(json.dumps({**root, "scripts": {hook: "node generate.mjs"}}))
+                with self.assertRaisesRegex(ValueError, f"unsupported npm install hooks: {hook}"):
+                    check_lock_pins(self.pins, offline_sources)
+                with self.assertRaisesRegex(ValueError, f"unsupported npm install hooks: {hook}"):
+                    self.refresh("aoe-freebuf")
+                self.assertEqual(self.pins, before)
+        (self.new / "package.json").write_text(json.dumps(root))
         for parent, dep, spec in (("root", "typescript", "^5.2"), ("@types/node", "undici-types", "~6.1.0"),
                                   ("@types/node", "typescript", "5.2.0")):
             with self.subTest(parent=parent, dependency=dep, constraint=spec):
@@ -340,10 +349,29 @@ requires-dist = [{ name = "pyyaml", specifier = ">=6.0.2" }]
             (source / "src").mkdir()
             (source / "src/reminders.py").write_text('COMMAND = ["remindctl", "show", "all"]\n')
             (source / "README.md").write_text("Requires remindctl.\n")
-        self.pins["remindctl"] = {"url": "pinned-archive", "hash": "pinned-hash"}
+        pin = {
+            "url": "https://github.com/openclaw/remindctl/releases/download/v0.4.0/remindctl-macos.zip",
+            "hash": "sha256:" + "a" * 64,
+        }
         (self.new / "README.md").write_text("Requires remindctl.\n\nExtra documentation.\n")
-        self.refresh("reminders")
-        self.assertEqual(self.pins["remindctl"]["hash"], "pinned-hash")
+        for verify in (True, False):
+            with self.subTest(verify=verify):
+                with self.assertRaisesRegex(ValueError, "missing or malformed independent remindctl pin"):
+                    self.refresh("reminders", verify=verify)
+                self.pins["remindctl"] = {**pin, "hash": "invalid"}
+                with self.assertRaisesRegex(ValueError, "invalid independent remindctl archive"):
+                    self.refresh("reminders", verify=verify)
+                self.pins["remindctl"] = pin.copy()
+                command = ["nix", "store", "prefetch-file", "--expected-hash", pin["hash"], pin["url"]]
+                with patch("aoe_plugin_dependencies.subprocess.run",
+                           side_effect=subprocess.CalledProcessError(1, command)):
+                    with self.assertRaisesRegex(ValueError, "reminders:.*returned non-zero"):
+                        self.refresh("reminders", verify=verify)
+                with patch("aoe_plugin_dependencies.subprocess.run") as prefetch:
+                    self.refresh("reminders", verify=verify)
+                prefetch.assert_called_once_with(command, check=True, stdout=subprocess.DEVNULL, timeout=300)
+                self.assertEqual(self.pins.pop("remindctl"), pin)
+        self.pins["remindctl"] = pin
         (self.new / "src/reminders.py").write_text('COMMAND = ["remindctl", "list", "--new-flag"]\n')
         with self.assertRaisesRegex(ValueError, "review the independent remindctl pin"):
             self.refresh("reminders")

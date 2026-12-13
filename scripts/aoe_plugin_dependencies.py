@@ -21,6 +21,8 @@ _NPM_ROOTS = {"@types/node", "typescript"}
 _NPM_PACKAGES = _NPM_ROOTS | {"undici-types"}
 _NPM_DEV = _NPM_ROOTS | {"@eslint/js", "eslint", "typescript-eslint", "vitest"}
 _NPM_EXTRA = {"optionalDependencies", "peerDependencies", "bundleDependencies", "bundledDependencies", "workspaces"}
+_NPM_INSTALL_HOOKS = {"preinstall", "install", "postinstall", "prepublish", "preprepare",
+                      "prepare", "postprepare", "dependencies"}
 _NPM_NUMBER = r"(?:0|[1-9][0-9]{0,14})"
 _NPM_PRERELEASE = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 _NPM_VERSION = re.compile(
@@ -84,6 +86,8 @@ def _freebuf(source):
     _require(lock["lockfileVersion"] == 3 and not (source / "npm-shrinkwrap.json").exists(),
              "expected a v3 npm package lock")
     _require(not (source / ".npmrc").exists(), "unsupported npm configuration")
+    hooks = manifest.get("scripts", {}).keys() & _NPM_INSTALL_HOOKS
+    _require(not hooks, f"unsupported npm install hooks: {', '.join(sorted(hooks))}")
     for key in ("name", "version", "bin", "devDependencies"):
         _require(root[key] == manifest[key], f"package.json and package-lock.json disagree on {key}")
     for data in (root, manifest):
@@ -385,6 +389,20 @@ def _cargo_hash(env):
     return mismatch[0]
 
 
+def _verify_remindctl(pin):
+    _require(pin is not None and pin.keys() == {"url", "hash"},
+             "missing or malformed independent remindctl pin")
+    _require(re.fullmatch(
+        r"https://github\.com/openclaw/remindctl/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/remindctl-macos\.zip",
+        pin["url"],
+    ) and re.fullmatch(r"sha256:" + _SHA256 + "|" + _SRI256, pin["hash"]),
+             "invalid independent remindctl archive URL or hash")
+    subprocess.run(
+        ["nix", "store", "prefetch-file", "--expected-hash", pin["hash"], pin["url"]],
+        check=True, stdout=subprocess.DEVNULL, timeout=300,
+    )
+
+
 def _reminders_contract(source):
     # Upstream uses an external executable from PATH and has no binary lock.
     # Keep our independent pin only across updates that leave its consumers,
@@ -427,9 +445,10 @@ def refresh_dependencies(pins, changes, *, root, verify=False):
             elif plugin == _REMINDERS:
                 _require(_reminders_contract(old) == _reminders_contract(new),
                          "Reminders runtime inputs changed; review the independent remindctl pin")
+                _verify_remindctl(pins.get("remindctl"))
             else:
                 _require(worker in _STATIC, "no dependency recipe for plugin")
-        except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
+        except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
             raise ValueError(f"{plugin}: {error}") from error
     if python:
         updates["pythonWheels"] = _python_pins(pins["pythonWheels"], python, yaml)

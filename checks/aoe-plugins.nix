@@ -65,6 +65,9 @@ let
             local_plugin_jobs_pin_consent_and_preserve_dev_source plugin_manager::mouse_tests \
             lifecycle_jobs_start_and_stop_live_workers daemon_update_survives_tui_runtime_shutdown \
             plugin::host::tests::restart_worker plugin::host::tests::reconcile_ \
+            session_events_reach_only_the_published_copy_after_nix_fallback \
+            same_manifest_update_is_reconciled_once \
+            installed_selection_follows_nix_fallback_then_clamps_when_id_disappears \
             committed_disable_recovers_crashed_worker_during_another_restart \
             legacy_dev_install_unlinks_only_a_corroborated_entry \
             settings_loads_manual_plugin_missing_from_registry_cache \
@@ -81,6 +84,7 @@ let
     buildPhase = ''
       runHook preBuild
       npm run test:unit -- \
+        src/components/settings/PluginMarketplace.test.tsx \
         src/components/settings/__tests__/{PluginsSettings,PluginJobProgressModal}.test.tsx
       runHook postBuild
     '';
