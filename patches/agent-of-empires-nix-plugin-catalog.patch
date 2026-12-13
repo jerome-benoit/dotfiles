@@ -1,7 +1,122 @@
 # base: agent-of-empires/agent-of-empires 455f0604bae0f983e08085bda534f64483fdc443
 # intent: expose Nix-provisioned featured plugins without writing manual installation metadata.
+diff --git a/aoe-daemon-client/src/error.rs b/aoe-daemon-client/src/error.rs
+index 18f1c9d..2dcb997 100644
+--- a/aoe-daemon-client/src/error.rs
++++ b/aoe-daemon-client/src/error.rs
+@@ -22,6 +22,7 @@ pub enum ApiErrorCode {
+     PluginTreeHashMismatch,
+     PluginJobActive,
+     PluginAlreadyInstalled,
++    PluginManagedByNix,
+     LifecycleLocked,
+     TrashIncomplete,
+     LifecycleSuperseded,
+@@ -130,6 +131,7 @@ impl ApiErrorCode {
+             Self::PluginTreeHashMismatch => "plugin_tree_hash_mismatch",
+             Self::PluginJobActive => "plugin_job_active",
+             Self::PluginAlreadyInstalled => "plugin_already_installed",
++            Self::PluginManagedByNix => "plugin_managed_by_nix",
+             Self::LifecycleLocked => "lifecycle_locked",
+             Self::TrashIncomplete => "trash_incomplete",
+             Self::LifecycleSuperseded => "lifecycle_superseded",
+@@ -238,6 +240,7 @@ impl ApiErrorCode {
+             | Self::AgentHooksNotApproved
+             | Self::PluginJobActive
+             | Self::PluginAlreadyInstalled
++            | Self::PluginManagedByNix
+             | Self::GroupNotEmpty
+             | Self::SessionNotRunning
+             | Self::SessionRunning
+@@ -345,6 +348,7 @@ impl ApiErrorCode {
+             b"plugin_tree_hash_mismatch" => Self::PluginTreeHashMismatch,
+             b"plugin_job_active" => Self::PluginJobActive,
+             b"plugin_already_installed" => Self::PluginAlreadyInstalled,
++            b"plugin_managed_by_nix" => Self::PluginManagedByNix,
+             b"lifecycle_locked" => Self::LifecycleLocked,
+             b"trash_incomplete" => Self::TrashIncomplete,
+             b"lifecycle_superseded" => Self::LifecycleSuperseded,
+@@ -811,6 +815,13 @@ mod tests {
+                 Some(ApiErrorCode::PluginJobActive),
+             ),
+             (StatusCode::BAD_GATEWAY, "plugin_job_active", false, None),
++            (
++                StatusCode::CONFLICT,
++                "plugin_managed_by_nix",
++                false,
++                Some(ApiErrorCode::PluginManagedByNix),
++            ),
++            (StatusCode::BAD_GATEWAY, "plugin_managed_by_nix", false, None),
+             (
+                 StatusCode::CONFLICT,
+                 "account_swap_unavailable",
+@@ -1104,6 +1115,7 @@ mod tests {
+             PluginTreeHashMismatch,
+             PluginJobActive,
+             PluginAlreadyInstalled,
++            PluginManagedByNix,
+             LifecycleLocked,
+             TrashIncomplete,
+             LifecycleSuperseded,
+diff --git a/src/acp/client/http.rs b/src/acp/client/http.rs
+index 3b9ad48..3a12f8f 100644
+--- a/src/acp/client/http.rs
++++ b/src/acp/client/http.rs
+@@ -138,6 +138,8 @@ pub enum HttpError {
+     PluginJobActive,
+     #[error("plugin is already installed; run `aoe plugin update <id>` or `aoe plugin uninstall <id>` on the same Daemon endpoint")]
+     PluginAlreadyInstalled,
++    #[error("plugin is managed by Nix; change the Nix plugin catalog instead")]
++    PluginManagedByNix,
+     #[error("subagent cannot be cancelled")]
+     SubagentNotCancellable,
+     #[error(
+@@ -1551,6 +1553,7 @@ fn classify_code(
+         (_, Some(ApiErrorCode::PluginTreeHashMismatch)) => HttpError::PluginTreeHashMismatch,
+         (_, Some(ApiErrorCode::PluginJobActive)) => HttpError::PluginJobActive,
+         (_, Some(ApiErrorCode::PluginAlreadyInstalled)) => HttpError::PluginAlreadyInstalled,
++        (_, Some(ApiErrorCode::PluginManagedByNix)) => HttpError::PluginManagedByNix,
+         (_, Some(ApiErrorCode::NoRevive)) => HttpError::RevivalRequired,
+         (_, Some(ApiErrorCode::PendingTargetGone)) => HttpError::ApprovalGone,
+         (_, Some(ApiErrorCode::SmartRenameSkipped)) => HttpError::SmartRenameSkipped,
+@@ -2752,6 +2755,8 @@ mod tests {
+             (409, "plugin_job_active"),
+             (409, "plugin_already_installed"),
+             (502, "plugin_already_installed"),
++            (409, "plugin_managed_by_nix"),
++            (502, "plugin_managed_by_nix"),
+         ] {
+             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+             let address = listener.local_addr().unwrap();
+@@ -2770,7 +2775,7 @@ mod tests {
+             let client =
+                 HttpClient::new(endpoint(&format!("http://{address}"), Some("token"))).unwrap();
+             let error = tokio::time::timeout(Duration::from_secs(2), async {
+-                if code == "plugin_job_active" {
++                if matches!(code, "plugin_job_active" | "plugin_managed_by_nix") {
+                     client.uninstall_plugin("acme.fixture").await.err().unwrap()
+                 } else {
+                     client
+@@ -2791,9 +2796,16 @@ mod tests {
+                 (502, "preview_failed", HttpError::PluginPreviewFailed)
+                 | (409, "plugin_job_active", HttpError::PluginJobActive)
+                 | (409, "plugin_already_installed", HttpError::PluginAlreadyInstalled) => {}
+-                (502, "plugin_already_installed", HttpError::Server { body, .. }) => {
++                (
++                    502,
++                    "plugin_already_installed" | "plugin_managed_by_nix",
++                    HttpError::Server { body, .. },
++                ) => {
+                     assert!(body.is_empty());
+                 }
++                (409, "plugin_managed_by_nix", HttpError::PluginManagedByNix) => {
++                    assert!(error.to_string().contains("change the Nix plugin catalog"));
++                }
+                 // Each refusal keeps its own reason, so the Client never falls
+                 // back to the generic "check GitHub access" preview hint.
+                 (502, "plugin_reserved_namespace", HttpError::PluginReservedNamespace) => {
 diff --git a/src/cli/plugin.rs b/src/cli/plugin.rs
-index 9aa3553e1..bbaca5d56 100644
+index 9aa3553..7bb640d 100644
 --- a/src/cli/plugin.rs
 +++ b/src/cli/plugin.rs
 @@ -210,7 +210,13 @@ fn run_info(id: &str) -> Result<()> {
@@ -19,8 +134,111 @@ index 9aa3553e1..bbaca5d56 100644
          println!("  source:     {source}");
      }
      if m.capabilities.is_empty() {
+@@ -447,7 +453,7 @@ fn submission(
+         Err(error) if matches!(&error,
+             HttpError::Unauthorized | HttpError::ReadOnly | HttpError::LocalPluginSourceRequired
+                 | HttpError::PluginJobActive
+-                | HttpError::PluginAlreadyInstalled
++                | HttpError::PluginAlreadyInstalled | HttpError::PluginManagedByNix
+                 | HttpError::Daemon(crate::daemon::DaemonClientError::InvalidPathSegment)
+         ) || matches!(&error, HttpError::Server { status, .. }
+             if status.is_client_error() && *status != reqwest::StatusCode::REQUEST_TIMEOUT) => Err(error.into()),
+@@ -556,6 +562,17 @@ mod tests {
+         Arc,
+     };
+ 
++    #[test]
++    fn managed_plugin_refusal_gives_catalog_instructions_without_uncertainty() {
++        let refusal = submission(Err(HttpError::PluginManagedByNix))
++            .err()
++            .expect("the submission must report the refusal");
++        assert_eq!(
++            refusal.to_string(),
++            "plugin is managed by Nix; change the Nix plugin catalog instead"
++        );
++    }
++
+     #[cfg(unix)]
+     #[tokio::test]
+     #[serial_test::serial]
+diff --git a/src/plugin/discover.rs b/src/plugin/discover.rs
+index ba448f6..0ecc2fc 100644
+--- a/src/plugin/discover.rs
++++ b/src/plugin/discover.rs
+@@ -82,7 +82,7 @@ pub async fn discover(query: Option<&str>) -> Result<Vec<DiscoveryResult>> {
+     let repos = client.search_repositories(&q, 30).await?;
+ 
+     let featured = FeaturedIndex::load()?;
+-    let installed = installed_slugs();
++    let installed = installed_slugs(super::registry().all(), &featured);
+     let badged = badge_repos(repos, &featured, &installed);
+     let probes = probe_unvetted(&badged).await;
+     Ok(rank(drop_missing(badged, &probes)))
+@@ -181,11 +181,17 @@ fn drop_missing(
+         .collect()
+ }
+ 
+-fn installed_slugs() -> Vec<String> {
+-    super::registry()
+-        .all()
++fn installed_slugs(plugins: &[super::LoadedPlugin], featured: &FeaturedIndex) -> Vec<String> {
++    plugins
+         .iter()
+-        .filter_map(|p| p.source.as_deref())
++        .filter_map(|plugin| {
++            if plugin.nix_managed() {
++                // Use the catalog for discovery only; this install has no fetch source.
++                featured.get(plugin.id()).map(|entry| entry.source.as_str())
++            } else {
++                plugin.source.as_deref()
++            }
++        })
+         .filter_map(|s| PluginSource::parse(s).ok())
+         .filter(|s| matches!(s, PluginSource::Github { .. }))
+         .map(|s| s.slug().to_ascii_lowercase())
+@@ -547,6 +553,40 @@ mod tests {
+         assert!(dropped.is_empty(), "a non owner/repo result is dropped");
+     }
+ 
++    #[test]
++    fn nix_featured_discovery_matches_catalog_source_without_install_metadata() {
++        let index = featured("gh:Acme/Widget");
++        let plugin = crate::plugin::LoadedPlugin {
++            manifest: aoe_plugin_api::PluginManifest::from_toml_str(
++                "id = \"x.y\"\nname = \"Widget\"\nversion = \"1.0.0\"\napi_version = 2\n",
++            )
++            .unwrap(),
++            enabled: false,
++            trust: aoe_plugin_api::TrustLevel::Community,
++            validation: crate::plugin::registry::ValidationState::NixFeatured,
++            source: None,
++            dir: None,
++            manifest_hash: String::new(),
++            granted: false,
++        };
++        let repo = || vec![repo("acme/widget", 1)];
++        let installed = installed_slugs(std::slice::from_ref(&plugin), &index);
++        let result = &badge_repos(repo(), &index, &installed)[0];
++        assert_eq!(result.badge, DiscoveryBadge::Installed);
++        assert!(result.featured);
++
++        let local = crate::plugin::LoadedPlugin {
++            validation: crate::plugin::registry::ValidationState::Local,
++            source: Some("/local/widget".into()),
++            ..plugin
++        };
++        let installed = installed_slugs(&[local], &index);
++        assert_eq!(
++            badge_repos(repo(), &index, &installed)[0].badge,
++            DiscoveryBadge::Featured
++        );
++    }
++
+     #[test]
+     fn classify_maps_only_404_to_missing() {
+         let cases = [
 diff --git a/src/plugin/host.rs b/src/plugin/host.rs
-index 70509dbf9..e9439b40d 100644
+index 70509db..e9439b4 100644
 --- a/src/plugin/host.rs
 +++ b/src/plugin/host.rs
 @@ -1070,8 +1070,14 @@ impl PluginHost {
@@ -41,7 +259,7 @@ index 70509dbf9..e9439b40d 100644
              crate::plugin::NodeEnv::new()
          };
 diff --git a/src/plugin/install.rs b/src/plugin/install.rs
-index 9690b0af0..6b4bc611d 100644
+index 9690b0a..6b4bc61 100644
 --- a/src/plugin/install.rs
 +++ b/src/plugin/install.rs
 @@ -903,9 +903,7 @@ async fn prepare_install(
@@ -172,7 +390,7 @@ index 9690b0af0..6b4bc611d 100644
  /// unknown installed plugin counts as changed.
  fn suggestions_spec_changed(current: Option<&LoadedPlugin>, next: &PluginManifest) -> bool {
 diff --git a/src/plugin/mod.rs b/src/plugin/mod.rs
-index 1ae28ed49..ee80cd902 100644
+index 1ae28ed..4dc7f58 100644
 --- a/src/plugin/mod.rs
 +++ b/src/plugin/mod.rs
 @@ -15,6 +15,7 @@ pub mod fetch;
@@ -194,46 +412,133 @@ index 1ae28ed49..ee80cd902 100644
  static REMOTE_EXPOSURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
  
  /// Called by `aoe serve --remote`; dev plugins then refuse to spawn workers.
-@@ -58,7 +63,10 @@ pub(crate) fn remote_exposure() -> bool {
+@@ -58,12 +63,18 @@ pub(crate) fn remote_exposure() -> bool {
  pub(crate) type NodeEnv = Vec<(&'static str, std::ffi::OsString)>;
  
  fn resolve_node() -> Option<crate::acp::node::ResolvedNode> {
 -    let config = crate::session::Config::load_or_warn();
-+    resolve_node_with_config(&crate::session::Config::load_or_warn())
+-    let app_dir = crate::session::get_app_dir().ok()?;
+-    let node = crate::acp::node::resolve(&config.acp.node_path, &app_dir).ok()?;
++    resolve_node_with_config(&crate::session::Config::load_or_warn()).ok()
 +}
 +
-+fn resolve_node_with_config(config: &crate::session::Config) -> Option<crate::acp::node::ResolvedNode> {
-     let app_dir = crate::session::get_app_dir().ok()?;
-     let node = crate::acp::node::resolve(&config.acp.node_path, &app_dir).ok()?;
++fn resolve_node_with_config(
++    config: &crate::session::Config,
++) -> anyhow::Result<crate::acp::node::ResolvedNode> {
++    let app_dir = crate::session::get_app_dir()?;
++    let node = crate::acp::node::resolve(&config.acp.node_path, &app_dir)?;
      // Builds and workers run in their own cwd, so a relative or bare path must not reach them.
-@@ -95,6 +103,21 @@ pub(crate) fn node_env() -> NodeEnv {
+-    let path = absolute_node_path(&node.path, std::env::var_os("PATH"))?;
+-    Some(crate::acp::node::ResolvedNode { path, ..node })
++    let path = absolute_node_path(&node.path, std::env::var_os("PATH"))
++        .ok_or_else(|| anyhow::anyhow!("cannot resolve Node executable {}", node.path.display()))?;
++    Ok(crate::acp::node::ResolvedNode { path, ..node })
+ }
+ 
+ fn absolute_node_path(
+@@ -95,6 +106,39 @@ pub(crate) fn node_env() -> NodeEnv {
          .unwrap_or_default()
  }
  
 +fn worker_node_env(nix_managed: bool) -> NodeEnv {
 +    if let Some(node) = option_env!("AOE_NIX_PLUGIN_NODE").filter(|_| nix_managed) {
-+        let config = crate::session::Config::load_or_warn();
-+        if config.acp.node_path.is_empty()
-+            && !std::env::var("AOE_ACP_NODE").is_ok_and(|value| !value.is_empty())
-+        {
-+            return node_env_for(std::path::Path::new(node));
-+        }
-+        return resolve_node_with_config(&config)
-+            .map(|node| node_env_for(&node.path))
-+            .unwrap_or_default();
++        return managed_worker_node_env(
++            std::path::Path::new(node),
++            &crate::session::Config::load_or_warn(),
++        );
 +    }
 +    node_env()
++}
++
++fn managed_worker_node_env(pinned_node: &std::path::Path, config: &crate::session::Config) -> NodeEnv {
++    let env_override = std::env::var_os("AOE_ACP_NODE").filter(|value| !value.is_empty());
++    if env_override
++        .as_ref()
++        .is_some_and(|value| value.to_str().is_none())
++    {
++        tracing::warn!(target: "plugin", "AOE_ACP_NODE is not UTF-8; using packaged Node for the Nix-managed plugin");
++    } else if env_override.is_some() || !config.acp.node_path.is_empty() {
++        match resolve_node_with_config(config) {
++            Ok(node) => {
++                let env = node_env_for(&node.path);
++                if !env.is_empty() {
++                    return env;
++                }
++            }
++            Err(error) => {
++                tracing::warn!(target: "plugin", error = %crate::logging::redact(&error.to_string()), "invalid ACP Node override; using packaged Node for the Nix-managed plugin");
++            }
++        }
++    }
++    node_env_for(pinned_node)
 +}
 +
  fn node_env_for(node: &std::path::Path) -> NodeEnv {
      let mut env = vec![("AOE_NODE", node.as_os_str().to_owned())];
      if let Some(bin_dir) = node.parent() {
+@@ -335,6 +379,56 @@ mod node_env_tests {
+         assert_eq!(std::env::split_paths(&path).next().unwrap(), temp.path());
+     }
+ 
++    #[cfg(unix)]
++    #[test]
++    #[serial_test::serial]
++    fn managed_worker_uses_valid_acp_override_or_packaged_node() {
++        use crate::plugin::launch::{LaunchResolver, OsLaunchResolver};
++        use crate::session::test_support::{isolate_app_dir, EnvGuard};
++        use std::ffi::OsStr;
++        use std::os::unix::ffi::OsStrExt;
++
++        let _home = isolate_app_dir();
++        let packaged = tempfile::tempdir().unwrap();
++        let pinned = super::write_fake_node(packaged.path(), "node");
++        let host = tempfile::tempdir().unwrap();
++        let override_node = super::write_fake_node(host.path(), "custom-node");
++        super::write_fake_node(host.path(), "node");
++        let missing = host.path().join("missing");
++        let mut config = crate::session::Config::default();
++        for (env, setting, expected) in [
++            (Path::new(""), Path::new(""), pinned.as_path()),
++            (Path::new(""), missing.as_path(), pinned.as_path()),
++            (
++                Path::new(""),
++                override_node.as_path(),
++                override_node.as_path(),
++            ),
++            (missing.as_path(), override_node.as_path(), pinned.as_path()),
++            (
++                override_node.as_path(),
++                missing.as_path(),
++                override_node.as_path(),
++            ),
++            (
++                Path::new(OsStr::from_bytes(b"invalid-\xFF")),
++                override_node.as_path(),
++                pinned.as_path(),
++            ),
++        ] {
++            let _env = EnvGuard::set(&[("AOE_ACP_NODE", env), ("PATH", host.path())]);
++            config.acp.node_path = setting.to_str().unwrap().to_owned();
++            let node_env = super::managed_worker_node_env(&pinned, &config);
++            let path = node_env.iter().find(|(key, _)| *key == "PATH").unwrap();
++            assert_eq!(
++                std::env::split_paths(&path.1).next().as_deref(),
++                expected.parent()
++            );
++            let resolver = OsLaunchResolver::new(node_env);
++            assert_eq!(resolver.which("node").as_deref(), Some(expected));
++        }
++    }
++
+     #[test]
+     fn node_env_sets_aoe_node_and_leads_path_with_its_dir() {
+         let env = node_env_for(Path::new("/opt/aoe/node/bin/node"));
 diff --git a/src/plugin/nix_catalog.rs b/src/plugin/nix_catalog.rs
 new file mode 100644
-index 000000000..9a58a8f9c
+index 0000000..368bc3e
 --- /dev/null
 +++ b/src/plugin/nix_catalog.rs
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,262 @@
 +//! Compiled-in location of the immutable Nix plugin catalog.
 +
 +use std::collections::BTreeMap;
@@ -339,9 +644,14 @@ index 000000000..9a58a8f9c
 +            continue;
 +        };
 +        // A manual or builtin plugin wins before considering catalog bytes or grants.
-+        if plugins.iter().any(|plugin| plugin.id() == id)
-+            || manual_root.is_some_and(|root| manual_tree_owns(root, id))
-+        {
++        if plugins.iter().any(|plugin| plugin.id() == id) {
++            continue;
++        }
++        if let Some(root) = manual_root.filter(|root| manual_tree_owns(root, id)) {
++            load_errors.push(format!(
++                "Nix plugin {id:?} is hidden by the manual plugin at {}, which could not be loaded",
++                root.join(id).display()
++            ));
 +            continue;
 +        }
 +        match load_plugin(&dir, id, config, featured, &grants) {
@@ -398,6 +708,68 @@ index 000000000..9a58a8f9c
 +    use super::*;
 +
 +    #[test]
++    fn nix_catalog_reports_rejected_manual_collision_without_fallback() {
++        let catalog = tempfile::tempdir().unwrap();
++        let manual = tempfile::tempdir().unwrap();
++        let id = "aoe.collision";
++        let catalog_dir = catalog.path().join("plugins").join(id);
++        let manual_dir = manual.path().join(id);
++        std::fs::create_dir_all(&catalog_dir).unwrap();
++        std::fs::create_dir(&manual_dir).unwrap();
++        let manifest = format!(
++            "id = \"{id}\"\nname = \"Collision\"\nversion = \"1.0.0\"\napi_version = 4\n"
++        );
++        std::fs::write(catalog_dir.join("aoe-plugin.toml"), &manifest).unwrap();
++        std::fs::write(
++            manual_dir.join("aoe-plugin.toml"),
++            format!("{manifest}aoe_version = \">=9999.0.0\"\n"),
++        )
++        .unwrap();
++        let tree_hash = super::super::integrity::tree_hash(&catalog_dir).unwrap();
++        let featured = FeaturedIndex::from_toml_str(&format!(
++            "[plugins.\"{id}\"]\nsource = \"gh:aoe/test\"\nversions = {{ \"1.0.0\" = \"{tree_hash}\" }}"
++        ))
++        .unwrap();
++
++        let mut plugins = Vec::new();
++        let mut errors = Vec::new();
++        let config = Config::default();
++        load(
++            catalog.path(),
++            Some(manual.path()),
++            &config,
++            &featured,
++            &mut plugins,
++            &mut errors,
++        );
++        assert!(
++            plugins.is_empty(),
++            "a rejected manual plugin still owns its ID"
++        );
++        assert_eq!(
++            errors,
++            [format!(
++                "Nix plugin {id:?} is hidden by the manual plugin at {}, which could not be loaded",
++                manual_dir.display()
++            )]
++        );
++
++        std::fs::remove_dir_all(&manual_dir).unwrap();
++        errors.clear();
++        load(
++            catalog.path(),
++            Some(manual.path()),
++            &config,
++            &featured,
++            &mut plugins,
++            &mut errors,
++        );
++        assert!(errors.is_empty(), "{errors:?}");
++        assert_eq!(plugins[0].id(), id);
++        assert!(plugins[0].nix_managed());
++    }
++
++    #[test]
 +    fn nix_catalog_ownership_requires_matching_manual_tree() {
 +        let catalog = tempfile::tempdir().unwrap();
 +        let manual = tempfile::tempdir().unwrap();
@@ -430,7 +802,7 @@ index 000000000..9a58a8f9c
 +    }
 +}
 diff --git a/src/plugin/registry.rs b/src/plugin/registry.rs
-index dff63d6c7..293512df4 100644
+index dff63d6..c0dc920 100644
 --- a/src/plugin/registry.rs
 +++ b/src/plugin/registry.rs
 @@ -12,6 +12,7 @@ use crate::session::{CapabilityGrant, Config};
@@ -710,7 +1082,7 @@ index dff63d6c7..293512df4 100644
      fn builtin_manifests_parse_and_have_unique_ids() {
          let mut seen = std::collections::HashSet::new();
 diff --git a/src/plugin/update_check.rs b/src/plugin/update_check.rs
-index 2e89cb283..db49605d6 100644
+index 2e89cb2..db49605 100644
 --- a/src/plugin/update_check.rs
 +++ b/src/plugin/update_check.rs
 @@ -28,6 +28,9 @@ pub async fn outdated() -> Vec<UpdateStatus> {
@@ -742,7 +1114,7 @@ index 2e89cb283..db49605d6 100644
          .await
          .map_err(|e| format!("{e:#}"))?;
 diff --git a/src/plugin/view.rs b/src/plugin/view.rs
-index d0555ded7..5df8fb77d 100644
+index d0555de..5df8fb7 100644
 --- a/src/plugin/view.rs
 +++ b/src/plugin/view.rs
 @@ -15,6 +15,7 @@ pub struct PluginView {
@@ -771,10 +1143,10 @@ index d0555ded7..5df8fb77d 100644
      }
  
 diff --git a/src/server/api/plugins.rs b/src/server/api/plugins.rs
-index a3753e904..c2b0d3d51 100644
+index a3753e9..8c92615 100644
 --- a/src/server/api/plugins.rs
 +++ b/src/server/api/plugins.rs
-@@ -84,12 +84,24 @@ fn source_gate(source: &str, dev: bool, principal: Option<&Principal>) -> Result
+@@ -84,12 +84,18 @@ fn source_gate(source: &str, dev: bool, principal: Option<&Principal>) -> Result
  }
  
  async fn update_source_gate(id: &str, principal: Option<&Principal>) -> Result<(), Response> {
@@ -792,35 +1164,68 @@ index a3753e904..c2b0d3d51 100644
 +    .await;
 +    let config = match source_config {
 +        Ok(Ok(config)) => config,
-+        Ok(Err(error)) if error.is::<plugin::nix_catalog::ManagedByNix>() => {
-+            return Err(preview_failure(error));
++        Ok(Err(error)) => {
++            return Err(managed_by_nix_response(&error).unwrap_or_else(plugin_config_error));
 +        }
-+        _ => {
-+            return Err(api_error(
-+                StatusCode::INTERNAL_SERVER_ERROR,
-+                "config_error",
-+                "Cannot read plugin configuration",
-+            ));
-+        }
++        Err(_) => return Err(plugin_config_error()),
      };
      if let Some(entry) = config.plugins.get(id) {
          if let Some(source) = &entry.source {
-@@ -1233,6 +1245,13 @@ pub async fn preview_plugin_install(
+@@ -99,6 +105,22 @@ async fn update_source_gate(id: &str, principal: Option<&Principal>) -> Result<(
+     Ok(())
+ }
+ 
++fn plugin_config_error() -> Response {
++    api_error(
++        StatusCode::INTERNAL_SERVER_ERROR,
++        "config_error",
++        "Cannot read plugin configuration",
++    )
++}
++
++fn managed_by_nix_response(error: &anyhow::Error) -> Option<Response> {
++    let refusal = error.downcast_ref::<plugin::nix_catalog::ManagedByNix>()?;
++    Some(super::api_error_with_code_header(
++        crate::daemon::ApiErrorCode::PluginManagedByNix,
++        refusal.to_string(),
++    ))
++}
++
+ /// `GET /api/plugins`: every known plugin plus load errors.
+ pub async fn list_plugins(State(state): State<std::sync::Arc<AppState>>) -> Response {
+     if let Some(resp) = super::cityhall_block(&state) {
+@@ -972,7 +994,8 @@ pub async fn dismiss_plugin_update(
+             tracing::debug!(target: "plugin.host", %plugin, "plugin update dismissed");
+             (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+         }
+-        Ok(Err(e)) => api_error(StatusCode::BAD_REQUEST, "plugin_error", format!("{e:#}")),
++        Ok(Err(e)) => managed_by_nix_response(&e)
++            .unwrap_or_else(|| api_error(StatusCode::BAD_REQUEST, "plugin_error", format!("{e:#}"))),
+         Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
+     }
+ }
+@@ -1233,6 +1256,9 @@ pub async fn preview_plugin_install(
  
  fn preview_failure(error: anyhow::Error) -> Response {
      use plugin::install::ReservedNamespaceRefusal as Refusal;
-+    if let Some(error) = error.downcast_ref::<plugin::nix_catalog::ManagedByNix>() {
-+        return api_error(
-+            StatusCode::CONFLICT,
-+            "plugin_managed_by_nix",
-+            error.to_string(),
-+        );
++    if let Some(response) = managed_by_nix_response(&error) {
++        return response;
 +    }
      let already_installed = error.is::<plugin::install::PluginAlreadyInstalled>();
      let code = if already_installed {
          crate::daemon::ApiErrorCode::PluginAlreadyInstalled
-@@ -1304,11 +1323,20 @@ pub async fn start_plugin_uninstall(
+@@ -1302,13 +1328,30 @@ pub async fn start_plugin_uninstall(
+         return resp;
+     }
      let plugin_id = id.clone();
++    match tokio::task::spawn_blocking(move || plugin::nix_catalog::require_mutable(&plugin_id)).await {
++        Ok(Ok(())) => {}
++        Ok(Err(error)) => {
++            return managed_by_nix_response(&error).unwrap_or_else(plugin_config_error);
++        }
++        Err(_) => return plugin_config_error(),
++    }
++    let plugin_id = id.clone();
      let host = state.plugin_host.clone();
      start_job(state, PluginJobKind::Uninstall, id, move |log| async move {
 +        let uninstalled_id = plugin_id.clone();
@@ -842,7 +1247,7 @@ index a3753e904..c2b0d3d51 100644
          Ok(())
      })
 diff --git a/src/session/config/mod.rs b/src/session/config/mod.rs
-index c31bdff5b..6467fe63a 100644
+index c31bdff..6467fe6 100644
 --- a/src/session/config/mod.rs
 +++ b/src/session/config/mod.rs
 @@ -184,7 +184,7 @@ pub struct PluginConfig {
@@ -864,10 +1269,137 @@ index c31bdff5b..6467fe63a 100644
      pub grant: Option<CapabilityGrant>,
  
 diff --git a/src/tui/dialogs/plugin_manager.rs b/src/tui/dialogs/plugin_manager.rs
-index 4d0de44d2..e6e6130b8 100644
+index 4d0de44..baba31c 100644
 --- a/src/tui/dialogs/plugin_manager.rs
 +++ b/src/tui/dialogs/plugin_manager.rs
-@@ -596,6 +596,9 @@ impl PluginManagerDialog {
+@@ -5,7 +5,7 @@
+ //! the consent popup the CLI and web modals render. The twin of `aoe plugin`.
+ 
+ use std::cell::{Cell, RefCell};
+-use std::collections::HashMap;
++use std::collections::{HashMap, HashSet};
+ use std::io::{Read as _, Seek as _, SeekFrom};
+ use std::path::{Path, PathBuf};
+ 
+@@ -21,6 +21,7 @@ use crate::plugin::install::{
+     InstallConsent, LiveToggle, ReapproveConsent, UpdateConsent, UpdatePreview,
+ };
+ use crate::plugin::update_check::UpdateStatus;
++use crate::plugin::PluginView;
+ use crate::tui::components::hint_buttons::ListMouse;
+ use crate::tui::styles::Theme;
+ 
+@@ -39,7 +40,7 @@ struct Review {
+ /// Installed-plugin details, captured from the registry when opened so the
+ /// popup never re-reads a registry that may reload underneath it.
+ struct Details {
+-    view: crate::plugin::PluginView,
++    view: PluginView,
+     commands: Vec<String>,
+     keybinds: Vec<String>,
+     runtime: Option<String>,
+@@ -86,7 +87,10 @@ enum Mode {
+ /// A network task polled by [`PluginManagerDialog::tick`], spawned so a dead
+ /// remote cannot freeze the UI.
+ enum Pending {
+-    Updates(oneshot::Receiver<Vec<UpdateStatus>>),
++    Updates {
++        rx: oneshot::Receiver<Vec<UpdateStatus>>,
++        invalidated: HashSet<String>,
++    },
+     Discover(oneshot::Receiver<Result<Vec<DiscoveryResult>, String>>),
+     Preview(oneshot::Receiver<Result<(crate::acp::client::HttpClient, UpdatePreview), String>>),
+     Apply(tokio::sync::watch::Receiver<UpdateObservation>),
+@@ -130,6 +134,7 @@ async fn observe_update(
+                     | HttpError::LocalPluginSourceRequired
+                     | HttpError::PluginJobActive
+                     | HttpError::PluginAlreadyInstalled
++                    | HttpError::PluginManagedByNix
+                     | HttpError::Daemon(crate::daemon::DaemonClientError::InvalidPathSegment)
+             ) || matches!(&error, HttpError::Server { status, .. }
+                 if status.is_client_error() && *status != reqwest::StatusCode::REQUEST_TIMEOUT);
+@@ -175,7 +180,7 @@ async fn observe_update(
+ pub struct PluginManagerDialog {
+     /// The shared view-model the web dashboard also renders from, built off
+     /// the registry so the TUI re-derives no plugin fields.
+-    rows: Vec<crate::plugin::PluginView>,
++    rows: Vec<PluginView>,
+     load_errors: Vec<String>,
+     selected: usize,
+     error: Option<String>,
+@@ -497,13 +502,61 @@ impl PluginManagerDialog {
+         // Only a config-mutating action reloads, so flag the mutation here.
+         self.mutated = true;
+         let registry = crate::plugin::reload_registry();
+-        self.rows = registry.all().iter().map(|p| p.view()).collect();
++        self.replace_rows(registry.all().iter().map(|p| p.view()).collect());
+         self.load_errors = registry.load_errors().to_vec();
++    }
++
++    fn replace_rows(&mut self, rows: Vec<PluginView>) {
++        let target_changed = |old: &PluginView| {
++            Self::is_update_target(old)
++                && !rows.iter().any(|row| {
++                    Self::is_update_target(row)
++                        && row.id == old.id
++                        && row.source == old.source
++                        && row.version == old.version
++                })
++        };
++        let old_rows = &self.rows;
++        let invalidated = |id: &str| old_rows.iter().any(|row| row.id == id && target_changed(row));
++        self.updates.retain(|id, _| !invalidated(id));
++        if let Some(Pending::Updates { invalidated, .. }) = &mut self.pending {
++            invalidated.extend(
++                old_rows
++                    .iter()
++                    .filter(|row| target_changed(row))
++                    .map(|row| row.id.clone()),
++            );
++        } else if matches!(self.pending, Some(Pending::Preview(_)))
++            && self.pending_plugin.as_deref().is_some_and(invalidated)
++        {
++            self.pending = None;
++            self.loading = None;
++            self.pending_plugin = None;
++        }
++        if matches!(&self.popup, Some(Popup::Review(review)) if invalidated(&review.id)) {
++            self.popup = None;
++            self.update_client = None;
++        }
++        self.rows = rows;
+         if self.selected >= self.rows.len() {
+             self.selected = self.rows.len().saturating_sub(1);
+         }
+     }
+ 
++    fn is_update_target(row: &PluginView) -> bool {
++        !row.nix_managed && !row.builtin && row.source.is_some()
++    }
++
++    fn update_target(&self, id: &str) -> Option<&PluginView> {
++        self.rows
++            .iter()
++            .find(|row| row.id == id && Self::is_update_target(row))
++    }
++
++    fn update_available(&self, row: &PluginView) -> bool {
++        Self::is_update_target(row) && self.updates.get(&row.id).is_some_and(|u| u.needs_update)
++    }
++
+     fn open_popup(&mut self, popup: Popup) {
+         self.popup = Some(popup);
+         self.popup_scroll.set(0);
+@@ -586,7 +639,7 @@ impl PluginManagerDialog {
+             // Only when the last `c` check found an update available.
+             KeyCode::Char('u') => {
+                 if let Some(row) = self.rows.get(self.selected) {
+-                    if self.updates.get(&row.id).is_some_and(|u| u.needs_update) {
++                    if self.update_available(row) {
+                         self.start_preview(row.id.clone());
+                     }
+                 }
+@@ -596,6 +649,9 @@ impl PluginManagerDialog {
                  if let Some(row) = self.rows.get(self.selected) {
                      if row.builtin {
                          self.info = Some(format!("{} is builtin; disable it instead.", row.id));
@@ -877,7 +1409,18 @@ index 4d0de44d2..e6e6130b8 100644
                      } else {
                          self.open_popup(Popup::ConfirmUninstall { id: row.id.clone() });
                      }
-@@ -908,6 +911,10 @@ impl PluginManagerDialog {
+@@ -707,6 +763,10 @@ impl PluginManagerDialog {
+     /// Keys for the update review popup. The caller took it out of
+     /// `self.popup`; put it back unless the key decided it.
+     fn handle_review_key(&mut self, key: KeyEvent, review: Review) -> DialogResult<()> {
++        if self.update_target(&review.id).is_none() {
++            self.update_client = None;
++            return DialogResult::Continue;
++        }
+         match key.code {
+             KeyCode::Char('y') | KeyCode::Enter => {
+                 self.start_apply(review.id, Some(review.fingerprint));
+@@ -908,6 +968,10 @@ impl PluginManagerDialog {
          let Some(row) = self.rows.get(self.selected) else {
              return;
          };
@@ -888,7 +1431,19 @@ index 4d0de44d2..e6e6130b8 100644
          if !row.needs_reapproval {
              self.info = Some(format!("{} does not need approval.", row.id));
              return;
-@@ -1101,9 +1108,28 @@ impl PluginManagerDialog {
+@@ -926,7 +990,10 @@ impl PluginManagerDialog {
+         tokio::spawn(async move {
+             let _ = tx.send(crate::plugin::update_check::outdated().await);
+         });
+-        self.pending = Some(Pending::Updates(rx));
++        self.pending = Some(Pending::Updates {
++            rx,
++            invalidated: HashSet::new(),
++        });
+         self.loading = Some("Checking for updates…");
+         self.error = None;
+     }
+@@ -1101,9 +1168,28 @@ impl PluginManagerDialog {
                  crate::plugin::install::uninstall(&blocking_id).map_err(|e| format!("{e:#}"))
              })
              .await
@@ -920,7 +1475,76 @@ index 4d0de44d2..e6e6130b8 100644
          });
          self.pending_plugin = Some(id);
          self.pending = Some(Pending::Uninstall(rx));
-@@ -1782,7 +1808,7 @@ impl PluginManagerDialog {
+@@ -1133,8 +1219,15 @@ impl PluginManagerDialog {
+             return false;
+         };
+         match pending {
+-            Pending::Updates(rx) => match rx.try_recv() {
+-                Ok(statuses) => {
++            Pending::Updates { rx, invalidated } => match rx.try_recv() {
++                Ok(mut statuses) => {
++                    statuses.retain(|status| {
++                        !invalidated.contains(&status.id)
++                            && self
++                                .rows
++                                .iter()
++                                .any(|row| row.id == status.id && Self::is_update_target(row))
++                    });
+                     let outdated = statuses.iter().filter(|s| s.needs_update).count();
+                     let errors = statuses.iter().filter(|s| s.error.is_some()).count();
+                     // outdated() skips builtins, so an empty result means no
+@@ -1190,6 +1283,16 @@ impl PluginManagerDialog {
+                 Ok(result) => {
+                     self.pending = None;
+                     self.loading = None;
++                    let Some(id) = self.pending_plugin.take() else {
++                        return true;
++                    };
++                    let Some(row) = self
++                        .rows
++                        .iter()
++                        .find(|row| row.id == id && Self::is_update_target(row))
++                    else {
++                        return true;
++                    };
+                     let result = result.map(|(client, preview)| {
+                         self.update_client = Some(client);
+                         preview
+@@ -1204,23 +1307,16 @@ impl PluginManagerDialog {
+                             changelog,
+                             notice,
+                         }) => {
+-                            if let Some(id) = self.pending_plugin.clone() {
+-                                let from_version = self
+-                                    .rows
+-                                    .iter()
+-                                    .find(|r| r.id == id)
+-                                    .map(|r| r.version.clone())
+-                                    .unwrap_or_default();
+-                                self.open_popup(Popup::Review(Box::new(Review {
+-                                    id,
+-                                    from_version,
+-                                    to_version,
+-                                    fingerprint,
+-                                    changelog,
+-                                    consent: None,
+-                                    notice,
+-                                })));
+-                            }
++                            let from_version = row.version.clone();
++                            self.open_popup(Popup::Review(Box::new(Review {
++                                id,
++                                from_version,
++                                to_version,
++                                fingerprint,
++                                changelog,
++                                consent: None,
++                                notice,
++                            })));
+                         }
+                         // A dismissed version resurfaces only when a newer
+                         // one appears.
+@@ -1782,7 +1878,7 @@ impl PluginManagerDialog {
          let view = &details.view;
          let state = if !view.enabled {
              "disabled"
@@ -929,7 +1553,7 @@ index 4d0de44d2..e6e6130b8 100644
              "needs approval"
          } else {
              "enabled"
-@@ -1806,10 +1832,15 @@ impl PluginManagerDialog {
+@@ -1806,10 +1902,15 @@ impl PluginManagerDialog {
                  format!("Source: {source}"),
                  Style::default().fg(theme.dimmed),
              ))),
@@ -946,7 +1570,7 @@ index 4d0de44d2..e6e6130b8 100644
          }
          if let Some(dir) = &details.dir {
              lines.push(Line::from(Span::styled(
-@@ -2125,8 +2156,8 @@ impl PluginManagerDialog {
+@@ -2125,8 +2226,8 @@ impl PluginManagerDialog {
              .map(|row| {
                  let state = if !row.enabled {
                      ("disabled", theme.dimmed)
@@ -957,7 +1581,45 @@ index 4d0de44d2..e6e6130b8 100644
                      ("needs approval", theme.waiting)
                  } else {
                      ("enabled", theme.running)
-@@ -2304,7 +2335,7 @@ impl PluginManagerDialog {
+@@ -2147,7 +2248,7 @@ impl PluginManagerDialog {
+                     Span::styled(format!("{:<14}", state.0), Style::default().fg(state.1)),
+                 ];
+                 // Mark a row whose last `c` check found a newer version.
+-                if self.updates.get(&row.id).is_some_and(|u| u.needs_update) {
++                if self.update_available(row) {
+                     spans.push(Span::styled("update! ", Style::default().fg(theme.accent)));
+                 }
+                 // Distinct slot names only; ids are in the details popup.
+@@ -2278,10 +2379,17 @@ impl PluginManagerDialog {
+                     theme.dimmed,
+                 )
+             } else {
+-                (
+-                    "enter install · / search · d re-search · esc back".to_string(),
+-                    theme.dimmed,
+-                )
++                let can_install = self
++                    .discover_rows
++                    .get(self.discover_selected)
++                    .is_some_and(|row| row.badge != DiscoveryBadge::Installed);
++                let hints = "/ search · d re-search · esc back";
++                let hints = if can_install {
++                    format!("enter install · {hints}")
++                } else {
++                    hints.to_string()
++                };
++                (hints, theme.dimmed)
+             }
+         } else {
+             let back = if self.embedded {
+@@ -2298,13 +2406,13 @@ impl PluginManagerDialog {
+                 "r refresh",
+             ];
+             if let Some(row) = self.rows.get(self.selected) {
+-                if self.updates.get(&row.id).is_some_and(|u| u.needs_update) {
++                if self.update_available(row) {
+                     hints.push("u update");
+                 }
                  if row.needs_reapproval {
                      hints.push("a approve");
                  }
@@ -966,26 +1628,475 @@ index 4d0de44d2..e6e6130b8 100644
                      hints.push("x uninstall");
                  }
              }
+@@ -2388,7 +2496,27 @@ mod wrapped_rows_tests {
+ #[cfg(test)]
+ mod mouse_tests {
+     use super::*;
+-    use crate::tui::dialogs::test_render::{draw, find};
++    use crate::tui::dialogs::test_render::{draw, find, text};
++
++    fn plugin_row(id: &str) -> PluginView {
++        PluginView {
++            id: id.into(),
++            name: "Widget".into(),
++            version: "1.0.0".into(),
++            description: String::new(),
++            icon: None,
++            icon_asset_url: None,
++            enabled: false,
++            builtin: false,
++            nix_managed: false,
++            validation: "community".into(),
++            source: Some("gh:acme/widget".into()),
++            capabilities: vec![],
++            ui_contributions: vec![],
++            granted: true,
++            needs_reapproval: false,
++        }
++    }
+ 
+     fn result(slug: &str) -> DiscoveryResult {
+         DiscoveryResult {
+@@ -2404,12 +2532,104 @@ mod mouse_tests {
+         }
+     }
+ 
++    #[tokio::test]
++    #[serial_test::serial]
++    async fn ownership_change_blocks_update_key_and_discards_in_flight_status() {
++        let _home = crate::session::test_support::isolate_app_dir();
++        let mut dialog = PluginManagerDialog::new();
++        let row = plugin_row("acme.widget");
++        let status = UpdateStatus {
++            id: row.id.clone(),
++            source: row.source.clone().unwrap(),
++            current: row.version.clone(),
++            available: Some("2.0.0".into()),
++            needs_update: true,
++            error: None,
++        };
++        dialog.replace_rows(vec![row.clone()]);
++        dialog.updates.insert(row.id.clone(), status.clone());
++        let before = draw(120, 40, |frame, theme| dialog.render(frame, frame.area(), theme));
++        find(&before, "u update");
++
++        let (tx, rx) = oneshot::channel();
++        dialog.pending = Some(Pending::Updates {
++            rx,
++            invalidated: HashSet::new(),
++        });
++        dialog.replace_rows(vec![PluginView {
++            nix_managed: true,
++            source: None,
++            ..row.clone()
++        }]);
++        assert!(!dialog.updates.contains_key(&row.id));
++
++        dialog.replace_rows(vec![row.clone()]);
++        assert!(tx.send(vec![status.clone()]).is_ok());
++        assert!(dialog.tick());
++        assert!(!dialog.updates.contains_key(&row.id));
++
++        dialog.replace_rows(vec![PluginView {
++            nix_managed: true,
++            source: None,
++            ..row
++        }]);
++        dialog.updates.insert(status.id.clone(), status);
++        dialog.info = None;
++        let after = draw(120, 40, |frame, theme| dialog.render(frame, frame.area(), theme));
++        assert!(!text(&after).contains("u update"));
++        assert!(!text(&after).contains("update!"));
++        dialog.handle_key(KeyEvent::new(
++            KeyCode::Char('u'),
++            crossterm::event::KeyModifiers::NONE,
++        ));
++        assert!(dialog.pending.is_none());
++    }
++
++    #[test]
++    #[serial_test::serial]
++    fn ownership_change_discards_pending_preview() {
++        let _home = crate::session::test_support::isolate_app_dir();
++        let mut dialog = PluginManagerDialog::new();
++        let row = plugin_row("acme.widget");
++        dialog.replace_rows(vec![row.clone()]);
++        let (tx, rx) = oneshot::channel();
++        dialog.pending_plugin = Some(row.id.clone());
++        dialog.pending = Some(Pending::Preview(rx));
++        dialog.loading = Some("Checking update…");
++        let client = crate::acp::client::HttpClient::new(crate::daemon::local_unix_endpoint(
++            PathBuf::from("/unused-preview-fixture"),
++            None,
++        ))
++        .unwrap();
++        assert!(tx
++            .send(Ok((
++                client,
++                UpdatePreview::SafeUpdate {
++                    to_version: "2.0.0".into(),
++                    fingerprint: "reviewed".into(),
++                    changelog: UpdateChangelog::unavailable("No changelog"),
++                    notice: String::new(),
++                },
++            )))
++            .is_ok());
++        dialog.replace_rows(vec![PluginView {
++            nix_managed: true,
++            source: None,
++            ..row.clone()
++        }]);
++        dialog.replace_rows(vec![row]);
++        dialog.tick();
++        assert!(dialog.loading.is_none());
++        assert!(dialog.popup.is_none());
++    }
++
+     #[tokio::test]
+     #[serial_test::serial]
+     async fn both_update_reviews_render_source_notice() {
+         let _home = crate::session::test_support::isolate_app_dir();
+         for expands_access in [false, true] {
+             let mut dialog = PluginManagerDialog::new();
++            dialog.replace_rows(vec![plugin_row("acme.notice")]);
+             let changelog = UpdateChangelog::unavailable("No changelog");
+             let notice = "Unverified source: explicit reference may change.".to_owned();
+             let preview = if expands_access {
 diff --git a/src/tui/settings/mod.rs b/src/tui/settings/mod.rs
-index 75bcf218e..4f011e63a 100644
+index 75bcf21..9412dcc 100644
 --- a/src/tui/settings/mod.rs
 +++ b/src/tui/settings/mod.rs
-@@ -1262,10 +1262,14 @@ fn merge_staged_plugins(
+@@ -4,12 +4,15 @@ mod fields;
+ mod input;
+ mod render;
+ 
++use std::collections::{BTreeMap, BTreeSet};
++
+ use tui_input::Input;
+ 
+ use crate::session::{
+     list_profiles_for_display, load_profile_config, load_repo_config, merge_configs,
+     profile_to_repo_config, repo_config_to_profile, save_repo_config, sort_profiles_for_display,
+-    update_app_state, update_config, update_profile_config, Config, ProfileConfig, RepoConfig,
++    update_app_state, update_config, update_profile_config, Config, PluginConfig, ProfileConfig,
++    RepoConfig,
+ };
+ use crate::tui::dialogs::CustomInstructionDialog;
+ 
+@@ -188,6 +191,9 @@ pub struct SettingsView {
+     pub(super) baseline_profile: serde_json::Value,
+     pub(super) baseline_repo: serde_json::Value,
+ 
++    /// Nix owners visible in the registry when the plugin baseline was captured.
++    baseline_nix_plugins: BTreeSet<String>,
++
+     pub(super) show_help: bool,
+ 
+     pub(super) error_message: Option<String>,
+@@ -303,6 +309,7 @@ impl SettingsView {
+             baseline_global,
+             baseline_profile,
+             baseline_repo,
++            baseline_nix_plugins: nix_plugin_ids(),
+             show_help: false,
+             error_message: None,
+             success_message: None,
+@@ -535,7 +542,7 @@ impl SettingsView {
+         // `settings`) carry staged diffs; the lifecycle-owned fields
+         // (`source`, `grant`, `dismissed_update`) always take the disk value,
+         // so a staged toggle can never wipe a grant the operation just wrote.
+-        let old_baseline: std::collections::BTreeMap<String, crate::session::PluginConfig> = self
++        let old_baseline: BTreeMap<String, PluginConfig> = self
+             .baseline_global
+             .get("plugins")
+             .cloned()
+@@ -547,11 +554,12 @@ impl SettingsView {
+                     .schema_section()
+                     .and_then(crate::session::config::settings_schema::section_plugin_id);
+                 let valid = owner.is_none_or(|id| {
+-                    crate::plugin::registry::is_builtin_id(id)
+-                        || old_baseline
+-                            .get(id)
+-                            .zip(disk.plugins.get(id))
+-                            .is_some_and(|(base, current)| same_plugin_lifecycle(base, current))
++                    can_merge_plugin_settings(
++                        id,
++                        old_baseline.get(id),
++                        disk.plugins.get(id),
++                        |id| self.nix_owner_retained(id),
++                    )
+                 });
+                 (field.ident(), valid)
+             })
+@@ -560,7 +568,11 @@ impl SettingsView {
+         };
+         let staged = std::mem::take(&mut self.global_config.plugins);
+         let baseline_val = serde_json::to_value(&disk.plugins);
+-        self.global_config.plugins = merge_staged_plugins(&old_baseline, &staged, disk.plugins);
++        self.global_config.plugins =
++            merge_staged_plugins(&old_baseline, &staged, disk.plugins, |id| {
++                self.nix_owner_retained(id)
++            });
++        self.baseline_nix_plugins = nix_plugin_ids();
+         if let (Some(obj), Ok(plugins_val)) = (self.baseline_global.as_object_mut(), baseline_val) {
+             obj.insert("plugins".to_string(), plugins_val);
          }
-         let builtin = crate::plugin::registry::is_builtin_id(id);
-         if !builtin {
+@@ -904,9 +916,18 @@ impl SettingsView {
+         self.baseline_global = config_to_json(&self.global_config);
+         self.baseline_profile = config_to_json(&self.profile_config);
+         self.baseline_repo = config_to_json(&self.repo_config);
++        self.baseline_nix_plugins = nix_plugin_ids();
+         self.has_changes = false;
+     }
+ 
++    /// `None` means the plugin was not Nix-owned in the baseline.
++    fn nix_owner_retained(&self, id: &str) -> Option<bool> {
++        self.baseline_nix_plugins.contains(id).then(|| {
++            crate::plugin::nix_catalog::require_mutable(id)
++                .is_err_and(|error| error.is::<crate::plugin::nix_catalog::ManagedByNix>())
++        })
++    }
++
+     /// Save the current configuration
+     pub fn save(&mut self) -> anyhow::Result<()> {
+         // Validate all fields before saving. Prefix the field's label so the
+@@ -953,10 +974,7 @@ impl SettingsView {
+                 ) {
+                     *slot = saved.clone();
+                 }
+-                let baseline_plugins: std::collections::BTreeMap<
+-                    String,
+-                    crate::session::PluginConfig,
+-                > = serde_json::from_value(
++                let baseline_plugins: BTreeMap<String, PluginConfig> = serde_json::from_value(
+                     baseline
+                         .get("plugins")
+                         .cloned()
+@@ -964,7 +982,7 @@ impl SettingsView {
+                 )?;
+                 let staged_plugins = self.global_config.plugins.clone();
+                 let plugin_edits = staged_plugins.iter().any(|(id, edited)| {
+-                    let default = crate::session::PluginConfig::default();
++                    let default = PluginConfig::default();
+                     let base = baseline_plugins.get(id).unwrap_or(&default);
+                     edited.enabled != base.enabled || edited.settings != base.settings
+                 });
+@@ -977,8 +995,12 @@ impl SettingsView {
+                 };
+                 self.global_config = update_config(|c| -> anyhow::Result<Config> {
+                     let before = serde_json::to_value(&c.plugins)?;
+-                    let plugins =
+-                        merge_staged_plugins(&baseline_plugins, &staged_plugins, c.plugins.clone());
++                    let plugins = merge_staged_plugins(
++                        &baseline_plugins,
++                        &staged_plugins,
++                        c.plugins.clone(),
++                        |id| self.nix_owner_retained(id),
++                    );
+                     let mut fresh = serde_json::to_value(&*c)?;
+                     let mut baseline = baseline.clone();
+                     let mut edited = edited.clone();
+@@ -1240,34 +1262,57 @@ impl SettingsView {
+     }
+ }
+ 
+-fn same_plugin_lifecycle(
+-    base: &crate::session::PluginConfig,
+-    current: &crate::session::PluginConfig,
++fn nix_plugin_ids() -> BTreeSet<String> {
++    crate::plugin::registry()
++        .all()
++        .iter()
++        .filter(|plugin| plugin.nix_managed())
++        .map(|plugin| plugin.id().to_owned())
++        .collect()
++}
++
++fn can_merge_plugin_settings(
++    id: &str,
++    base: Option<&PluginConfig>,
++    current: Option<&PluginConfig>,
++    nix_owner_retained: impl FnOnce(&str) -> Option<bool>,
+ ) -> bool {
+-    current.source == base.source && current.dev == base.dev && current.grant == base.grant
++    let same_lifecycle = |base: &PluginConfig, current: &PluginConfig| {
++        current.source == base.source && current.dev == base.dev && current.grant == base.grant
++    };
++    if crate::plugin::registry::is_builtin_id(id) {
++        return true;
++    }
++    match (base, current) {
++        (Some(base), Some(current)) => {
++            same_lifecycle(base, current) && nix_owner_retained(id) != Some(false)
++        }
++        // A peer can materialize Nix settings without changing the owner.
++        (None, current) => {
++            current.is_none_or(|current| same_lifecycle(&PluginConfig::default(), current))
++                && nix_owner_retained(id) == Some(true)
++        }
++        (Some(_), None) => false,
++    }
+ }
+ 
+ /// Merge only settings-owned plugin leaves. Source, dev and the complete
+ /// grant are conservative identity evidence, not an unconditional ABA token.
+ fn merge_staged_plugins(
+-    baseline: &std::collections::BTreeMap<String, crate::session::PluginConfig>,
+-    staged: &std::collections::BTreeMap<String, crate::session::PluginConfig>,
+-    mut fresh: std::collections::BTreeMap<String, crate::session::PluginConfig>,
+-) -> std::collections::BTreeMap<String, crate::session::PluginConfig> {
++    baseline: &BTreeMap<String, PluginConfig>,
++    staged: &BTreeMap<String, PluginConfig>,
++    mut fresh: BTreeMap<String, PluginConfig>,
++    nix_owner_retained: impl Fn(&str) -> Option<bool>,
++) -> BTreeMap<String, PluginConfig> {
+     for (id, edited) in staged {
+-        let default = crate::session::PluginConfig::default();
+-        let base = baseline.get(id).unwrap_or(&default);
++        let default = PluginConfig::default();
++        let base_entry = baseline.get(id);
++        let base = base_entry.unwrap_or(&default);
+         if edited.enabled == base.enabled && edited.settings == base.settings {
+             continue;
+         }
+-        let builtin = crate::plugin::registry::is_builtin_id(id);
+-        if !builtin {
 -            let Some(current) = fresh.get(id) else {
 -                continue;
 -            };
 -            if !baseline.contains_key(id) || !same_plugin_lifecycle(base, current) {
-+            let current = fresh.get(id);
-+            let unchanged_owner = current.is_some_and(|current| {
-+                baseline.contains_key(id) && same_plugin_lifecycle(base, current)
-+            });
-+            let new_nix_settings = current.is_none()
-+                && !baseline.contains_key(id)
-+                && crate::plugin::nix_catalog::contains_id(id);
-+            if !unchanged_owner && !new_nix_settings {
-                 continue;
-             }
+-                continue;
+-            }
++        if !can_merge_plugin_settings(id, base_entry, fresh.get(id), &nix_owner_retained) {
++            continue;
          }
+         let current = fresh.entry(id.clone()).or_default();
+         if edited.enabled != base.enabled {
+@@ -1285,6 +1330,127 @@ fn merge_staged_plugins(
+     fresh
+ }
+ 
++#[cfg(test)]
++mod plugin_settings_merge_tests {
++    use super::*;
++
++    const ID: &str = "aoe.settings-fixture";
++
++    #[test]
++    fn nix_first_settings_edit_merges_into_concurrent_state_entry() {
++        let mut edited = PluginConfig::default();
++        edited
++            .settings
++            .insert("from_tui".into(), toml::Value::Boolean(true));
++        let mut peer = PluginConfig {
++            enabled: false,
++            dismissed_update: Some("peer notice".into()),
++            ..PluginConfig::default()
++        };
++        peer.settings
++            .insert("from_peer".into(), toml::Value::Boolean(true));
++
++        for fresh in [None, Some(PluginConfig::default()), Some(peer)] {
++            let mut expected = fresh.clone().unwrap_or_default();
++            expected.settings.extend(edited.settings.clone());
++            let fresh = fresh
++                .map(|plugin| (ID.into(), plugin))
++                .into_iter()
++                .collect();
++            let merged = merge_staged_plugins(
++                &BTreeMap::new(),
++                &BTreeMap::from([(ID.into(), edited.clone())]),
++                fresh,
++                |id| (id == ID).then_some(true),
++            );
++            assert_eq!(merged[ID], expected);
++        }
++    }
++
++    #[test]
++    fn nix_first_toggle_preserves_concurrent_plugin_settings() {
++        let edited = PluginConfig {
++            enabled: false,
++            ..PluginConfig::default()
++        };
++        let mut peer = PluginConfig::default();
++        peer.settings
++            .insert("from_peer".into(), toml::Value::Boolean(true));
++        let merged = merge_staged_plugins(
++            &BTreeMap::new(),
++            &BTreeMap::from([(ID.into(), edited)]),
++            BTreeMap::from([(ID.into(), peer.clone())]),
++            |id| (id == ID).then_some(true),
++        );
++        peer.enabled = false;
++        assert_eq!(merged[ID], peer);
++    }
++
++    #[test]
++    fn nix_first_edit_rejects_manual_ownership_changes() {
++        let edited = PluginConfig {
++            enabled: false,
++            ..PluginConfig::default()
++        };
++        for (peer, owner_retained) in [
++            // A readable manual collision can shadow Nix even without config metadata.
++            (PluginConfig::default(), Some(false)),
++            (PluginConfig::default(), None),
++            (
++                PluginConfig {
++                    source: Some("gh:acme/manual".into()),
++                    ..PluginConfig::default()
++                },
++                Some(true),
++            ),
++            (
++                PluginConfig {
++                    dev: true,
++                    ..PluginConfig::default()
++                },
++                Some(true),
++            ),
++            (
++                PluginConfig {
++                    grant: Some(crate::session::CapabilityGrant {
++                        manifest_hash: "sha256:abc".into(),
++                        capabilities: vec!["net".into()],
++                        env_policy: None,
++                        granted_at: crate::time::Timestamp::now(),
++                    }),
++                    ..PluginConfig::default()
++                },
++                Some(true),
++            ),
++        ] {
++            let fresh = BTreeMap::from([(ID.into(), peer)]);
++            let merged = merge_staged_plugins(
++                &BTreeMap::new(),
++                &BTreeMap::from([(ID.into(), edited.clone())]),
++                fresh.clone(),
++                |id| if id == ID { owner_retained } else { None },
++            );
++            assert_eq!(merged, fresh);
++        }
++    }
++
++    #[test]
++    fn nix_edit_with_existing_state_rejects_manual_collision() {
++        let baseline = BTreeMap::from([(ID.into(), PluginConfig::default())]);
++        let edited = PluginConfig {
++            enabled: false,
++            ..PluginConfig::default()
++        };
++        let merged = merge_staged_plugins(
++            &baseline,
++            &BTreeMap::from([(ID.into(), edited)]),
++            baseline.clone(),
++            |id| (id == ID).then_some(false),
++        );
++        assert_eq!(merged, baseline);
++    }
++}
++
+ /// Report accepted enabled changes; removal is not an implicit enable.
+ fn plugin_enabled_changes(
+     before: Option<&serde_json::Value>,

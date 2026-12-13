@@ -54,9 +54,13 @@ Manager. `null` selects all supported entries; `[]` selects none.
 Package-managed plugins are read-only and do not receive capabilities by default.
 Review the plugin and its tree hash with `aoe plugin info <id>`, then set that
 hash in `modules.development.aoe.pluginGrants."<id>"`. Reapprove a changed tree
-explicitly. Apply the generation and restart the AoE daemon to load changes.
+explicitly. The hash attests the source tree, not the workers built from it or
+their dependencies. Those are trusted through the Nix package.
+Apply the generation and restart the AoE daemon to load changes.
 Existing manual installations take precedence over a package-managed plugin
-with the same ID. Configure credentials and companion agent extensions separately.
+with the same ID. An incompatible manual installation can hide the Nix version;
+check `aoe plugin list` for the diagnostic. Configure credentials and companion
+agent extensions separately.
 Reminders is packaged only on macOS and still requires Reminders access.
 
 ### Private configuration and credentials
