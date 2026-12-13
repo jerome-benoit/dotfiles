@@ -15,12 +15,11 @@ let
     else
       upstreamOpencodePackage.overrideAttrs (previousAttrs: {
         node_modules = previousAttrs.node_modules.overrideAttrs (dependencyAttrs: {
-          # Workaround: the pinned OpenCode dependency hashes do not match its frozen lock.
-          # Measured with the followed Bun 1.4.5: native x86_64-linux, Linux-hosted ARM targets.
+          # Workaround: upstream's published dependency hashes predate this pin's frozen lock.
           # Remove when upstream hashes match fresh builds with the followed Bun.
           outputHash =
             if
-              (inputs.opencode.rev or null) == "b4b1e53ba13fa24c4c24ce63146ff8657c0f8bf3"
+              (inputs.opencode.rev or null) == "1bd6c99484c787138ee5055d111d6cd1f4b83e9e"
               && lib.any (
                 input: lib.getName input == "bun" && lib.getVersion input == "1.4.5"
               ) dependencyAttrs.nativeBuildInputs

@@ -1,11 +1,11 @@
-# base: agent-of-empires/agent-of-empires 0103e6a35e9b3d5f066f1fffa0f0bdef059f153a
+# base: agent-of-empires/agent-of-empires 455f0604bae0f983e08085bda534f64483fdc443
 # prerequisites: no prior patches; the Unix regression needs NIX_AOE_WHICH at compile time.
 # intent: use Nixpkgs' cursor-agent for detection and launch; this replaces agent locally rather than supporting both names.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/6049 (open fallback proposal; not in the base)
 # issues: https://github.com/agent-of-empires/agent-of-empires/issues/5993
 # removal: remove when the selected Cursor package exports agent or the pinned AoE detects and launches cursor-agent. Drop NIX_AOE_WHICH when the local regression no longer needs it.
 diff --git a/src/agents.rs b/src/agents.rs
-index 117791a..7c04e2e 100644
+index 5cb02a4..53b979d 100644
 --- a/src/agents.rs
 +++ b/src/agents.rs
 @@ -778,7 +778,7 @@ pub static AGENTS: &[AgentDef<'static>] = &[

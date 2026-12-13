@@ -1,6 +1,7 @@
-# base: agent-of-empires/agent-of-empires 0103e6a35e9b3d5f066f1fffa0f0bdef059f153a
+# base: agent-of-empires/agent-of-empires 455f0604bae0f983e08085bda534f64483fdc443
 # prerequisites: no prior patches.
 # intent: keep serve.url consistent: publish atomically (upstream truncates in place) and purge stale URLs before a new PID write (a hard kill leaves one behind).
+# upstream: https://github.com/agent-of-empires/agent-of-empires/pull/6890 (open atomic-write proposal; does not invalidate stale URLs)
 # issues: https://github.com/agent-of-empires/agent-of-empires/issues/6887, https://github.com/agent-of-empires/agent-of-empires/issues/6888
 # removal: remove when upstream publishes serve.url atomically and invalidates it on restart.
 diff --git a/src/cli/serve.rs b/src/cli/serve.rs
