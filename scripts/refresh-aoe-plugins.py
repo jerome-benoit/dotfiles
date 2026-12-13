@@ -27,6 +27,9 @@ REPO = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
 TREE_HASH = re.compile(r"sha256:[0-9a-f]{64}")
 NAR_HASH = re.compile(r"sha256-[A-Za-z0-9+/]{43}=")
 HOST_API = re.compile(r"^pub const API_VERSION: u32 = ([1-9][0-9]{0,9});$", re.MULTILINE)
+HOST_CAPABILITIES = re.compile(
+    r"^pub const KNOWN_CAPABILITIES: &\[&str\] = &(\[[^\[\]]*\]);$", re.MULTILINE
+)
 
 
 class InvalidSource(ValueError):
@@ -57,6 +60,14 @@ def _host_validator(revision):
     if len(apis) != 1 or int(apis[0]) >= 2**32:
         raise ValueError(f"cannot determine AoE plugin API version at {revision}")
     host_api = int(apis[0])
+    capability_source = upstream_file(revision, "aoe-plugin-api/src/capability.rs")
+    definitions = HOST_CAPABILITIES.findall(capability_source)
+    if len(definitions) != 1:
+        raise ValueError(f"cannot determine AoE plugin capabilities at {revision}")
+    capabilities = tomllib.loads("capabilities = " + definitions[0])["capabilities"]
+    if not all(isinstance(capability, str) for capability in capabilities):
+        raise ValueError(f"invalid AoE plugin capabilities at {revision}")
+    host_capabilities = frozenset(capabilities)
 
     def validate(plugin_id, manifest):
         context = f"{plugin_id} {manifest['version']}"
@@ -74,6 +85,12 @@ def _host_validator(revision):
                 raise ValueError(f"{context}: {error}") from error
             if not compatible:
                 raise ValueError(f"{context}: aoe_version {requirement!r} excludes pinned AoE {version}")
+        requested = manifest.get("capabilities", [])
+        if not isinstance(requested, list) or not all(isinstance(capability, str) for capability in requested):
+            raise ValueError(f"{context}: capabilities must be an array of strings")
+        unknown = set(requested) - host_capabilities
+        if unknown:
+            raise ValueError(f"{context}: unsupported capabilities: {', '.join(sorted(unknown))}")
 
     return validate
 

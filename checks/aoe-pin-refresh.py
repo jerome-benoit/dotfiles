@@ -80,6 +80,8 @@ class PinRefreshTests(unittest.TestCase):
         upstream = {
             f"{host_root}/Cargo.toml": f'[package]\nversion = "{self.host_version}"\n',
             f"{host_root}/aoe-plugin-api/src/lib.rs": f"pub const API_VERSION: u32 = {self.host_api};\n",
+            f"{host_root}/aoe-plugin-api/src/capability.rs":
+                'pub const KNOWN_CAPABILITIES: &[&str] = &[\n    "net",\n];\n',
         }
         with (
             patch.object(sys, "argv", argv),
@@ -151,6 +153,21 @@ class PinRefreshTests(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertIn(expected, message)
                 self.assertEqual(self.pins.read_bytes(), self.original)
+
+    def test_rejects_unknown_capability_without_publishing_pin(self):
+        for capabilities, reason in (
+            ('["net", "future.capability"]', "unsupported capabilities: future.capability"),
+            ('["net", true]', "capabilities must be an array of strings"),
+        ):
+            with self.subTest(capabilities=capabilities):
+                current = self.incoming_catalog(f'api_version = 4\ncapabilities = {capabilities}\n')
+                status, message = self.invoke("--update", current=current)
+                self.assertEqual(status, 1)
+                self.assertIn(reason, message)
+                self.assertEqual(self.pins.read_bytes(), self.original)
+        current = self.incoming_catalog('api_version = 4\ncapabilities = ["net"]\n')
+        self.assertEqual(self.invoke("--update", current=current)[0], 0)
+        self.assertEqual(self.invoke("--check", current=current)[0], 0)
 
     def test_both_modes_reject_retained_pins_incompatible_with_selected_host(self):
         for version, api, expected in (

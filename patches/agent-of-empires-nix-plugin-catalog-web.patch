@@ -538,7 +538,7 @@ index a98d373..c3bd848 100644
        )}
      </div>
 diff --git i/src/components/settings/__tests__/PluginsSettings.test.tsx w/src/components/settings/__tests__/PluginsSettings.test.tsx
-index e28435f..14de479 100644
+index e28435f..c9163b0 100644
 --- i/src/components/settings/__tests__/PluginsSettings.test.tsx
 +++ w/src/components/settings/__tests__/PluginsSettings.test.tsx
 @@ -1,12 +1,16 @@
@@ -760,7 +760,7 @@ index e28435f..14de479 100644
    it("discloses plugin agent commands when they are the only install access", async () => {
      if (installConsent.kind !== "ok") throw new Error("expected an install consent fixture");
      api.previewPluginInstall.mockResolvedValue({
-@@ -647,33 +770,277 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -647,33 +770,339 @@ describe("marketplace suggestions badge and filter", () => {
      expect(api.discoverPlugins).toHaveBeenCalledTimes(1);
    });
  
@@ -942,28 +942,90 @@ index e28435f..14de479 100644
 +    expect(row.queryByRole("button", { name: "Install" })).toBeNull();
 +  });
 +
-+  it("does not replay or mask a later search when the first list reports an older install", async () => {
++  it("reconciles an older discovery response that arrives after the first list", async () => {
++    const initialList = Promise.withResolvers<PluginListResponse>();
++    const initialSearch = Promise.withResolvers<DiscoverResult>();
++    const refresh = Promise.withResolvers<DiscoverResult>();
++    api.fetchPlugins.mockReturnValueOnce(initialList.promise);
++    api.discoverPlugins.mockReturnValueOnce(initialSearch.promise).mockReturnValueOnce(refresh.promise);
++    render(<PluginsSettings initialMarketplaceFilter="suggestions" />);
++
++    await waitFor(() => expect(api.discoverPlugins.mock.calls).toEqual([[""]]));
++    await act(async () => initialList.resolve(list([STATUS, manualWidget])));
++    expect(api.discoverPlugins.mock.calls).toEqual([[""]]);
++
++    await act(async () => initialSearch.resolve({ kind: "ok", results: [suggestedWidget] }));
++    expect(api.discoverPlugins.mock.calls).toEqual([[""], [""]]);
++    expect(screen.queryByTestId(`plugins-install-${WIDGET.slug}`)).toBeNull();
++
++    await act(async () => refresh.resolve({
++      kind: "ok",
++      results: [{ ...suggestedWidget, badge: "installed" }],
++    }));
++    const row = within(await screen.findByTestId(`plugins-discover-result-${WIDGET.slug}`));
++    expect(row.getByText("Installed.")).toBeTruthy();
++    expect(row.queryByRole("button", { name: "Install" })).toBeNull();
++  });
++
++  it("rechecks the submitted query once without letting a stale initial list mask it", async () => {
 +    const initialList = Promise.withResolvers<PluginListResponse>();
 +    const laterSearch = Promise.withResolvers<DiscoverResult>();
++    const refresh = Promise.withResolvers<DiscoverResult>();
 +    api.fetchPlugins.mockReturnValueOnce(initialList.promise);
 +    api.discoverPlugins
 +      .mockResolvedValueOnce({ kind: "ok", results: [suggestedWidget] })
-+      .mockReturnValueOnce(laterSearch.promise);
++      .mockReturnValueOnce(laterSearch.promise)
++      .mockReturnValueOnce(refresh.promise);
 +    render(<PluginsSettings initialMarketplaceFilter="suggestions" />);
 +
 +    await screen.findByTestId(`plugins-install-${WIDGET.slug}`);
 +    const query = screen.getByTestId("plugins-discover-query");
 +    fireEvent.change(query, { target: { value: "widget" } });
 +    fireEvent.keyDown(query, { key: "Enter" });
++    fireEvent.change(query, { target: { value: "unsubmitted draft" } });
++
 +    await act(async () => initialList.resolve(list([STATUS, manualWidget])));
-+    await act(async () => laterSearch.resolve({
++    await act(async () => laterSearch.resolve({ kind: "ok", results: [suggestedWidget] }));
++    expect(api.discoverPlugins.mock.calls).toEqual([[""], ["widget"], ["widget"]]);
++
++    await act(async () => refresh.resolve({
 +      kind: "ok",
-+      results: [{ ...suggestedWidget, description: "Result from the later search." }],
++      results: [{ ...suggestedWidget, description: "Result from the rechecked query." }],
 +    }));
 +
-+    expect(screen.getByText("Result from the later search.")).toBeTruthy();
++    expect(screen.getByText("Result from the rechecked query.")).toBeTruthy();
 +    expect(screen.getByTestId(`plugins-install-${WIDGET.slug}`)).toBeTruthy();
-+    expect(api.discoverPlugins.mock.calls).toEqual([[""], ["widget"]]);
++    expect(api.discoverPlugins.mock.calls).toEqual([[""], ["widget"], ["widget"]]);
++  });
++
++  it("keeps a later intentional search when an older reconciliation completes", async () => {
++    const initialList = Promise.withResolvers<PluginListResponse>();
++    const initialSearch = Promise.withResolvers<DiscoverResult>();
++    const refresh = Promise.withResolvers<DiscoverResult>();
++    api.fetchPlugins.mockReturnValueOnce(initialList.promise);
++    api.discoverPlugins
++      .mockReturnValueOnce(initialSearch.promise)
++      .mockReturnValueOnce(refresh.promise)
++      .mockResolvedValueOnce({ kind: "ok", results: [TRACKER, suggestedWidget] });
++    render(<PluginsSettings initialMarketplaceFilter="suggestions" />);
++
++    await waitFor(() => expect(api.discoverPlugins.mock.calls).toEqual([[""]]));
++    await act(async () => initialList.resolve(list([STATUS, manualWidget])));
++    await act(async () => initialSearch.resolve({ kind: "ok", results: [suggestedWidget] }));
++    expect(api.discoverPlugins.mock.calls).toEqual([[""], [""]]);
++
++    const query = screen.getByTestId("plugins-discover-query");
++    fireEvent.change(query, { target: { value: "tracker" } });
++    fireEvent.keyDown(query, { key: "Enter" });
++    await screen.findByTestId(`plugins-discover-result-${TRACKER.slug}`);
++
++    await act(async () => refresh.resolve({
++      kind: "ok",
++      results: [{ ...suggestedWidget, badge: "installed" }],
++    }));
++    expect(screen.getByTestId(`plugins-discover-result-${TRACKER.slug}`)).toBeTruthy();
++    expect(screen.getByTestId(`plugins-install-${WIDGET.slug}`)).toBeTruthy();
++    expect(api.discoverPlugins.mock.calls).toEqual([[""], [""], ["tracker"]]);
 +  });
 +
 +  it("still discovers from a Suggestions deep link when the list fails", async () => {
@@ -1046,7 +1108,7 @@ index e28435f..14de479 100644
    it("explains an empty filtered list", async () => {
      api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [WIDGET] });
      renderWith();
-@@ -685,27 +1052,254 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -685,27 +1114,254 @@ describe("marketplace suggestions badge and filter", () => {
  });
  
  describe("uninstall and job progress", () => {
@@ -1306,7 +1368,7 @@ index e28435f..14de479 100644
  
    it("shows a failed job's error, bounded tail and actual Daemon-host log path", async () => {
 diff --git i/src/components/settings/pluginFlows.ts w/src/components/settings/pluginFlows.ts
-index 107502e..6fb4d6f 100644
+index 107502e..c4361c2 100644
 --- i/src/components/settings/pluginFlows.ts
 +++ w/src/components/settings/pluginFlows.ts
 @@ -1,4 +1,4 @@
@@ -1486,7 +1548,7 @@ index 107502e..6fb4d6f 100644
      check,
      preview,
      approve,
-@@ -150,8 +201,25 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -150,8 +201,41 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
  /** The `gh:owner/repo` source taken from a discovery row's install command. */
  export const sourceFromCommand = (command: string) => command.replace(/^.*\binstall\s+/, "").trim();
  
@@ -1500,7 +1562,23 @@ index 107502e..6fb4d6f 100644
 +interface DiscoveryRequest {
 +  query: string;
 +  stale: boolean;
-+  results?: PluginDiscoveryResult[];
++  results?: PluginDiscoveryResult[] | null;
++  initialList?: Iterable<PluginView>;
++}
++
++function contradictsManualInstall(rows: PluginDiscoveryResult[], plugins: Iterable<PluginView>) {
++  if (!rows.length) return false;
++  // The list can confirm a manual install, but cannot rule out Nix copies or conflicts.
++  for (const plugin of plugins) {
++    const source = plugin.source?.trim();
++    if (plugin.nix_managed || !source?.startsWith("gh:")) continue;
++    const ref = source.indexOf("@");
++    const slug = (ref === -1 ? source : source.slice(0, ref)).toLowerCase();
++    if (rows.some((row) => marketplaceInstallCommand(row) !== undefined && row.slug.toLowerCase() === slug)) {
++      return true;
++    }
++  }
++  return false;
 +}
 +
  /** GitHub discovery and the preview, consent and install flow. */
@@ -1513,7 +1591,7 @@ index 107502e..6fb4d6f 100644
    const [query, setQuery] = useState("");
    const [suggestionsOnly, setSuggestionsOnly] = useState(initialSuggestionsOnly);
    const [results, setResults] = useState<PluginDiscoveryResult[] | null>(null);
-@@ -162,22 +230,67 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+@@ -162,22 +246,71 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
    const [installBusy, setInstallBusy] = useState(false);
    const [installError, setInstallError] = useState<string | null>(null);
  
@@ -1529,16 +1607,33 @@ index 107502e..6fb4d6f 100644
      setError(null);
 -    const res = await discoverPlugins(query);
 -    if (id !== latestDiscover.current) return;
-+    const res = await discoverPlugins(submittedQuery);
-+    if (lastSearch.current !== request || request.stale) return;
-     if (res.kind === "ok") {
-+      request.results = res.results;
-       setResults(res.results);
-     } else {
-       setResults(null);
-       setError(res.message);
+-    if (res.kind === "ok") {
+-      setResults(res.results);
+-    } else {
+-      setResults(null);
+-      setError(res.message);
++    for (;;) {
++      const res = await discoverPlugins(submittedQuery);
++      if (lastSearch.current !== request || request.stale) return;
++      const initialList = request.initialList;
++      delete request.initialList;
++      if (res.kind === "ok" && initialList && contradictsManualInstall(res.results, initialList)) {
++        // Recheck once. A fresh discovery can disprove the list, which may itself be stale.
++        setResults(null);
++        if (discoveryActive.current) continue;
++        request.stale = true;
++      } else if (res.kind === "ok") {
++        request.results = res.results;
++        setResults(res.results);
++      } else {
++        request.results = null;
++        setResults(null);
++        setError(res.message);
++      }
++      setDiscovering(false);
++      return;
      }
-     setDiscovering(false);
+-    setDiscovering(false);
 +  }, []);
 +
 +  const discoverInitially = useCallback(() => {
@@ -1567,26 +1662,19 @@ index 107502e..6fb4d6f 100644
 +
 +  const reconcileInitialList = useCallback((plugins: Iterable<PluginView>) => {
 +    const previous = lastSearch.current;
-+    const rows = previous?.results;
-+    if (previous?.stale || !rows?.length) return;
-+    // The list can confirm a manual install, but cannot rule out Nix copies or conflicts.
-+    // Requery only on a contradiction; never override badges or supersede an in-flight search.
-+    for (const plugin of plugins) {
-+      const source = plugin.source?.trim();
-+      if (plugin.nix_managed || !source?.startsWith("gh:")) continue;
-+      const ref = source.indexOf("@");
-+      const slug = (ref === -1 ? source : source.slice(0, ref)).toLowerCase();
-+      if (rows.some((row) => marketplaceInstallCommand(row) !== undefined && row.slug.toLowerCase() === slug)) {
-+        invalidateDiscovery();
-+        return;
-+      }
++    if (!previous || previous.stale) return;
++    // Keep the hint on this request only; a later submission starts without it.
++    if (previous.results === undefined) {
++      previous.initialList = plugins;
++    } else if (previous.results && contradictsManualInstall(previous.results, plugins)) {
++      invalidateDiscovery();
 +    }
 +  }, [invalidateDiscovery]);
 +
    /** Resolves `true` when the preview opened a consent. */
    const install = async (source: string): Promise<boolean> => {
      setPreviewingSource(source);
-@@ -222,7 +335,11 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+@@ -222,7 +355,11 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
      consent,
      installBusy,
      installError,
