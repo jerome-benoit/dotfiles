@@ -1,3 +1,6 @@
+# base: agent-of-empires/agent-of-empires 455f0604bae0f983e08085bda534f64483fdc443 (web directory)
+# prerequisites: no prior web patches; the running daemon needs agent-of-empires-nix-plugin-catalog.patch for catalog ownership and discovery badges.
+# intent: show Nix-managed plugin ownership and capability approval in the dashboard, and keep Marketplace discovery independent of the installed list.
 diff --git i/src/components/settings/PluginCard.tsx w/src/components/settings/PluginCard.tsx
 index 02458da..4f1ba31 100644
 --- i/src/components/settings/PluginCard.tsx
@@ -230,7 +233,7 @@ index 305d33b..40e153f 100644
                  </div>
                );
 diff --git i/src/components/settings/PluginsSettings.tsx w/src/components/settings/PluginsSettings.tsx
-index a98d373..d06a61b 100644
+index a98d373..b4c39bd 100644
 --- i/src/components/settings/PluginsSettings.tsx
 +++ w/src/components/settings/PluginsSettings.tsx
 @@ -17,11 +17,13 @@ import { PluginInstallConsentModal } from "./PluginInstallConsentModal";
@@ -249,7 +252,7 @@ index a98d373..d06a61b 100644
  
  /** Plugin management: installed list with toggles and lifecycle jobs, plus the
   *  marketplace. Mutations need an elevated session; the fetch interceptor
-@@ -31,47 +33,118 @@ export function PluginsSettings({
+@@ -31,47 +33,112 @@ export function PluginsSettings({
    initialMarketplaceFilter,
  }: { readOnly?: boolean; initialMarketplaceFilter?: "suggestions" } = {}) {
    const [data, setData] = useState<PluginListResponse | null>(null);
@@ -274,7 +277,7 @@ index a98d373..d06a61b 100644
 +  const updates = usePluginUpdates(setActionError, setJob);
 +  const { syncPlugins } = updates;
 +  const market = usePluginMarketplace(setJob, initialMarketplaceFilter === "suggestions", tab === "marketplace");
-+  const { search, invalidateDiscovery } = market;
++  const { discoverInitially, invalidateDiscovery } = market;
 +  const owners = useRef<Map<string, PluginView> | null>(null);
 +  const listRequests = useRef({ started: 0, latestRead: 0, adopted: 0, invalidatedReadsThrough: 0 });
 +  const pendingReads = useRef(0);
@@ -377,26 +380,18 @@ index a98d373..d06a61b 100644
  
    useEffect(() => {
 -    // Deferred so the effect body does not set state synchronously.
-+    // Cancel the deferred load during the StrictMode effect replay.
-+    let cancelled = false;
++    // Cancel both deferred requests during the StrictMode effect replay.
      const timer = setTimeout(() => {
--      void reload();
-+      void reload().then(() => {
-+        // Discovery can still run when the list is unavailable.
-+        if (!cancelled && startInMarketplace) void search("");
-+      });
+       void reload();
++      if (startInMarketplace) discoverInitially();
      }, 0);
--    return () => clearTimeout(timer);
+     return () => clearTimeout(timer);
 -  }, [reload]);
-+    return () => {
-+      cancelled = true;
-+      clearTimeout(timer);
-+    };
-+  }, [reload, search, startInMarketplace]);
++  }, [reload, discoverInitially, startInMarketplace]);
  
    useEffect(() => {
      if (!confirmUninstall) return;
-@@ -88,14 +161,19 @@ export function PluginsSettings({
+@@ -88,14 +155,19 @@ export function PluginsSettings({
    }, [confirmUninstall]);
  
    const onToggle = async (plugin: PluginView, enabled: boolean) => {
@@ -419,7 +414,7 @@ index a98d373..d06a61b 100644
        }
      } finally {
        setBusy(false);
-@@ -106,16 +184,19 @@ export function PluginsSettings({
+@@ -106,16 +178,16 @@ export function PluginsSettings({
      if (!confirmUninstall) return;
      const plugin = confirmUninstall;
      setConfirmUninstall(null);
@@ -431,17 +426,17 @@ index a98d373..d06a61b 100644
    };
  
 -  if (!data && !error) {
-+  if (!data && !loadError) {
-     return <PanelMessage className="px-1">Loading plugins…</PanelMessage>;
-   }
- 
+-    return <PanelMessage className="px-1">Loading plugins…</PanelMessage>;
+-  }
+-
++  const loading = !data && !loadError;
    const review = updates.review;
 +  const detailResult = detail?.marketplace ? market.results?.find((row) => row.slug === detail.source) : undefined;
 +  const detailCommand = detailResult && marketplaceInstallCommand(detailResult);
    return (
      <div className="space-y-4">
        {/* Read-only (CityHall) hides the marketplace and every lifecycle control. */}
-@@ -127,7 +208,10 @@ export function PluginsSettings({
+@@ -127,7 +199,10 @@ export function PluginsSettings({
                type="button"
                role="tab"
                aria-selected={tab === t}
@@ -453,7 +448,7 @@ index a98d373..d06a61b 100644
                data-testid={`plugins-tab-${t}`}
                className={`-mb-px min-h-9 max-md:min-h-11 cursor-pointer border-b-2 md:text-body max-md:text-[15px] capitalize transition-colors ${
                  tab === t
-@@ -144,16 +228,25 @@ export function PluginsSettings({
+@@ -144,16 +219,26 @@ export function PluginsSettings({
        {tab === "marketplace" && (
          <PluginMarketplace
            market={market}
@@ -466,6 +461,7 @@ index a98d373..d06a61b 100644
        {tab === "installed" && (
          <div className="space-y-3">
 -          {error && (
++          {loading && <PanelMessage className="px-1">Loading plugins…</PanelMessage>}
 +          {loadError && (
              <PanelMessage tone="error" className="px-1">
 -              {error}
@@ -483,7 +479,16 @@ index a98d373..d06a61b 100644
              </PanelMessage>
            )}
  
-@@ -214,7 +307,17 @@ export function PluginsSettings({
+@@ -165,7 +250,7 @@ export function PluginsSettings({
+             </Notice>
+           )}
+ 
+-          {!readOnly && (
++          {!loading && !readOnly && (
+             <button
+               type="button"
+               className={BUTTON_SECONDARY}
+@@ -214,7 +299,17 @@ export function PluginsSettings({
          </div>
        )}
  
@@ -502,7 +507,7 @@ index a98d373..d06a61b 100644
  
        {review && (
          <PluginUpdateConsentModal
-@@ -265,9 +368,13 @@ export function PluginsSettings({
+@@ -265,9 +360,13 @@ export function PluginsSettings({
          >
            <div className={`w-full max-w-sm ${DIALOG} p-5 text-sm`} onClick={(e) => e.stopPropagation()}>
              <h2 className="mb-2 text-[15px] font-semibold text-text-primary">Uninstall {confirmUninstall.name}?</h2>
@@ -518,7 +523,7 @@ index a98d373..d06a61b 100644
              </p>
              <div className="flex justify-end gap-2">
                <button
-@@ -295,10 +402,8 @@ export function PluginsSettings({
+@@ -295,10 +394,8 @@ export function PluginsSettings({
          <PluginJobProgressModal
            jobId={job.id}
            title={job.title}
@@ -532,7 +537,7 @@ index a98d373..d06a61b 100644
        )}
      </div>
 diff --git i/src/components/settings/__tests__/PluginsSettings.test.tsx w/src/components/settings/__tests__/PluginsSettings.test.tsx
-index e28435f..9fdfabc 100644
+index e28435f..7934c0e 100644
 --- i/src/components/settings/__tests__/PluginsSettings.test.tsx
 +++ w/src/components/settings/__tests__/PluginsSettings.test.tsx
 @@ -1,12 +1,16 @@
@@ -754,7 +759,7 @@ index e28435f..9fdfabc 100644
    it("discloses plugin agent commands when they are the only install access", async () => {
      if (installConsent.kind !== "ok") throw new Error("expected an install consent fixture");
      api.previewPluginInstall.mockResolvedValue({
-@@ -647,33 +770,197 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -647,33 +770,220 @@ describe("marketplace suggestions badge and filter", () => {
      expect(api.discoverPlugins).toHaveBeenCalledTimes(1);
    });
  
@@ -848,6 +853,19 @@ index e28435f..9fdfabc 100644
      expect(screen.getByTestId("plugins-discover-result-gh:acme/tracker")).toBeTruthy();
    });
  
++  it("does not replace a query submitted before deferred Suggestions discovery", async () => {
++    api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [TRACKER] });
++    render(<PluginsSettings initialMarketplaceFilter="suggestions" />);
++    const query = screen.getByTestId("plugins-discover-query");
++    fireEvent.change(query, { target: { value: "tracker" } });
++    fireEvent.keyDown(query, { key: "Enter" });
++
++    await screen.findByTestId(`plugins-discover-result-${TRACKER.slug}`);
++    await click("plugins-tab-installed");
++    await screen.findByTestId(`plugin-${EXAMPLE.id}`);
++    expect(api.discoverPlugins.mock.calls).toEqual([["tracker"]]);
++  });
++
 +  const nixWidget: PluginView = {
 +    ...EXAMPLE,
 +    id: "acme.widget",
@@ -856,7 +874,7 @@ index e28435f..9fdfabc 100644
 +    validation: "featured",
 +  };
 +
-+  it("waits for the initial list and discovers an installed Nix copy once in StrictMode", async () => {
++  it("discovers an installed Nix copy once in StrictMode while the initial list is pending", async () => {
 +    const initialList = Promise.withResolvers<PluginListResponse>();
 +    const initialSearch = Promise.withResolvers<DiscoverResult>();
 +    const installedWidget = { ...WIDGET, suggestions: true, badge: "installed" } satisfies PluginDiscoveryResult;
@@ -868,19 +886,29 @@ index e28435f..9fdfabc 100644
 +        <PluginsSettings initialMarketplaceFilter="suggestions" />
 +      </StrictMode>,
 +    );
-+    await waitFor(() => expect(api.fetchPlugins).toHaveBeenCalledTimes(1));
-+    expect(api.discoverPlugins).not.toHaveBeenCalled();
-+
-+    await act(async () => initialList.resolve(list([STATUS, nixWidget])));
-+    expect(api.discoverPlugins.mock.calls).toEqual([[""]]);
++    await waitFor(() => expect(api.discoverPlugins.mock.calls).toEqual([[""]]));
 +    await act(async () => initialSearch.resolve({ kind: "ok", results: [installedWidget] }));
-+    const row = within(await screen.findByTestId(`plugins-discover-result-${WIDGET.slug}`));
++    const rowId = `plugins-discover-result-${WIDGET.slug}`;
++    const row = within(await screen.findByTestId(rowId));
 +    expect(row.getByText("Installed.")).toBeTruthy();
 +    expect(row.queryByRole("button", { name: "Install" })).toBeNull();
++
++    await click("plugins-tab-installed");
++    expect(screen.getByText("Loading plugins…")).toBeTruthy();
++    expect(screen.queryByTestId("plugins-check-updates")).toBeNull();
++    expect(screen.queryByTestId("plugins-empty")).toBeNull();
++
++    await act(async () => initialList.resolve(list([STATUS, nixWidget])));
++    const card = within(await screen.findByTestId(`plugin-${nixWidget.id}`));
++    expect(card.getByText("Nix-managed")).toBeTruthy();
++    expect(screen.queryByText("Loading plugins…")).toBeNull();
++    await click("plugins-tab-marketplace");
++    expect(within(await screen.findByTestId(rowId)).getByText("Installed.")).toBeTruthy();
++    expect(api.fetchPlugins).toHaveBeenCalledTimes(1);
 +    expect(api.discoverPlugins.mock.calls).toEqual([[""]]);
 +  });
 +
-+  it("still discovers from a Suggestions deep link after the list fails", async () => {
++  it("still discovers from a Suggestions deep link when the list fails", async () => {
 +    api.fetchPlugins.mockResolvedValueOnce(null);
 +    api.discoverPlugins.mockResolvedValueOnce({ kind: "ok", results: [TRACKER] });
 +    render(<PluginsSettings initialMarketplaceFilter="suggestions" />);
@@ -888,7 +916,7 @@ index e28435f..9fdfabc 100644
 +    await screen.findByTestId(`plugins-discover-result-${TRACKER.slug}`);
 +    expect(api.discoverPlugins.mock.calls).toEqual([[""]]);
 +    await click("plugins-tab-installed");
-+    expect(screen.getByText("Failed to load plugins.")).toBeTruthy();
++    expect(await screen.findByText("Failed to load plugins.")).toBeTruthy();
 +  });
 +
 +  it("does not discover from a Suggestions deep link in read-only mode", async () => {
@@ -960,7 +988,7 @@ index e28435f..9fdfabc 100644
    it("explains an empty filtered list", async () => {
      api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [WIDGET] });
      renderWith();
-@@ -685,27 +972,254 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -685,27 +995,254 @@ describe("marketplace suggestions badge and filter", () => {
  });
  
  describe("uninstall and job progress", () => {
@@ -1220,7 +1248,7 @@ index e28435f..9fdfabc 100644
  
    it("shows a failed job's error, bounded tail and actual Daemon-host log path", async () => {
 diff --git i/src/components/settings/pluginFlows.ts w/src/components/settings/pluginFlows.ts
-index 107502e..f44b442 100644
+index 107502e..3894ef7 100644
 --- i/src/components/settings/pluginFlows.ts
 +++ w/src/components/settings/pluginFlows.ts
 @@ -1,4 +1,4 @@
@@ -1442,11 +1470,16 @@ index 107502e..f44b442 100644
      if (res.kind === "ok") {
        setResults(res.results);
      } else {
-@@ -176,8 +240,27 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+@@ -176,8 +240,32 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
        setError(res.message);
      }
      setDiscovering(false);
 +  }, []);
++
++  const discoverInitially = useCallback(() => {
++    // A submitted query takes priority even if it beats the deferred startup request.
++    if (!lastSearch.current) void search("");
++  }, [search]);
 +
 +  const setDiscoveryActive = (active: boolean) => {
 +    discoveryActive.current = active;
@@ -1470,13 +1503,13 @@ index 107502e..f44b442 100644
    /** Resolves `true` when the preview opened a consent. */
    const install = async (source: string): Promise<boolean> => {
      setPreviewingSource(source);
-@@ -222,7 +305,10 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+@@ -222,7 +310,10 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
      consent,
      installBusy,
      installError,
 -    discover,
 +    discover: () => search(query),
-+    search,
++    discoverInitially,
 +    setDiscoveryActive,
 +    invalidateDiscovery,
      install,
@@ -1516,7 +1549,7 @@ index de4165e..88e2146 100644
    suggestions: boolean;
    install_command: string;
 diff --git i/tests/coverage-matrix.json w/tests/coverage-matrix.json
-index e807262..fe80711 100644
+index e807262..c38f23d 100644
 --- i/tests/coverage-matrix.json
 +++ w/tests/coverage-matrix.json
 @@ -54,6 +54,14 @@
@@ -1539,7 +1572,7 @@ index e807262..fe80711 100644
        "kind": "vitest",
        "risk": "high",
 -      "description": "Plugin cards show validation, including a warning-styled dev badge. Failed jobs retain their bounded tail and display the actual full-log path on the Daemon host.",
-+      "description": "Plugin cards show validation, including a warning-styled dev badge. Failed jobs retain their bounded tail and display the actual full-log path on the Daemon host. Job refreshes cannot revert a confirmed toggle; a fresh list reconciles the job and toggle results.",
++      "description": "Plugin cards show validation, including a warning-styled dev badge. A Suggestions deep link shows Marketplace results while installed plugins are still loading. Failed jobs retain their bounded tail and display the actual full-log path on the Daemon host. Job refreshes cannot revert a confirmed toggle; a fresh list reconciles the job and toggle results.",
        "specs": [
          "src/components/settings/__tests__/PluginsSettings.test.tsx",
          "src/components/settings/__tests__/PluginIdentityIcon.test.tsx"

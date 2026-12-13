@@ -41,7 +41,10 @@ let
   darwin = if pkgs.stdenv.hostPlatform.isDarwin then "darwin" else "other";
   expected = pkgs.writeText "aoe-expected-plugins.json" (
     builtins.toJSON (
-      lib.mapAttrs (_: plugin: { inherit (plugin) version treeHash; }) package.aoePlugins
+      lib.mapAttrs (_: plugin: {
+        inherit (plugin) version treeHash;
+        source = "gh:agent-of-empires/${plugin.pname}";
+      }) package.aoePlugins
     )
   );
   empty = configure { plugins = [ ]; };
@@ -66,17 +69,20 @@ let
             lifecycle_jobs_start_and_stop_live_workers daemon_update_survives_tui_runtime_shutdown \
             plugin::host::tests::restart_worker plugin::host::tests::reconcile_ \
             settings_selectors_share_registry_snapshot_after_open_and_resync \
+            settings_default_tool_round_trips_plugin_id_and_keeps_unavailable_default \
             session_events_reach_only_the_published_copy_after_nix_fallback \
             same_manifest_update_is_reconciled_once \
             installed_selection_follows_nix_fallback_then_clamps_when_id_disappears \
             committed_disable_recovers_crashed_worker_during_another_restart \
             legacy_dev_install_unlinks_only_a_corroborated_entry \
-            settings_loads_manual_plugin_missing_from_registry_cache \
+            settings_publishes_manual_plugin_missing_from_registry_cache \
             settings_reports_conflicts_without_losing_other_edits \
             plugin_resync_invalidates_affected_editors_and_rebinds_unrelated_fields \
             update_check_uses_refreshed_embedded_registry discovery_uses_refreshed_embedded_registry \
             telemetry::plugins::tests server::plugin_status::tests \
             --test-threads=1
+          cargoWithProfile test --locked --package agent-of-empires --test integration -- \
+            plugin_install::sweep_notifies_then_respects_a_dismissal --exact
           runHook postCheck
         '';
       });
@@ -194,7 +200,11 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         for plugin, metadata in expected.items():
             versions = featured[plugin]["versions"]
             latest = max(versions, key=version_key)
-            assert metadata == {"version": latest, "treeHash": versions[latest]}, (plugin, metadata)
+            assert metadata == {
+                "version": latest,
+                "treeHash": versions[latest],
+                "source": featured[plugin]["source"],
+            }, (plugin, metadata)
             assert managed[plugin].split()[:3] == [plugin, latest, "featured"], managed[plugin]
             state = "enabled" if plugin in approved else "needs approval"
             assert managed[plugin].endswith(state), managed[plugin]
