@@ -51,6 +51,7 @@ let
       (previousAttrs: {
         patches = package.aoeUnwrapped.patches;
         env = (previousAttrs.env or { }) // (package.aoeUnwrapped.env or { });
+        nativeBuildInputs = previousAttrs.nativeBuildInputs ++ [ pkgs.tmux ];
         # The HTTP client error-header regression binds a loopback listener.
         __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
         checkPhase = ''
@@ -66,6 +67,7 @@ let
             settings_loads_manual_plugin_missing_from_registry_cache \
             settings_reports_conflicts_without_losing_other_edits \
             plugin_resync_invalidates_affected_editors_and_rebinds_unrelated_fields \
+            update_check_uses_refreshed_embedded_registry \
             --test-threads=1
           runHook postCheck
         '';
@@ -136,6 +138,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         managed = {line.split()[0]: line for line in result.stdout.splitlines()
                    if line.startswith("agent-of-empires.")}
         assert set(managed) == set(expected), result.stdout
+        assert (Path(binary).parents[1] / "libexec/aoe-freebuf-tmux").samefile(binary)
         assert aoe("outdated").stdout.strip() == "No plugins can be updated through AoE."
         for plugin, metadata in expected.items():
             versions = featured[plugin]["versions"]

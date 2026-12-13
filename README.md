@@ -69,7 +69,8 @@ check `aoe plugin list` for the diagnostic. Removing the manual copy reveals
 the Nix version and keeps the plugin's settings and enabled state. Disable
 the plugin first if you want it to stay off after the switch. Configure
 credentials and companion agent extensions separately.
-Reminders is packaged only on macOS and still requires Reminders access.
+Reminders is packaged for Apple Silicon and requires macOS 14 (Sonoma) or later
+and permission to access Reminders.
 
 ### Private configuration and credentials
 

@@ -103,6 +103,11 @@ let
             chmod u+w "$out/share/aoe"
             ln -s "${pluginCatalog}" "$out/share/aoe/plugin-catalog"
           ''}
+          ${lib.optionalString (selectedPlugins ? "agent-of-empires.aoe-freebuf") ''
+            mkdir -p "$out/libexec"
+            chmod u+w "$out/libexec"
+            ln -s ../bin/aoe "$out/libexec/aoe-freebuf-tmux"
+          ''}
           runHook postInstall
         '';
       };
