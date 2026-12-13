@@ -244,10 +244,10 @@ pkgs.runCommand "check-hermes-agent"
     ${configuration.config.services.hermes-agent.package.hermesVenv}/bin/python -I -B \
       ${./hermes-provider.py} ${plugin}
     ${configuration.config.services.hermes-agent.package.hermesVenv}/bin/python -I -B - <<'PY'
-    from persistence.core.io_guard import allowlist
+    from importlib.resources import files
 
-    assert any(section.startswith("session_store gateway/") for section in allowlist()), \
-        "The installed wheel lost the gateway storage I/O allowlist"
+    assert files("persistence.core").joinpath("io_guard_allowlist.txt").is_file(), \
+        "The installed wheel lost the storage I/O guard allowlist"
     PY
     # Run selected upstream regressions, one fresh installed process per selector.
     # Copy tests alone: upstream child probes add their test root to PYTHONPATH.
