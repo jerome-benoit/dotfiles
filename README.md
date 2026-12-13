@@ -44,6 +44,21 @@ hmp  # personal
 make switch SPEC=work
 ```
 
+### Agent of Empires plugins
+
+The default AoE package includes the latest featured versions attested by its
+pinned AoE revision, for the current platform. To select a subset, set
+`modules.development.aoe.plugins = [ "agent-of-empires.github" ];` in Home
+Manager. `null` selects all supported entries; `[]` selects none.
+
+Package-managed plugins are read-only and do not receive capabilities by default.
+Review the plugin and its tree hash with `aoe plugin info <id>`, then set that
+hash in `modules.development.aoe.pluginGrants."<id>"`. Reapprove a changed tree
+explicitly. Apply the generation and restart the AoE daemon to load changes.
+Existing manual installations take precedence over a package-managed plugin
+with the same ID. Configure credentials and companion agent extensions separately.
+Reminders is packaged only on macOS and still requires Reminders access.
+
 ### Private configuration and credentials
 
 Managed via [SOPS](https://github.com/getsops/sops). Impure Nix evaluation reads decrypted private configuration; sops-nix decrypts runtime credentials.

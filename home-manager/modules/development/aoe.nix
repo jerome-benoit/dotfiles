@@ -13,23 +13,81 @@ let
   aoePackages = inputs.agent-of-empires.packages.${system} or { };
   baseAoePackage =
     if cfg.enableWeb then aoePackages.aoe-with-web or null else aoePackages.default or null;
+  availablePlugins = import ./aoe-plugins.nix { inherit pkgs; };
+  pluginIds = if cfg.plugins == null then builtins.attrNames availablePlugins else cfg.plugins;
+  unknownPlugins = lib.subtractLists (builtins.attrNames availablePlugins) pluginIds;
+  unselectedGrants = lib.subtractLists pluginIds (builtins.attrNames cfg.pluginGrants);
+  selectedPlugins = lib.genAttrs pluginIds (id: availablePlugins.${id});
+  pluginCatalog =
+    if unknownPlugins != [ ] then
+      throw "aoe: plugins unavailable on ${system}: ${lib.concatStringsSep ", " unknownPlugins}"
+    else if unselectedGrants != [ ] then
+      throw "aoe: grants for unselected plugins: ${lib.concatStringsSep ", " unselectedGrants}"
+    else if pluginIds == [ ] then
+      null
+    else
+      pkgs.linkFarm "aoe-plugin-catalog" (
+        lib.mapAttrsToList (id: path: {
+          name = "plugins/${id}";
+          inherit path;
+        }) selectedPlugins
+        ++ [
+          {
+            name = "grants.json";
+            path = pkgs.writeText "aoe-plugin-grants.json" (builtins.toJSON cfg.pluginGrants);
+          }
+        ]
+      );
+  pluginWebFrontend = aoePackages.aoe-web-frontend.overrideAttrs (previousAttrs: {
+    patches = (previousAttrs.patches or [ ]) ++ [
+      ../../../patches/agent-of-empires-nix-plugin-catalog-web.patch
+    ];
+  });
   # Workaround: Nixpkgs installs Cursor as cursor-agent, not the generic agent.
   # Remove when Nixpkgs exports an agent alias or upstream detects and launches cursor-agent.
   aoePackage =
     if baseAoePackage == null then
       null
     else
-      baseAoePackage.overrideAttrs (previousAttrs: {
-        patches = (previousAttrs.patches or [ ]) ++ [
-          ../../../patches/agent-of-empires-cursor-executable.patch
-          # Workaround: upstream truncates serve.url in place and keeps stale URLs across restarts.
-          # Remove when upstream publishes serve.url atomically and invalidates it on restart.
-          ../../../patches/agent-of-empires-serve-url-safety.patch
-        ];
-        env = (previousAttrs.env or { }) // {
-          NIX_AOE_WHICH = "${pkgs.which}/bin/which";
-        };
-      });
+      baseAoePackage.overrideAttrs (
+        previousAttrs:
+        {
+          patches =
+            (previousAttrs.patches or [ ])
+            ++ [
+              ../../../patches/agent-of-empires-cursor-executable.patch
+              # Workaround: upstream truncates serve.url in place and keeps stale URLs across restarts.
+              # Remove when upstream publishes serve.url atomically and invalidates it on restart.
+              ../../../patches/agent-of-empires-serve-url-safety.patch
+            ]
+            # Workaround: upstream has no read-only catalog for package-managed plugins.
+            # Remove when AoE can load a declarative catalog without granting capabilities.
+            ++ lib.optional (pluginCatalog != null) ../../../patches/agent-of-empires-nix-plugin-catalog.patch;
+          env =
+            (previousAttrs.env or { })
+            // {
+              NIX_AOE_WHICH = "${pkgs.which}/bin/which";
+            }
+            // lib.optionalAttrs (pluginCatalog != null) {
+              AOE_NIX_PLUGIN_CATALOG = "${pluginCatalog}";
+            }
+            // lib.optionalAttrs (selectedPlugins ? "agent-of-empires.kanban") {
+              AOE_NIX_PLUGIN_NODE = "${pkgs.nodejs-slim_22}/bin/node";
+            };
+          passthru =
+            (previousAttrs.passthru or { })
+            // {
+              aoePluginCatalog = pluginCatalog;
+              aoePlugins = selectedPlugins;
+            }
+            // lib.optionalAttrs (cfg.enableWeb && pluginCatalog != null) {
+              inherit (pluginWebFrontend) npmDeps;
+            };
+        }
+        // lib.optionalAttrs (cfg.enableWeb && pluginCatalog != null) {
+          AOE_WEB_DIST = "${pluginWebFrontend}/dist";
+        }
+      );
 
   aoeConfig = ''
     [theme]
@@ -55,6 +113,30 @@ in
       type = lib.types.bool;
       default = false;
       description = "Whether to build with embedded web dashboard (aoe-with-web)";
+    };
+
+    plugins = lib.mkOption {
+      type = lib.types.nullOr (lib.types.listOf lib.types.str);
+      default = null;
+      example = [
+        "agent-of-empires.github"
+        "agent-of-empires.kanban"
+      ];
+      description = ''
+        External plugin IDs delivered by the default AoE package. Null selects
+        all featured plugins supported on this platform. An empty list selects none.
+        Delivery does not grant capabilities or install companion agent extensions.
+      '';
+    };
+
+    pluginGrants = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.strMatching "sha256:[0-9a-f]{64}");
+      default = { };
+      description = ''
+        Explicit capability approvals for selected package-managed plugins,
+        keyed by plugin ID with the reviewed AoE source tree hash as the value.
+        An approval for a different tree does not activate the installed plugin.
+      '';
     };
 
     package = config.modules.core.lib.mkOptionalPackageOption {
@@ -114,6 +196,15 @@ in
     home.packages = optionalPackages.packages;
 
     warnings = optionalPackages.warnings;
+
+    assertions = [
+      {
+        assertion =
+          (cfg.plugins == null || cfg.plugins == [ ]) && cfg.pluginGrants == { }
+          || (cfg.package != null && (cfg.package.aoePluginCatalog or null) == pluginCatalog);
+        message = "aoe: explicit plugin selections and grants require the package-managed plugin catalog";
+      }
+    ];
 
     home.activation.aoeConfig = lib.mkIf (cfg.package != null && cfg.defaultTool != null) (
       lib.hm.dag.entryAfter [ "writeBoundary" ] ''

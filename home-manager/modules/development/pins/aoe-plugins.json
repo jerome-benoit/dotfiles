@@ -1,0 +1,137 @@
+{
+  "plugins": {
+    "agent-of-empires.aoe-freebuf": {
+      "repo": "plugin-freebuf",
+      "version": "0.1.2",
+      "rev": "6bdb1285cc47fc888856983a6edba89ab1bc0dff",
+      "hash": "sha256-b7ukVufDLDIL5EoH6l+Tn1xUmmvJh0sG/NSGSYhYeEM=",
+      "treeHash": "sha256:db372d659a0bf23c64b036937ac7e875871bdf6b6af60471b8707ebfa06df4b5"
+    },
+    "agent-of-empires.cron": {
+      "repo": "plugin-cron",
+      "version": "1.0.0",
+      "rev": "035396a89eb09cef9150fb033281dd917eca739e",
+      "hash": "sha256-GH92xVpOBoyD0SZ+scVa06G8H7vlPOJXAkywwOfffHM=",
+      "treeHash": "sha256:b98ab9304a9906bd33acdcc5b4c1f5e9d6eb44db442d7409f82dcd8b0eeac2ac",
+      "cargoHash": "sha256-IPAb1It/4k5bH9Lrzibwd/8oreRhkv3CG6f/5kevi3Y="
+    },
+    "agent-of-empires.github": {
+      "repo": "plugin-github",
+      "version": "2.6.0",
+      "rev": "e719defc971f8944c002bc6060f170dc2f350c68",
+      "hash": "sha256-IJdRHnS7NRQaf//oqb6xCKpmIUZy8g9EexDBSr5+RHk=",
+      "treeHash": "sha256:da656eaaa92790c4f4b0d8665638c4403f3283a27490bb41f63490098a336749"
+    },
+    "agent-of-empires.kanban": {
+      "repo": "plugin-kanban",
+      "version": "1.0.0",
+      "rev": "1fbe0bd3246806667f604e8a3dfa2ea24b4ae6b5",
+      "hash": "sha256-rK7jd+A8a2qgGhodKm/eL0MngR38Cfgv12Rux3H6+pQ=",
+      "treeHash": "sha256:1c4ed57deca62072ff0ebd061e4c849028f3a2ed25b35c25a4886a45733cc866"
+    },
+    "agent-of-empires.linear": {
+      "repo": "plugin-linear",
+      "version": "0.4.0",
+      "rev": "5030dd4de98b63e27fa605c4693ebd5ed87c6bf8",
+      "hash": "sha256-yhtUufoDt/+scmFf0tsmHUfuunZGPpsbuLEaf4FgSM8=",
+      "treeHash": "sha256:7d100316b6d76f98bfba8060a22ad86d1c2fb0fb39e43e529499d5b1ddc21025"
+    },
+    "agent-of-empires.omp": {
+      "repo": "plugin-omp",
+      "version": "0.6.0",
+      "rev": "6b9eafcb78a8782ad0a12c5133b07ab663a696a6",
+      "hash": "sha256-LudQ/oG30705l5vvPmdSDsRkHdox9kdMG8O5YgYaHPA=",
+      "treeHash": "sha256:df9b1530f3580047828531b40812a3e2d11ab59d4fbd70819c6d486b7b6dccfd"
+    },
+    "agent-of-empires.opencode": {
+      "repo": "plugin-opencode",
+      "version": "0.1.1",
+      "rev": "84a4049a6a3e6235c7851ffb1c6476dd2427294c",
+      "hash": "sha256-xbgnyzurQTc63dLOEQUO4TPJ13qgKECbyi76yUO2CB4=",
+      "treeHash": "sha256:1b3a12924f0835cc0f08d715206cabd51f726b90d1535f3047cddd59092821c2"
+    },
+    "agent-of-empires.reminders": {
+      "repo": "plugin-reminders",
+      "version": "0.1.1",
+      "rev": "f064cdb616b1e5d9ac2eb5692c07cafea4183071",
+      "hash": "sha256-tz3ZVVGxjojF3eTNy0FDxgkhe5xGTBXv/rd3WtZoD0c=",
+      "treeHash": "sha256:ee58d2cd8b24b5fd3aa8ac7e3c385f3112ef7787f992e37050244ad53cf8b5c4"
+    }
+  },
+  "freebufBuildDependencies": {
+    "@types/node": {
+      "url": "https://registry.npmjs.org/@types/node/-/node-22.20.5.tgz",
+      "hash": "sha512-U2+DNr+wSjpsTS/wZGYHq7GcwfuSmKiKvoPvK22zwTlRhU91yOniN4qRR5KhIjvif7ysw/dz/hKmfDH0Ris4aA=="
+    },
+    "typescript": {
+      "url": "https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz",
+      "hash": "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="
+    },
+    "undici-types": {
+      "url": "https://registry.npmjs.org/undici-types/-/undici-types-6.21.0.tgz",
+      "hash": "sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ=="
+    }
+  },
+  "pythonWheels": {
+    "shared": [
+      {
+        "url": "https://files.pythonhosted.org/packages/04/4b/29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1/h11-0.16.0-py3-none-any.whl",
+        "hash": "sha256:63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86"
+      },
+      {
+        "url": "https://files.pythonhosted.org/packages/7e/f5/f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d/httpcore-1.0.9-py3-none-any.whl",
+        "hash": "sha256:2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55"
+      },
+      {
+        "url": "https://files.pythonhosted.org/packages/2a/39/e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2/httpx-0.28.1-py3-none-any.whl",
+        "hash": "sha256:d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad"
+      }
+    ],
+    "github": [
+      {
+        "url": "https://files.pythonhosted.org/packages/ba/16/9826f089383c593cdfc4a6e5aca94d9e91ae1692c57af82c3b2aa5e810f7/anyio-4.14.0-py3-none-any.whl",
+        "hash": "sha256:dd9b7a2a9799ed6552fde617b2c5df02b7fdd7d88392fc48101e51bae46164d9"
+      },
+      {
+        "url": "https://files.pythonhosted.org/packages/c4/51/29046e48f693c54e5b7412216d447a1d8362c9653148d98c02cdf65fa733/certifi-2026.10.19-py3-none-any.whl",
+        "hash": "sha256:42d35340cc5b9ba78e818ddbff0c5b1c2b779de448a340fd1b989f5fa8670e1b"
+      },
+      {
+        "url": "https://files.pythonhosted.org/packages/1e/5e/d4e9f1a599fb8e573b7b87160658329fbf28d19eac2718f51fc3def3aa5a/idna-3.18-py3-none-any.whl",
+        "hash": "sha256:7f952cbe720b688055e3f87de14f5c3e5fdaa8bc3928985c4077ca689de849a2"
+      }
+    ],
+    "linear": [
+      {
+        "url": "https://files.pythonhosted.org/packages/12/b8/4bd346e22b28902df4d651910f5242c28d84e4a5c2435ca5c3f797ed7e2e/anyio-4.15.1-py3-none-any.whl",
+        "hash": "sha256:6152fdbbf9a77fdec97731721bebf7c4c44f7c29b424b0065826173efc7ed101"
+      },
+      {
+        "url": "https://files.pythonhosted.org/packages/08/ba/95dd616042484f7c83a06974388b37b837732740ee70bc5dc715b5fcd55a/certifi-2026.10.18-py3-none-any.whl",
+        "hash": "sha256:73191c47aaa79da394e8fee2dbc2ec827432cab56311122c9e47abf79e390f62"
+      },
+      {
+        "url": "https://files.pythonhosted.org/packages/58/a2/bb081bab032533a855d44de1d56f8e8426114ff1ba5d1f07a438a0a654f8/idna-3.20-py3-none-any.whl",
+        "hash": "sha256:ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c"
+      },
+      {
+        "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+        "hash": "sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+      }
+    ],
+    "pyyaml": {
+      "aarch64-darwin": {
+        "url": "https://files.pythonhosted.org/packages/b1/16/95309993f1d3748cd644e02e38b75d50cbc0d9561d21f390a76242ce073f/pyyaml-6.0.3-cp313-cp313-macosx_11_0_arm64.whl",
+        "hash": "sha256:2283a07e2c21a2aa78d9c4442724ec1eb15f5e42a723b99cb3d822d48f5f7ad1"
+      },
+      "x86_64-linux": {
+        "url": "https://files.pythonhosted.org/packages/74/27/e5b8f34d02d9995b80abcef563ea1f8b56d20134d8f4e5e81733b1feceb2/pyyaml-6.0.3-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+        "hash": "sha256:0f29edc409a6392443abf94b9cf89ce99889a1dd5376d94316ae5145dfedd5d6"
+      }
+    }
+  },
+  "remindctl": {
+    "url": "https://github.com/openclaw/remindctl/releases/download/v0.4.0/remindctl-macos.zip",
+    "hash": "sha256:d6c9119ac002e65acc24446f17e3ab125357ec8c5c44a5f0c23a3208608396e4"
+  }
+}

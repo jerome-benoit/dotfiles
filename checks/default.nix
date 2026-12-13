@@ -12,6 +12,10 @@ let
   };
 in
 {
+  aoe-plugins = import ./aoe-plugins.nix {
+    inherit pkgs home-manager;
+    inputs = self.inputs;
+  };
   caveman = import ./caveman.nix {
     inherit pkgs;
     package = self.packages.${pkgs.stdenv.hostPlatform.system}.caveman;

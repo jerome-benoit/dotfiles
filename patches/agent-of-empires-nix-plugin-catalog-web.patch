@@ -1,0 +1,40 @@
+# base: agent-of-empires/agent-of-empires 455f0604bae0f983e08085bda534f64483fdc443
+# intent: expose Nix-provisioned featured plugins without writing manual installation metadata.
+diff --git a/src/components/settings/PluginCard.tsx b/src/components/settings/PluginCard.tsx
+index 02458da51..96cf18097 100644
+--- a/src/components/settings/PluginCard.tsx
++++ b/src/components/settings/PluginCard.tsx
+@@ -57,7 +57,8 @@ export function PluginCard({
+             >
+               {plugin.validation}
+             </span>
+-            {plugin.needs_reapproval && (
++            {plugin.nix_managed && <span className={`${PILL} bg-accent-500/20 text-accent-500`}>Nix-managed</span>}
++            {(plugin.needs_reapproval || (plugin.nix_managed && !plugin.granted)) && (
+               <span
+                 className={`${PILL} bg-status-warning/20 text-status-warning`}
+                 data-testid={`plugin-needs-approval-${plugin.id}`}
+@@ -87,6 +88,11 @@ export function PluginCard({
+               Installed but inactive. Re-approve with <code>aoe plugin update {plugin.id}</code>.
+             </p>
+           )}
++          {plugin.nix_managed && !plugin.granted && (
++            <p className="mt-1 text-[12px] md:text-meta text-status-warning">
++              Installed but inactive. Grant access through the Nix plugin catalog.
++            </p>
++          )}
+           {update?.needs_update && (
+             <div className="mt-1 flex flex-wrap items-center gap-2">
+               <span className="text-meta text-text-secondary">
+diff --git a/src/lib/api.ts b/src/lib/api.ts
+index de4165e75..5643fe94a 100644
+--- a/src/lib/api.ts
++++ b/src/lib/api.ts
+@@ -786,6 +786,7 @@ export interface PluginView {
+   icon_asset_url: string | null;
+   enabled: boolean;
+   builtin: boolean;
++  nix_managed?: boolean;
+   /** Validation provenance: "builtin" | "featured" | "community" | "local" | "dev". */
+   validation: string;
+   source: string | null;

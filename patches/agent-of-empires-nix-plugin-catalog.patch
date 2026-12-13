@@ -1,0 +1,991 @@
+# base: agent-of-empires/agent-of-empires 455f0604bae0f983e08085bda534f64483fdc443
+# intent: expose Nix-provisioned featured plugins without writing manual installation metadata.
+diff --git a/src/cli/plugin.rs b/src/cli/plugin.rs
+index 9aa3553e1..bbaca5d56 100644
+--- a/src/cli/plugin.rs
++++ b/src/cli/plugin.rs
+@@ -210,7 +210,13 @@ fn run_info(id: &str) -> Result<()> {
+     println!("  version:    {}", m.version);
+     println!("  validation: {}", plugin.validation.as_str());
+     println!("  state:      {}", state_label(plugin));
+-    if let Some(source) = &plugin.source {
++    if plugin.nix_managed() {
++        println!("  source:     Nix plugin catalog");
++        if let Some(dir) = &plugin.dir {
++            let hash = crate::plugin::integrity::tree_hash(dir)?;
++            println!("  tree hash:  {hash}");
++        }
++    } else if let Some(source) = &plugin.source {
+         println!("  source:     {source}");
+     }
+     if m.capabilities.is_empty() {
+diff --git a/src/plugin/host.rs b/src/plugin/host.rs
+index 70509dbf9..e9439b40d 100644
+--- a/src/plugin/host.rs
++++ b/src/plugin/host.rs
+@@ -1070,8 +1070,14 @@ impl PluginHost {
+             .map(|u| u.id.clone())
+             .collect();
+ 
+-        let node_env = if crate::plugin::needs_node(&plugin.manifest) {
+-            tokio::task::spawn_blocking(crate::plugin::node_env).await?
++        let nix_managed = plugin.nix_managed();
++        let runs_node = matches!(
++            &plugin.manifest.runtime,
++            Some(aoe_plugin_api::RuntimeSpec::Command { command, .. })
++                if command.first().is_some_and(|program| program == "node")
++        );
++        let node_env = if crate::plugin::needs_node(&plugin.manifest) || (nix_managed && runs_node) {
++            tokio::task::spawn_blocking(move || super::worker_node_env(nix_managed)).await?
+         } else {
+             crate::plugin::NodeEnv::new()
+         };
+diff --git a/src/plugin/install.rs b/src/plugin/install.rs
+index 9690b0af0..6b4bc611d 100644
+--- a/src/plugin/install.rs
++++ b/src/plugin/install.rs
+@@ -903,9 +903,7 @@ async fn prepare_install(
+         reject_reserved_or_builtin(&fetched.manifest, gate, dev)?;
+         reject_incompatible_host(&fetched.manifest)?;
+ 
+-        if super::plugins_dir()?.join(&id).exists() {
+-            return Err(PluginAlreadyInstalled { id }.into());
+-        }
++        require_install_destination(&id)?;
+ 
+         let capabilities = capability_strings(&fetched.manifest)?;
+         let manifest_hash = PluginManifest::hash_bytes(&fetched.manifest_bytes);
+@@ -995,20 +993,24 @@ impl PriorMetadata {
+     }
+ }
+ 
++fn require_install_destination(id: &str) -> Result<PathBuf> {
++    let dir = super::plugins_dir()?.join(id);
++    if dir.exists() {
++        return Err(PluginAlreadyInstalled { id: id.into() }.into());
++    }
++    if super::nix_catalog::contains_id(id) {
++        return Err(super::nix_catalog::ManagedByNix::new(id).into());
++    }
++    Ok(dir)
++}
++
+ fn apply_prepared_install(
+     p: &PreparedInstall,
+     node_env: &NodeEnv,
+     log: &OperationLog,
+ ) -> Result<InstallReport> {
+-    let final_dir = super::plugins_dir()?.join(&p.id);
++    let final_dir = require_install_destination(&p.id)?;
+     let prior = PriorMetadata::capture(&p.id)?;
+-    if final_dir.exists() {
+-        bail!(
+-            "{} is already installed; run `aoe plugin update {}` or uninstall it first",
+-            p.id,
+-            p.id
+-        );
+-    }
+ 
+     log.line(&format!(
+         "installing {} {}",
+@@ -1377,6 +1379,7 @@ async fn prepare_update(
+     allow_local_source: bool,
+     operation: Option<Arc<StorageFlock>>,
+ ) -> Result<Prepared> {
++    super::nix_catalog::require_mutable(id)?;
+     let config = Config::load()?;
+     let plugin_config = config
+         .plugins
+@@ -1581,6 +1584,7 @@ fn apply_prepared(
+     log: &OperationLog,
+ ) -> Result<InstallReport> {
+     let id = prepared.id.as_str();
++    super::nix_catalog::require_mutable(id)?;
+     let final_dir = super::plugins_dir()?.join(id);
+     ensure_approved(id, prepared.needs_consent, grant.as_ref())?;
+     log.line(&format!(
+@@ -1886,6 +1890,7 @@ pub struct ReapproveConsent {
+ }
+ 
+ pub fn reapprove_consent(id: &str) -> Result<ReapproveConsent> {
++    super::nix_catalog::require_mutable(id)?;
+     let registry = super::registry();
+     let plugin = registry
+         .get(id)
+@@ -1893,6 +1898,9 @@ pub fn reapprove_consent(id: &str) -> Result<ReapproveConsent> {
+     if plugin.builtin() {
+         bail!("{id} is a builtin plugin; it is always granted");
+     }
++    if plugin.nix_managed() {
++        return Err(super::nix_catalog::ManagedByNix::new(id).into());
++    }
+     let unknown: Vec<&str> = plugin
+         .manifest
+         .capabilities
+@@ -2000,6 +2008,7 @@ pub fn nudge_daemon_enabled(changes: Vec<(String, bool)>) {
+ 
+ pub fn dismiss_update(id: &str, fingerprint: &str) -> Result<()> {
+     let _operation = begin_operation()?;
++    super::nix_catalog::require_mutable(id)?;
+     update_config(|config| {
+         let Some(entry) = config.plugins.get_mut(id) else {
+             bail!("{id} is not an installed external plugin");
+@@ -2043,6 +2052,7 @@ pub fn uninstall(id: &str) -> Result<()> {
+     PluginId::new(id.to_string()).map_err(|e| anyhow!("{e}"))?;
+     let _operation = begin_operation()?;
+     let result = super::execution::catch_panic(|| {
++        super::nix_catalog::require_mutable(id)?;
+         if !is_installed_external(id)? {
+             bail!("{id} is not an installed external plugin");
+         }
+@@ -2077,7 +2087,16 @@ fn remove_external(id: &str) -> Result<()> {
+     persist_suggestions_cleanup(id, true)?;
+     let dir = super::plugins_dir()?.join(id);
+     remove_owned_tree(&dir).with_context(|| format!("removing {}", dir.display()))?;
+-    update_config(|config| config.plugins.remove(id))?;
++    let nix_fallback = super::nix_catalog::contains_id(id);
++    update_config(|config| {
++        if nix_fallback {
++            if let Some(entry) = config.plugins.get_mut(id) {
++                *entry = nix_fallback_config(std::mem::take(entry));
++            }
++        } else {
++            config.plugins.remove(id);
++        }
++    })?;
+     let mut lock = Lockfile::load()?;
+     if lock.remove(id) {
+         lock.save()?;
+@@ -2086,6 +2105,14 @@ fn remove_external(id: &str) -> Result<()> {
+     Ok(())
+ }
+ 
++fn nix_fallback_config(manual: PluginConfig) -> PluginConfig {
++    PluginConfig {
++        enabled: manual.enabled,
++        settings: manual.settings,
++        ..PluginConfig::default()
++    }
++}
++
+ /// Whether an update replaces the installed `[suggestions]` block; an
+ /// unknown installed plugin counts as changed.
+ fn suggestions_spec_changed(current: Option<&LoadedPlugin>, next: &PluginManifest) -> bool {
+diff --git a/src/plugin/mod.rs b/src/plugin/mod.rs
+index 1ae28ed49..ee80cd902 100644
+--- a/src/plugin/mod.rs
++++ b/src/plugin/mod.rs
+@@ -15,6 +15,7 @@ pub mod fetch;
+ pub mod install;
+ pub use aoe_plugin_api::integrity;
+ pub mod lockfile;
++pub(crate) mod nix_catalog;
+ pub mod registry;
+ pub mod source;
+ pub mod update_check;
+@@ -44,6 +45,10 @@ pub fn plugins_dir() -> anyhow::Result<PathBuf> {
+     Ok(crate::session::get_app_dir()?.join("plugins"))
+ }
+ 
++fn plugins_dir_path() -> anyhow::Result<PathBuf> {
++    Ok(crate::session::get_app_dir_path()?.join("plugins"))
++}
++
+ static REMOTE_EXPOSURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+ 
+ /// Called by `aoe serve --remote`; dev plugins then refuse to spawn workers.
+@@ -58,7 +63,10 @@ pub(crate) fn remote_exposure() -> bool {
+ pub(crate) type NodeEnv = Vec<(&'static str, std::ffi::OsString)>;
+ 
+ fn resolve_node() -> Option<crate::acp::node::ResolvedNode> {
+-    let config = crate::session::Config::load_or_warn();
++    resolve_node_with_config(&crate::session::Config::load_or_warn())
++}
++
++fn resolve_node_with_config(config: &crate::session::Config) -> Option<crate::acp::node::ResolvedNode> {
+     let app_dir = crate::session::get_app_dir().ok()?;
+     let node = crate::acp::node::resolve(&config.acp.node_path, &app_dir).ok()?;
+     // Builds and workers run in their own cwd, so a relative or bare path must not reach them.
+@@ -95,6 +103,21 @@ pub(crate) fn node_env() -> NodeEnv {
+         .unwrap_or_default()
+ }
+ 
++fn worker_node_env(nix_managed: bool) -> NodeEnv {
++    if let Some(node) = option_env!("AOE_NIX_PLUGIN_NODE").filter(|_| nix_managed) {
++        let config = crate::session::Config::load_or_warn();
++        if config.acp.node_path.is_empty()
++            && !std::env::var("AOE_ACP_NODE").is_ok_and(|value| !value.is_empty())
++        {
++            return node_env_for(std::path::Path::new(node));
++        }
++        return resolve_node_with_config(&config)
++            .map(|node| node_env_for(&node.path))
++            .unwrap_or_default();
++    }
++    node_env()
++}
++
+ fn node_env_for(node: &std::path::Path) -> NodeEnv {
+     let mut env = vec![("AOE_NODE", node.as_os_str().to_owned())];
+     if let Some(bin_dir) = node.parent() {
+diff --git a/src/plugin/nix_catalog.rs b/src/plugin/nix_catalog.rs
+new file mode 100644
+index 000000000..9a58a8f9c
+--- /dev/null
++++ b/src/plugin/nix_catalog.rs
+@@ -0,0 +1,195 @@
++//! Compiled-in location of the immutable Nix plugin catalog.
++
++use std::collections::BTreeMap;
++use std::io::ErrorKind;
++use std::path::{Path, PathBuf};
++
++use anyhow::{Context, Result, ensure};
++use aoe_plugin_api::{PluginId, PluginManifest, TrustLevel};
++
++use super::featured::FeaturedIndex;
++use super::registry::{LoadedPlugin, ValidationState};
++use crate::session::Config;
++
++pub(super) fn root() -> Option<&'static Path> {
++    option_env!("AOE_NIX_PLUGIN_CATALOG").map(Path::new)
++}
++
++fn contains(root: &Path, id: &str) -> bool {
++    PluginId::new(id).is_ok() && root.join("plugins").join(id).is_dir()
++}
++
++pub(crate) fn contains_id(id: &str) -> bool {
++    root().is_some_and(|root| contains(root, id))
++}
++
++#[derive(Debug, thiserror::Error)]
++#[error("{id} is managed by Nix; change the Nix plugin catalog instead")]
++pub(crate) struct ManagedByNix {
++    id: String,
++}
++
++impl ManagedByNix {
++    pub(super) fn new(id: &str) -> Self {
++        Self { id: id.into() }
++    }
++}
++
++fn manual_tree_owns(root: &Path, id: &str) -> bool {
++    let manifest = std::fs::read_to_string(root.join(id).join("aoe-plugin.toml"));
++    manifest.is_ok_and(|text| {
++        PluginManifest::from_toml_str(&text).is_ok_and(|manifest| manifest.id.as_str() == id)
++    })
++}
++
++/// Require an actual manual tree for catalog IDs, not stale source or grant metadata.
++pub(crate) fn require_mutable(id: &str) -> Result<()> {
++    require_mutable_at(root(), super::plugins_dir_path, id)
++}
++
++fn require_mutable_at(
++    catalog: Option<&Path>,
++    manual_root: impl FnOnce() -> Result<PathBuf>,
++    id: &str,
++) -> Result<()> {
++    if catalog.is_some_and(|root| contains(root, id)) && !manual_tree_owns(&manual_root()?, id) {
++        return Err(ManagedByNix::new(id).into());
++    }
++    Ok(())
++}
++
++fn read_grants(root: &Path) -> Result<BTreeMap<String, String>> {
++    let path = root.join("grants.json");
++    match std::fs::read(&path) {
++        Ok(bytes) => {
++            serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))
++        }
++        Err(error) if error.kind() == ErrorKind::NotFound => Ok(BTreeMap::new()),
++        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
++    }
++}
++
++pub(super) fn load(
++    root: &Path,
++    manual_root: Option<&Path>,
++    config: &Config,
++    featured: &FeaturedIndex,
++    plugins: &mut Vec<LoadedPlugin>,
++    load_errors: &mut Vec<String>,
++) {
++    let dir = root.join("plugins");
++    let entries = match std::fs::read_dir(&dir) {
++        Ok(entries) => entries,
++        Err(error) => {
++            load_errors.push(format!("reading Nix plugin catalog {}: {error}", dir.display()));
++            return;
++        }
++    };
++    let grants = read_grants(root).unwrap_or_else(|error| {
++        load_errors.push(format!("Nix plugin catalog grants: {error:#}"));
++        BTreeMap::new()
++    });
++    // Catalog layout is under Nix control. Sort it to keep CLI and UI order stable.
++    let mut dirs = Vec::new();
++    for entry in entries {
++        match entry {
++            Ok(entry) => dirs.push(entry.path()),
++            Err(error) => load_errors.push(format!("reading Nix plugin catalog entry: {error}")),
++        }
++    }
++    dirs.sort_unstable();
++    for dir in dirs {
++        let Some(id) = dir.file_name().and_then(|name| name.to_str()) else {
++            continue;
++        };
++        // A manual or builtin plugin wins before considering catalog bytes or grants.
++        if plugins.iter().any(|plugin| plugin.id() == id)
++            || manual_root.is_some_and(|root| manual_tree_owns(root, id))
++        {
++            continue;
++        }
++        match load_plugin(&dir, id, config, featured, &grants) {
++            Ok(plugin) => plugins.push(plugin),
++            Err(error) => load_errors.push(format!("Nix plugin at {}: {error:#}", dir.display())),
++        }
++    }
++}
++
++fn load_plugin(
++    dir: &Path,
++    id: &str,
++    config: &Config,
++    featured: &FeaturedIndex,
++    grants: &BTreeMap<String, String>,
++) -> Result<LoadedPlugin> {
++    let path = dir.join("aoe-plugin.toml");
++    let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
++    let manifest = PluginManifest::from_toml_str(&text)?;
++    ensure!(
++        manifest.id.as_str() == id,
++        "manifest id {} does not match {id}",
++        manifest.id
++    );
++    manifest
++        .host_compat(env!("CARGO_PKG_VERSION"))
++        .map_err(anyhow::Error::msg)?;
++    let entry = featured.get(id).with_context(|| format!("{id} is not featured"))?;
++    let tree_hash = super::integrity::tree_hash(dir)?;
++    ensure!(
++        entry.pin_mismatch(&manifest.version, &tree_hash).is_none(),
++        "{} {} does not match a featured tree pin ({tree_hash})",
++        id, manifest.version
++    );
++    ensure!(
++        manifest.capabilities.iter().all(|capability| capability.is_known()),
++        "plugin requests capabilities this host does not support"
++    );
++
++    Ok(LoadedPlugin {
++        manifest,
++        enabled: config.plugins.get(id).is_none_or(|plugin| plugin.enabled),
++        trust: TrustLevel::Community,
++        validation: ValidationState::NixFeatured,
++        source: None,
++        dir: Some(PathBuf::from(dir)),
++        manifest_hash: PluginManifest::hash_bytes(text.as_bytes()),
++        granted: grants.get(id) == Some(&tree_hash),
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn nix_catalog_ownership_requires_matching_manual_tree() {
++        let catalog = tempfile::tempdir().unwrap();
++        let manual = tempfile::tempdir().unwrap();
++        let id = "aoe.ownership";
++        std::fs::create_dir_all(catalog.path().join("plugins").join(id)).unwrap();
++        let check = || {
++            require_mutable_at(
++                Some(catalog.path()),
++                || Ok(manual.path().to_path_buf()),
++                id,
++            )
++        };
++
++        assert!(check().unwrap_err().is::<ManagedByNix>());
++        let dir = manual.path().join(id);
++        std::fs::create_dir(&dir).unwrap();
++        let manifest = dir.join("aoe-plugin.toml");
++        for (manual_id, owns) in [("acme.other", false), (id, true)] {
++            std::fs::write(
++                &manifest,
++                format!(
++                    "id = \"{manual_id}\"\nname = \"Manual\"\nversion = \"1.0.0\"\napi_version = 2\n"
++                ),
++            )
++            .unwrap();
++            assert_eq!(check().is_ok(), owns, "manual manifest id {manual_id}");
++        }
++        std::fs::remove_dir_all(dir).unwrap();
++        assert!(check().unwrap_err().is::<ManagedByNix>());
++    }
++}
+diff --git a/src/plugin/registry.rs b/src/plugin/registry.rs
+index dff63d6c7..293512df4 100644
+--- a/src/plugin/registry.rs
++++ b/src/plugin/registry.rs
+@@ -12,6 +12,7 @@ use crate::session::{CapabilityGrant, Config};
+ pub enum ValidationState {
+     Builtin,
+     Featured,
++    NixFeatured,
+     Community,
+     Local,
+     Dev,
+@@ -21,7 +22,7 @@ impl ValidationState {
+     pub fn as_str(self) -> &'static str {
+         match self {
+             ValidationState::Builtin => "builtin",
+-            ValidationState::Featured => "featured",
++            ValidationState::Featured | ValidationState::NixFeatured => "featured",
+             ValidationState::Community => "community",
+             ValidationState::Local => "local",
+             ValidationState::Dev => "dev",
+@@ -68,6 +69,10 @@ impl LoadedPlugin {
+         matches!(self.trust, TrustLevel::Builtin)
+     }
+ 
++    pub(crate) fn nix_managed(&self) -> bool {
++        self.validation == ValidationState::NixFeatured
++    }
++
+     pub fn active(&self) -> bool {
+         self.active_under(super::remote_exposure())
+     }
+@@ -113,6 +118,21 @@ impl PluginRegistry {
+     }
+ 
+     pub fn load(config: &Config) -> Self {
++        let featured = FeaturedIndex::load();
++        Self::load_from(
++            config,
++            super::plugins_dir_path(),
++            super::nix_catalog::root(),
++            featured,
++        )
++    }
++
++    fn load_from(
++        config: &Config,
++        manual_root: anyhow::Result<PathBuf>,
++        nix_root: Option<&Path>,
++        featured: anyhow::Result<FeaturedIndex>,
++    ) -> Self {
+         let mut plugins = Vec::new();
+         let mut load_errors = Vec::new();
+ 
+@@ -143,11 +163,30 @@ impl PluginRegistry {
+             }
+         }
+ 
+-        let featured = FeaturedIndex::load().unwrap_or_else(|e| {
++        let featured = featured.unwrap_or_else(|e| {
+             load_errors.push(format!("reading featured plugin index: {e:#}"));
+             FeaturedIndex::default()
+         });
+-        load_external(config, &featured, &mut plugins, &mut load_errors);
++        let manual_root = match manual_root {
++            Ok(root) => {
++                load_external(&root, config, &featured, &mut plugins, &mut load_errors);
++                Some(root)
++            }
++            Err(error) => {
++                load_errors.push(format!("cannot resolve plugins dir: {error}"));
++                None
++            }
++        };
++        if let Some(root) = nix_root {
++            super::nix_catalog::load(
++                root,
++                manual_root.as_deref(),
++                config,
++                &featured,
++                &mut plugins,
++                &mut load_errors,
++            );
++        }
+ 
+         Self {
+             plugins,
+@@ -197,19 +236,13 @@ fn validation_for(
+ }
+ 
+ fn load_external(
++    root: &Path,
+     config: &Config,
+     featured: &FeaturedIndex,
+     plugins: &mut Vec<LoadedPlugin>,
+     load_errors: &mut Vec<String>,
+ ) {
+-    let root = match super::plugins_dir() {
+-        Ok(root) => root,
+-        Err(e) => {
+-            load_errors.push(format!("cannot resolve plugins dir: {e}"));
+-            return;
+-        }
+-    };
+-    let entries = match std::fs::read_dir(&root) {
++    let entries = match std::fs::read_dir(root) {
+         Ok(entries) => entries,
+         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+         Err(e) => {
+@@ -305,6 +338,170 @@ fn load_external(
+ mod tests {
+     use super::*;
+ 
++    #[cfg(unix)]
++    struct NixFixture {
++        root: tempfile::TempDir,
++        dir: PathBuf,
++        tree_hash: String,
++        manifest_hash: String,
++    }
++
++    #[cfg(unix)]
++    impl NixFixture {
++        const ID: &str = "aoe.nix-fixture";
++
++        fn new(host_constraint: &str) -> Self {
++            let root = tempfile::tempdir().unwrap();
++            let tree = root.path().join("tree");
++            std::fs::create_dir(&tree).unwrap();
++            let text = format!(
++                "id = \"{}\"\nname = \"Fixture\"\nversion = \"1.0.0\"\napi_version = 4\ncapabilities = [\"net\"]\n{host_constraint}",
++                Self::ID
++            );
++            std::fs::write(tree.join("aoe-plugin.toml"), &text).unwrap();
++            std::fs::write(tree.join("worker.js"), "source\n").unwrap();
++
++            let plugins = root.path().join("plugins");
++            std::fs::create_dir(&plugins).unwrap();
++            let dir = plugins.join(Self::ID);
++            std::os::unix::fs::symlink(tree, &dir).unwrap();
++            let tree_hash = integrity::tree_hash(&dir).unwrap();
++            Self {
++                root,
++                dir,
++                tree_hash,
++                manifest_hash: PluginManifest::hash_bytes(text.as_bytes()),
++            }
++        }
++
++        fn load(&self, config: &Config, manual_root: &Path, version: &str) -> PluginRegistry {
++            let featured = FeaturedIndex::from_toml_str(&format!(
++                "[plugins.\"{}\"]\nsource = \"gh:aoe/test\"\nversions = {{ \"{version}\" = \"{}\" }}",
++                Self::ID, self.tree_hash
++            ));
++            PluginRegistry::load_from(
++                config,
++                Ok(manual_root.to_path_buf()),
++                Some(self.root.path()),
++                featured,
++            )
++        }
++
++        fn grant_file(&self, hash: &str) {
++            let grants = serde_json::json!({ (Self::ID): hash });
++            std::fs::write(self.root.path().join("grants.json"), grants.to_string()).unwrap();
++        }
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn nix_catalog_grants_only_exact_featured_tree() {
++        let catalog = NixFixture::new("");
++        let manual = tempfile::tempdir().unwrap();
++        let mut config = Config::default();
++        config.plugins.insert(
++            NixFixture::ID.to_owned(),
++            crate::session::PluginConfig {
++                enabled: true,
++                source: Some("gh:aoe/stale-manual-source".into()),
++                dev: true,
++                grant: Some(CapabilityGrant {
++                    manifest_hash: catalog.manifest_hash.clone(),
++                    capabilities: vec!["net".into()],
++                    env_policy: None,
++                    granted_at: crate::time::Timestamp::now(),
++                }),
++                ..Default::default()
++            },
++        );
++
++        for hash in [
++            None,
++            Some(catalog.manifest_hash.as_str()),
++            Some(catalog.tree_hash.as_str()),
++        ] {
++            if let Some(hash) = hash {
++                catalog.grant_file(hash);
++            }
++            let registry = catalog.load(&config, manual.path(), "1.0.0");
++            let plugin = registry.get(NixFixture::ID).unwrap();
++            assert!(plugin.nix_managed());
++            assert!(!plugin.builtin());
++            assert!(plugin.source.is_none(), "must not carry stale manual source");
++            assert_eq!(
++                plugin.active_under(true),
++                hash == Some(catalog.tree_hash.as_str())
++            );
++        }
++
++        let wrong_version = catalog.load(&config, manual.path(), "1.0.1");
++        assert!(wrong_version.get(NixFixture::ID).is_none());
++        assert!(wrong_version
++            .load_errors()
++            .iter()
++            .any(|e| e.contains("featured tree pin")));
++        std::fs::write(catalog.dir.join("worker.js"), "different bytes\n").unwrap();
++        let tampered = catalog.load(&config, manual.path(), "1.0.0");
++        assert!(tampered.get(NixFixture::ID).is_none());
++        assert!(tampered
++            .load_errors()
++            .iter()
++            .any(|e| e.contains("featured tree pin")));
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn nix_catalog_rejects_host_incompatible_attested_tree() {
++        let catalog = NixFixture::new("aoe_version = \">=9999.0.0\"\n");
++        let manual = tempfile::tempdir().unwrap();
++        catalog.grant_file(&catalog.tree_hash);
++        let registry = catalog.load(&Config::default(), manual.path(), "1.0.0");
++        assert!(registry.get(NixFixture::ID).is_none());
++        assert!(registry
++            .load_errors()
++            .iter()
++            .any(|e| e.contains("plugin requires aoe")));
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn nix_catalog_manual_collision_keeps_enabled_intent_and_separates_grants() {
++        let catalog = NixFixture::new("");
++        let manual = tempfile::tempdir().unwrap();
++        let manual_dir = manual.path().join(NixFixture::ID);
++        std::fs::create_dir(&manual_dir).unwrap();
++        std::fs::copy(
++            catalog.dir.join("aoe-plugin.toml"),
++            manual_dir.join("aoe-plugin.toml"),
++        )
++        .unwrap();
++        std::fs::copy(catalog.dir.join("worker.js"), manual_dir.join("worker.js")).unwrap();
++        let mut config = Config::default();
++        config.plugins.insert(
++            NixFixture::ID.to_owned(),
++            crate::session::PluginConfig {
++                enabled: false,
++                source: Some("gh:aoe/manual".into()),
++                ..Default::default()
++            },
++        );
++        catalog.grant_file(&catalog.tree_hash);
++        let registry = catalog.load(&config, manual.path(), "1.0.0");
++        let plugin = registry.get(NixFixture::ID).unwrap();
++        assert_eq!(plugin.dir.as_deref(), Some(manual_dir.as_path()));
++        assert!(!plugin.nix_managed());
++        assert!(!plugin.enabled);
++        assert!(!plugin.granted, "catalog grants must not apply to a manual install");
++
++        std::fs::remove_dir_all(manual_dir).unwrap();
++        let registry = catalog.load(&config, manual.path(), "1.0.0");
++        let plugin = registry.get(NixFixture::ID).unwrap();
++        assert_eq!(plugin.dir.as_deref(), Some(catalog.dir.as_path()));
++        assert!(plugin.nix_managed());
++        assert!(plugin.granted);
++        assert!(!plugin.enabled, "fallback must honor the saved disabled state");
++    }
++
+     #[test]
+     fn builtin_manifests_parse_and_have_unique_ids() {
+         let mut seen = std::collections::HashSet::new();
+diff --git a/src/plugin/update_check.rs b/src/plugin/update_check.rs
+index 2e89cb283..db49605d6 100644
+--- a/src/plugin/update_check.rs
++++ b/src/plugin/update_check.rs
+@@ -28,6 +28,9 @@ pub async fn outdated() -> Vec<UpdateStatus> {
+         .all()
+         .iter()
+         .filter_map(|p| {
++            if p.nix_managed() {
++                return None;
++            }
+             Some(Target {
+                 id: p.id().to_string(),
+                 source: p.source.clone()?,
+@@ -45,6 +48,9 @@ pub async fn outdated() -> Vec<UpdateStatus> {
+ }
+ 
+ async fn check_one(target: &Target, lock: Result<&Lockfile, &anyhow::Error>) -> UpdateStatus {
++    if let Err(error) = super::nix_catalog::require_mutable(&target.id) {
++        return failure(target, error.to_string());
++    }
+     let lock = match lock {
+         Ok(lock) => lock,
+         Err(e) => return failure(target, format!("reading plugins.lock: {e:#}")),
+@@ -149,6 +155,7 @@ async fn github_available(
+     // Staging is shared with installs, so a check holds the operation lease it
+     // stages under, as preview and update do.
+     let operation = super::install::begin_operation().map_err(|e| format!("{e:#}"))?;
++    super::nix_catalog::require_mutable(&target.id).map_err(|e| e.to_string())?;
+     let fetched = super::fetch::fetch(&candidate, Some(operation))
+         .await
+         .map_err(|e| format!("{e:#}"))?;
+diff --git a/src/plugin/view.rs b/src/plugin/view.rs
+index d0555ded7..5df8fb77d 100644
+--- a/src/plugin/view.rs
++++ b/src/plugin/view.rs
+@@ -15,6 +15,7 @@ pub struct PluginView {
+     pub icon_asset_url: Option<String>,
+     pub enabled: bool,
+     pub builtin: bool,
++    pub nix_managed: bool,
+     pub validation: String,
+     pub source: Option<String>,
+     pub capabilities: Vec<String>,
+@@ -66,6 +67,7 @@ impl LoadedPlugin {
+                 .then(|| format!("/plugin-icons/{}", self.id())),
+             enabled: self.enabled,
+             builtin: self.builtin(),
++            nix_managed: self.nix_managed(),
+             validation: self.validation.as_str().to_string(),
+             source: self.source.clone(),
+             capabilities: self.capability_ids(),
+@@ -82,7 +84,7 @@ impl LoadedPlugin {
+                 })
+                 .collect(),
+             granted: self.granted,
+-            needs_reapproval: self.needs_reapproval(),
++            needs_reapproval: self.needs_reapproval() && !self.nix_managed(),
+         }
+     }
+ 
+diff --git a/src/server/api/plugins.rs b/src/server/api/plugins.rs
+index a3753e904..c2b0d3d51 100644
+--- a/src/server/api/plugins.rs
++++ b/src/server/api/plugins.rs
+@@ -84,12 +84,24 @@ fn source_gate(source: &str, dev: bool, principal: Option<&Principal>) -> Result
+ }
+ 
+ async fn update_source_gate(id: &str, principal: Option<&Principal>) -> Result<(), Response> {
+-    let Ok(Ok(config)) = tokio::task::spawn_blocking(crate::session::Config::load).await else {
+-        return Err(api_error(
+-            StatusCode::INTERNAL_SERVER_ERROR,
+-            "config_error",
+-            "Cannot read plugin configuration",
+-        ));
++    let gate_id = id.to_owned();
++    let source_config = tokio::task::spawn_blocking(move || {
++        plugin::nix_catalog::require_mutable(&gate_id)?;
++        crate::session::Config::load()
++    })
++    .await;
++    let config = match source_config {
++        Ok(Ok(config)) => config,
++        Ok(Err(error)) if error.is::<plugin::nix_catalog::ManagedByNix>() => {
++            return Err(preview_failure(error));
++        }
++        _ => {
++            return Err(api_error(
++                StatusCode::INTERNAL_SERVER_ERROR,
++                "config_error",
++                "Cannot read plugin configuration",
++            ));
++        }
+     };
+     if let Some(entry) = config.plugins.get(id) {
+         if let Some(source) = &entry.source {
+@@ -1233,6 +1245,13 @@ pub async fn preview_plugin_install(
+ 
+ fn preview_failure(error: anyhow::Error) -> Response {
+     use plugin::install::ReservedNamespaceRefusal as Refusal;
++    if let Some(error) = error.downcast_ref::<plugin::nix_catalog::ManagedByNix>() {
++        return api_error(
++            StatusCode::CONFLICT,
++            "plugin_managed_by_nix",
++            error.to_string(),
++        );
++    }
+     let already_installed = error.is::<plugin::install::PluginAlreadyInstalled>();
+     let code = if already_installed {
+         crate::daemon::ApiErrorCode::PluginAlreadyInstalled
+@@ -1304,11 +1323,20 @@ pub async fn start_plugin_uninstall(
+     let plugin_id = id.clone();
+     let host = state.plugin_host.clone();
+     start_job(state, PluginJobKind::Uninstall, id, move |log| async move {
++        let uninstalled_id = plugin_id.clone();
+         tokio::task::spawn_blocking(move || plugin::install::uninstall_logged(&plugin_id, &log))
+             .await
+             .map_err(|e| anyhow::anyhow!("uninstall task failed: {e}"))??;
+         if let Some(host) = host {
+-            host.reconcile(&plugin::registry()).await;
++            let registry = plugin::registry();
++            if registry
++                .get(&uninstalled_id)
++                .is_some_and(|plugin| plugin.nix_managed())
++            {
++                host.restart_worker(&uninstalled_id, &registry).await;
++            } else {
++                host.reconcile(&registry).await;
++            }
+         }
+         Ok(())
+     })
+diff --git a/src/session/config/mod.rs b/src/session/config/mod.rs
+index c31bdff5b..6467fe63a 100644
+--- a/src/session/config/mod.rs
++++ b/src/session/config/mod.rs
+@@ -184,7 +184,7 @@ pub struct PluginConfig {
+     pub enabled: bool,
+ 
+     /// Install source for an external plugin: a `gh:owner/repo[@ref]` slug or a
+-    /// local path. Absent for builtins, which are compiled in.
++    /// local path. Absent for builtin and Nix-managed plugins.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub source: Option<String>,
+ 
+@@ -199,7 +199,7 @@ pub struct PluginConfig {
+ 
+     /// The capability grant the user approved for an external plugin, pinned to
+     /// the manifest hash it was approved against. Absent until granted;
+-    /// builtins are auto-granted and never store one.
++    /// builtins are auto-granted and Nix-managed plugins use the catalog's grants.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub grant: Option<CapabilityGrant>,
+ 
+diff --git a/src/tui/dialogs/plugin_manager.rs b/src/tui/dialogs/plugin_manager.rs
+index 4d0de44d2..e6e6130b8 100644
+--- a/src/tui/dialogs/plugin_manager.rs
++++ b/src/tui/dialogs/plugin_manager.rs
+@@ -596,6 +596,9 @@ impl PluginManagerDialog {
+                 if let Some(row) = self.rows.get(self.selected) {
+                     if row.builtin {
+                         self.info = Some(format!("{} is builtin; disable it instead.", row.id));
++                    } else if row.nix_managed {
++                        self.info =
++                            Some(format!("{} is managed by Nix; disable it instead.", row.id));
+                     } else {
+                         self.open_popup(Popup::ConfirmUninstall { id: row.id.clone() });
+                     }
+@@ -908,6 +911,10 @@ impl PluginManagerDialog {
+         let Some(row) = self.rows.get(self.selected) else {
+             return;
+         };
++        if row.nix_managed && !row.granted {
++            self.info = Some(format!("Grant {} through the Nix plugin catalog.", row.id));
++            return;
++        }
+         if !row.needs_reapproval {
+             self.info = Some(format!("{} does not need approval.", row.id));
+             return;
+@@ -1101,9 +1108,28 @@ impl PluginManagerDialog {
+                 crate::plugin::install::uninstall(&blocking_id).map_err(|e| format!("{e:#}"))
+             })
+             .await
+-            .unwrap_or_else(|e| Err(e.to_string()))
+-            .map(|()| format!("Uninstalled {task_id}."));
+-            let _ = tx.send(result);
++            .unwrap_or_else(|e| Err(e.to_string()));
++            let message = match result {
++                Ok(()) => {
++                    let mut message = format!("Uninstalled {task_id}.");
++                    if crate::plugin::registry()
++                        .get(&task_id)
++                        .is_some_and(|plugin| plugin.nix_managed())
++                    {
++                        message.push_str(" Nix now manages this plugin.");
++                        if let crate::plugin::install::LiveRestart::DaemonStale { reason } =
++                            crate::plugin::install::restart_worker_live(&task_id).await
++                        {
++                            message.push_str(&format!(
++                                " Restart the daemon to refresh it: {reason}"
++                            ));
++                        }
++                    }
++                    Ok(message)
++                }
++                Err(error) => Err(error),
++            };
++            let _ = tx.send(message);
+         });
+         self.pending_plugin = Some(id);
+         self.pending = Some(Pending::Uninstall(rx));
+@@ -1782,7 +1808,7 @@ impl PluginManagerDialog {
+         let view = &details.view;
+         let state = if !view.enabled {
+             "disabled"
+-        } else if view.needs_reapproval {
++        } else if !view.granted {
+             "needs approval"
+         } else {
+             "enabled"
+@@ -1806,10 +1832,15 @@ impl PluginManagerDialog {
+                 format!("Source: {source}"),
+                 Style::default().fg(theme.dimmed),
+             ))),
+-            None => lines.push(Line::from(Span::styled(
++            None if view.nix_managed => lines.push(Line::from(Span::styled(
++                "Source: Nix plugin catalog",
++                Style::default().fg(theme.dimmed),
++            ))),
++            None if view.builtin => lines.push(Line::from(Span::styled(
+                 "Builtin plugin (compiled into aoe).",
+                 Style::default().fg(theme.dimmed),
+             ))),
++            None => {}
+         }
+         if let Some(dir) = &details.dir {
+             lines.push(Line::from(Span::styled(
+@@ -2125,8 +2156,8 @@ impl PluginManagerDialog {
+             .map(|row| {
+                 let state = if !row.enabled {
+                     ("disabled", theme.dimmed)
+-                } else if row.needs_reapproval {
+-                    // Waiting on re-approval, not failed.
++                } else if !row.granted {
++                    // Waiting on approval, not failed.
+                     ("needs approval", theme.waiting)
+                 } else {
+                     ("enabled", theme.running)
+@@ -2304,7 +2335,7 @@ impl PluginManagerDialog {
+                 if row.needs_reapproval {
+                     hints.push("a approve");
+                 }
+-                if !row.builtin {
++                if !row.builtin && !row.nix_managed {
+                     hints.push("x uninstall");
+                 }
+             }
+diff --git a/src/tui/settings/mod.rs b/src/tui/settings/mod.rs
+index 75bcf218e..4f011e63a 100644
+--- a/src/tui/settings/mod.rs
++++ b/src/tui/settings/mod.rs
+@@ -1262,10 +1262,14 @@ fn merge_staged_plugins(
+         }
+         let builtin = crate::plugin::registry::is_builtin_id(id);
+         if !builtin {
+-            let Some(current) = fresh.get(id) else {
+-                continue;
+-            };
+-            if !baseline.contains_key(id) || !same_plugin_lifecycle(base, current) {
++            let current = fresh.get(id);
++            let unchanged_owner = current.is_some_and(|current| {
++                baseline.contains_key(id) && same_plugin_lifecycle(base, current)
++            });
++            let new_nix_settings = current.is_none()
++                && !baseline.contains_key(id)
++                && crate::plugin::nix_catalog::contains_id(id);
++            if !unchanged_owner && !new_nix_settings {
+                 continue;
+             }
+         }
