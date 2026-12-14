@@ -425,6 +425,11 @@ let
       exit
     elif [ "$#" -eq 5 ] && [ "$1" = eval ] && [ "$2" = --impure ] && [ "$3" = --json ] && [ "$4" = --expr ]; then
       exec ${pkgs.nix}/bin/nix --extra-experimental-features nix-command "$@"
+    elif [ "$#" -eq 15 ] && [ "$1" = shell ] && [ "$2" = --impure ] && [ "$3" = --file ] \
+      && [ "$4" = "$MOCK_FLAKE_ROOT/scripts/aoe-refresh-python.nix" ] \
+      && [ "$5" = --command ] && [ "$6" = python3 ]; then
+      shift 5
+      exec "$@"
     elif [ "$#" -eq 7 ] && [ "$1" = hash ] && [ "$2" = convert ] \
       && [ "$3" = --hash-algo ] && [ "$4" = sha256 ] \
       && [ "$5" = --to ] && [ "$6" = sri ]; then
@@ -446,6 +451,26 @@ let
       exit 1
     fi
     printf '{"hash":"%s","storePath":"%s"}\n' "$hash" "$storePath"
+  '';
+  updateTestPython = pkgs.writeShellScriptBin "python3" ''
+    set -euo pipefail
+
+    [ "$1" = -B ]
+    shift
+    if [ "$#" -ne 8 ] || [ "$1" != "$MOCK_FLAKE_ROOT/scripts/refresh-aoe-plugins.py" ] \
+      || [ "$2" != --update ] || [ "$3" != --previous-aoe-rev ] || [ "$4" != "$MOCK_AOE_PREVIOUS_REV" ] \
+      || [ "$5" != --aoe-rev ] || [ "$6" != "$MOCK_AOE_REV" ] || [ "$7" != --pins ] \
+      || [[ "$8" != "$TMPDIR/"*/aoe-plugins.json ]] || [ ! -f "$8" ]; then
+      echo "unexpected AoE refresher invocation: $*" >&2
+      exit 1
+    fi
+
+    jq '.plugins["agent-of-empires.cron"].version = "9.9.9"' "$8" > "$8.new"
+    mv "$8.new" "$8"
+    if [ -n "''${MOCK_AOE_FAILURE:-}" ]; then
+      echo "synthetic AoE refresher failure" >&2
+      exit 1
+    fi
   '';
 in
 assert
@@ -473,6 +498,7 @@ pkgs.runCommandLocal "check-ci-contract"
       pkgs.bash
       pkgs.git
       pkgs.jq
+      (import ../scripts/aoe-refresh-python.nix { inherit pkgs; })
       pkgs.renovate
       pkgs.yq-go
     ];
@@ -482,6 +508,8 @@ pkgs.runCommandLocal "check-ci-contract"
     export XDG_CACHE_HOME="$TMPDIR/cache"
     mkdir -p "$HOME" "$XDG_CACHE_HOME"
     bash ${self}/scripts/fix-nix-hashes.sh validate ${self} ${effectiveContractFile}
+    python3 -B ${self}/checks/aoe-pin-refresh.py
+    python3 -B ${self}/checks/aoe-plugin-dependencies.py
 
     fixture="$TMPDIR/update-fixture"
     remote="$TMPDIR/update-remote.git"
@@ -560,6 +588,7 @@ pkgs.runCommandLocal "check-ci-contract"
     ompPin=home-manager/modules/development/pins/omp.json
     primePin=home-manager/modules/development/pins/prime-agent.json
     cavemanPin=home-manager/modules/development/pins/caveman.json
+    aoePin=home-manager/modules/development/pins/aoe-plugins.json
     primeFixture="$TMPDIR/prime-source"
     mkdir -p "$primeFixture/prime-agent-runtime" "$primeFixture/crates/pa-core/src/kernel/bootstrap/venv"
     printf '%s\n' '[workspace]' 'members = []' > "$primeFixture/Cargo.toml"
@@ -601,7 +630,7 @@ pkgs.runCommandLocal "check-ci-contract"
     wheels = [{ url = "https://files.pythonhosted.org/mock/opentelemetry_api-20.0.5-py3-none-any.whl", hash = "sha256:$(printf 'e%.0s' {1..64})" }]
     EOF
     export MOCK_PRIME_SOURCE="$primeFixture"
-    export PATH="${updateTestNix}/bin:$PATH"
+    export PATH="${updateTestNix}/bin:${updateTestPython}/bin:$PATH"
     export MOCK_FLAKE_ROOT="$fixture"
 
     git switch --quiet -c main "$base"
@@ -670,8 +699,13 @@ pkgs.runCommandLocal "check-ci-contract"
 
     cp "$primePin" "$TMPDIR/updated-prime.json"
     unrelatedBase=$(git rev-parse HEAD)
-    jq '.nodes[.nodes[.root].inputs.nixpkgs].locked.rev
-      = "2222222222222222222222222222222222222222"' flake.lock > "$TMPDIR/flake.lock"
+    jq '.root as $root | .nodes["replacement-root"] = .nodes[$root] | del(.nodes[$root])
+      | .root = "replacement-root"
+      | .nodes[.root].inputs["agent-of-empires"] as $input
+      | .nodes["fixture-aoe"] = .nodes[$input] | del(.nodes[$input])
+      | .nodes[.root].inputs["agent-of-empires"] = "fixture-aoe"
+      | .nodes[.nodes[.root].inputs.nixpkgs].locked.rev
+        = "2222222222222222222222222222222222222222"' flake.lock > "$TMPDIR/flake.lock"
     mv "$TMPDIR/flake.lock" flake.lock
     git add flake.lock
     git commit --quiet -m "renovate: update unrelated flake input"
@@ -766,6 +800,64 @@ pkgs.runCommandLocal "check-ci-contract"
     ' "$cavemanPin" >/dev/null
     cmp "$TMPDIR/pending-flake.lock" flake.lock
     assert_tracked_clean
+
+    aoeBase=$(git rev-parse HEAD)
+    MOCK_AOE_PREVIOUS_REV=$(jq -er '.nodes[.nodes[.root].inputs["agent-of-empires"]].locked.rev' flake.lock)
+    export MOCK_AOE_PREVIOUS_REV
+    export MOCK_AOE_REV=3333333333333333333333333333333333333333
+    jq --arg rev "$MOCK_AOE_REV" '.nodes[.nodes[.root].inputs["agent-of-empires"]].locked.rev
+      = $rev' flake.lock > "$TMPDIR/flake.lock"
+    mv "$TMPDIR/flake.lock" flake.lock
+    jq '.hashes["linux-x64"] = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="' \
+      "$ompPin" > "$TMPDIR/pin.json"
+    mv "$TMPDIR/pin.json" "$ompPin"
+    git add flake.lock "$ompPin"
+    git commit --quiet -m "renovate: update AoE input and OMP"
+    before=$(git rev-parse HEAD)
+    remoteBefore=$(remote_head)
+    if MOCK_AOE_FAILURE=1 bash ${self}/scripts/fix-nix-hashes.sh update "$aoeBase" \
+      > "$TMPDIR/aoe-error.log" 2>&1; then
+      echo "update accepted AoE refresher failure" >&2
+      exit 1
+    fi
+    grep -Fq "synthetic AoE refresher failure" "$TMPDIR/aoe-error.log"
+    test "$(git rev-parse HEAD)" = "$before"
+    assert_tracked_clean
+    assert_remote_unchanged "$remoteBefore"
+
+    rejectHooks="$TMPDIR/reject-commit"
+    mkdir "$rejectHooks"
+    cat > "$rejectHooks/pre-commit" <<'EOF'
+    #!${pkgs.runtimeShell}
+    echo "synthetic commit rejection" >&2
+    exit 1
+    EOF
+    chmod +x "$rejectHooks/pre-commit"
+    if GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$rejectHooks" \
+      bash ${self}/scripts/fix-nix-hashes.sh update "$aoeBase" > "$TMPDIR/commit-error.log" 2>&1; then
+      echo "update ignored commit failure" >&2
+      exit 1
+    fi
+    grep -Fq "synthetic commit rejection" "$TMPDIR/commit-error.log"
+    test "$(git rev-parse HEAD)" = "$before"
+    assert_tracked_clean
+    assert_remote_unchanged "$remoteBefore"
+
+    bash ${self}/scripts/fix-nix-hashes.sh update "$aoeBase"
+    test "$(git rev-parse HEAD^)" = "$before"
+    expectedPaths=$(printf '%s\n' "$aoePin" "$ompPin" | LC_ALL=C sort)
+    actualPaths=$(git diff-tree --no-commit-id --name-only -r HEAD | LC_ALL=C sort)
+    test "$actualPaths" = "$expectedPaths"
+    jq -e '.plugins["agent-of-empires.cron"].version == "9.9.9"' "$aoePin" >/dev/null
+    cmp "$TMPDIR/updated-omp.json" "$ompPin"
+    assert_tracked_clean
+    assert_remote_unchanged "$remoteBefore"
+    before=$(git rev-parse HEAD)
+    bash ${self}/scripts/fix-nix-hashes.sh update "$aoeBase"
+    test "$(git rev-parse HEAD)" = "$before"
+    assert_tracked_clean
+    push_fixture_head
+
     base=$(git rev-parse HEAD)
     jq '.version = "9.9.10"' "$primePin" > "$TMPDIR/prime-agent.json"
     mv "$TMPDIR/prime-agent.json" "$primePin"

@@ -5,6 +5,7 @@ PIN_DIR_REL=home-manager/modules/development/pins
 OMP_PIN_REL=$PIN_DIR_REL/omp.json
 PRIME_PIN_REL=$PIN_DIR_REL/prime-agent.json
 CAVEMAN_PIN_REL=$PIN_DIR_REL/caveman.json
+AOE_PIN_REL=$PIN_DIR_REL/aoe-plugins.json
 FIX_WORKFLOW_REL=.github/workflows/fix-nix-hashes.yml
 CHECK_WORKFLOW_REL=.github/workflows/check.yml
 
@@ -384,6 +385,20 @@ caveman_locked_source() {
     | if $input == null then null else .nodes[$input].locked end'
 }
 
+aoe_locked_rev() {
+  jq -er '
+    .nodes[.root].inputs["agent-of-empires"] as $input
+    | if ($input | type) == "string" then .nodes[$input].locked else null end
+    | select(.type == "github" and .owner == "agent-of-empires" and .repo == "agent-of-empires")
+    | .rev | select(type == "string" and test("^[0-9a-f]{40}$"))
+  '
+}
+
+require_clean_tracked_tree() {
+  git diff --quiet && git diff --cached --quiet \
+    || fail "hash repair requires a clean tracked working tree and index"
+}
+
 update_omp() {
   local pin=$1 version template key url hash
   version=$(jq -r .version "$pin")
@@ -640,9 +655,10 @@ update_prime_agent() {
   done < <(jq -r '.python | keys[]' "$pin")
 }
 
-update_contract() {
-  local base=$1 root work merge_base
-  local omp_changed=false prime_changed=false caveman_changed=false
+update_contract() (
+  base=$1
+  omp_changed=false prime_changed=false caveman_changed=false aoe_changed=false
+  candidates=() changed_pins=()
   root=$(git rev-parse --show-toplevel)
   cd "$root"
   require_command jq
@@ -658,37 +674,80 @@ update_contract() {
   if path_changed_since "$merge_base" "$PRIME_PIN_REL"; then
     prime_changed=true
   fi
-  if path_changed_since "$merge_base" flake.lock && \
-    [ "$(git show "$merge_base:flake.lock" | caveman_locked_source)" != \
+  if path_changed_since "$merge_base" flake.lock; then
+    if [ "$(git show "$merge_base:flake.lock" | caveman_locked_source)" != \
       "$(git show HEAD:flake.lock | caveman_locked_source)" ]; then
-    caveman_changed=true
+      caveman_changed=true
+    fi
+    previous_aoe_rev=$(git show "$merge_base:flake.lock" | aoe_locked_rev) \
+      || fail "invalid locked AoE source at the merge base"
+    aoe_rev=$(git show HEAD:flake.lock | aoe_locked_rev) \
+      || fail "invalid locked AoE source at HEAD"
+    if [ "$previous_aoe_rev" != "$aoe_rev" ]; then
+      aoe_changed=true
+    fi
   fi
-  if ! $omp_changed && ! $prime_changed && ! $caveman_changed; then
-    echo "No OMP or Prime Agent pin change or Caveman lock entry change since the merge base"
+  if ! $omp_changed && ! $prime_changed && ! $caveman_changed && ! $aoe_changed; then
+    echo "No OMP or Prime Agent pin change or Caveman or AoE lock change since the merge base"
     return
   fi
 
+  require_clean_tracked_tree
   work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
   cp "$OMP_PIN_REL" "$work/omp.json"
   cp "$PRIME_PIN_REL" "$work/prime-agent.json"
   cp "$CAVEMAN_PIN_REL" "$work/caveman.json"
-  $omp_changed && update_omp "$work/omp.json"
-  $prime_changed && update_prime_agent "$root" "$work/prime-agent.json"
-  $caveman_changed && update_caveman "$root" "$work/caveman.json"
+  if $omp_changed; then
+    update_omp "$work/omp.json"
+    candidates+=("$OMP_PIN_REL")
+  fi
+  if $prime_changed; then
+    update_prime_agent "$root" "$work/prime-agent.json"
+    candidates+=("$PRIME_PIN_REL")
+  fi
+  if $caveman_changed; then
+    update_caveman "$root" "$work/caveman.json"
+    candidates+=("$CAVEMAN_PIN_REL")
+  fi
+  if $aoe_changed; then
+    cp "$AOE_PIN_REL" "$work/aoe-plugins.json"
+    nix shell --impure --file "$root/scripts/aoe-refresh-python.nix" \
+      --command python3 -B "$root/scripts/refresh-aoe-plugins.py" --update \
+      --previous-aoe-rev "$previous_aoe_rev" --aoe-rev "$aoe_rev" --pins "$work/aoe-plugins.json"
+    candidates+=("$AOE_PIN_REL")
+  fi
   validate_pin_files "$work/omp.json" "$work/prime-agent.json" "$work/caveman.json"
 
-  $omp_changed && cp "$work/omp.json" "$OMP_PIN_REL"
-  $prime_changed && cp "$work/prime-agent.json" "$PRIME_PIN_REL"
-  $caveman_changed && cp "$work/caveman.json" "$CAVEMAN_PIN_REL"
-  rm -rf "$work"
-
-  git config user.name "github-actions[bot]"
-  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-  git add "$OMP_PIN_REL" "$PRIME_PIN_REL" "$CAVEMAN_PIN_REL"
-  if ! git diff --cached --quiet; then
-    git commit -m "fix: refresh Nix dependency pins and hashes"
+  require_clean_tracked_tree
+  for pin in "${candidates[@]}"; do
+    if ! cmp -s "$work/${pin##*/}" "$pin"; then
+      changed_pins+=("$pin")
+    fi
+  done
+  if [ "${#changed_pins[@]}" -eq 0 ]; then
+    return
   fi
-}
+
+  # Commit only the generated paths without populating the normal index first.
+  # Restore their tracked contents if publication to the local branch fails.
+  trap '
+    status=$?
+    if [ "$status" -ne 0 ]; then
+      for pin in "${changed_pins[@]}"; do
+        git show "HEAD:$pin" > "$pin"
+      done
+    fi
+    rm -rf "$work"
+    exit "$status"
+  ' EXIT
+  for pin in "${changed_pins[@]}"; do
+    cp "$work/${pin##*/}" "$pin"
+  done
+  git -c user.name="github-actions[bot]" \
+    -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+    commit --only -m "fix: refresh Nix dependency pins and hashes" -- "${changed_pins[@]}"
+)
 
 push_hash_fix() {
   local repository=$1 head_ref=$2 askpass status

@@ -12,6 +12,18 @@ The `opencode` input supplies the Desktop recipe and Electron pin. Desktop
 inherits its source, dependencies, and patches from the selected CLI package,
 which also supplies the bundled executable and staging identity.
 Agent of Empires patches follow the `agent-of-empires` input in `flake.lock`.
+Its `plugins/featured.toml` also controls the version and tree hash selected
+for each package-managed plugin. `scripts/refresh-aoe-plugins.py` compares the
+previous and selected AoE revisions and updates `pins/aoe-plugins.json` only for
+sources that match the selected attestations and support the selected AoE
+version and plugin API. The refresher accepts explicit stable `>=` and `<`
+bounds; other compatibility ranges require manual review. Renovate lock
+updates call it through `scripts/fix-nix-hashes.sh`. For a manual refresh, run
+`nix shell --impure --file scripts/aoe-refresh-python.nix --command python3 -B scripts/refresh-aoe-plugins.py`
+from the repository root. Pass `--check` or `--update`, the previous and
+selected revisions, and the pin file. Review catalog membership or packaging
+changes manually when the refresh refuses them. Capability grants and patches
+are not updated by this script.
 Colibri's CUDA and UI integration follows the `colibri` input in `flake.lock`.
 Herdr Desktop patches follow the locked nixpkgs `herdr-desktop` source.
 The `hermes-agent` input sets the base of the provider snapshot and terminal mise patches.
@@ -224,9 +236,9 @@ to the local derivations, like other source-built packages in this repository.
 
 Run `bash scripts/fix-nix-hashes.sh update <base-ref>` only in an isolated CI
 checkout with a clean index and working tree. Commit the lock change before
-running it: selection compares `HEAD` against the merge base. The updater sets
-repository-local Git author config, stages all three pin paths and commits the
-whole index if nonempty. It does not push.
+running it: selection compares `HEAD` against the merge base. The updater
+validates candidate pins before writing tracked files. It commits only changed
+pin paths with a per-command bot identity. It does not push.
 
 There is no standalone, non-committing updater command. For local recalculation,
 use the committed candidate lock in a clean temporary clone. Replay the

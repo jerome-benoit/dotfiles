@@ -13,23 +13,107 @@ let
   aoePackages = inputs.agent-of-empires.packages.${system} or { };
   baseAoePackage =
     if cfg.enableWeb then aoePackages.aoe-with-web or null else aoePackages.default or null;
+  availablePlugins = import ./aoe-plugins.nix { inherit pkgs; };
+  pluginIds = if cfg.plugins == null then builtins.attrNames availablePlugins else cfg.plugins;
+  unknownPlugins = lib.subtractLists (builtins.attrNames availablePlugins) pluginIds;
+  unselectedGrants = lib.subtractLists pluginIds (builtins.attrNames cfg.pluginGrants);
+  selectedPlugins = lib.genAttrs pluginIds (id: availablePlugins.${id});
+  pluginCatalog =
+    if unknownPlugins != [ ] then
+      throw "aoe: plugins unavailable on ${system}: ${lib.concatStringsSep ", " unknownPlugins}"
+    else if unselectedGrants != [ ] then
+      throw "aoe: grants for unselected plugins: ${lib.concatStringsSep ", " unselectedGrants}"
+    else if pluginIds == [ ] then
+      null
+    else
+      pkgs.linkFarm "aoe-plugin-catalog" (
+        lib.mapAttrsToList (id: path: {
+          name = "plugins/${id}";
+          inherit path;
+        }) selectedPlugins
+        ++ [
+          {
+            name = "grants.json";
+            path = pkgs.writeText "aoe-plugin-grants.json" (builtins.toJSON cfg.pluginGrants);
+          }
+        ]
+        ++ lib.optional (selectedPlugins ? "agent-of-empires.kanban") {
+          name = "node";
+          path = "${pkgs.nodejs-slim_22}/bin/node";
+        }
+      );
+  pluginWebFrontend = aoePackages.aoe-web-frontend.overrideAttrs (previousAttrs: {
+    patches = (previousAttrs.patches or [ ]) ++ [
+      ../../../patches/agent-of-empires-nix-plugin-catalog-web.patch
+    ];
+  });
   # Workaround: Nixpkgs installs Cursor as cursor-agent, not the generic agent.
   # Remove when Nixpkgs exports an agent alias or upstream detects and launches cursor-agent.
-  aoePackage =
+  aoeUnwrapped =
     if baseAoePackage == null then
       null
     else
-      baseAoePackage.overrideAttrs (previousAttrs: {
-        patches = (previousAttrs.patches or [ ]) ++ [
-          ../../../patches/agent-of-empires-cursor-executable.patch
-          # Workaround: upstream truncates serve.url in place and keeps stale URLs across restarts.
-          # Remove when upstream publishes serve.url atomically and invalidates it on restart.
-          ../../../patches/agent-of-empires-serve-url-safety.patch
-        ];
-        env = (previousAttrs.env or { }) // {
-          NIX_AOE_WHICH = "${pkgs.which}/bin/which";
+      baseAoePackage.overrideAttrs (
+        previousAttrs:
+        {
+          patches = (previousAttrs.patches or [ ]) ++ [
+            ../../../patches/agent-of-empires-cursor-executable.patch
+            # Workaround: upstream truncates serve.url in place and keeps stale URLs across restarts.
+            # Remove when upstream publishes serve.url atomically and invalidates it on restart.
+            ../../../patches/agent-of-empires-serve-url-safety.patch
+            # Workaround: upstream cannot load a read-only package-managed plugin catalog.
+            # Remove when AoE preserves manual precedence and explicit capability approval for that catalog.
+            ../../../patches/agent-of-empires-nix-plugin-catalog.patch
+          ];
+          env = (previousAttrs.env or { }) // {
+            NIX_AOE_WHICH = "${pkgs.which}/bin/which";
+            NIX_STORE_DIR = builtins.storeDir;
+          };
+          passthru =
+            (previousAttrs.passthru or { })
+            // lib.optionalAttrs cfg.enableWeb {
+              inherit (pluginWebFrontend) npmDeps;
+              aoeWebFrontend = pluginWebFrontend;
+            };
+        }
+        // lib.optionalAttrs cfg.enableWeb {
+          AOE_WEB_DIST = "${pluginWebFrontend}/dist";
+        }
+      );
+
+  aoePackage =
+    if aoeUnwrapped == null then
+      null
+    else
+      pkgs.stdenvNoCC.mkDerivation {
+        inherit (aoeUnwrapped) pname version meta;
+        passthru = aoeUnwrapped.passthru // {
+          inherit aoeUnwrapped;
+          aoePluginCatalog = pluginCatalog;
+          aoePlugins = selectedPlugins;
         };
-      });
+        dontUnpack = true;
+        dontConfigure = true;
+        dontBuild = true;
+        dontFixup = true;
+        installPhase = ''
+          runHook preInstall
+          # AoE locates the catalog relative to the running executable.
+          cp -a "${aoeUnwrapped}/." "$out"
+          ${lib.optionalString (pluginCatalog != null) ''
+            chmod u+w "$out" "$out/share"
+            mkdir -p "$out/share/aoe"
+            chmod u+w "$out/share/aoe"
+            ln -s "${pluginCatalog}" "$out/share/aoe/plugin-catalog"
+          ''}
+          ${lib.optionalString (selectedPlugins ? "agent-of-empires.aoe-freebuf") ''
+            mkdir -p "$out/libexec"
+            chmod u+w "$out/libexec"
+            ln -s ../bin/aoe "$out/libexec/aoe-freebuf-tmux"
+          ''}
+          runHook postInstall
+        '';
+      };
 
   aoeConfig = ''
     [theme]
@@ -55,6 +139,43 @@ in
       type = lib.types.bool;
       default = false;
       description = "Whether to build with embedded web dashboard (aoe-with-web)";
+    };
+
+    plugins = lib.mkOption {
+      type = lib.types.nullOr (lib.types.listOf lib.types.str);
+      default = null;
+      example = [
+        "agent-of-empires.github"
+        "agent-of-empires.kanban"
+      ];
+      description = ''
+        External plugin IDs delivered by the default AoE package. Null selects
+        all featured plugins supported on this platform. An empty list selects none.
+        AoE cannot update or uninstall a package-managed copy. Its settings and
+        enabled state remain editable. Existing manual installations with the
+        same ID take precedence; removing them preserves settings and the enabled
+        state if the package-managed copy takes over. To install a manual copy
+        of a package-managed plugin, first deselect its ID, remove any grant
+        for it, and switch the daemon to the new generation.
+        Delivery does not install companion agent extensions. After applying the
+        generation, use its binary to run `aoe serve --restart` if the daemon
+        is running, or `aoe serve` otherwise. A TUI left open can relaunch the
+        old binary.
+        Reminders requires Apple Silicon, macOS 14 or later, and permission to
+        access Reminders.
+      '';
+    };
+
+    pluginGrants = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.strMatching "sha256:[0-9a-f]{64}");
+      default = { };
+      description = ''
+        Explicit capability approvals for selected package-managed plugins,
+        keyed by plugin ID with the reviewed AoE source tree hash as the value.
+        Use `aoe plugin info <id>` or the pin's `treeHash` if a manual install
+        masks the package-managed copy. The hash covers source, not packaged
+        executables or dependencies. Reapprove each changed tree explicitly.
+      '';
     };
 
     package = config.modules.core.lib.mkOptionalPackageOption {
@@ -100,11 +221,13 @@ in
           "kimi"
           "prime-agent"
           "omp"
+          "freebuff"
         ]
       );
       default = "opencode";
       description = ''
         Agent ID written as session.default_tool when creating config.toml.
+        The `freebuff` ID requires the FreeBuf plugin to be enabled and approved.
         This does not install the agent. Set to null to skip config creation.
       '';
     };
@@ -114,6 +237,15 @@ in
     home.packages = optionalPackages.packages;
 
     warnings = optionalPackages.warnings;
+
+    assertions = [
+      {
+        assertion =
+          (cfg.plugins == null || cfg.plugins == [ ]) && cfg.pluginGrants == { }
+          || (cfg.package != null && (cfg.package.aoePluginCatalog or null) == pluginCatalog);
+        message = "aoe: explicit plugin selections and grants require the package-managed plugin catalog";
+      }
+    ];
 
     home.activation.aoeConfig = lib.mkIf (cfg.package != null && cfg.defaultTool != null) (
       lib.hm.dag.entryAfter [ "writeBoundary" ] ''
