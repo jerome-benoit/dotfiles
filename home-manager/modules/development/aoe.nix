@@ -172,9 +172,12 @@ in
       description = ''
         Explicit capability approvals for selected package-managed plugins,
         keyed by plugin ID with the reviewed AoE source tree hash as the value.
-        Use `aoe plugin info <id>` or the pin's `treeHash` if a manual install
-        masks the package-managed copy. The hash covers source, not packaged
-        executables or dependencies. Reapprove each changed tree explicitly.
+        For an unapproved Nix-managed plugin, copy the declaration from
+        `aoe plugin info <id>` or its dashboard card. Use the pin's `treeHash`
+        if a manual install masks the package-managed copy. Apply the Home
+        Manager generation and restart the running AoE daemon to load the grant.
+        The hash covers source, not packaged executables or dependencies.
+        Reapprove each changed tree explicitly.
       '';
     };
 
