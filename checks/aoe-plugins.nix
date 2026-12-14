@@ -226,35 +226,88 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
             assert result.returncode == 0, (command, result.returncode, result.stdout, result.stderr)
             return result.stdout
 
-        async def probe_cron(command, cwd):
-            # Cron reads its jobs setting before exiting on EOF. Wait for the
-            # request so closing stdin cannot race the pending RPC registration.
-            worker = await asyncio.create_subprocess_exec(
-                *command, cwd=cwd, env=probe_env, stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            )
-            try:
-                request = json.loads(await asyncio.wait_for(worker.stdout.readline(), 10))
-                assert request["method"] == "config.get" and request["params"] == {"key": "jobs"}, request
-                reply = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"value": []}})
-                stdout, stderr = await asyncio.wait_for(worker.communicate((reply + "\n").encode()), 10)
-                assert worker.returncode == 0, (command, worker.returncode, stdout, stderr)
-            finally:
-                if worker.returncode is None:
-                    worker.kill()
-                    await worker.wait()
+        async def exchange(worker, name):
+            async def receive():
+                line = await worker.stdout.readline()
+                assert line, "Worker closed stdout before completing its RPC"
+                message = json.loads(line)
+                assert message["jsonrpc"] == "2.0" and type(message["id"]) is int, message
+                return message
 
-        for plugin in sorted(expected.keys() - approved):
+            async def send(message):
+                worker.stdin.write((json.dumps({"jsonrpc": "2.0", **message}) + "\n").encode())
+                await worker.stdin.drain()
+
+            async def request(method, params):
+                message = await receive()
+                assert (message["method"], message["params"]) == (method, params), message
+                return message["id"]
+
+            async def reply(id_, result):
+                await send({"id": id_, "result": result})
+
+            async def setting(key, value):
+                await reply(await request("config.get", {"key": key}), {"value": value})
+
+            if name == "cron":
+                await setting("jobs", [])
+            elif name == "reminders":
+                # Startup checks run before suggestion discovery. Empty lists
+                # and disabled sources avoid accessing macOS Reminders.
+                await setting("suggestion_lists", "")
+                await setting("suggestion_window_days", 7)
+                await setting("suggestion_max_items", 25)
+                report = await receive()
+                assert report["method"] == "suggestions.checks.set", report
+                assert {check["id"]: check["status"] for check in report["params"]["checks"]} == {
+                    "remindctl": "ok", "lists": "fail",
+                }, report
+                await reply(report["id"], {"ok": True})
+                await reply(await request("suggestions.sources", {}), {"sources": []})
+                await reply(await request("suggestions.set", {"items": []}), {"ok": True})
+            else:
+                # Both workers service pane commands while waiting for config.
+                # Select without a session to exercise dispatch without network access.
+                first_key, value, next_key, method = {
+                    "github": ("show_review_status", False, "show_ci_status", "github.select_pr"),
+                    "linear": ("ui_refresh_secs", 0, "ignore_submodules", "linear.select_issue"),
+                }[name]
+                id_ = await request("config.get", {"key": first_key})
+                await send({"id": 42, "method": method, "params": {}})
+                response = await receive()
+                assert response == {"jsonrpc": "2.0", "id": 42, "result": {"accepted": True}}, response
+                await reply(id_, {"value": value})
+                await setting(next_key, False)
+
+        async def probe_worker(command, cwd, name):
+            with tempfile.TemporaryFile() as log:
+                worker = await asyncio.create_subprocess_exec(
+                    *command, cwd=cwd, env=probe_env, stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE, stderr=log,
+                )
+                try:
+                    await asyncio.wait_for(exchange(worker, name), 5)
+                    stdout, _ = await asyncio.wait_for(worker.communicate(), 10)
+                    assert worker.returncode == 0, (worker.returncode, stdout)
+                except Exception as error:
+                    log.seek(0)
+                    error.add_note(f"{command}: {log.read(8192).decode(errors='replace')}")
+                    raise
+                finally:
+                    if worker.returncode is None:
+                        worker.kill()
+                        await asyncio.wait_for(worker.communicate(), 10)
+
+        workers = ["cron", "github", "linear"]
+        if platform == "darwin":
+            workers.append("reminders")
+        for name in workers:
+            plugin = f"agent-of-empires.{name}"
             root = catalog / "plugins" / plugin
-            runtime = tomllib.loads((root / "aoe-plugin.toml").read_text()).get("runtime")
-            if runtime is not None:
-                command, *args = runtime["command"]
-                command = [root / command, *args]
-                if plugin == "agent-of-empires.cron":
-                    asyncio.run(probe_cron(command, root))
-                else:
-                    probe(command, root)
-                print(f"{plugin}: packaged worker started and exited on EOF")
+            manifest = tomllib.loads((root / "aoe-plugin.toml").read_text())
+            command, *args = manifest["runtime"]["command"]
+            asyncio.run(probe_worker([root / command, *args], root, name))
+            print(f"{plugin}: packaged worker exchanged RPCs and exited on EOF")
 
         if platform == "darwin":
             root = catalog / "plugins/agent-of-empires.reminders"

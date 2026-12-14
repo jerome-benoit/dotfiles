@@ -2,10 +2,18 @@
 # prerequisites: no prior web patches; the running daemon needs agent-of-empires-nix-plugin-catalog.patch for catalog ownership and discovery badges.
 # intent: show Nix-managed plugin ownership and capability approval in the dashboard, and keep Marketplace discovery independent of the installed list.
 diff --git i/src/components/settings/PluginCard.tsx w/src/components/settings/PluginCard.tsx
-index 02458da..4f1ba31 100644
+index 02458da51..4472d458b 100644
 --- i/src/components/settings/PluginCard.tsx
 +++ w/src/components/settings/PluginCard.tsx
-@@ -22,7 +22,7 @@ export const PILL = "rounded px-1.5 py-0.5 font-mono text-[11px] md:text-meta le
+@@ -10,6 +10,7 @@ interface Props {
+   readOnly: boolean;
+   toggleBusy: boolean;
+   updating: boolean;
++  uninstallBusy: boolean;
+   onOpen: () => void;
+   onToggle: (enabled: boolean) => void;
+   onUpdate: () => void;
+@@ -22,16 +23,18 @@ export const PILL = "rounded px-1.5 py-0.5 font-mono text-[11px] md:text-meta le
  /** One installed plugin: identity, badges, access, update state, and controls. */
  export function PluginCard({
    plugin,
@@ -14,7 +22,10 @@ index 02458da..4f1ba31 100644
    readOnly,
    toggleBusy,
    updating,
-@@ -32,6 +32,7 @@ export function PluginCard({
++  uninstallBusy,
+   onOpen,
+   onToggle,
+   onUpdate,
    onUninstall,
  }: Props) {
    const ui = plugin.ui_contributions ?? [];
@@ -22,7 +33,7 @@ index 02458da..4f1ba31 100644
    return (
      <div className={`${CARD} py-3`} data-testid={`plugin-${plugin.id}`}>
        <div className="flex items-start justify-between gap-3">
-@@ -57,7 +58,8 @@ export function PluginCard({
+@@ -57,7 +60,8 @@ export function PluginCard({
              >
                {plugin.validation}
              </span>
@@ -32,7 +43,7 @@ index 02458da..4f1ba31 100644
                <span
                  className={`${PILL} bg-status-warning/20 text-status-warning`}
                  data-testid={`plugin-needs-approval-${plugin.id}`}
-@@ -87,6 +89,11 @@ export function PluginCard({
+@@ -87,6 +91,11 @@ export function PluginCard({
                Installed but inactive. Re-approve with <code>aoe plugin update {plugin.id}</code>.
              </p>
            )}
@@ -44,6 +55,14 @@ index 02458da..4f1ba31 100644
            {update?.needs_update && (
              <div className="mt-1 flex flex-wrap items-center gap-2">
                <span className="text-meta text-text-secondary">
+@@ -127,6 +136,7 @@ export function PluginCard({
+               <button
+                 type="button"
+                 className={BUTTON_DANGER_GHOST_SM}
++                disabled={uninstallBusy}
+                 onClick={onUninstall}
+                 data-testid={`plugin-uninstall-${plugin.id}`}
+               >
 diff --git i/src/components/settings/PluginDetailModal.tsx w/src/components/settings/PluginDetailModal.tsx
 index ea0f889..96c75f7 100644
 --- i/src/components/settings/PluginDetailModal.tsx
@@ -233,10 +252,22 @@ index 305d33b..40e153f 100644
                  </div>
                );
 diff --git i/src/components/settings/PluginsSettings.tsx w/src/components/settings/PluginsSettings.tsx
-index a98d373e5..65055de11 100644
+index a98d373e5..7d3fda940 100644
 --- i/src/components/settings/PluginsSettings.tsx
 +++ w/src/components/settings/PluginsSettings.tsx
-@@ -17,11 +17,13 @@ import { PluginInstallConsentModal } from "./PluginInstallConsentModal";
+@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
+ 
+ import {
+   fetchPlugins,
++  previewPluginUninstall,
+   setPluginEnabled,
+   startPluginUninstall,
+   type PluginListResponse,
++  type PluginUninstallPlan,
+   type PluginView,
+ } from "../../lib/api";
+ import { BACKDROP, BUTTON_DANGER, BUTTON_GHOST, BUTTON_SECONDARY, DIALOG } from "../../lib/surfaces";
+@@ -17,11 +19,13 @@ import { PluginInstallConsentModal } from "./PluginInstallConsentModal";
  import { PluginJobProgressModal } from "./PluginJobProgressModal";
  import { PluginMarketplace } from "./PluginMarketplace";
  import { PluginUpdateConsentModal } from "./PluginUpdateConsentModal";
@@ -252,7 +283,7 @@ index a98d373e5..65055de11 100644
  
  /** Plugin management: installed list with toggles and lifecycle jobs, plus the
   *  marketplace. Mutations need an elevated session; the fetch interceptor
-@@ -31,47 +33,124 @@ export function PluginsSettings({
+@@ -31,47 +35,129 @@ export function PluginsSettings({
    initialMarketplaceFilter,
  }: { readOnly?: boolean; initialMarketplaceFilter?: "suggestions" } = {}) {
    const [data, setData] = useState<PluginListResponse | null>(null);
@@ -267,7 +298,13 @@ index a98d373e5..65055de11 100644
 +  const [startInMarketplace] = useState(initialMarketplaceFilter === "suggestions" && !readOnly);
 +  const [tab, setTab] = useState<"installed" | "marketplace">(startInMarketplace ? "marketplace" : "installed");
    const [detail, setDetail] = useState<DetailTarget | null>(null);
-   const [confirmUninstall, setConfirmUninstall] = useState<PluginView | null>(null);
+-  const [confirmUninstall, setConfirmUninstall] = useState<PluginView | null>(null);
++  const [confirmUninstall, setConfirmUninstall] = useState<{
++    id: string;
++    name: string;
++    plan: PluginUninstallPlan;
++  } | null>(null);
++  const [uninstallBusy, setUninstallBusy] = useState(false);
    const uninstallDialogRef = useRef<HTMLDivElement | null>(null);
    const [confirmWebOff, setConfirmWebOff] = useState<PluginView | null>(null);
    const [job, setJob] = useState<PluginJobRef | null>(null);
@@ -403,7 +440,7 @@ index a98d373e5..65055de11 100644
  
    useEffect(() => {
      if (!confirmUninstall) return;
-@@ -88,14 +167,19 @@ export function PluginsSettings({
+@@ -88,34 +174,55 @@ export function PluginsSettings({
    }, [confirmUninstall]);
  
    const onToggle = async (plugin: PluginView, enabled: boolean) => {
@@ -426,21 +463,45 @@ index a98d373e5..65055de11 100644
        }
      } finally {
        setBusy(false);
-@@ -106,16 +190,16 @@ export function PluginsSettings({
-     if (!confirmUninstall) return;
-     const plugin = confirmUninstall;
-     setConfirmUninstall(null);
-+    setActionError(null);
-     const res = await startPluginUninstall(plugin.id);
-     if (res.kind === "ok") setJob({ id: res.jobId, title: `Uninstalling ${plugin.name}` });
+     }
+   };
+ 
+-  const onConfirmUninstall = async () => {
+-    if (!confirmUninstall) return;
+-    const plugin = confirmUninstall;
+-    setConfirmUninstall(null);
+-    const res = await startPluginUninstall(plugin.id);
+-    if (res.kind === "ok") setJob({ id: res.jobId, title: `Uninstalling ${plugin.name}` });
 -    else setError(res.message);
-+    else setActionError(res.message);
++  const onPreviewUninstall = async ({ id, name }: PluginView) => {
++    setUninstallBusy(true);
++    setActionError(null);
++    try {
++      const res = await previewPluginUninstall(id);
++      if (res.kind === "ok") setConfirmUninstall({ id, name, plan: res.plan });
++      else setActionError(res.message);
++    } finally {
++      setUninstallBusy(false);
++    }
    };
  
 -  if (!data && !error) {
 -    return <PanelMessage className="px-1">Loading plugins…</PanelMessage>;
 -  }
--
++  const onConfirmUninstall = async () => {
++    if (!confirmUninstall) return;
++    const { id, name, plan } = confirmUninstall;
++    setConfirmUninstall(null);
++    setUninstallBusy(true);
++    try {
++      const res = await startPluginUninstall(id, plan);
++      if (res.kind === "ok") setJob({ id: res.jobId, title: `Uninstalling ${name}` });
++      else setActionError(res.message);
++    } finally {
++      setUninstallBusy(false);
++    }
++  };
+ 
 +  const loading = !data && !loadError;
    const review = updates.review;
 +  const detailResult = detail?.marketplace ? market.results?.find((row) => row.slug === detail.source) : undefined;
@@ -448,7 +509,7 @@ index a98d373e5..65055de11 100644
    return (
      <div className="space-y-4">
        {/* Read-only (CityHall) hides the marketplace and every lifecycle control. */}
-@@ -127,7 +211,10 @@ export function PluginsSettings({
+@@ -127,7 +234,10 @@ export function PluginsSettings({
                type="button"
                role="tab"
                aria-selected={tab === t}
@@ -460,7 +521,7 @@ index a98d373e5..65055de11 100644
                data-testid={`plugins-tab-${t}`}
                className={`-mb-px min-h-9 max-md:min-h-11 cursor-pointer border-b-2 md:text-body max-md:text-[15px] capitalize transition-colors ${
                  tab === t
-@@ -144,16 +231,26 @@ export function PluginsSettings({
+@@ -144,16 +254,26 @@ export function PluginsSettings({
        {tab === "marketplace" && (
          <PluginMarketplace
            market={market}
@@ -491,7 +552,7 @@ index a98d373e5..65055de11 100644
              </PanelMessage>
            )}
  
-@@ -165,7 +262,7 @@ export function PluginsSettings({
+@@ -165,7 +285,7 @@ export function PluginsSettings({
              </Notice>
            )}
  
@@ -500,7 +561,22 @@ index a98d373e5..65055de11 100644
              <button
                type="button"
                className={BUTTON_SECONDARY}
-@@ -214,7 +311,17 @@ export function PluginsSettings({
+@@ -190,6 +310,7 @@ export function PluginsSettings({
+               readOnly={readOnly}
+               toggleBusy={busy}
+               updating={updates.updatingId === plugin.id}
++              uninstallBusy={uninstallBusy}
+               onOpen={() =>
+                 setDetail({
+                   source: plugin.source ?? "",
+@@ -208,13 +329,23 @@ export function PluginsSettings({
+                 plugin.id === WEB_PLUGIN_ID && !enabled ? setConfirmWebOff(plugin) : void onToggle(plugin, enabled)
+               }
+               onUpdate={() => void updates.preview(plugin)}
+-              onUninstall={() => setConfirmUninstall(plugin)}
++              onUninstall={() => void onPreviewUninstall(plugin)}
+             />
+           ))}
          </div>
        )}
  
@@ -519,14 +595,21 @@ index a98d373e5..65055de11 100644
  
        {review && (
          <PluginUpdateConsentModal
-@@ -265,9 +372,13 @@ export function PluginsSettings({
+@@ -265,9 +396,20 @@ export function PluginsSettings({
          >
            <div className={`w-full max-w-sm ${DIALOG} p-5 text-sm`} onClick={(e) => e.stopPropagation()}>
              <h2 className="mb-2 text-[15px] font-semibold text-text-primary">Uninstall {confirmUninstall.name}?</h2>
 +            <p className="mb-2 text-[13px] md:text-body leading-normal text-text-secondary">
-+              {confirmUninstall.nix_fallback
-+                ? "This removes the manual installation. The Nix-managed copy takes over, keeping the plugin settings and enabled state. It runs only if enabled and granted access in the Nix catalog."
-+                : "This removes the plugin's files, config entry, and lockfile entry from the host. You can reinstall it later from the marketplace."}
++              {confirmUninstall.plan.nix_fallback ? (
++                <>
++                  This removes the manual installation but keeps the plugin settings and enabled state.{" "}
++                  {confirmUninstall.plan.fallback_available
++                    ? "The Nix-managed copy takes over. It runs only if enabled and granted access in the Nix catalog."
++                    : "The Nix-managed copy is unavailable."}
++                </>
++              ) : (
++                "This removes the plugin's files, config entry, and lockfile entry from the host. You can reinstall it later from the marketplace."
++              )}
 +            </p>
              <p className="mb-4 text-[13px] md:text-body leading-normal text-text-secondary">
 -              This removes the plugin's files, config entry, and lockfile entry from the host. You can reinstall it
@@ -535,7 +618,7 @@ index a98d373e5..65055de11 100644
              </p>
              <div className="flex justify-end gap-2">
                <button
-@@ -295,10 +406,8 @@ export function PluginsSettings({
+@@ -295,10 +437,8 @@ export function PluginsSettings({
          <PluginJobProgressModal
            jobId={job.id}
            title={job.title}
@@ -549,7 +632,7 @@ index a98d373e5..65055de11 100644
        )}
      </div>
 diff --git i/src/components/settings/__tests__/PluginsSettings.test.tsx w/src/components/settings/__tests__/PluginsSettings.test.tsx
-index e28435f88..0d5fa7795 100644
+index e28435f88..cbb7ea2fa 100644
 --- i/src/components/settings/__tests__/PluginsSettings.test.tsx
 +++ w/src/components/settings/__tests__/PluginsSettings.test.tsx
 @@ -1,12 +1,16 @@
@@ -569,7 +652,25 @@ index e28435f88..0d5fa7795 100644
    PluginUpdateChangelog,
    PluginUpdatePreviewResult,
    PluginUpdateStatus,
-@@ -111,7 +115,7 @@ const details = (over: Record<string, unknown> = {}) =>
+@@ -24,6 +28,7 @@ const api = vi.hoisted(() => ({
+   dismissPluginUpdate: vi.fn(),
+   previewPluginInstall: vi.fn(),
+   startPluginInstall: vi.fn(),
++  previewPluginUninstall: vi.fn(),
+   startPluginUninstall: vi.fn(),
+   fetchPluginJob: vi.fn(),
+ }));
+@@ -72,6 +77,9 @@ const EXAMPLE: PluginView = {
+   ],
+ };
+ 
++const UNINSTALL_PLAN = { nix_fallback: false, fallback_available: false, epoch: "boot" };
++const NIX_UNINSTALL_PLAN = { ...UNINSTALL_PLAN, nix_fallback: true, fallback_available: true };
++
+ const list = (plugins: PluginView[] = [STATUS, EXAMPLE], load_errors: string[] = []): PluginListResponse => ({
+   plugins,
+   load_errors,
+@@ -111,7 +119,7 @@ const details = (over: Record<string, unknown> = {}) =>
      detail: { source: "gh:acme/widget", manifest: manifest(), manifest_error: null, release_tags: [], ...over },
    });
  
@@ -578,7 +679,7 @@ index e28435f88..0d5fa7795 100644
    slug: "gh:acme/widget",
    html_url: "https://github.com/acme/widget",
    description: "A widget plugin.",
-@@ -119,8 +123,9 @@ const WIDGET = {
+@@ -119,8 +127,9 @@ const WIDGET = {
    badge: "unvetted",
    suggestions: false,
    install_command: "aoe plugin install gh:acme/widget",
@@ -589,7 +690,14 @@ index e28435f88..0d5fa7795 100644
    ...WIDGET,
    slug: "gh:acme/tracker",
    description: "A tracker plugin.",
-@@ -146,6 +151,12 @@ beforeEach(() => {
+@@ -140,12 +149,19 @@ beforeEach(() => {
+   });
+   api.applyPluginUpdate.mockResolvedValue({ kind: "ok", jobId: "job1" });
+   api.startPluginInstall.mockResolvedValue({ kind: "ok", jobId: "job1" });
++  api.previewPluginUninstall.mockResolvedValue({ kind: "ok", plan: UNINSTALL_PLAN });
+   api.startPluginUninstall.mockResolvedValue({ kind: "ok", jobId: "job1" });
+   api.fetchPluginJob.mockResolvedValue(jobResult("succeeded", "done"));
+ });
  
  const click = async (testId: string) => fireEvent.click(await screen.findByTestId(testId));
  
@@ -602,7 +710,7 @@ index e28435f88..0d5fa7795 100644
  function renderWith(plugins?: PluginView[], loadErrors?: string[]) {
    if (plugins || loadErrors) api.fetchPlugins.mockResolvedValue(list(plugins, loadErrors));
    return render(<PluginsSettings />);
-@@ -236,6 +247,30 @@ describe("installed plugins", () => {
+@@ -236,6 +252,30 @@ describe("installed plugins", () => {
      fireEvent.click(await screen.findByLabelText("Enable Agent Status Detection"));
      expect(await screen.findByText("Dashboard is read-only.")).toBeTruthy();
    });
@@ -633,7 +741,7 @@ index e28435f88..0d5fa7795 100644
  });
  
  describe("detail modal", () => {
-@@ -315,21 +350,26 @@ describe("detail modal", () => {
+@@ -315,21 +355,26 @@ describe("detail modal", () => {
  });
  
  describe("updates", () => {
@@ -674,7 +782,7 @@ index e28435f88..0d5fa7795 100644
    const consentPreview = (over: Record<string, unknown> = {}): PluginUpdatePreviewResult =>
      ({
        kind: "ok",
-@@ -379,6 +419,50 @@ describe("updates", () => {
+@@ -379,6 +424,50 @@ describe("updates", () => {
      expect(screen.getByTestId("plugin-example.plugin").textContent).toContain("abc1234 → def5678");
    });
  
@@ -725,7 +833,7 @@ index e28435f88..0d5fa7795 100644
    it("Check for updates surfaces a per-plugin error", async () => {
      outdated({ current: "", available: null, needs_update: false, error: "git not found" });
      renderWith();
-@@ -560,6 +644,81 @@ describe("marketplace", () => {
+@@ -560,6 +649,81 @@ describe("marketplace", () => {
      await waitFor(() => expect(screen.queryByTestId("plugin-install-consent-modal")).toBeNull());
      await screen.findByTestId("plugin-job-modal");
    });
@@ -807,7 +915,7 @@ index e28435f88..0d5fa7795 100644
    it("discloses plugin agent commands when they are the only install access", async () => {
      if (installConsent.kind !== "ok") throw new Error("expected an install consent fixture");
      api.previewPluginInstall.mockResolvedValue({
-@@ -647,33 +806,384 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -647,33 +811,384 @@ describe("marketplace suggestions badge and filter", () => {
      expect(api.discoverPlugins).toHaveBeenCalledTimes(1);
    });
  
@@ -1200,12 +1308,17 @@ index e28435f88..0d5fa7795 100644
    it("explains an empty filtered list", async () => {
      api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [WIDGET] });
      renderWith();
-@@ -685,27 +1195,287 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -685,27 +1200,314 @@ describe("marketplace suggestions badge and filter", () => {
  });
  
  describe("uninstall and job progress", () => {
 +  const manualOverride = { ...EXAMPLE, nix_fallback: true };
 +  const nixFallback = { ...EXAMPLE, source: null, nix_managed: true, validation: "featured" } satisfies PluginView;
++
++  function renderManualOverride() {
++    api.previewPluginUninstall.mockResolvedValueOnce({ kind: "ok", plan: NIX_UNINSTALL_PLAN });
++    renderWith([STATUS, manualOverride]);
++  }
 +
    async function uninstall() {
      renderWith();
@@ -1223,7 +1336,8 @@ index e28435f88..0d5fa7795 100644
 +    api.fetchPlugins.mockResolvedValue(list([STATUS]));
      await click("plugin-uninstall-example.plugin");
      await click("plugin-uninstall-confirm-button");
-     await waitFor(() => expect(api.startPluginUninstall).toHaveBeenCalledWith("example.plugin"));
+-    await waitFor(() => expect(api.startPluginUninstall).toHaveBeenCalledWith("example.plugin"));
++    await waitFor(() => expect(api.startPluginUninstall).toHaveBeenCalledWith("example.plugin", UNINSTALL_PLAN));
      const log = await screen.findByTestId("plugin-job-log");
      await waitFor(() => expect(log.textContent).toContain("uninstalled example.plugin"));
 -    const before = api.fetchPlugins.mock.calls.length;
@@ -1236,7 +1350,7 @@ index e28435f88..0d5fa7795 100644
 +  });
 +
 +  it("reads a fresh list when an earlier toggle succeeds after the uninstall snapshot", async () => {
-+    renderWith([STATUS, manualOverride]);
++    renderManualOverride();
 +    const toggle = pendingToggle();
 +    fireEvent.click(await screen.findByRole("switch", { name: `Enable ${EXAMPLE.name}` }));
 +
@@ -1261,7 +1375,7 @@ index e28435f88..0d5fa7795 100644
 +  });
 +
 +  it.each(["before", "after"] as const)("keeps a toggle refusal when a later list read settles %s it", async (order) => {
-+    renderWith([STATUS, manualOverride]);
++    renderManualOverride();
 +    const toggle = pendingToggle();
 +    const status = (await screen.findByRole("switch", { name: `Enable ${STATUS.name}` })) as HTMLInputElement;
 +    fireEvent.click(status);
@@ -1291,7 +1405,7 @@ index e28435f88..0d5fa7795 100644
 +    { scenario: "reconciliation fails before close", closeWhilePending: false, reconciles: false },
 +    { scenario: "reconciliation fails after close", closeWhilePending: true, reconciles: false },
 +  ])("discards the pre-toggle job snapshot when $scenario", async ({ closeWhilePending, reconciles }) => {
-+    renderWith([STATUS, manualOverride]);
++    renderManualOverride();
 +    const toggle = pendingToggle();
 +    const status = (await screen.findByRole("switch", { name: `Enable ${STATUS.name}` })) as HTMLInputElement;
 +    fireEvent.click(status);
@@ -1344,7 +1458,7 @@ index e28435f88..0d5fa7795 100644
 +  });
 +
 +  it("reconciles again when a newer toggle commits during reconciliation", async () => {
-+    renderWith([STATUS, manualOverride]);
++    renderManualOverride();
 +    const status = (await screen.findByRole("switch", { name: `Enable ${STATUS.name}` })) as HTMLInputElement;
 +    const firstToggle = pendingToggle();
 +    fireEvent.click(status);
@@ -1383,7 +1497,7 @@ index e28435f88..0d5fa7795 100644
 +  });
 +
 +  it.each(["succeeds", "fails"] as const)("keeps list order when a later toggle %s", async (outcome) => {
-+    renderWith([STATUS, manualOverride]);
++    renderManualOverride();
 +    await click(`plugin-uninstall-${EXAMPLE.id}`);
 +    const refresh = Promise.withResolvers<PluginListResponse>();
 +    api.fetchPlugins.mockReturnValueOnce(refresh.promise);
@@ -1420,7 +1534,7 @@ index e28435f88..0d5fa7795 100644
 +    { scenario: "after closing", closeFirst: true, recovered: true },
 +    { scenario: "again on retry", closeFirst: false, recovered: false },
 +  ])("retries a failed job refresh once when the network fails $scenario", async ({ closeFirst, recovered }) => {
-+    renderWith([STATUS, manualOverride]);
++    renderManualOverride();
 +    await click(`plugin-uninstall-${EXAMPLE.id}`);
 +    const terminal = Promise.withResolvers<PluginListResponse | null>();
 +    api.fetchPlugins
@@ -1479,16 +1593,38 @@ index e28435f88..0d5fa7795 100644
 +    expect(screen.queryByText("Installed.")).toBeNull();
 +  });
 +
-+  it("uninstalling a manual override discloses the Nix fallback and how to disable instead", async () => {
-+    renderWith([STATUS, manualOverride]);
++  it("discloses a Nix fallback from the preview even if the installed list did not show one", async () => {
++    api.previewPluginUninstall.mockResolvedValueOnce({ kind: "ok", plan: NIX_UNINSTALL_PLAN });
++    renderWith();
 +    await click("plugin-uninstall-example.plugin");
 +    const dialog = within(await screen.findByTestId("plugin-uninstall-confirm"));
-+    expect(dialog.getByText(/Nix-managed copy takes over/).textContent).toMatch(
-+      /keeping the plugin settings and enabled state/,
-+    );
++    expect(dialog.getByText(/keeps the plugin settings and enabled state/)).toBeTruthy();
++    expect(dialog.getByText(/Nix-managed copy takes over/)).toBeTruthy();
 +    expect(dialog.getByText(/only if enabled and granted access in the Nix catalog/)).toBeTruthy();
 +    expect(dialog.getByText(/Disable the plugin instead/)).toBeTruthy();
 +    expect(dialog.queryByText(/config entry/)).toBeNull();
++  });
++
++  it("discloses full removal when the preview no longer shows a fallback", async () => {
++    renderWith([STATUS, manualOverride]);
++    await click("plugin-uninstall-example.plugin");
++    const dialog = within(await screen.findByTestId("plugin-uninstall-confirm"));
++    expect(dialog.getByText(/config entry/)).toBeTruthy();
++    expect(dialog.queryByText(/Nix-managed copy takes over/)).toBeNull();
++  });
++
++  it("blocks confirmation after a failed preview and allows a fresh preview on retry", async () => {
++    api.previewPluginUninstall.mockResolvedValueOnce({ kind: "error", message: "Plugin is no longer installed." });
++    renderWith();
++    await click("plugin-uninstall-example.plugin");
++
++    expect(await screen.findByText("Plugin is no longer installed.")).toBeTruthy();
++    expect(screen.queryByTestId("plugin-uninstall-confirm")).toBeNull();
++    expect(api.startPluginUninstall).not.toHaveBeenCalled();
++
++    await click("plugin-uninstall-example.plugin");
++    expect(await screen.findByTestId("plugin-uninstall-confirm")).toBeTruthy();
++    expect(screen.queryByText("Plugin is no longer installed.")).toBeNull();
    });
  
    it("shows a failed job's error, bounded tail and actual Daemon-host log path", async () => {
@@ -1818,8 +1954,68 @@ index 107502e..da11ae9 100644
      install,
      approveInstall,
      closeConsent: () => setConsent(null),
+diff --git i/src/lib/api.test.ts w/src/lib/api.test.ts
+index aa78a492b..2eb2af2c6 100644
+--- i/src/lib/api.test.ts
++++ w/src/lib/api.test.ts
+@@ -62,6 +62,7 @@ const skill = {
+   content: "",
+ };
+ const preview = { kind: "consent_required", dismissed: false, consent: { id: "p" } };
++const uninstallPlan = { nix_fallback: true, fallback_available: false, epoch: "boot" };
+ 
+ describe("project container override serialization", () => {
+   it.each([true, false, undefined])("serializes %s without turning inherit into false", async (override) => {
+@@ -715,7 +716,11 @@ const requestCases: RequestCase[] = [
+       result: { kind: "ok", jobId: "j" },
+     },
+   ],
+-  ["POST /api/plugins/p/uninstall", () => api.startPluginUninstall("p"), { body: {}, respond: json({ job_id: "j" }) }],
++  [
++    "GET /api/plugins/acme%2Fweird%20id/uninstall",
++    () => api.previewPluginUninstall("acme/weird id"),
++    { respond: json(uninstallPlan), result: { kind: "ok", plan: uninstallPlan } },
++  ],
+   [
+     "GET /api/plugins/jobs/j%2F1?tail=200",
+     () => api.fetchPluginJob("j/1"),
+@@ -783,6 +788,34 @@ describe("request shapes", () => {
+   });
+ });
+ 
++describe("plugin uninstall plan", () => {
++  it.each([
++    { nix_fallback: true, fallback_available: false },
++    { nix_fallback: "false", fallback_available: false, epoch: "boot" },
++    { nix_fallback: true, epoch: "boot" },
++    { nix_fallback: true, fallback_available: "false", epoch: "boot" },
++    { nix_fallback: false, fallback_available: true, epoch: "boot" },
++    { nix_fallback: false, fallback_available: false, epoch: "" },
++    { nix_fallback: false, fallback_available: false, epoch: "boot\nsuccessor" },
++  ])("rejects malformed preview %j", async (plan) => {
++    fetchSpy.mockResolvedValueOnce(json(plan));
++    expect(await api.previewPluginUninstall("p")).toEqual({
++      kind: "error",
++      message: "The Daemon did not return a valid uninstall plan.",
++    });
++  });
++
++  it("puts the confirmed plan with its epoch in the runtime header", async () => {
++    fetchSpy.mockResolvedValueOnce(json({ job_id: "j" }, 202));
++    expect(await api.startPluginUninstall("p", uninstallPlan)).toEqual({ kind: "ok", jobId: "j" });
++    const { url, init } = lastCall();
++    expect(url).toBe("/api/plugins/p/uninstall");
++    expect(init?.method).toBe("PUT");
++    expect(bodyOf(init)).toEqual({ nix_fallback: true, fallback_available: false });
++    expect(new Headers(init?.headers).get("aoe-runtime-epoch")).toBe("boot");
++  });
++});
++
+ describe("saveSessionMcpAccess", () => {
+   const rows = (mcpAccess?: string) => runtimeJson({ sessions: [{ id: "s1", mcp_access: mcpAccess }] });
+ 
 diff --git i/src/lib/api.ts w/src/lib/api.ts
-index de4165e..36f726f 100644
+index de4165e75..c8d3646ce 100644
 --- i/src/lib/api.ts
 +++ w/src/lib/api.ts
 @@ -786,6 +786,9 @@ export interface PluginView {
@@ -1853,6 +2049,93 @@ index de4165e..36f726f 100644
    /** The featured index marks the manifest as declaring `[suggestions]`. */
    suggestions: boolean;
    install_command: string;
+@@ -1118,9 +1124,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
+  *  remote moved since the preview) surfaces as a failed job, which the UI
+  *  recovers from by re-previewing. */
+ export async function applyPluginUpdate(id: string, expectedFingerprint: string | null): Promise<PluginJobStartResult> {
+-  return startPluginJob(`/api/plugins/${encodeURIComponent(id)}/update/apply`, {
+-    expected_fingerprint: expectedFingerprint,
+-  });
++  return startPluginJob(
++    `/api/plugins/${encodeURIComponent(id)}/update/apply`,
++    jsonInit("POST", { expected_fingerprint: expectedFingerprint }, ACCEPT_JSON),
++  );
+ }
+ 
+ /** Structured install disclosure (`POST /api/plugins/install/preview`),
+@@ -1170,28 +1177,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
+  *  read_only / elevation_required is handled by the fetch interceptor). */
+ export type PluginJobStartResult = { kind: "ok"; jobId: string } | { kind: "error"; message: string };
+ 
+-async function startPluginJob(url: string, body: unknown): Promise<PluginJobStartResult> {
+-  try {
+-    return await kindRequest(
+-      url,
+-      jsonInit("POST", body, ACCEPT_JSON),
+-      (p) => (typeof p.job_id === "string" ? { kind: "ok" as const, jobId: p.job_id } : null),
+-      "Request failed",
+-    );
+-  } catch {
+-    return { kind: "error", message: "Network error." };
+-  }
++function startPluginJob(url: string, init: RequestInit): Promise<PluginJobStartResult> {
++  return kindRequest(
++    url,
++    init,
++    (p) => (typeof p.job_id === "string" ? { kind: "ok" as const, jobId: p.job_id } : null),
++    "Request failed",
++  );
+ }
+ 
+ /** Start a host-side install job for an approved gh: source. Poll the returned
+  *  job id with `fetchPluginJob`. */
+ export async function startPluginInstall(source: string, expectedFingerprint: string): Promise<PluginJobStartResult> {
+-  return startPluginJob("/api/plugins/install", { source, expected_fingerprint: expectedFingerprint });
++  return startPluginJob(
++    "/api/plugins/install",
++    jsonInit("POST", { source, expected_fingerprint: expectedFingerprint }, ACCEPT_JSON),
++  );
+ }
+ 
+-/** Start a host-side uninstall job for an installed external plugin. */
+-export async function startPluginUninstall(id: string): Promise<PluginJobStartResult> {
+-  return startPluginJob(`/api/plugins/${encodeURIComponent(id)}/uninstall`, {});
++export interface PluginUninstallPlan {
++  nix_fallback: boolean;
++  fallback_available: boolean;
++  epoch: string;
++}
++
++const pluginUninstallPath = (id: string) => `/api/plugins/${encodeURIComponent(id)}/uninstall`;
++
++/** Read the Daemon's current uninstall plan without starting a job. */
++export function previewPluginUninstall(id: string): Promise<{ kind: "ok"; plan: PluginUninstallPlan } | Failure> {
++  return kindRequest(
++    pluginUninstallPath(id),
++    { headers: ACCEPT_JSON, cache: "no-store" },
++    (p) => {
++      const { nix_fallback, fallback_available, epoch } = p;
++      if (
++        typeof nix_fallback !== "boolean" ||
++        typeof fallback_available !== "boolean" ||
++        (fallback_available && !nix_fallback) ||
++        typeof epoch !== "string" ||
++        !epoch ||
++        /[^!-~]/.test(epoch)
++      ) return null;
++      return { kind: "ok" as const, plan: { nix_fallback, fallback_available, epoch } };
++    },
++    (status) =>
++      status === 200 ? "The Daemon did not return a valid uninstall plan." : `Uninstall preview failed (HTTP ${status}).`,
++  );
++}
++
++/** Start a host-side uninstall job only if the confirmed plan still applies. */
++export function startPluginUninstall(id: string, { epoch, ...plan }: PluginUninstallPlan): Promise<PluginJobStartResult> {
++  return startPluginJob(pluginUninstallPath(id), jsonInit("PUT", plan, { ...ACCEPT_JSON, "aoe-runtime-epoch": epoch }));
+ }
+ 
+ /** A lifecycle job's status, mirroring the Rust `PluginJobStatus` tag. */
 diff --git i/tests/coverage-matrix.json w/tests/coverage-matrix.json
 index e807262..c38f23d 100644
 --- i/tests/coverage-matrix.json
@@ -1882,10 +2165,117 @@ index e807262..c38f23d 100644
          "src/components/settings/__tests__/PluginsSettings.test.tsx",
          "src/components/settings/__tests__/PluginIdentityIcon.test.tsx"
 diff --git i/tests/settings-dialog-escape.spec.ts w/tests/settings-dialog-escape.spec.ts
-index be35fe2..6d015a3 100644
+index be35fe215..d152aad25 100644
 --- i/tests/settings-dialog-escape.spec.ts
 +++ w/tests/settings-dialog-escape.spec.ts
-@@ -215,6 +215,7 @@ for (const terminal of ["succeeded", "failed", "gone"] as const) {
+@@ -18,6 +18,9 @@ const EXAMPLE = {
+   needs_reapproval: false,
+ };
+ 
++const UNINSTALL_PATH = "/api/plugins/example.plugin/uninstall";
++const UNINSTALL_PLAN = { nix_fallback: false, fallback_available: false, epoch: "mock-runtime" };
++
+ test.beforeEach(async ({ page }) => {
+   await mockStaticApis(page);
+   await mockSettingsApis(page);
+@@ -29,6 +32,9 @@ test.beforeEach(async ({ page }) => {
+       },
+     }),
+   );
++  await page.route(`**${UNINSTALL_PATH}`, (route) =>
++    route.request().method() === "GET" ? route.fulfill({ json: UNINSTALL_PLAN }) : route.fallback(),
++  );
+   await page.route("**/api/plugins/details?*", (route) =>
+     route.fulfill({
+       json: {
+@@ -62,7 +68,7 @@ test("Escape dismisses uninstall without uninstalling or leaving Settings", asyn
+   await expect(dialog).toBeHidden();
+   await expect(page).toHaveURL(/\/settings\/plugins$/);
+   await expect(page.getByTestId("plugin-example.plugin")).toBeVisible();
+-  expect(await publishedRequests(page, "/api/plugins/example.plugin/uninstall", "POST")).toEqual([]);
++  expect(await publishedRequests(page, UNINSTALL_PATH, "PUT")).toEqual([]);
+ 
+   await page.keyboard.press("Escape");
+   await expect(page).toHaveURL(/\/$/);
+@@ -127,12 +133,12 @@ test("Escape closes the palette before the underlying uninstall confirmation", a
+   await expect(palette).toBeHidden();
+   await expect(uninstall).toBeVisible();
+   await expect(page).toHaveURL(/\/settings\/plugins$/);
+-  expect(await publishedRequests(page, "/api/plugins/example.plugin/uninstall", "POST")).toEqual([]);
++  expect(await publishedRequests(page, UNINSTALL_PATH, "PUT")).toEqual([]);
+ 
+   await page.keyboard.press("Escape");
+   await expect(uninstall).toBeHidden();
+   await expect(page).toHaveURL(/\/settings\/plugins$/);
+-  expect(await publishedRequests(page, "/api/plugins/example.plugin/uninstall", "POST")).toEqual([]);
++  expect(await publishedRequests(page, UNINSTALL_PATH, "PUT")).toEqual([]);
+ 
+   await page.keyboard.press("Escape");
+   await expect(page).toHaveURL(/\/$/);
+@@ -163,7 +169,50 @@ test("About above uninstall keeps Tab focus inside and first Escape closes only
+   await expect(about).toBeHidden();
+   await expect(uninstall).toBeVisible();
+   await expect(page).toHaveURL(/\/settings\/plugins$/);
+-  expect(await publishedRequests(page, "/api/plugins/example.plugin/uninstall", "POST")).toEqual([]);
++  expect(await publishedRequests(page, UNINSTALL_PATH, "PUT")).toEqual([]);
++});
++
++test("a stale uninstall plan starts no job and requires fresh confirmation", async ({ page }) => {
++  let plan = { ...UNINSTALL_PLAN, nix_fallback: true, fallback_available: true };
++  let committed = false;
++  const staleMessage = "The uninstall plan changed. Review it again before confirming.";
++  await page.route(`**${UNINSTALL_PATH}`, (route) => {
++    const request = route.request();
++    if (request.method() === "GET") return route.fulfill({ json: plan });
++    if (request.method() !== "PUT") return route.fallback();
++    const body = request.postDataJSON();
++    if (
++      request.headers()["aoe-runtime-epoch"] !== plan.epoch ||
++      body.nix_fallback !== plan.nix_fallback ||
++      body.fallback_available !== plan.fallback_available
++    ) {
++      return route.fulfill({ status: 409, json: { message: staleMessage } });
++    }
++    committed = true;
++    return route.fulfill({ status: 202, json: { job_id: "example-job" } });
++  });
++
++  const uninstall = page.getByTestId("plugin-uninstall-example.plugin");
++  const dialog = page.getByTestId("plugin-uninstall-confirm");
++  await uninstall.click();
++  await expect(dialog.getByText(/Nix-managed copy takes over/)).toBeVisible();
++
++  plan = { ...plan, fallback_available: false };
++  await page.getByTestId("plugin-uninstall-confirm-button").click();
++  await expect(page.getByText(staleMessage)).toBeVisible();
++  await expect(dialog).toBeHidden();
++  await expect(page.getByTestId("plugin-job-modal")).toBeHidden();
++  await expect(page.getByTestId("plugin-example.plugin")).toBeVisible();
++  expect(committed).toBe(false);
++  expect(await publishedRequests(page, UNINSTALL_PATH, "GET")).toHaveLength(1);
++  expect(await publishedRequests(page, UNINSTALL_PATH, "PUT")).toHaveLength(1);
++  expect(await publishedRequests(page, UNINSTALL_PATH, "POST")).toEqual([]);
++
++  await uninstall.click();
++  await expect(dialog.getByText(/keeps the plugin settings and enabled state/)).toBeVisible();
++  await expect(dialog.getByText(/Nix-managed copy is unavailable/)).toBeVisible();
++  await expect(dialog.getByText(/Nix-managed copy takes over/)).toBeHidden();
++  expect(await publishedRequests(page, UNINSTALL_PATH, "PUT")).toHaveLength(1);
+ });
+ 
+ for (const terminal of ["succeeded", "failed", "gone"] as const) {
+@@ -173,8 +222,8 @@ for (const terminal of ["succeeded", "failed", "gone"] as const) {
+     page.on("request", (request) => {
+       if (request.method() === "GET" && new URL(request.url()).pathname === "/api/plugins") pluginReloads++;
+     });
+-    await page.route("**/api/plugins/example.plugin/uninstall", (route) =>
+-      route.fulfill({ json: { job_id: "example-job" } }),
++    await page.route(`**${UNINSTALL_PATH}`, (route) =>
++      route.request().method() === "PUT" ? route.fulfill({ status: 202, json: { job_id: "example-job" } }) : route.fallback(),
+     );
+     await page.route("**/api/plugins/jobs/example-job?*", (route) =>
+       state === "gone"
+@@ -215,6 +264,7 @@ for (const terminal of ["succeeded", "failed", "gone"] as const) {
  
      state = terminal;
      await expect(page.getByTestId("plugin-job-close")).toBeEnabled();
@@ -1893,7 +2283,7 @@ index be35fe2..6d015a3 100644
      if (terminal === "succeeded") {
        await page.keyboard.press("ControlOrMeta+k");
        const palette = page.getByRole("dialog", { name: "Command palette", exact: true });
-@@ -223,12 +224,11 @@ for (const terminal of ["succeeded", "failed", "gone"] as const) {
+@@ -223,13 +273,12 @@ for (const terminal of ["succeeded", "failed", "gone"] as const) {
        await page.keyboard.press("Escape");
        await expect(palette).toBeHidden();
        await expect(job).toBeVisible();
@@ -1903,7 +2293,9 @@ index be35fe2..6d015a3 100644
      await expect(job).toBeHidden();
      await expect(page).toHaveURL(/\/settings\/plugins$/);
 -    await expect.poll(() => pluginReloads).toBe(1);
+-    expect(await publishedRequests(page, "/api/plugins/example.plugin/uninstall", "POST")).toHaveLength(1);
 +    expect(pluginReloads).toBe(1);
-     expect(await publishedRequests(page, "/api/plugins/example.plugin/uninstall", "POST")).toHaveLength(1);
++    expect(await publishedRequests(page, UNINSTALL_PATH, "PUT")).toHaveLength(1);
      await page.keyboard.press("Escape");
      await expect(page).toHaveURL(/\/$/);
+   });

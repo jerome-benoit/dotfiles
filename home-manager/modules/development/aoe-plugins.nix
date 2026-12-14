@@ -69,10 +69,13 @@ let
       toolPath,
     }:
     ''
+      # Drop the -c placeholder so the worker sees the launcher as argv[0].
       makeWrapper ${python}/bin/python3 "$out/${launcher}" \
         --set PYTHONPATH "$out/src${lib.optionalString hasWheels ":$out/.aoe-build/${python.sitePackages}"}" \
         --prefix PATH : "${toolPath}" \
-        --add-flags "-s -B -m aoe_${name}_plugin.main"
+        --add-flags "-s -B -c" \
+        --add-flag 'import sys; sys.argv.pop(0); from aoe_${name}_plugin.main import main; raise SystemExit(main())' \
+        --add-flag "$out/${launcher}"
     '';
 
   pythonWorker =

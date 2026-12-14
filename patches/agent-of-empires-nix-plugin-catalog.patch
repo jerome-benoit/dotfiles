@@ -65,7 +65,7 @@ index 18f1c9d..15ad725 100644
              TrashIncomplete,
              LifecycleSuperseded,
 diff --git i/src/acp/client/http.rs w/src/acp/client/http.rs
-index 3b9ad48..9e9f3b7 100644
+index 3b9ad48..d6d5dde 100644
 --- i/src/acp/client/http.rs
 +++ w/src/acp/client/http.rs
 @@ -138,6 +138,8 @@ pub enum HttpError {
@@ -77,30 +77,25 @@ index 3b9ad48..9e9f3b7 100644
      #[error("subagent cannot be cancelled")]
      SubagentNotCancellable,
      #[error(
-@@ -615,11 +617,19 @@ impl HttpClient {
+@@ -615,12 +617,12 @@ impl HttpClient {
          serde_json::from_str(&text).map_err(|_| HttpError::Transport)
      }
  
 -    /// `POST /api/plugins/{id}/worker/restart`: the daemon reloads plugins from
 -    /// disk and replaces this plugin's worker after its tree changed.
-+    /// Reload the registry and force this plugin's worker to restart.
-     pub async fn restart_plugin_worker(&self, plugin_id: &str) -> Result<(), HttpError> {
-+        self.request_worker_restart(plugin_id, "").await
-+    }
-+
+-    pub async fn restart_plugin_worker(&self, plugin_id: &str) -> Result<(), HttpError> {
 +    /// Reload the registry and reconcile workers without restarting an up-to-date copy.
 +    pub(crate) async fn refresh_plugin_worker(&self, plugin_id: &str) -> Result<(), HttpError> {
-+        self.request_worker_restart(plugin_id, "?force=false").await
-+    }
-+
-+    async fn request_worker_restart(&self, plugin_id: &str, query: &str) -> Result<(), HttpError> {
          let url = format!(
 -            "{}/api/plugins/{}/worker/restart",
-+            "{}/api/plugins/{}/worker/restart{query}",
-             self.endpoint.base_url, plugin_id
+-            self.endpoint.base_url, plugin_id
++            "{}/api/plugins/{}/worker/restart?force=false",
++            self.endpoint.base_url,
++            path_segment(plugin_id)?,
          );
          let res = self.execute_elevated(|| self.http.post(&url)).await?;
-@@ -1251,6 +1261,59 @@ impl HttpClient {
+         check_global_status(res)?;
+@@ -1251,6 +1253,59 @@ impl HttpClient {
          Ok(crate::daemon::decode_json(response).await?)
      }
  
@@ -160,7 +155,7 @@ index 3b9ad48..9e9f3b7 100644
      pub async fn plugin_job(
          &self,
          id: &str,
-@@ -1551,6 +1614,7 @@ fn classify_code(
+@@ -1551,6 +1606,7 @@ fn classify_code(
          (_, Some(ApiErrorCode::PluginTreeHashMismatch)) => HttpError::PluginTreeHashMismatch,
          (_, Some(ApiErrorCode::PluginJobActive)) => HttpError::PluginJobActive,
          (_, Some(ApiErrorCode::PluginAlreadyInstalled)) => HttpError::PluginAlreadyInstalled,
@@ -168,7 +163,7 @@ index 3b9ad48..9e9f3b7 100644
          (_, Some(ApiErrorCode::NoRevive)) => HttpError::RevivalRequired,
          (_, Some(ApiErrorCode::PendingTargetGone)) => HttpError::ApprovalGone,
          (_, Some(ApiErrorCode::SmartRenameSkipped)) => HttpError::SmartRenameSkipped,
-@@ -2752,6 +2816,8 @@ mod tests {
+@@ -2752,6 +2808,8 @@ mod tests {
              (409, "plugin_job_active"),
              (409, "plugin_already_installed"),
              (502, "plugin_already_installed"),
@@ -177,7 +172,7 @@ index 3b9ad48..9e9f3b7 100644
          ] {
              let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
              let address = listener.local_addr().unwrap();
-@@ -2770,7 +2836,7 @@ mod tests {
+@@ -2770,7 +2828,7 @@ mod tests {
              let client =
                  HttpClient::new(endpoint(&format!("http://{address}"), Some("token"))).unwrap();
              let error = tokio::time::timeout(Duration::from_secs(2), async {
@@ -186,7 +181,7 @@ index 3b9ad48..9e9f3b7 100644
                      client.uninstall_plugin("acme.fixture").await.err().unwrap()
                  } else {
                      client
-@@ -2791,9 +2857,16 @@ mod tests {
+@@ -2791,9 +2849,16 @@ mod tests {
                  (502, "preview_failed", HttpError::PluginPreviewFailed)
                  | (409, "plugin_job_active", HttpError::PluginJobActive)
                  | (409, "plugin_already_installed", HttpError::PluginAlreadyInstalled) => {}
@@ -4081,7 +4076,7 @@ index 70509db..6654a23 100644
                  json!({}),
                  Duration::from_millis(20),
 diff --git i/src/plugin/install.rs w/src/plugin/install.rs
-index 9690b0a..5f73c02 100644
+index 9690b0a..ec8673b 100644
 --- i/src/plugin/install.rs
 +++ w/src/plugin/install.rs
 @@ -11,21 +11,25 @@ use aoe_plugin_api::agent_integration::{AcpDeclaration, AcpEnv, AgentIntegration
@@ -4317,7 +4312,52 @@ index 9690b0a..5f73c02 100644
      let unknown: Vec<&str> = plugin
          .manifest
          .capabilities
-@@ -2000,6 +2054,7 @@ pub fn nudge_daemon_enabled(changes: Vec<(String, bool)>) {
+@@ -1960,19 +2014,10 @@ pub fn approve_installed(id: &str, expected_manifest_hash: &str) -> Result<()> {
+ }
+ 
+ pub fn nudge_daemon_enabled(changes: Vec<(String, bool)>) {
+-    use std::sync::atomic::{AtomicU64, Ordering};
+-    static GENERATION: AtomicU64 = AtomicU64::new(0);
+-    static IN_FLIGHT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+-
+-    if changes.is_empty() {
++    let Some((id, _)) = changes.into_iter().next() else {
+         return;
+-    }
+-    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
++    };
+     tokio::spawn(async move {
+-        let _serialize = IN_FLIGHT.lock().await;
+-        if GENERATION.load(Ordering::SeqCst) != generation {
+-            return;
+-        }
+         let Ok(endpoint) = crate::acp::client::discovery::discover_local() else {
+             return;
+         };
+@@ -1983,23 +2028,19 @@ pub fn nudge_daemon_enabled(changes: Vec<(String, bool)>) {
+                 return;
+             }
+         };
+-        for (id, enabled) in changes {
+-            if GENERATION.load(Ordering::SeqCst) != generation {
+-                return;
+-            }
+-            // Re-read persisted intent; never replay an enabled value after
+-            // releasing the settings operation lease.
+-            if let Err(e) = client.restart_plugin_worker(&id).await {
+-                tracing::warn!(
+-                    "plugin toggle: daemon did not refresh {id} (saved enabled={enabled}): {e}; restart the daemon or toggle from the dashboard"
+-                );
+-            }
++        // One request refreshes the whole registry. Re-read persisted intent
++        // rather than replaying values after releasing the operation lease.
++        if let Err(e) = client.refresh_plugin_worker(&id).await {
++            tracing::warn!(
++                "plugin toggle: daemon did not accept the refresh: {e}; restart the daemon or toggle from the dashboard"
++            );
+         }
+     });
+ }
  
  pub fn dismiss_update(id: &str, fingerprint: &str) -> Result<()> {
      let _operation = begin_operation()?;
@@ -4325,13 +4365,16 @@ index 9690b0a..5f73c02 100644
      update_config(|config| {
          let Some(entry) = config.plugins.get_mut(id) else {
              bail!("{id} is not an installed external plugin");
-@@ -2039,17 +2094,91 @@ fn skip_reason(prepared: &Prepared) -> String {
+@@ -2039,17 +2080,97 @@ fn skip_reason(prepared: &Prepared) -> String {
      }
  }
  
 +#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 +pub(crate) struct UninstallPlan {
++    /// Keep settings and enabled intent for an ID reserved by the catalog.
 +    pub(crate) nix_fallback: bool,
++    /// The catalog copy passed validation and can replace the manual copy.
++    pub(crate) fallback_available: bool,
 +}
 +
 +#[derive(Debug, thiserror::Error)]
@@ -4339,8 +4382,10 @@ index 9690b0a..5f73c02 100644
 +pub(crate) struct UninstallPlanChanged;
 +
 +fn uninstall_plan(id: &str) -> UninstallPlan {
++    let nix_fallback = nix_catalog::contains_id(id);
 +    UninstallPlan {
-+        nix_fallback: nix_catalog::contains_id(id),
++        nix_fallback,
++        fallback_available: nix_fallback && nix_catalog::fallback_available(id),
 +    }
 +}
 +
@@ -4359,6 +4404,7 @@ index 9690b0a..5f73c02 100644
 +    expected: Option<UninstallPlan>,
 +) -> Result<UninstallPlan> {
 +    PluginId::new(id.to_string()).map_err(|e| anyhow!("{e}"))?;
++    let _operation = begin_operation()?;
 +    let plan = uninstall_plan(id);
 +    plan.require(expected)?;
 +    Uninstall::inspect(id, plan.nix_fallback)?;
@@ -4421,7 +4467,7 @@ index 9690b0a..5f73c02 100644
          tracing::info!(target: "plugin.install", plugin = %id, ?version, "plugin uninstalled");
          Ok(())
      });
-@@ -2060,30 +2189,124 @@ pub fn uninstall(id: &str) -> Result<()> {
+@@ -2060,30 +2181,124 @@ pub fn uninstall(id: &str) -> Result<()> {
      result
  }
  
@@ -4458,12 +4504,12 @@ index 9690b0a..5f73c02 100644
 +    plugins: Option<AnchoredDir>,
 +    tree: Option<nix::sys::stat::FileStat>,
 +    manual_config: bool,
-+    nix_fallback: bool,
++    retain_settings: bool,
 +    lock: Lockfile,
 +}
 +
 +impl Uninstall {
-+    fn inspect(id: &str, nix_fallback: bool) -> Result<Self> {
++    fn inspect(id: &str, retain_settings: bool) -> Result<Self> {
 +        let config = Config::load()?;
 +        let source = config.plugins.get(id).and_then(|entry| {
 +            entry
@@ -4490,7 +4536,7 @@ index 9690b0a..5f73c02 100644
 +            // A lock entry survives an interruption after the config write.
 +            // Neither kind of metadata can authorize deleting an unknown tree.
 +            ManualTree::Absent if source.is_some() || manual_lock => None,
-+            _ if nix_fallback => return Err(ManagedByNix::new(id).into()),
++            _ if retain_settings => return Err(ManagedByNix::new(id).into()),
 +            _ if source.is_none() && !manual_lock => {
 +                bail!("{id} is not an installed external plugin");
 +            }
@@ -4501,7 +4547,7 @@ index 9690b0a..5f73c02 100644
 +            plugins,
 +            tree,
 +            manual_config: source.is_some(),
-+            nix_fallback,
++            retain_settings,
 +            lock,
 +        })
 +    }
@@ -4540,7 +4586,7 @@ index 9690b0a..5f73c02 100644
 +        }
 +        if self.manual_config {
 +            update_config(|config| {
-+                if self.nix_fallback {
++                if self.retain_settings {
 +                    if let Some(entry) = config.plugins.get_mut(id) {
 +                        *entry = nix_fallback_config(std::mem::take(entry));
 +                    }
@@ -4567,7 +4613,7 @@ index 9690b0a..5f73c02 100644
  }
  
  /// Whether an update replaces the installed `[suggestions]` block; an
-@@ -2158,10 +2381,7 @@ pub(crate) fn finish_suggestions_cleanup(plugin_id: &str) -> Result<()> {
+@@ -2158,10 +2373,7 @@ pub(crate) fn finish_suggestions_cleanup(plugin_id: &str) -> Result<()> {
  }
  
  pub fn uninstall_logged(id: &str, log: &OperationLog) -> Result<()> {
@@ -4579,7 +4625,7 @@ index 9690b0a..5f73c02 100644
  }
  
  fn reject_reserved_or_builtin(
-@@ -2431,28 +2651,67 @@ fn confirm_capabilities(
+@@ -2431,28 +2643,67 @@ fn confirm_capabilities(
  /// Remove only an AoE-owned tree. Never follow links or chmod a pathname:
  /// legacy dev-install links are unlinked without touching their user-owned target.
  pub(super) fn remove_owned_tree(path: &Path) -> Result<()> {
@@ -4655,7 +4701,7 @@ index 9690b0a..5f73c02 100644
  
      fn same_entry(left: &FileStat, right: &FileStat) -> bool {
          left.st_dev == right.st_dev
-@@ -2461,11 +2720,11 @@ fn remove_owned_tree_inner(
+@@ -2461,11 +2712,11 @@ fn remove_owned_tree_inner(
      }
  
      fn remove(
@@ -4669,7 +4715,7 @@ index 9690b0a..5f73c02 100644
          verify_mount: bool,
      ) -> Result<()> {
          let observed = match fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
-@@ -2474,10 +2733,20 @@ fn remove_owned_tree_inner(
+@@ -2474,10 +2725,20 @@ fn remove_owned_tree_inner(
              Err(error) => return Err(error).context("inspecting owned cleanup entry"),
          };
          let kind = observed.st_mode & libc::S_IFMT;
@@ -4694,7 +4740,7 @@ index 9690b0a..5f73c02 100644
          match kind {
              libc::S_IFDIR => {
                  if observed.st_uid != geteuid().as_raw() || device != observed.st_dev {
-@@ -2501,7 +2770,7 @@ fn remove_owned_tree_inner(
+@@ -2501,7 +2762,7 @@ fn remove_owned_tree_inner(
                      );
                  }
                  if verify_mount {
@@ -4703,7 +4749,7 @@ index 9690b0a..5f73c02 100644
                  }
                  if opened.st_mode & 0o700 != 0o700 {
                      fchmod(&fd, Mode::from_bits_truncate(opened.st_mode | 0o700))
-@@ -2512,7 +2781,7 @@ fn remove_owned_tree_inner(
+@@ -2512,7 +2773,7 @@ fn remove_owned_tree_inner(
                      let entry = entry.context("reading owned cleanup directory")?;
                      let name = entry.file_name();
                      if name.to_bytes() != b"." && name.to_bytes() != b".." {
@@ -4712,7 +4758,7 @@ index 9690b0a..5f73c02 100644
                      }
                  }
                  let current = fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
-@@ -2533,40 +2802,11 @@ fn remove_owned_tree_inner(
+@@ -2533,40 +2794,11 @@ fn remove_owned_tree_inner(
          Ok(())
      }
  
@@ -4756,7 +4802,7 @@ index 9690b0a..5f73c02 100644
  }
  
  fn with_publication<T>(
-@@ -5531,6 +5771,349 @@ mod tests {
+@@ -5531,6 +5763,379 @@ mod tests {
          assert!(!Config::load().unwrap().plugins.contains_key("acme.thing"));
      }
  
@@ -4807,16 +4853,23 @@ index 9690b0a..5f73c02 100644
 +                    PluginConfig {
 +                        enabled: false,
 +                        source: Some("gh:acme/manual".into()),
++                        settings: [("color".into(), toml::Value::String("blue".into()))]
++                            .into_iter()
++                            .collect(),
 +                        ..Default::default()
 +                    },
 +                );
 +            })
 +            .unwrap();
++            let plan = UninstallPlan {
++                nix_fallback: true,
++                fallback_available: hash == pinned,
++            };
 +            let log_path = catalog
 +                .path()
 +                .join(format!("uninstall-{}.log", hash == pinned));
 +            let log = OperationLog::file(&log_path).unwrap();
-+            uninstall_with_catalog(id, nix_uninstall_plan, None, Some(&log), || {
++            uninstall_with_catalog(id, || plan, Some(plan), Some(&log), || {
 +                let index = FeaturedIndex::from_toml_str(&format!(
 +                    "[plugins.\"{id}\"]\nsource = \"gh:acme/fallback\"\nversions = {{ \"1.0.0\" = \"{hash}\" }}"
 +                ));
@@ -4829,6 +4882,10 @@ index 9690b0a..5f73c02 100644
 +            })
 +            .unwrap();
 +            assert!(!manual.exists());
++            let saved = Config::load().unwrap();
++            assert!(!saved.plugins[id].enabled);
++            assert!(saved.plugins[id].source.is_none());
++            assert_eq!(saved.plugins[id].settings["color"].as_str(), Some("blue"));
 +            assert_eq!(
 +                std::fs::read_to_string(log_path).unwrap(),
 +                format!("uninstalling {id}\n{message}\n"),
@@ -4837,7 +4894,10 @@ index 9690b0a..5f73c02 100644
 +    }
 +
 +    fn nix_uninstall_plan() -> UninstallPlan {
-+        UninstallPlan { nix_fallback: true }
++        UninstallPlan {
++            nix_fallback: true,
++            fallback_available: true,
++        }
 +    }
 +
 +    #[test]
@@ -4862,13 +4922,29 @@ index 9690b0a..5f73c02 100644
 +        lock.upsert(id, entry.clone());
 +        lock.save().unwrap();
 +
-+        for nix_fallback in [false, true] {
++        for (plan, expected) in [
++            (
++                UninstallPlan {
++                    nix_fallback: false,
++                    fallback_available: false,
++                },
++                UninstallPlan {
++                    nix_fallback: true,
++                    fallback_available: false,
++                },
++            ),
++            (
++                UninstallPlan {
++                    nix_fallback: true,
++                    fallback_available: false,
++                },
++                nix_uninstall_plan(),
++            ),
++        ] {
 +            let error = uninstall_with_catalog(
 +                id,
-+                || UninstallPlan { nix_fallback },
-+                Some(UninstallPlan {
-+                    nix_fallback: !nix_fallback,
-+                }),
++                || plan,
++                Some(expected),
 +                None,
 +                super::super::reload_registry,
 +            )
@@ -5106,7 +5182,7 @@ index 9690b0a..5f73c02 100644
      /// Dismissing an update for a plugin that is not an installed external
      /// plugin must neither create a blank `[plugins.*]` entry nor record the
      /// dismissal on a source-less one.
-@@ -5693,8 +6276,9 @@ mod tests {
+@@ -5693,8 +6298,9 @@ mod tests {
              release.log_reader = Some(std::thread::spawn(move || {
                  std::io::copy(&mut log_reader, &mut std::io::sink())
              }));
@@ -5865,7 +5941,7 @@ index 219fa4a..0e5746a 100644
                  json!({}),
                  Duration::ZERO,
 diff --git i/src/plugin/mod.rs w/src/plugin/mod.rs
-index 1ae28ed..fcbbe69 100644
+index 1ae28ed..49e3a47 100644
 --- i/src/plugin/mod.rs
 +++ w/src/plugin/mod.rs
 @@ -15,6 +15,7 @@ pub mod fetch;
@@ -5961,7 +6037,7 @@ index 1ae28ed..fcbbe69 100644
  fn node_env_for(node: &std::path::Path) -> NodeEnv {
      let mut env = vec![("AOE_NODE", node.as_os_str().to_owned())];
      if let Some(bin_dir) = node.parent() {
-@@ -150,37 +196,95 @@ impl<T> RwLockSafe<T> for RwLock<T> {
+@@ -150,37 +196,96 @@ impl<T> RwLockSafe<T> for RwLock<T> {
  static REGISTRY: RwLock<Option<Arc<PluginRegistry>>> = RwLock::new(None);
  static REGISTRY_RELOAD: std::sync::Mutex<()> = std::sync::Mutex::new(());
  
@@ -6023,9 +6099,10 @@ index 1ae28ed..fcbbe69 100644
 +    publish_registry_from_disk()
 +}
 +
-+pub(crate) fn reload_registry_for_restart() -> anyhow::Result<()> {
++pub(crate) fn reload_registry_for_restart(on_admission: impl FnOnce()) -> anyhow::Result<()> {
 +    // Match installer lock order and never scan a manual tree mid-publication.
 +    let _operation = install::begin_operation()?;
++    on_admission();
 +    let _reload = lock_registry_reload();
 +    let config = crate::session::Config::load()?;
 +    publish_registry(Arc::new(PluginRegistry::load(&config)));
@@ -6076,7 +6153,7 @@ index 1ae28ed..fcbbe69 100644
  }
  
  /// Test-only fixed registry, restored on drop.
-@@ -202,9 +306,7 @@ impl Drop for TestRegistryGuard {
+@@ -202,9 +307,7 @@ impl Drop for TestRegistryGuard {
  
  #[cfg(test)]
  pub(crate) fn install_test_registry(plugins: Vec<LoadedPlugin>) -> TestRegistryGuard {
@@ -6087,7 +6164,7 @@ index 1ae28ed..fcbbe69 100644
      let previous = REGISTRY
          .write_safe()
          .replace(Arc::new(PluginRegistry::from_test_plugins(plugins)));
-@@ -335,6 +437,56 @@ mod node_env_tests {
+@@ -335,6 +438,56 @@ mod node_env_tests {
          assert_eq!(std::env::split_paths(&path).next().unwrap(), temp.path());
      }
  
@@ -6146,10 +6223,10 @@ index 1ae28ed..fcbbe69 100644
          let env = node_env_for(Path::new("/opt/aoe/node/bin/node"));
 diff --git i/src/plugin/nix_catalog.rs w/src/plugin/nix_catalog.rs
 new file mode 100644
-index 0000000..c35fd84
+index 0000000..6a8d639
 --- /dev/null
 +++ w/src/plugin/nix_catalog.rs
-@@ -0,0 +1,828 @@
+@@ -0,0 +1,843 @@
 +//! Discovery and validation of the package-relative immutable Nix plugin catalog.
 +
 +use std::collections::BTreeMap;
@@ -6412,19 +6489,33 @@ index 0000000..c35fd84
 +        catalog(),
 +        plugin,
 +        super::plugins_dir_path,
-+        |catalog, entry, id| {
-+            let validate = || {
-+                FeaturedIndex::load()
-+                    .is_ok_and(|featured| validate_plugin(entry, id, &featured).is_ok())
-+            };
-+            // Debug builds can read a mutable featured index instead of the embedded one.
-+            #[cfg(debug_assertions)]
-+            if std::env::var_os("AOE_FEATURED_INDEX_PATH").is_some() {
-+                return validate();
-+            }
-+            catalog.cached_fallback(id, validate)
-+        },
++        validate_fallback,
 +    )
++}
++
++pub(super) fn fallback_available(id: &str) -> bool {
++    catalog().is_some_and(|catalog| fallback_available_at(catalog, id, validate_fallback))
++}
++
++fn fallback_available_at(
++    catalog: &Catalog,
++    id: &str,
++    validate: impl FnOnce(&Catalog, &Path, &str) -> bool,
++) -> bool {
++    let entry = catalog.root.join("plugins").join(id);
++    entry.is_dir() && validate(catalog, &entry, id)
++}
++
++fn validate_fallback(catalog: &Catalog, entry: &Path, id: &str) -> bool {
++    let validate = || {
++        FeaturedIndex::load().is_ok_and(|featured| validate_plugin(entry, id, &featured).is_ok())
++    };
++    // Debug builds can read a mutable featured index instead of the embedded one.
++    #[cfg(debug_assertions)]
++    if std::env::var_os("AOE_FEATURED_INDEX_PATH").is_some() {
++        return validate();
++    }
++    catalog.cached_fallback(id, validate)
 +}
 +
 +fn has_fallback_at(
@@ -6443,24 +6534,19 @@ index 0000000..c35fd84
 +    let Some(catalog) = catalog else {
 +        return false;
 +    };
-+    let entry = catalog.root.join("plugins").join(id);
-+    if !entry.is_dir() {
-+        return false;
-+    }
-+    let Ok(manual_root) = manual_root() else {
-+        return false;
-+    };
-+    if plugin.dir.as_deref() != Some(manual_root.join(id).as_path())
-+        || !manual_tree_owns(
-+            &manual_root,
-+            id,
-+            source,
-+            plugin.validation == ValidationState::Dev,
-+        )
-+    {
-+        return false;
-+    }
-+    validate(catalog, &entry, id)
++    fallback_available_at(catalog, id, |catalog, entry, id| {
++        let Ok(manual_root) = manual_root() else {
++            return false;
++        };
++        plugin.dir.as_deref() == Some(manual_root.join(id).as_path())
++            && manual_tree_owns(
++                &manual_root,
++                id,
++                source,
++                plugin.validation == ValidationState::Dev,
++            )
++            && validate(catalog, entry, id)
++    })
 +}
 +
 +fn read_grants(root: &Path) -> Result<BTreeMap<String, String>> {
@@ -6896,7 +6982,13 @@ index 0000000..c35fd84
 +        );
 +        std::fs::create_dir(&manual_dir).unwrap();
 +        std::fs::write(&manifest_path, text.replace("Fallback", "Changed")).unwrap();
-+        assert!(!fallback(Some(&catalog_fixture())));
++        let invalid = catalog_fixture();
++        assert!(contains(&invalid.root, id));
++        assert!(!fallback_available_at(&invalid, id, |_, entry, id| {
++            let featured = FeaturedIndex::from_toml_str(&index).unwrap();
++            validate_plugin(entry, id, &featured).is_ok()
++        }));
++        assert!(!fallback(Some(&invalid)));
 +    }
 +
 +    #[test]
@@ -7899,6 +7991,26 @@ index be1dba7..2551686 100644
              Self::MethodNotFound => f.write_str("worker does not implement the method"),
              Self::Rejected => f.write_str("worker rejected the request"),
              Self::QueueFull => f.write_str("worker request queue is full"),
+diff --git i/src/server/access.rs w/src/server/access.rs
+index 999eff6..22e41b2 100644
+--- i/src/server/access.rs
++++ w/src/server/access.rs
+@@ -544,6 +544,7 @@ pub(super) const CITYHALL_MUTATION_DENY: &[(&str, &str)] = &[
+     ("POST", "/api/plugins/{id}/enabled"),
+     ("POST", "/api/plugins/{id}/worker/restart"),
+     ("POST", "/api/plugins/{id}/uninstall"),
++    ("PUT", "/api/plugins/{id}/uninstall"),
+     ("POST", "/api/plugins/{id}/update/apply"),
+     ("POST", "/api/plugins/{id}/update/dismiss"),
+     ("POST", "/api/plugins/commands/{fqid}/invoke"),
+@@ -2255,6 +2256,7 @@ mod tests {
+         ("POST", "/api/plugins/{id}/provider-calls/{name}", Elevation::NotElevated, "{}"),
+         ("POST", "/api/plugins/{id}/settings/options/resolve", Elevation::NotElevated, "{}"),
+         ("POST", "/api/plugins/{id}/uninstall", Elevation::Elevated, "{}"),
++        ("PUT", "/api/plugins/{id}/uninstall", Elevation::Elevated, "{\"nix_fallback\":false,\"fallback_available\":false}"),
+         ("POST", "/api/plugins/{id}/update/apply", Elevation::Elevated, "{}"),
+         ("POST", "/api/plugins/{id}/update/dismiss", Elevation::Elevated, "{\"fingerprint\":\"f\"}"),
+         ("POST", "/api/plugins/{id}/worker/restart", Elevation::Elevated, "{}"),
 diff --git i/src/server/api/mod.rs w/src/server/api/mod.rs
 index 731962e..ccb48c9 100644
 --- i/src/server/api/mod.rs
@@ -7920,7 +8032,7 @@ index 731962e..ccb48c9 100644
          ),
          (
 diff --git i/src/server/api/plugins.rs w/src/server/api/plugins.rs
-index a3753e9..49746e7 100644
+index a3753e9..eb67347 100644
 --- i/src/server/api/plugins.rs
 +++ w/src/server/api/plugins.rs
 @@ -84,12 +84,14 @@ fn source_gate(source: &str, dev: bool, principal: Option<&Principal>) -> Result
@@ -8123,7 +8235,7 @@ index a3753e9..49746e7 100644
              }
              list_plugins(State(state)).await
          }
-@@ -1025,24 +1067,39 @@ pub async fn set_plugin_enabled(
+@@ -1025,28 +1067,92 @@ pub async fn set_plugin_enabled(
      }
  }
  
@@ -8134,8 +8246,8 @@ index a3753e9..49746e7 100644
 +    force: Option<bool>,
 +}
 +
-+/// `POST /api/plugins/{id}/worker/restart`: reload plugins and force a restart
-+/// unless the caller only wants to reconcile a change made outside the Daemon.
++/// `POST /api/plugins/{id}/worker/restart`: reload plugins and force a restart.
++/// With `force=false`, reconcile persisted changes, deferring if an operation is active.
  pub async fn restart_plugin_worker(
      State(state): State<std::sync::Arc<AppState>>,
      session: Option<axum::Extension<AuthenticatedBrowserSession>>,
@@ -8148,10 +8260,15 @@ index a3753e9..49746e7 100644
      }
 -    let registry = match tokio::task::spawn_blocking(plugin::reload_registry).await {
 -        Ok(registry) => registry,
-+    match tokio::task::spawn_blocking(plugin::reload_registry_for_restart).await {
++    let force = query.force.unwrap_or(true);
++    match tokio::task::spawn_blocking(|| plugin::reload_registry_for_restart(|| {})).await {
 +        Ok(Ok(())) => {}
 +        Ok(Err(error)) if error.is::<plugin::install::PluginOperationBusy>() => {
-+            return plugin_job_active_response();
++            if force {
++                return plugin_job_active_response();
++            }
++            queue_registry_refresh(&state);
++            return (StatusCode::ACCEPTED, Json(json!({ "ok": true }))).into_response();
 +        }
 +        Ok(Err(_)) => return plugin_config_error(),
          Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
@@ -8160,7 +8277,6 @@ index a3753e9..49746e7 100644
 -    if let Some(host) = state.plugin_host.clone() {
 -        host.restart_worker(&id, &registry).await;
 +    }
-+    let force = query.force.unwrap_or(true);
 +    tracing::info!(target: "plugin.host", plugin = %id, force, "worker reload requested");
 +    if let Some(host) = state.plugin_host.as_ref() {
 +        if force {
@@ -8171,7 +8287,72 @@ index a3753e9..49746e7 100644
      }
      (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
  }
-@@ -1177,10 +1234,7 @@ where
+ 
++fn queue_registry_refresh(state: &std::sync::Arc<AppState>) {
++    let Ok(pending) = state.plugin_jobs.pending_refresh.clone().try_lock_owned() else {
++        return;
++    };
++    let state = state.clone();
++    let work = state.runtime.work.clone();
++    work.spawn("server.plugin_registry_refresh", async move {
++        let mut pending = Some(pending);
++        loop {
++            let reload = tokio::task::spawn_blocking(move || {
++                // Commits whose requests arrive before admission are covered by
++                // this read. Later requests may need another read.
++                let result = plugin::reload_registry_for_restart(|| drop(pending.take()));
++                (pending, result)
++            })
++            .await;
++            match reload {
++                Ok((_, Ok(()))) => {
++                    if let Some(host) = &state.plugin_host {
++                        host.reconcile().await;
++                    }
++                    return;
++                }
++                Ok((guard, Err(error))) if error.is::<plugin::install::PluginOperationBusy>() => {
++                    pending = guard;
++                }
++                Ok((_, Err(error))) => {
++                    tracing::warn!(target: "plugin.host", %error, "deferred plugin refresh failed");
++                    return;
++                }
++                Err(error) => {
++                    tracing::warn!(target: "plugin.host", %error, "deferred plugin refresh task failed");
++                    return;
++                }
++            }
++            // Never strand a blocking worker behind a lock whose owner may
++            // deliberately retain it until shutdown after a failed recovery.
++            tokio::select! {
++                () = state.runtime.work.shutdown.cancelled() => return,
++                () = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
++            }
++        }
++    });
++}
++
+ // Plugin lifecycle jobs: install, update, and uninstall.
+ 
+ use std::sync::atomic::{AtomicBool, Ordering};
+@@ -1067,6 +1173,7 @@ const FINISHED_JOB_TTL_SECS: i64 = 3600;
+ /// Jobs and status live only for this Daemon epoch; their log files survive restart.
+ pub struct PluginJobRegistry {
+     jobs: Mutex<HashMap<String, TrackedPluginJob>>,
++    pending_refresh: std::sync::Arc<tokio::sync::Mutex<()>>,
+     /// At most one lifecycle mutation runs at a time. Config + lockfile writes
+     /// and in-place tree mutations are not concurrency-safe, so a second start
+     /// is rejected with 409 rather than queued (a queued mutation can go stale
+@@ -1084,6 +1191,7 @@ impl PluginJobRegistry {
+     pub fn new() -> Self {
+         Self {
+             jobs: Mutex::new(HashMap::new()),
++            pending_refresh: Default::default(),
+             active: AtomicBool::new(false),
+         }
+     }
+@@ -1177,10 +1285,7 @@ where
      use futures_util::FutureExt;
  
      let Some((job_id, log_path)) = state.plugin_jobs.begin(kind, target) else {
@@ -8183,7 +8364,7 @@ index a3753e9..49746e7 100644
      };
      let jobs = state.plugin_jobs.clone();
      let id = job_id.clone();
-@@ -1233,6 +1287,9 @@ pub async fn preview_plugin_install(
+@@ -1233,6 +1338,9 @@ pub async fn preview_plugin_install(
  
  fn preview_failure(error: anyhow::Error) -> Response {
      use plugin::install::ReservedNamespaceRefusal as Refusal;
@@ -8193,7 +8374,7 @@ index a3753e9..49746e7 100644
      let already_installed = error.is::<plugin::install::PluginAlreadyInstalled>();
      let code = if already_installed {
          crate::daemon::ApiErrorCode::PluginAlreadyInstalled
-@@ -1279,19 +1336,78 @@ pub async fn start_plugin_install(
+@@ -1279,19 +1387,95 @@ pub async fn start_plugin_install(
          PluginJobKind::Install,
          source.clone(),
          move |log| async move {
@@ -8224,14 +8405,31 @@ index a3753e9..49746e7 100644
 +    if let Err(resp) = mutation_gate(&state, session.as_deref(), loopback.as_deref()).await {
 +        return resp;
 +    }
++    #[derive(Serialize)]
++    struct Preview<'a> {
++        #[serde(flatten)]
++        plan: plugin::install::UninstallPlan,
++        epoch: &'a str,
++    }
++
 +    match tokio::task::spawn_blocking(move || plugin::install::preview_uninstall(&id, None)).await {
-+        Ok(Ok(plan)) => Json(plan).into_response(),
++        Ok(Ok(plan)) => (
++            [(axum::http::header::CACHE_CONTROL, "no-store")],
++            Json(Preview {
++                plan,
++                epoch: &state.runtime.epoch,
++            }),
++        )
++            .into_response(),
 +        Ok(Err(error)) => preview_uninstall_failure(error),
 +        Err(_) => plugin_config_error(),
 +    }
 +}
 +
 +fn preview_uninstall_failure(error: anyhow::Error) -> Response {
++    if error.is::<plugin::install::PluginOperationBusy>() {
++        return plugin_job_active_response();
++    }
 +    if error.is::<plugin::install::UninstallPlanChanged>() {
 +        return api_error(
 +            StatusCode::PRECONDITION_FAILED,
@@ -8279,7 +8477,7 @@ index a3753e9..49746e7 100644
  pub async fn start_plugin_uninstall(
      State(state): State<std::sync::Arc<AppState>>,
      session: Option<axum::Extension<AuthenticatedBrowserSession>>,
-@@ -1301,20 +1417,58 @@ pub async fn start_plugin_uninstall(
+@@ -1301,20 +1485,58 @@ pub async fn start_plugin_uninstall(
      if let Err(resp) = mutation_gate(&state, session.as_deref(), loopback.as_deref()).await {
          return resp;
      }
@@ -8344,7 +8542,7 @@ index a3753e9..49746e7 100644
  #[derive(Deserialize)]
  pub struct JobLogQuery {
      /// Trailing lines to return; clamped to [1, 2000], default 200.
-@@ -1824,9 +1978,10 @@ while not (p/'finish').exists():
+@@ -1824,9 +2046,10 @@ while not (p/'finish').exists():
              PluginJobKind::Install,
              "acme.failure".into(),
              |log| async move {
@@ -8356,7 +8554,7 @@ index a3753e9..49746e7 100644
                  writeln!(file, "early diagnostic sentinel")?;
                  writeln!(file, "cloning https://user:hunter2@example.com/acme failed")?;
                  for line in 0..250 {
-@@ -1952,6 +2107,128 @@ while not (p/'finish').exists():
+@@ -1952,6 +2175,128 @@ while not (p/'finish').exists():
          .unwrap()
      }
  
@@ -8485,7 +8683,7 @@ index a3753e9..49746e7 100644
      #[cfg(unix)]
      #[tokio::test]
      #[serial_test::serial]
-@@ -2109,6 +2386,9 @@ while not (p/'finish').exists():
+@@ -2109,6 +2454,9 @@ while not (p/'finish').exists():
                  .version,
              "3.0.0"
          );
@@ -8495,7 +8693,7 @@ index a3753e9..49746e7 100644
          let response = start_plugin_uninstall(
              State(state.clone()),
              None,
-@@ -2125,6 +2405,94 @@ while not (p/'finish').exists():
+@@ -2125,6 +2473,94 @@ while not (p/'finish').exists():
              .unwrap()
              .plugins
              .contains_key("aoe.dev-fixture"));
@@ -8590,7 +8788,7 @@ index a3753e9..49746e7 100644
          state.runtime.work.drain().await;
      }
  
-@@ -2376,6 +2744,83 @@ while not (p/'finish').exists():
+@@ -2376,6 +2812,207 @@ while not (p/'finish').exists():
          }
      }
  
@@ -8601,19 +8799,31 @@ index a3753e9..49746e7 100644
 +        let _home = crate::session::test_support::isolate_app_dir();
 +        let state = crate::server::test_support::build_test_app_state(Vec::new());
 +        let id = "aoe.web";
++        let other = "acme.refresh-fixture";
++        let tree = plugin::plugins_dir().unwrap().join(other);
++        std::fs::create_dir_all(&tree).unwrap();
++        std::fs::write(
++            tree.join("aoe-plugin.toml"),
++            format!("id = \"{other}\"\nname = \"Refresh\"\nversion = \"1.0.0\"\napi_version = 4\n"),
++        )
++        .unwrap();
 +        let config_path = crate::session::get_app_dir().unwrap().join("config.toml");
-+        let write_enabled = |enabled| {
++        let write_enabled = |enabled, other_enabled| {
 +            std::fs::write(
 +                &config_path,
-+                format!("[plugins.\"{id}\"]\nenabled = {enabled}\n"),
++                format!(
++                    "[plugins.\"{id}\"]\nenabled = {enabled}\n\
++                     [plugins.\"{other}\"]\nenabled = {other_enabled}\nsource = \"gh:acme/refresh\"\n"
++                ),
 +            )
 +            .unwrap();
 +        };
-+        write_enabled(false);
-+        plugin::reload_registry();
++        write_enabled(false, true);
++        let before = plugin::reload_registry();
++        assert!(before.get(other).unwrap().enabled);
 +
 +        let operation = plugin::install::begin_operation().unwrap();
-+        write_enabled(true);
++        write_enabled(true, true);
 +        let restart = |force| {
 +            restart_plugin_worker(
 +                State(state.clone()),
@@ -8623,7 +8833,7 @@ index a3753e9..49746e7 100644
 +                Query(RestartWorkerQuery { force }),
 +            )
 +        };
-+        for force in [Some(false), None] {
++        for force in [Some(true), None] {
 +            let response = restart(force).await;
 +            assert_eq!(response.status(), StatusCode::CONFLICT);
 +            assert_eq!(
@@ -8636,16 +8846,128 @@ index a3753e9..49746e7 100644
 +            );
 +            assert!(!plugin::registry().get(id).unwrap().enabled);
 +        }
++        for _ in 0..2 {
++            assert_eq!(restart(Some(false)).await.status(), StatusCode::ACCEPTED);
++            assert!(!plugin::registry().get(id).unwrap().enabled);
++        }
++        // Persist newer intent before releasing admission, without submitting
++        // another refresh. A deferred refresh must use this snapshot.
++        write_enabled(false, false);
 +        drop(operation);
++        tokio::time::timeout(
++            std::time::Duration::from_secs(5),
++            state.runtime.work.drain(),
++        )
++        .await
++        .unwrap();
++        assert!(!plugin::registry().get(id).unwrap().enabled);
++        assert!(!plugin::registry().get(other).unwrap().enabled);
 +
 +        std::fs::write(&config_path, "[plugins").unwrap();
 +        let response = restart(Some(false)).await;
 +        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 +        assert!(!plugin::registry().get(id).unwrap().enabled);
 +
-+        write_enabled(true);
++        write_enabled(true, false);
 +        assert_eq!(restart(Some(false)).await.status(), StatusCode::OK);
 +        assert!(plugin::registry().get(id).unwrap().enabled);
++    }
++
++    #[tokio::test]
++    #[serial_test::serial]
++    async fn nix_catalog_browser_uninstall_requires_preview_epoch_and_plan() {
++        use axum::{body::Body, http::Request};
++        use base64::Engine;
++        use tower::ServiceExt;
++
++        let _reload = plugin::ReloadRegistryOnDrop;
++        let _home = crate::session::test_support::isolate_app_dir();
++        let id = "acme.browser-uninstall";
++        let tree = plugin::plugins_dir().unwrap().join(id);
++        std::fs::create_dir_all(&tree).unwrap();
++        crate::session::update_config(|config| {
++            config.plugins.entry(id.into()).or_default().source = Some("gh:acme/browser".into());
++        })
++        .unwrap();
++        let state = crate::server::test_support::build_test_app_state_ingress(
++            None,
++            Some("test"),
++            false,
++            true,
++        );
++        let addr = ([192, 0, 2, 1], 12345).into();
++        let binding = [0x42; 32];
++        let session = state
++            .login_manager
++            .create_session(&binding, "192.0.2.1", "browser")
++            .await;
++        let binding = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(binding);
++        let router = crate::server::test_support::build_router_for_test(state.clone());
++        let send = |method, epoch: Option<&str>, body: Body| {
++            let mut request = Request::builder()
++                .method(method)
++                .uri(format!("/api/plugins/{id}/uninstall"))
++                .header("host", "localhost")
++                .header("origin", "http://localhost:8080")
++                .header("cookie", format!("aoe_session={session}"))
++                .header("x-aoe-device-binding", &binding)
++                .header("content-type", "application/json")
++                .extension(axum::extract::ConnectInfo(
++                    crate::server::peer::ConnectionPeer::Tcp(addr),
++                ));
++            if let Some(epoch) = epoch {
++                request = request.header(crate::daemon::RUNTIME_EPOCH_HEADER, epoch);
++            }
++            router.clone().oneshot(request.body(body).unwrap())
++        };
++
++        assert_eq!(
++            send("GET", None, Body::empty()).await.unwrap().status(),
++            StatusCode::FORBIDDEN
++        );
++        assert!(state.login_manager.elevate_session(&session).await);
++        let preview = send("GET", None, Body::empty()).await.unwrap();
++        assert_eq!(preview.status(), StatusCode::OK);
++        let mut plan: serde_json::Value = serde_json::from_slice(
++            &axum::body::to_bytes(preview.into_body(), 4096)
++                .await
++                .unwrap(),
++        )
++        .unwrap();
++        let epoch = plan.as_object_mut().unwrap().remove("epoch").unwrap();
++        let epoch = epoch.as_str().unwrap();
++        assert_eq!(
++            plan,
++            json!({ "nix_fallback": false, "fallback_available": false })
++        );
++
++        for wrong_epoch in [None, Some("stale-daemon")] {
++            let response = send("PUT", wrong_epoch, Body::from(plan.to_string()))
++                .await
++                .unwrap();
++            assert_eq!(
++                crate::daemon::ApiErrorCode::from_headers(
++                    response.status(),
++                    response.headers(),
++                    false,
++                ),
++                Some(crate::daemon::ApiErrorCode::RuntimeEpochMismatch)
++            );
++        }
++        let changed = json!({ "nix_fallback": true, "fallback_available": true });
++        let response = send("PUT", Some(epoch), Body::from(changed.to_string()))
++            .await
++            .unwrap();
++        assert_eq!(response.status(), StatusCode::PRECONDITION_FAILED);
++        assert!(state.plugin_jobs.jobs.lock().unwrap().is_empty());
++        assert!(tree.exists());
++
++        let response = send("PUT", Some(epoch), Body::from(plan.to_string()))
++            .await
++            .unwrap();
++        assert_eq!(response.status(), StatusCode::ACCEPTED);
++        state.runtime.work.drain().await;
++        assert!(!tree.exists());
 +    }
 +
 +    #[test]
@@ -8674,7 +8996,7 @@ index a3753e9..49746e7 100644
      #[test]
      fn registry_allows_one_active_job_then_releases_on_finish() {
          let reg = PluginJobRegistry::new();
-@@ -2844,7 +3289,7 @@ id = "voice"
+@@ -2844,7 +3481,7 @@ id = "voice"
          let _app_dir = AppDirEnvGuard::new();
          let id = "acme.lazy";
          install_lazy_plugin(id);
@@ -8683,7 +9005,7 @@ index a3753e9..49746e7 100644
  
          let inst = crate::session::Instance::new("alpha", "/tmp/alpha");
          let session_id = inst.id.clone();
-@@ -2866,7 +3311,7 @@ id = "voice"
+@@ -2866,7 +3503,7 @@ id = "voice"
              },
          );
          let host = state.plugin_host.clone().unwrap();
@@ -8692,7 +9014,7 @@ index a3753e9..49746e7 100644
          let app = crate::server::test_support::build_router_for_test(state);
          let path = format!("/api/plugins/{id}/panes/lazy?session_id={session_id}");
          let rendered = json!({ "blocks": [{ "kind": "heading", "text": "PR Watch" }] });
-@@ -2932,6 +3377,65 @@ id = "voice"
+@@ -2932,6 +3569,65 @@ id = "voice"
          }
      }
  
@@ -9632,7 +9954,7 @@ index a3b470b..9f3e9af 100644
          self.theme_palette_mode = palette_mode;
          self.needs_redraw = true;
 diff --git i/src/tui/dialogs/plugin_manager.rs w/src/tui/dialogs/plugin_manager.rs
-index 4d0de44..1e581e3 100644
+index 4d0de44..b9e752c 100644
 --- i/src/tui/dialogs/plugin_manager.rs
 +++ w/src/tui/dialogs/plugin_manager.rs
 @@ -5,22 +5,25 @@
@@ -10499,11 +10821,12 @@ index 4d0de44..1e581e3 100644
              }
              Some(Popup::Details(details)) => self.render_details(f, rect, theme, details),
              Some(Popup::Progress(progress)) => self.render_progress(f, rect, theme, progress),
-@@ -1750,14 +2012,28 @@ impl PluginManagerDialog {
+@@ -1750,17 +2012,42 @@ impl PluginManagerDialog {
          );
      }
  
 -    fn render_confirm_uninstall(&self, f: &mut Frame, area: Rect, theme: &Theme, id: &str) {
+-        let lines: Vec<Line> = vec![
 +    fn render_confirm_uninstall(
 +        &self,
 +        f: &mut Frame,
@@ -10511,7 +10834,8 @@ index 4d0de44..1e581e3 100644
 +        theme: &Theme,
 +        consent: &UninstallConsent,
 +    ) {
-         let lines: Vec<Line> = vec![
++        let dimmed = Style::default().fg(theme.dimmed);
++        let mut lines = vec![
              Line::from(Span::styled(
 -                format!("Uninstall {id}?"),
 +                format!("Uninstall {}?", consent.id),
@@ -10519,19 +10843,33 @@ index 4d0de44..1e581e3 100644
              )),
              Line::from(Span::styled(
 -                "Removes its files, configuration, and lockfile entry. Per-session plugin data is kept.",
+-                Style::default().fg(theme.dimmed),
 +                if consent.plan.nix_fallback {
-+                    "Removes the manual installation, keeping the plugin settings and enabled state for the Nix-managed copy. The Nix catalog must grant access before that copy can run."
++                    "Keeps plugin settings and enabled state. Removes the manual installation."
 +                } else {
 +                    "Removes its files, configuration, and lockfile entry. Per-session plugin data is kept."
 +                },
-+                Style::default().fg(theme.dimmed),
-+            )),
-+            Line::from(Span::styled(
-+                "Disable the plugin instead to stop it without changing the installation.",
-                 Style::default().fg(theme.dimmed),
++                dimmed,
              )),
          ];
-@@ -1782,7 +2058,7 @@ impl PluginManagerDialog {
++        if consent.plan.nix_fallback {
++            lines.push(Line::from(Span::styled(
++                if consent.plan.fallback_available {
++                    "The Nix-managed copy remains and needs a catalog grant to run."
++                } else {
++                    "No Nix-managed copy is available."
++                },
++                dimmed,
++            )));
++        }
++        lines.push(Line::from(Span::styled(
++            "Disable the plugin instead to stop it without changing the installation.",
++            dimmed,
++        )));
+         let footer = vec![Line::from(Span::styled(
+             "y uninstall · esc cancel",
+             Style::default().fg(theme.dimmed),
+@@ -1782,7 +2069,7 @@ impl PluginManagerDialog {
          let view = &details.view;
          let state = if !view.enabled {
              "disabled"
@@ -10540,7 +10878,7 @@ index 4d0de44..1e581e3 100644
              "needs approval"
          } else {
              "enabled"
-@@ -1806,10 +2082,15 @@ impl PluginManagerDialog {
+@@ -1806,10 +2093,15 @@ impl PluginManagerDialog {
                  format!("Source: {source}"),
                  Style::default().fg(theme.dimmed),
              ))),
@@ -10557,7 +10895,7 @@ index 4d0de44..1e581e3 100644
          }
          if let Some(dir) = &details.dir {
              lines.push(Line::from(Span::styled(
-@@ -1817,6 +2098,12 @@ impl PluginManagerDialog {
+@@ -1817,6 +2109,12 @@ impl PluginManagerDialog {
                  Style::default().fg(theme.dimmed),
              )));
          }
@@ -10570,7 +10908,7 @@ index 4d0de44..1e581e3 100644
          lines.push(Line::from(""));
          if view.capabilities.is_empty() {
              lines.push(Line::from(Span::styled(
-@@ -2125,8 +2412,8 @@ impl PluginManagerDialog {
+@@ -2125,8 +2423,8 @@ impl PluginManagerDialog {
              .map(|row| {
                  let state = if !row.enabled {
                      ("disabled", theme.dimmed)
@@ -10581,7 +10919,7 @@ index 4d0de44..1e581e3 100644
                      ("needs approval", theme.waiting)
                  } else {
                      ("enabled", theme.running)
-@@ -2147,7 +2434,7 @@ impl PluginManagerDialog {
+@@ -2147,7 +2445,7 @@ impl PluginManagerDialog {
                      Span::styled(format!("{:<14}", state.0), Style::default().fg(state.1)),
                  ];
                  // Mark a row whose last `c` check found a newer version.
@@ -10590,7 +10928,7 @@ index 4d0de44..1e581e3 100644
                      spans.push(Span::styled("update! ", Style::default().fg(theme.accent)));
                  }
                  // Distinct slot names only; ids are in the details popup.
-@@ -2226,7 +2513,11 @@ impl PluginManagerDialog {
+@@ -2226,7 +2524,11 @@ impl PluginManagerDialog {
                  let mut spans = vec![
                      Span::styled(
                          format!("{:<10}", r.badge.as_str()),
@@ -10603,7 +10941,7 @@ index 4d0de44..1e581e3 100644
                      ),
                      Span::styled(
                          format!("{:<6}", format!("★{}", r.stars)),
-@@ -2234,6 +2525,12 @@ impl PluginManagerDialog {
+@@ -2234,6 +2536,12 @@ impl PluginManagerDialog {
                      ),
                      Span::styled(format!("{:<30}", r.slug), Style::default().fg(theme.text)),
                  ];
@@ -10616,7 +10954,7 @@ index 4d0de44..1e581e3 100644
                  spans.push(Span::styled(
                      format!("{:<14}", if r.suggestions { "✦ Suggestions" } else { "" }),
                      Style::default().fg(theme.accent),
-@@ -2278,10 +2575,17 @@ impl PluginManagerDialog {
+@@ -2278,10 +2586,17 @@ impl PluginManagerDialog {
                      theme.dimmed,
                  )
              } else {
@@ -10638,7 +10976,7 @@ index 4d0de44..1e581e3 100644
              }
          } else {
              let back = if self.embedded {
-@@ -2298,7 +2602,7 @@ impl PluginManagerDialog {
+@@ -2298,7 +2613,7 @@ impl PluginManagerDialog {
                  "r refresh",
              ];
              if let Some(row) = self.rows.get(self.selected) {
@@ -10647,7 +10985,7 @@ index 4d0de44..1e581e3 100644
                      hints.push("u update");
                  }
                  if row.needs_reapproval {
-@@ -2388,7 +2692,56 @@ mod wrapped_rows_tests {
+@@ -2388,7 +2703,56 @@ mod wrapped_rows_tests {
  #[cfg(test)]
  mod mouse_tests {
      use super::*;
@@ -10705,7 +11043,7 @@ index 4d0de44..1e581e3 100644
  
      fn result(slug: &str) -> DiscoveryResult {
          DiscoveryResult {
-@@ -2398,18 +2751,383 @@ mod mouse_tests {
+@@ -2398,18 +2762,396 @@ mod mouse_tests {
              stars: 0,
              badge: DiscoveryBadge::Unvetted,
              featured: false,
@@ -10997,18 +11335,31 @@ index 4d0de44..1e581e3 100644
 +        let _home = crate::session::test_support::isolate_app_dir();
 +        let mut dialog = PluginManagerDialog::new();
 +        dialog.replace_rows(vec![plugin_row("acme.widget")]);
-+        dialog.open_popup(Popup::ConfirmUninstall(Box::new(UninstallConsent {
-+            id: "acme.widget".into(),
-+            plan: UninstallPlan { nix_fallback: true },
-+            authority: UninstallAuthority::Offline,
-+        })));
-+        let buffer = draw(120, 40, |frame, theme| {
-+            dialog.render(frame, frame.area(), theme)
-+        });
-+        find(&buffer, "keeping the plugin settings and enabled state");
-+        find(&buffer, "Nix catalog must grant access");
-+        find(&buffer, "Disable the plugin instead");
-+        assert!(!text(&buffer).contains("lockfile entry"));
++        for fallback_available in [true, false] {
++            dialog.open_popup(Popup::ConfirmUninstall(Box::new(UninstallConsent {
++                id: "acme.widget".into(),
++                plan: UninstallPlan {
++                    nix_fallback: true,
++                    fallback_available,
++                },
++                authority: UninstallAuthority::Offline,
++            })));
++            let buffer = draw(120, 40, |frame, theme| {
++                dialog.render(frame, frame.area(), theme)
++            });
++            find(&buffer, "plugin settings and enabled state");
++            find(&buffer, "Disable the plugin instead");
++            assert!(!text(&buffer).contains("lockfile entry"));
++            if fallback_available {
++                find(
++                    &buffer,
++                    "The Nix-managed copy remains and needs a catalog grant to run.",
++                );
++            } else {
++                find(&buffer, "No Nix-managed copy is available");
++                assert!(!text(&buffer).contains("The Nix-managed copy remains"));
++            }
++        }
 +    }
 +
 +    #[test]
@@ -11089,7 +11440,7 @@ index 4d0de44..1e581e3 100644
              let changelog = UpdateChangelog::unavailable("No changelog");
              let notice = "Unverified source: explicit reference may change.".to_owned();
              let preview = if expands_access {
-@@ -2465,8 +3183,8 @@ mod mouse_tests {
+@@ -2465,8 +3207,8 @@ mod mouse_tests {
      fn one_tick_observes_latest_terminal_log_after_sender_closed() {
          let _home = crate::session::test_support::isolate_app_dir();
          let mut dialog = PluginManagerDialog::new();
@@ -11100,7 +11451,7 @@ index 4d0de44..1e581e3 100644
          dialog.pending_plugin = Some("acme.latest".into());
          dialog.open_popup(Popup::Progress(Progress {
              title: "Updating acme.latest".into(),
-@@ -2509,6 +3227,205 @@ mod mouse_tests {
+@@ -2509,6 +3251,205 @@ mod mouse_tests {
          );
      }
  
@@ -11306,7 +11657,7 @@ index 4d0de44..1e581e3 100644
      #[test]
      #[serial_test::serial]
      fn discover_rows_mark_only_suggestions_plugins() {
-@@ -2526,6 +3443,35 @@ mod mouse_tests {
+@@ -2526,6 +3467,35 @@ mod mouse_tests {
          assert_ne!(marked, find(&buf, "owner/plain").1);
      }
  
@@ -11342,7 +11693,7 @@ index 4d0de44..1e581e3 100644
      #[test]
      #[serial_test::serial]
      fn rows_select_then_open_and_only_the_open_popup_s_hints_click() {
-@@ -2549,9 +3495,13 @@ mod mouse_tests {
+@@ -2549,9 +3519,14 @@ mod mouse_tests {
          );
          let (hint_x, hint_y) = find(&buf, "d re-search");
  
@@ -11352,13 +11703,14 @@ index 4d0de44..1e581e3 100644
 -        });
 +            plan: UninstallPlan {
 +                nix_fallback: false,
++                fallback_available: false,
 +            },
 +            authority: UninstallAuthority::Offline,
 +        })));
          let buf = draw(100, 30, |f, theme| d.render(f, f.area(), theme));
          let (x, y) = find(&buf, "y uninstall");
          assert_eq!(
-@@ -2694,7 +3644,7 @@ mod daemon_update_tests {
+@@ -2694,7 +3669,7 @@ mod daemon_update_tests {
              },
          );
          let host = state.plugin_host.as_ref().unwrap();
