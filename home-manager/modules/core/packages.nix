@@ -96,10 +96,10 @@ in
 
   config = lib.mkIf cfg.enable {
     home.packages = [
+      ggmlCliTools
       pkgs.litellm
       pkgs.mergiraf
       pkgs.nh
-      ggmlCliTools
       pkgs.volta
     ]
     # OpenClaw standalone tools.
