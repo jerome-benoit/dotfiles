@@ -218,7 +218,7 @@ index 611bf23..f447867 100644
          .filter(move |agent| !crate::plugin::bundled_agents::taken_over(&registry, agent.name))
  }
 diff --git i/src/cli/plugin.rs w/src/cli/plugin.rs
-index 9aa3553..2759e01 100644
+index 9aa3553..5697328 100644
 --- i/src/cli/plugin.rs
 +++ w/src/cli/plugin.rs
 @@ -117,6 +117,7 @@ pub async fn run(command: PluginCommands) -> Result<()> {
@@ -249,13 +249,13 @@ index 9aa3553..2759e01 100644
          }
      }
 +    if let Some(hash) = nix_tree_hash.filter(|_| !plugin.granted) {
-+        println!("\nTo approve this plugin, review its capabilities and add this to your Home Manager configuration:");
++        println!("\nReview the plugin source and capabilities. Set this Home Manager option:");
 +        println!(
 +            "  modules.development.aoe.pluginGrants.\"{}\" = \"{hash}\";",
 +            m.id
 +        );
-+        println!("Apply your Home Manager configuration, then run `aoe serve --restart` from the new generation.");
-+        println!("If the daemon is not running, start it with `aoe serve` instead.");
++        println!("Apply Home Manager. From the new generation, run `aoe serve --restart`.");
++        println!("If stopped, run `aoe serve` instead.");
 +    }
      Ok(())
  }

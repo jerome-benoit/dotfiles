@@ -2,7 +2,7 @@
 # prerequisites: no prior web patches; the running daemon needs agent-of-empires-nix-plugin-catalog.patch for catalog ownership and discovery badges.
 # intent: show Nix-managed plugin ownership and capability approval in the dashboard, and keep Marketplace discovery independent of the installed list.
 diff --git i/src/components/settings/PluginCard.tsx w/src/components/settings/PluginCard.tsx
-index 02458da..83262f6 100644
+index 02458da..f6f5235 100644
 --- i/src/components/settings/PluginCard.tsx
 +++ w/src/components/settings/PluginCard.tsx
 @@ -1,6 +1,7 @@
@@ -50,11 +50,11 @@ index 02458da..83262f6 100644
 +  return (
 +    <div className="mt-1 space-y-1 text-[12px] md:text-meta text-text-secondary">
 +      <p className="text-status-warning">
-+        Installed but inactive. Review the plugin source and capabilities before granting access.
++        Review the plugin source and capabilities before granting access.
 +      </p>
 +      {declaration ? (
 +        <>
-+          <p>Add or replace this declaration in your Home Manager configuration:</p>
++          <p>Set this Home Manager option:</p>
 +          <code ref={codeRef} className="block select-text break-all text-text-primary">
 +            {declaration}
 +          </code>
@@ -67,13 +67,13 @@ index 02458da..83262f6 100644
 +        </>
 +      ) : (
 +        <p>
-+          Run <code>aoe plugin info {id}</code> on the daemon host to find the required source tree hash. Set it for this
-+          plugin in <code>modules.development.aoe.pluginGrants</code>.
++          Run <code>aoe plugin info {id}</code> on the daemon host for the source hash. Set it in{" "}
++          <code>modules.development.aoe.pluginGrants</code>.
 +        </p>
 +      )}
 +      <p>
-+        Apply the Home Manager configuration. On the daemon host, use the new generation&apos;s binary to run{" "}
-+        <code>aoe serve --restart</code>, or <code>aoe serve</code> if the daemon is stopped.
++        Apply Home Manager. From the new generation, run{" "}
++        <code>aoe serve --restart</code> (or <code>aoe serve</code> if stopped).
 +      </p>
 +    </div>
 +  );
@@ -699,7 +699,7 @@ index a98d373..7d3fda9 100644
        )}
      </div>
 diff --git i/src/components/settings/__tests__/PluginsSettings.test.tsx w/src/components/settings/__tests__/PluginsSettings.test.tsx
-index e28435f..f5d90af 100644
+index e28435f..082ffff 100644
 --- i/src/components/settings/__tests__/PluginsSettings.test.tsx
 +++ w/src/components/settings/__tests__/PluginsSettings.test.tsx
 @@ -1,12 +1,16 @@
@@ -808,7 +808,7 @@ index e28435f..f5d90af 100644
 +
 +      const card = within(await screen.findByTestId(`plugin-${pending.id}`));
 +      expect(card.getByText(declaration)).toBeTruthy();
-+      expect(card.getByText(/Apply the Home Manager configuration/)).toBeTruthy();
++      expect(card.getByText(/Apply Home Manager/)).toBeTruthy();
 +      expect(card.getByText("aoe serve --restart")).toBeTruthy();
 +      await act(async () => fireEvent.click(card.getByRole("button", { name: "Copy Nix declaration" })));
 +      expect(writeClipboard).toHaveBeenCalledWith(declaration);

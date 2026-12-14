@@ -170,14 +170,11 @@ in
       type = lib.types.attrsOf (lib.types.strMatching "sha256:[0-9a-f]{64}");
       default = { };
       description = ''
-        Explicit capability approvals for selected package-managed plugins,
-        keyed by plugin ID with the reviewed AoE source tree hash as the value.
-        For an unapproved Nix-managed plugin, copy the declaration from
-        `aoe plugin info <id>` or its dashboard card. Use the pin's `treeHash`
-        if a manual install masks the package-managed copy. Apply the Home
-        Manager generation and restart the running AoE daemon to load the grant.
+        Capability grants keyed by plugin ID and bound to its source tree hash.
+        Copy the declaration from the dashboard or `aoe plugin info <id>`.
+        If a manual copy takes precedence, use the Nix pin's `treeHash`.
+        Apply Home Manager and restart the daemon. Review each new hash.
         The hash covers source, not packaged executables or dependencies.
-        Reapprove each changed tree explicitly.
       '';
     };
 
