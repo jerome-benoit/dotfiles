@@ -290,7 +290,7 @@ assert
     && !(ollamaEnabled.launchd.agents ? ollama)
     && !(builtins.elem pkgs.hello ollamaEnabled.home.packages)
     && ollamaEnabled.home.file ? ".Brewfile";
-pkgs.runCommand "check-development-integrations"
+pkgs.runCommandCC "check-development-integrations"
   {
     nativeBuildInputs = [
       pkgs.patch

@@ -213,7 +213,6 @@ in
           "copilot"
           "pi"
           "droid"
-          "settl"
           "hermes"
           "kiro"
           "qwen"
