@@ -149,6 +149,8 @@ let
     "agent-of-empires.kanban" = { };
     "agent-of-empires.linear" = pythonWorker "linear" [ ];
     # These manifests declare integrations, not worker processes.
+    # Grok Build must already be on the host's PATH.
+    "agent-of-empires.grok" = { };
     "agent-of-empires.omp" = { };
     "agent-of-empires.opencode" = { };
   }

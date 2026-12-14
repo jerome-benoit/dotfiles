@@ -1,14 +1,14 @@
-# base: agent-of-empires/agent-of-empires 455f0604bae0f983e08085bda534f64483fdc443
+# base: agent-of-empires/agent-of-empires 6e31c266ec35bed3bfb8fff7f624613306be3cdb
 # prerequisites: no prior patches; the Unix regression needs NIX_AOE_WHICH at compile time.
 # intent: use Nixpkgs' cursor-agent for detection and launch; this replaces agent locally rather than supporting both names.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/6049 (open fallback proposal; not in the base)
 # issues: https://github.com/agent-of-empires/agent-of-empires/issues/5993
 # removal: remove when the selected Cursor package exports agent or the pinned AoE detects and launches cursor-agent. Drop NIX_AOE_WHICH when the local regression no longer needs it.
 diff --git a/src/agents.rs b/src/agents.rs
-index 5cb02a4..53b979d 100644
+index 47257df..611bf23 100644
 --- a/src/agents.rs
 +++ b/src/agents.rs
-@@ -778,7 +778,7 @@ pub static AGENTS: &[AgentDef<'static>] = &[
+@@ -771,7 +771,7 @@ pub static AGENTS: &[AgentDef<'static>] = &[
              SessionCaptureContext::PaneScoped,
          ),
          display_name: "Cursor",
@@ -18,7 +18,7 @@ index 5cb02a4..53b979d 100644
      AgentDef {
          oneshot_flag: Some("-p"),
 diff --git a/src/tmux/mod.rs b/src/tmux/mod.rs
-index 5b9efd7..59e4c34 100644
+index ce7f4b1..21d2a1f 100644
 --- a/src/tmux/mod.rs
 +++ b/src/tmux/mod.rs
 @@ -3722,6 +3722,35 @@ fn load_session(config: crate::session::config::Config) -> crate::session::confi

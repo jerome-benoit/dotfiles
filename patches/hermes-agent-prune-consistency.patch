@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent bebda65f463ba881ae09d5a7445a2ef803ad9cc9
+# base: NousResearch/hermes-agent 9a8f5e4f4c97d445bf555fec11b80fecbc801f0b
 # prerequisites: none
 # intent: preserve whole conversations, report committed batches across interruption, and resume incomplete pruning and transcript cleanup.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/164679 supplies the whole-conversation filter and gateway committed-ID cleanup in this pin.
@@ -24,7 +24,7 @@ index 949e74f..1d3c302 100644
          # a whole-JSON pass can eat a string's closing quote and the dump would be dropped.
          from agent.redact_structured import redact_structured
 diff --git i/agent/session_persistence.py w/agent/session_persistence.py
-index 2c8bd69..d8498ba 100644
+index 161bde7..2ea534a 100644
 --- i/agent/session_persistence.py
 +++ w/agent/session_persistence.py
 @@ -1,10 +1,7 @@
@@ -56,7 +56,7 @@ index 2c8bd69..d8498ba 100644
      """May the persist override replace ``content``? A plain-text override must not replace native image/audio
      blocks (a list override is the clean multimodal payload and does), nor a message MERGED with a compaction
 diff --git i/gateway/session_ingress_media.py w/gateway/session_ingress_media.py
-index 5e45fc2..06f85aa 100644
+index 045b670..68bb5a2 100644
 --- i/gateway/session_ingress_media.py
 +++ w/gateway/session_ingress_media.py
 @@ -6,7 +6,7 @@ native bytes are released by ``release_admission_media`` once their row is
@@ -68,7 +68,7 @@ index 5e45fc2..06f85aa 100644
  from contextvars import ContextVar
  import hashlib
  import json
-@@ -540,12 +540,25 @@ def collect_unheld_api_images(store):
+@@ -553,12 +553,25 @@ def collect_unheld_api_images(store):
          return 0
  
  
@@ -98,7 +98,7 @@ index 5e45fc2..06f85aa 100644
      """Unlink each reference outside *held* that no capture lease, *touched* path or held file
      identity keeps; the count."""
      released = 0
-@@ -560,14 +573,19 @@ def _unlink_unheld(references, held, identities, touched):
+@@ -573,14 +586,19 @@ def _unlink_unheld(references, held, identities, touched):
                          or _file_identity(path) in identities):
                      continue
                  path.unlink()
@@ -122,7 +122,7 @@ index 5e45fc2..06f85aa 100644
      """Delete unowned references, preserving accepted admission and retained transcript owners.
  
      The history owner check is one read-snapshot pass over messages, outside the write lock; under
-@@ -576,9 +594,10 @@ def release_unheld_media(store, references, *, retain_history=True):
+@@ -589,9 +607,10 @@ def release_unheld_media(store, references, *, retain_history=True):
      lock) or from a copied row (branch/compress insert, caught by the range). *store* is a storage
      interface handle: the held set is computed under its writer and the unlinks follow its commit,
      skipping every path a capture published, reused or ended a lease on since the release began: an
@@ -135,7 +135,7 @@ index 5e45fc2..06f85aa 100644
      if not references:
          return 0
      touched = set()
-@@ -594,7 +613,11 @@ def release_unheld_media(store, references, *, retain_history=True):
+@@ -607,7 +626,11 @@ def release_unheld_media(store, references, *, retain_history=True):
          found = store.admissions.unheld_media(references, after_id=last_id, retain_history=retain_history,
                                                media_root=str(root))
          identities = _held_file_identities(found.held, root)
@@ -225,7 +225,7 @@ index 40ebc5c..b3a3cd7 100644
      retire_live_sessions(authority, list(outcome.deleted_ids))
      return result
 diff --git i/hermes_cli/sessions_cmd.py w/hermes_cli/sessions_cmd.py
-index 857cb94..63e4862 100644
+index 6c43eb0..5e9ddf6 100644
 --- i/hermes_cli/sessions_cmd.py
 +++ w/hermes_cli/sessions_cmd.py
 @@ -877,6 +877,26 @@ def _cmd_prune_or_archive(args, action, *, persistence=None):
@@ -571,7 +571,7 @@ index 6f8cc88..de4f28e 100644
  
  def _canonical_dir(path: Path) -> Path:
 diff --git i/persistence/housekeeping/maintenance.py w/persistence/housekeeping/maintenance.py
-index 767049d..e3fce06 100644
+index 4f5e14e..ebbf843 100644
 --- i/persistence/housekeeping/maintenance.py
 +++ w/persistence/housekeeping/maintenance.py
 @@ -8,8 +8,10 @@ Prune selection: ``older_than_days`` becomes ``last_active_before = now - days *
@@ -586,7 +586,7 @@ index 767049d..e3fce06 100644
  
  from ..conversation.messages import TranscriptRow
  from ..core.identity import JsonValue, SessionId
-@@ -140,10 +142,11 @@ class PruneCandidate:
+@@ -155,10 +157,11 @@ class PruneCandidate:
  
  @dataclass(frozen=True, slots=True)
  class PruneResult:
@@ -599,7 +599,7 @@ index 767049d..e3fce06 100644
  
  
  @dataclass(frozen=True, slots=True)
-@@ -321,16 +324,38 @@ class TreeServeFacts:
+@@ -336,16 +339,38 @@ class TreeServeFacts:
  class SessionMaintenance(Protocol):
      """Maintenance verbs on the handle's bound profile; see the module docstring for the prune selection."""
  
@@ -1438,10 +1438,10 @@ index ba4da98..61738de 100644
              logger.info("state.db auto-maintenance: closed %d stale open session(s), "
                          "pruned %d session(s) inactive for %d days%s",
 diff --git i/tui_gateway/contracts/canonical.py w/tui_gateway/contracts/canonical.py
-index 870a81d..3fc5529 100644
+index 10eab64..a30fee9 100644
 --- i/tui_gateway/contracts/canonical.py
 +++ w/tui_gateway/contracts/canonical.py
-@@ -116,13 +116,14 @@ canonical_method("session.mutate", params=SessionMutateParams, result=SessionMut
+@@ -118,13 +118,14 @@ canonical_method("session.mutate", params=SessionMutateParams, result=SessionMut
  class SessionPruneParams(Params):
      """Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as
      ``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the
@@ -1458,7 +1458,7 @@ index 870a81d..3fc5529 100644
  
  
  class SessionPruneResult(Result):
-@@ -131,12 +132,13 @@ class SessionPruneResult(Result):
+@@ -133,12 +134,13 @@ class SessionPruneResult(Result):
      skipped: int | None = None
      #: ``ids`` only: the selected rows a live turn or compression still owns, kept.
      skipped_ids: list[str] | None = None
@@ -1472,4 +1472,4 @@ index 870a81d..3fc5529 100644
 +                     "bulk delete of named sessions, its sweep of empty ones, or deferred prune cleanup.")
  
  
- class CommandObserveParams(Params):
+ 

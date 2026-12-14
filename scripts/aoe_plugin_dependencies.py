@@ -16,7 +16,7 @@ _FREEBUF = _PREFIX + "aoe-freebuf"
 _CRON = _PREFIX + "cron"
 _REMINDERS = _PREFIX + "reminders"
 _PYTHON = ("github", "linear")
-_STATIC = {"kanban", "omp", "opencode"}
+_MANIFEST_ONLY = {"grok", "omp", "opencode"}
 _NPM_ROOTS = {"@types/node", "typescript"}
 _NPM_PACKAGES = _NPM_ROOTS | {"undici-types"}
 _NPM_DEV = _NPM_ROOTS | {"@eslint/js", "eslint", "typescript-eslint", "vitest"}
@@ -439,7 +439,8 @@ def refresh_dependencies(pins, changes, *, root, verify=False):
     for plugin, (old, new) in sorted(changes.items()):
         try:
             _require(plugin.startswith(_PREFIX), "unsupported plugin namespace")
-            _require(_toml(old / "aoe-plugin.toml").get("runtime") == _toml(new / "aoe-plugin.toml").get("runtime"),
+            runtime = _toml(new / "aoe-plugin.toml").get("runtime")
+            _require(_toml(old / "aoe-plugin.toml").get("runtime") == runtime,
                      "runtime recipe changed; review Nix packaging")
             worker = plugin.removeprefix(_PREFIX)
             if plugin == _FREEBUF:
@@ -459,8 +460,10 @@ def refresh_dependencies(pins, changes, *, root, verify=False):
                 _require(_reminders_contract(old) == _reminders_contract(new),
                          "Reminders runtime inputs changed; review the independent remindctl pin")
                 _verify_remindctl(pins.get("remindctl"))
+            elif worker in _MANIFEST_ONLY:
+                _require(runtime is None, "manifest-only plugin declares a runtime; review Nix packaging")
             else:
-                _require(worker in _STATIC, "no dependency recipe for plugin")
+                _require(worker == "kanban", "no dependency recipe for plugin")
         except (AttributeError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
             raise ValueError(f"{plugin}: {error}") from error
     if python:

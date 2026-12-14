@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent bebda65f463ba881ae09d5a7445a2ef803ad9cc9
+# base: NousResearch/hermes-agent 9a8f5e4f4c97d445bf555fec11b80fecbc801f0b
 # prerequisites: none
 # intent: preserve keep-alive admission, credential attribution and cache timing across retries.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/159768 (introduced credential renewal)
@@ -121,18 +121,18 @@ index 444a6dc..a17735c 100644
      def _reapply_route_client_config(self, *, route_changed: bool) -> None:
          """Recompute route-derived client kwargs (TLS material, default headers) for ``self.base_url``.
 diff --git i/agent/credential_auth_recovery.py w/agent/credential_auth_recovery.py
-index c820573..90810a0 100644
+index 285e1d8..153500a 100644
 --- i/agent/credential_auth_recovery.py
 +++ w/agent/credential_auth_recovery.py
-@@ -27,6 +27,7 @@ TRANSIENT_AUTH_BACKOFF_S = (5.0, 15.0, 30.0)
- # Cap same-entry OAuth refreshes on a persistent auth failure, else a single-entry pool re-mints forever.
- _MAX_AUTH_REFRESH_ATTEMPTS = 2
+@@ -30,6 +30,7 @@ _MAX_AUTH_REFRESH_ATTEMPTS = 2
+ # Immediate retries with a peer-rotated key per Nous 401 episode; past it, the bounded backoff.
+ _MAX_FAST_ADOPTIONS = 2
  _ACTIVITY_TOUCH_S = 30.0
 +_REQUEST_AUTH_OVERRIDE = "hermes.request_authorization_override"
  # A 401 this long after the episode's last one starts a new episode (one more refresh allowed):
  # hour-long turns must still recover from a key revoked later in the same turn.
  _EPISODE_IDLE_S = 120.0
-@@ -49,7 +50,54 @@ def key_was_judged(classified: Any) -> bool:
+@@ -52,7 +53,54 @@ def key_was_judged(classified: Any) -> bool:
      return classified.reason is not FailoverReason.timeout
  
  
@@ -188,7 +188,7 @@ index c820573..90810a0 100644
      """Per-provider one-shot credential refresh on a 401 (codex/xai, vertex, nous, a profile's
      ``refresh_runtime_credentials``, anthropic) and xAI's stale-token 403. ``retry`` is the attempt's
      ``TurnRetryState``: each provider's guard fires once per attempt. Runs under the agent's
-@@ -60,6 +108,10 @@ def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code:
+@@ -63,6 +111,10 @@ def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code:
      if status_code != 401 and not _is_xai_bad_credentials_403(agent.provider, status_code, api_error):
          return AuthRefresh(False)
      with credential_refresh_lock(agent):
@@ -502,10 +502,10 @@ index c257d5d..18cd3bf 100644
          kwargs = dict(run.api_kwargs)
          kwargs.pop("stream", None)
 diff --git i/agent/relay_llm.py w/agent/relay_llm.py
-index cb0437d..4a60350 100644
+index b5a321d..83308f0 100644
 --- i/agent/relay_llm.py
 +++ w/agent/relay_llm.py
-@@ -348,8 +348,10 @@ class ManagedLlmStream(Iterator[Any]):
+@@ -356,8 +356,10 @@ class ManagedLlmStream(Iterator[Any]):
          """Relay's provider callback: run the factory and yield JSON-encoded chunks."""
          run_callback = attempt.run_callback
          raw_stream = None
@@ -517,7 +517,7 @@ index cb0437d..4a60350 100644
              predicate = self._completed_response_predicate
              if predicate is not None and run_callback(predicate, raw_stream):
                  self.final_response = raw_stream
-@@ -372,6 +374,14 @@ class ManagedLlmStream(Iterator[Any]):
+@@ -380,6 +382,14 @@ class ManagedLlmStream(Iterator[Any]):
                  yield encoded_chunk
              self._provider_completed = True
          except BaseException as exc:
@@ -533,10 +533,10 @@ index cb0437d..4a60350 100644
              raise
          finally:
 diff --git i/agent/turn_api_call.py w/agent/turn_api_call.py
-index fc504b1..5aa1ce1 100644
+index 43804cf..4cc6b54 100644
 --- i/agent/turn_api_call.py
 +++ w/agent/turn_api_call.py
-@@ -89,6 +89,16 @@ def perform_api_call(
+@@ -93,6 +93,16 @@ def perform_api_call(
          thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
  
      _use_streaming = _should_stream(agent)
@@ -553,7 +553,7 @@ index fc504b1..5aa1ce1 100644
  
      def _perform_api_call(next_api_kwargs):
          if agent.api_mode == "codex_responses":
-@@ -99,6 +109,8 @@ def perform_api_call(
+@@ -103,6 +113,8 @@ def perform_api_call(
                  sanitize_harmony_tokens=agent._is_codex_backend(),
              )
          if _use_streaming:
@@ -562,7 +562,7 @@ index fc504b1..5aa1ce1 100644
              return agent._interruptible_streaming_api_call(
                  next_api_kwargs, on_first_delta=_stop_spinner
              )
-@@ -106,7 +118,7 @@ def perform_api_call(
+@@ -110,7 +122,7 @@ def perform_api_call(
  
          return relay_llm.execute(
              next_api_kwargs,
@@ -571,7 +571,7 @@ index fc504b1..5aa1ce1 100644
              session_id=str(agent.session_id or ""),
              name=str(agent.provider or "provider"),
              model_name=str(agent.model or ""),
-@@ -143,6 +155,15 @@ def perform_api_call(
+@@ -141,6 +153,15 @@ def perform_api_call(
              provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
              api_call_count=api_call_count, middleware_trace=list(_llm_middleware_trace),
          )
@@ -600,10 +600,10 @@ index be85648..1ce01a9 100644
      if _recovered:
          return _verdict("continue")
 diff --git i/agent/turn_recovery.py w/agent/turn_recovery.py
-index 5267ea4..e90ad6f 100644
+index e1e8990..729928c 100644
 --- i/agent/turn_recovery.py
 +++ w/agent/turn_recovery.py
-@@ -14,11 +14,12 @@ import locale
+@@ -14,12 +14,13 @@ import locale
  import math
  import re
  import time
@@ -612,12 +612,13 @@ index 5267ea4..e90ad6f 100644
  from typing import Any, Dict, List, Optional, Tuple
  
  from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
+ from agent.audio_eviction_policy import recover_audio_too_large
 -from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 +from agent.credential_auth_recovery import key_was_judged, refresh_after_401, replay_replaced_nous_bearer
  from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
  from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
  from agent.native_compaction import is_native_compaction_rejection, native_compaction_enabled
-@@ -408,11 +409,12 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
+@@ -409,11 +410,12 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
  
  
  def _refresh_credentials_after_401(
@@ -632,7 +633,7 @@ index 5267ea4..e90ad6f 100644
      for kind, text in outcome.notes:
          _AUTH_REFRESH_NOTES[kind](agent, api_error, text)
      return outcome.refreshed
-@@ -692,13 +694,14 @@ def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bo
+@@ -693,13 +695,14 @@ def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bo
  def recover_after_classification(
      agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *,
      status_code: Optional[int], error_context: Any, messages: list[dict[str, Any]],
@@ -645,12 +646,12 @@ index 5267ea4..e90ad6f 100644
 -    Codex stale-reasoning strip on 401 ``token_expired`` → credential-pool rotation → image shrink → multimodal-tool-content strip → corrupt-image
 -    strip → Anthropic OAuth 1M-beta disable → per-provider 401 credential refresh →
 +    Codex stale-reasoning strip → Nous stale-bearer replay → credential-pool rotation →
-+    image shrink → multimodal-tool-content strip → corrupt-image strip →
++    image shrink → decoded-audio eviction → multimodal-tool-content strip → corrupt-image strip →
 +    Anthropic OAuth 1M-beta disable → per-provider 401 credential refresh →
      format-recovery strips.
      Returns ``(retry_now, recovered_with_pool)``; the latter feeds the Nous rate-limit guard."""
      from agent.conversation_loop import _is_nous_inference_route
-@@ -734,10 +737,18 @@ def recover_after_classification(
+@@ -732,10 +735,18 @@ def recover_after_classification(
              _vlines(agent, "🔐 Nous paid access verified — refreshed runtime credentials and retrying request...")
              return True, False
  
@@ -684,7 +685,7 @@ index 5267ea4..e90ad6f 100644
  
      if _recover_format_errors(agent, api_error, classified, _retry, messages, api_messages):
 diff --git i/agent/turn_retry_state.py w/agent/turn_retry_state.py
-index 2602218..93c6e71 100644
+index 74eed6c..6f265f0 100644
 --- i/agent/turn_retry_state.py
 +++ w/agent/turn_retry_state.py
 @@ -18,6 +18,7 @@ class TurnRetryState:

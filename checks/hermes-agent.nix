@@ -307,6 +307,14 @@ pkgs.runCommand "check-hermes-agent"
         "agent/prompt_cache_lifecycle/test_warmer.py": [
             "test_replay_is_the_original_request_capped_at_one_token",
         ],
+        "agent/test_credential_pool_nous_transient_401.py": [
+            "test_a_401_retries_at_once_with_a_key_a_peer_rotated_into_the_store",
+            "test_a_store_that_keeps_changing_gets_bounded_fast_retries_and_a_stop_ends_them",
+            "test_a_401_retry_never_moves_the_key_to_a_non_nous_stored_route",
+        ],
+        "agent/test_audio_route_safety.py": [
+            "test_audio_too_large_400_retires_and_retries_once",
+        ],
         "providers/test_google_cutover_surface.py": [
             "test_core_helpers_vertex_and_env_blocklist_work_without_google_plugin",
         ],
@@ -386,6 +394,7 @@ pkgs.runCommand "check-hermes-agent"
             "agent/test_run_agent.py",
             "contracts/_reference/housekeeping/maintenance.py",
             "contracts/housekeeping/test_session_retention.py",
+            "hermes_cli/test_auth_nous_provider.py",
         )
         for relative in (*cases, *helpers):
             test = root / "tests" / relative

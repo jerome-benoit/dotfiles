@@ -1,8 +1,8 @@
-# base: agent-of-empires/agent-of-empires 455f0604bae0f983e08085bda534f64483fdc443
+# base: agent-of-empires/agent-of-empires 6e31c266ec35bed3bfb8fff7f624613306be3cdb
 # prerequisites: apply agent-of-empires-cursor-executable.patch, then agent-of-empires-serve-url-safety.patch.
 # intent: load read-only package-managed plugins while preserving manual ownership and explicit capability approval.
 diff --git i/aoe-daemon-client/src/error.rs w/aoe-daemon-client/src/error.rs
-index 18f1c9d..15ad725 100644
+index 7e748f4..66922a5 100644
 --- i/aoe-daemon-client/src/error.rs
 +++ w/aoe-daemon-client/src/error.rs
 @@ -22,6 +22,7 @@ pub enum ApiErrorCode {
@@ -13,7 +13,7 @@ index 18f1c9d..15ad725 100644
      LifecycleLocked,
      TrashIncomplete,
      LifecycleSuperseded,
-@@ -130,6 +131,7 @@ impl ApiErrorCode {
+@@ -136,6 +137,7 @@ impl ApiErrorCode {
              Self::PluginTreeHashMismatch => "plugin_tree_hash_mismatch",
              Self::PluginJobActive => "plugin_job_active",
              Self::PluginAlreadyInstalled => "plugin_already_installed",
@@ -21,7 +21,7 @@ index 18f1c9d..15ad725 100644
              Self::LifecycleLocked => "lifecycle_locked",
              Self::TrashIncomplete => "trash_incomplete",
              Self::LifecycleSuperseded => "lifecycle_superseded",
-@@ -238,6 +240,7 @@ impl ApiErrorCode {
+@@ -248,6 +250,7 @@ impl ApiErrorCode {
              | Self::AgentHooksNotApproved
              | Self::PluginJobActive
              | Self::PluginAlreadyInstalled
@@ -29,7 +29,7 @@ index 18f1c9d..15ad725 100644
              | Self::GroupNotEmpty
              | Self::SessionNotRunning
              | Self::SessionRunning
-@@ -345,6 +348,7 @@ impl ApiErrorCode {
+@@ -357,6 +360,7 @@ impl ApiErrorCode {
              b"plugin_tree_hash_mismatch" => Self::PluginTreeHashMismatch,
              b"plugin_job_active" => Self::PluginJobActive,
              b"plugin_already_installed" => Self::PluginAlreadyInstalled,
@@ -37,7 +37,7 @@ index 18f1c9d..15ad725 100644
              b"lifecycle_locked" => Self::LifecycleLocked,
              b"trash_incomplete" => Self::TrashIncomplete,
              b"lifecycle_superseded" => Self::LifecycleSuperseded,
-@@ -811,6 +815,18 @@ mod tests {
+@@ -833,6 +837,18 @@ mod tests {
                  Some(ApiErrorCode::PluginJobActive),
              ),
              (StatusCode::BAD_GATEWAY, "plugin_job_active", false, None),
@@ -56,7 +56,7 @@ index 18f1c9d..15ad725 100644
              (
                  StatusCode::CONFLICT,
                  "account_swap_unavailable",
-@@ -1104,6 +1120,7 @@ mod tests {
+@@ -1140,6 +1156,7 @@ mod tests {
              PluginTreeHashMismatch,
              PluginJobActive,
              PluginAlreadyInstalled,
@@ -65,10 +65,10 @@ index 18f1c9d..15ad725 100644
              TrashIncomplete,
              LifecycleSuperseded,
 diff --git i/src/acp/client/http.rs w/src/acp/client/http.rs
-index 3b9ad48..d6d5dde 100644
+index 57d7204..9ac1d66 100644
 --- i/src/acp/client/http.rs
 +++ w/src/acp/client/http.rs
-@@ -138,6 +138,8 @@ pub enum HttpError {
+@@ -149,6 +149,8 @@ pub enum HttpError {
      PluginJobActive,
      #[error("plugin is already installed; run `aoe plugin update <id>` or `aoe plugin uninstall <id>` on the same Daemon endpoint")]
      PluginAlreadyInstalled,
@@ -77,7 +77,7 @@ index 3b9ad48..d6d5dde 100644
      #[error("subagent cannot be cancelled")]
      SubagentNotCancellable,
      #[error(
-@@ -615,12 +617,12 @@ impl HttpClient {
+@@ -750,12 +752,12 @@ impl HttpClient {
          serde_json::from_str(&text).map_err(|_| HttpError::Transport)
      }
  
@@ -95,7 +95,7 @@ index 3b9ad48..d6d5dde 100644
          );
          let res = self.execute_elevated(|| self.http.post(&url)).await?;
          check_global_status(res)?;
-@@ -1251,6 +1253,59 @@ impl HttpClient {
+@@ -1386,6 +1388,59 @@ impl HttpClient {
          Ok(crate::daemon::decode_json(response).await?)
      }
  
@@ -155,7 +155,7 @@ index 3b9ad48..d6d5dde 100644
      pub async fn plugin_job(
          &self,
          id: &str,
-@@ -1551,6 +1606,7 @@ fn classify_code(
+@@ -1686,6 +1741,7 @@ fn classify_code(
          (_, Some(ApiErrorCode::PluginTreeHashMismatch)) => HttpError::PluginTreeHashMismatch,
          (_, Some(ApiErrorCode::PluginJobActive)) => HttpError::PluginJobActive,
          (_, Some(ApiErrorCode::PluginAlreadyInstalled)) => HttpError::PluginAlreadyInstalled,
@@ -163,7 +163,7 @@ index 3b9ad48..d6d5dde 100644
          (_, Some(ApiErrorCode::NoRevive)) => HttpError::RevivalRequired,
          (_, Some(ApiErrorCode::PendingTargetGone)) => HttpError::ApprovalGone,
          (_, Some(ApiErrorCode::SmartRenameSkipped)) => HttpError::SmartRenameSkipped,
-@@ -2752,6 +2808,8 @@ mod tests {
+@@ -2887,6 +2943,8 @@ mod tests {
              (409, "plugin_job_active"),
              (409, "plugin_already_installed"),
              (502, "plugin_already_installed"),
@@ -172,7 +172,7 @@ index 3b9ad48..d6d5dde 100644
          ] {
              let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
              let address = listener.local_addr().unwrap();
-@@ -2770,7 +2828,7 @@ mod tests {
+@@ -2905,7 +2963,7 @@ mod tests {
              let client =
                  HttpClient::new(endpoint(&format!("http://{address}"), Some("token"))).unwrap();
              let error = tokio::time::timeout(Duration::from_secs(2), async {
@@ -181,7 +181,7 @@ index 3b9ad48..d6d5dde 100644
                      client.uninstall_plugin("acme.fixture").await.err().unwrap()
                  } else {
                      client
-@@ -2791,9 +2849,16 @@ mod tests {
+@@ -2926,9 +2984,16 @@ mod tests {
                  (502, "preview_failed", HttpError::PluginPreviewFailed)
                  | (409, "plugin_job_active", HttpError::PluginJobActive)
                  | (409, "plugin_already_installed", HttpError::PluginAlreadyInstalled) => {}
@@ -200,10 +200,10 @@ index 3b9ad48..d6d5dde 100644
                  // back to the generic "check GitHub access" preview hint.
                  (502, "plugin_reserved_namespace", HttpError::PluginReservedNamespace) => {
 diff --git i/src/agents.rs w/src/agents.rs
-index 53b979d..bd91ca1 100644
+index 611bf23..f447867 100644
 --- i/src/agents.rs
 +++ w/src/agents.rs
-@@ -1552,7 +1552,12 @@ pub(crate) fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
+@@ -1514,7 +1514,12 @@ pub(crate) fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
  
  /// `native_agents` minus the bundled fallbacks an active plugin has taken over.
  pub(crate) fn listed_agents() -> impl Iterator<Item = &'static AgentDef<'static>> {
@@ -401,7 +401,7 @@ index 6ab443e..6d279a9 100644
      if helper.as_deref() == Some("__frozen-env") {
          return agent_of_empires::process::exec_frozen_environment();
 diff --git i/src/plugin/agent_integration.rs w/src/plugin/agent_integration.rs
-index 39418af..4524aca 100644
+index 28efee1..0d65826 100644
 --- i/src/plugin/agent_integration.rs
 +++ w/src/plugin/agent_integration.rs
 @@ -488,6 +488,18 @@ pub(crate) fn declared_agent<'a>(
@@ -1368,22 +1368,36 @@ index 70509db..6654a23 100644
 +        // slot or clear its publication until the worker is gone.
 +        for done in reaps {
 +            done.cancelled().await;
-+        }
+         }
 +        Some(lifecycle)
 +    }
-+
+ 
+-        let to_teardown: Vec<(String, RunningWorker)> = {
+-            let mut table = self.state.lock().await;
+-            // Forget the crash tombstone for any plugin that is no longer
+-            // desired (an explicit disable), so an off then on relaunches it.
+-            table.crashed.retain(|id| desired.contains(id));
 +    /// Preserve the disable for crash recovery without waiting for worker teardown.
 +    pub(crate) fn record_committed_disable(&self, plugin_id: &str) {
 +        self.committed_disables.lock().insert(plugin_id.to_string());
 +    }
-+
+ 
+-            let running_ids: HashSet<String> = table.running.keys().cloned().collect();
+-            let (to_launch, teardown_ids, truncated) =
+-                plan_reconcile(&desired, &running_ids, &table.crashed, self.max_workers);
 +    /// Idempotently reconcile the running set against the current registry.
 +    pub async fn reconcile(self: &Arc<Self>) {
 +        if let Some(_lifecycle) = self.begin_lifecycle().await {
 +            self.reconcile_with_cleanup_retry(None).await;
 +        }
 +    }
-+
+ 
+-            if truncated {
+-                tracing::warn!(
+-                    target: "plugin.host",
+-                    cap = self.max_workers,
+-                    "plugin worker concurrency cap reached; some workers not launched"
+-                );
 +    /// Requires the lifecycle lock. Keep at most one retry loop per host.
 +    async fn reconcile_with_cleanup_retry(self: &Arc<Self>, restart: Option<&str>) {
 +        if !self.reconcile_workers(restart).await {
@@ -1417,7 +1431,7 @@ index 70509db..6654a23 100644
 +                    return;
 +                }
 +                delay = (delay * 2).min(CLEANUP_RETRY_MAX);
-+            }
+             }
 +        });
 +    }
 +
@@ -1428,13 +1442,12 @@ index 70509db..6654a23 100644
 +        enum Step {
 +            Reap(CancellationToken, Vec<(String, RetiredPublication)>),
 +            Settle(Vec<String>),
-         }
++        }
  
--        let to_teardown: Vec<(String, RunningWorker)> = {
--            let mut table = self.state.lock().await;
--            // Forget the crash tombstone for any plugin that is no longer
--            // desired (an explicit disable), so an off then on relaunches it.
--            table.crashed.retain(|id| desired.contains(id));
+-            let mut drained = Vec::with_capacity(teardown_ids.len());
+-            for id in teardown_ids {
+-                if let Some(w) = table.running.remove(&id) {
+-                    drained.push((id, w));
 +        let mut attempted = HashSet::new();
 +        loop {
 +            let step = {
@@ -1463,10 +1476,7 @@ index 70509db..6654a23 100644
 +                            .get(id)
 +                            .is_some_and(|p| identity.matches(&registry, p))
 +                });
- 
--            let running_ids: HashSet<String> = table.running.keys().cloned().collect();
--            let (to_launch, teardown_ids, truncated) =
--                plan_reconcile(&desired, &running_ids, &table.crashed, self.max_workers);
++
 +                let retire: Vec<_> = table
 +                    .running
 +                    .iter()
@@ -1522,19 +1532,7 @@ index 70509db..6654a23 100644
 +                    Step::Reap(self.schedule_reap(&mut table, drained).unwrap(), cleanup)
 +                }
 +            };
- 
--            if truncated {
--                tracing::warn!(
--                    target: "plugin.host",
--                    cap = self.max_workers,
--                    "plugin worker concurrency cap reached; some workers not launched"
--                );
--            }
--
--            let mut drained = Vec::with_capacity(teardown_ids.len());
--            for id in teardown_ids {
--                if let Some(w) = table.running.remove(&id) {
--                    drained.push((id, w));
++
 +            match step {
 +                Step::Settle(ids) => {
 +                    for id in ids {
@@ -1689,12 +1687,7 @@ index 70509db..6654a23 100644
 -        if replaced.is_none() {
 -            // No worker runs, so nothing can publish behind a clear an update owes.
 -            self.settle_owed_cleanup(plugin_id, false).await;
-+    /// Force a worker replacement even when it already runs the published build.
-+    /// Clear its crash tombstone and reserve its slot during teardown.
-+    pub async fn restart_worker(self: &Arc<Self>, plugin_id: &str) {
-+        if let Some(_lifecycle) = self.begin_lifecycle().await {
-+            self.reconcile_with_cleanup_retry(Some(plugin_id)).await;
-         }
+-        }
 -        if let Some((stale, reservation)) = replaced {
 -            let old_spec = stale.suggestions_hash.clone();
 -            self.teardown_workers(vec![(plugin_id.to_string(), stale)])
@@ -1719,7 +1712,12 @@ index 70509db..6654a23 100644
 -                    self.launch_locked(&mut table, plugin_id.to_string());
 -                }
 -            }
--        }
++    /// Force a worker replacement even when it already runs the published build.
++    /// Clear its crash tombstone and reserve its slot during teardown.
++    pub async fn restart_worker(self: &Arc<Self>, plugin_id: &str) {
++        if let Some(_lifecycle) = self.begin_lifecycle().await {
++            self.reconcile_with_cleanup_retry(Some(plugin_id)).await;
+         }
 -        self.reconcile(registry).await;
      }
  
@@ -1843,32 +1841,7 @@ index 70509db..6654a23 100644
 +                    tracing::debug!(target: "plugin.host", plugin = %plugin_id, "stopped plugin worker");
                  }
 -                tracing::debug!(target: "plugin.host", plugin = %plugin_id, "stopped plugin worker");
-+            }))
-+            .await;
-+        });
-+        Some(done)
-+    }
-+
-+    /// Release the slot on launch failure or exhausted respawns, but leave an
-+    /// obsolete slot for reconciliation. Record any crash tombstone atomically
-+    /// with removal so reconciliation cannot relaunch that copy.
-+    async fn finish_supervisor(&self, plugin_id: &str, supervisor_id: u64, crashed: bool) -> bool {
-+        let mut table = self.state.lock().await;
-+        if self.is_stopping(&table) {
-+            return false;
-+        }
-+        super::with_published_registry(|registry| {
-+            let Some(worker) = table
-+                .running
-+                .get_mut(plugin_id)
-+                .filter(|w| w.supervisor_id == supervisor_id)
-+            else {
-+                return false;
-+            };
-+            if !worker.accepts_dispatch(registry, plugin_id) {
-+                worker.needs_replacement = true;
-+                return false;
-             }
+-            }
 -        }))
 -        .await;
 -    }
@@ -1885,8 +1858,12 @@ index 70509db..6654a23 100644
 -        {
 -            table.running.remove(plugin_id);
 -        }
--    }
--
++            }))
++            .await;
++        });
++        Some(done)
+     }
+ 
 -    /// Give-up transition: if this supervisor still owns the slot, remove it and
 -    /// record the crash tombstone atomically, so a concurrent reconcile never
 -    /// sees the slot free without the tombstone (which would spuriously
@@ -1896,7 +1873,11 @@ index 70509db..6654a23 100644
 -        plugin_id: &str,
 -        supervisor_id: u64,
 -    ) -> bool {
--        let mut table = self.state.lock().await;
++    /// Release the slot on launch failure or exhausted respawns, but leave an
++    /// obsolete slot for reconciliation. Record any crash tombstone atomically
++    /// with removal so reconciliation cannot relaunch that copy.
++    async fn finish_supervisor(&self, plugin_id: &str, supervisor_id: u64, crashed: bool) -> bool {
+         let mut table = self.state.lock().await;
 -        let current = table
 -            .running
 -            .get(plugin_id)
@@ -1904,8 +1885,22 @@ index 70509db..6654a23 100644
 -        if current {
 -            table.running.remove(plugin_id);
 -            table.crashed.insert(plugin_id.to_string());
--        }
++        if self.is_stopping(&table) {
++            return false;
+         }
 -        current
++        super::with_published_registry(|registry| {
++            let Some(worker) = table
++                .running
++                .get_mut(plugin_id)
++                .filter(|w| w.supervisor_id == supervisor_id)
++            else {
++                return false;
++            };
++            if !worker.accepts_dispatch(registry, plugin_id) {
++                worker.needs_replacement = true;
++                return false;
++            }
 +            let (id, worker) = table.running.remove_entry(plugin_id).unwrap();
 +            if crashed {
 +                table.crashed.insert(id, worker.identity);
@@ -2041,20 +2036,13 @@ index 70509db..6654a23 100644
  
 -        if !plugin.builtin() {
 -            if let Err(error) = super::install::check_recovery_evidence() {
--                let _ = std::fs::remove_file(&log_path);
--                return Err(error)
--                    .context("external plugin worker launch fenced pending manual recovery");
--            }
 +        // Fence actual process creation (including respawns) and publish its
 +        // PID in the same transaction. Shutdown must see every spawned group.
 +        let mut table = self.state.lock().await;
 +        if self.is_stopping(&table) {
 +            let _ = std::fs::remove_file(&log_path);
 +            return Ok(false);
-         }
--        let mut child = match cmd.spawn() {
--            Ok(child) => child,
--            Err(e) => {
++        }
 +        let Some(w) = table
 +            .running
 +            .get_mut(plugin_id)
@@ -2086,9 +2074,15 @@ index 70509db..6654a23 100644
 +            Some(Ok(child)) => child,
 +            None => {
 +                w.needs_replacement = true;
-+                let _ = std::fs::remove_file(&log_path);
+                 let _ = std::fs::remove_file(&log_path);
+-                return Err(error)
+-                    .context("external plugin worker launch fenced pending manual recovery");
 +                return Ok(false);
-+            }
+             }
+-        }
+-        let mut child = match cmd.spawn() {
+-            Ok(child) => child,
+-            Err(e) => {
 +            Some(Err(e)) => {
                  // Keep the previous log as the newest one rather than an empty file.
                  let _ = std::fs::remove_file(&log_path);
@@ -2182,7 +2176,12 @@ index 70509db..6654a23 100644
 -        // stdin writer so it does not outlive the worker. Only if still current,
 -        // so a stale supervisor cannot blank a newer entry's channel.
 -        {
--            let mut table = self.state.lock().await;
++        // Serving ended. Close this generation and start reaping the whole
++        // group before respawning. If teardown already took the slot, it owns
++        // the group; if it takes the slot next, it will join this same reap.
++        writer.abort();
++        let reap = {
+             let mut table = self.state.lock().await;
 -            if let Some(w) = table.running.get_mut(plugin_id) {
 -                if w.supervisor_id == supervisor_id {
 -                    w.inbound = None;
@@ -2190,21 +2189,6 @@ index 70509db..6654a23 100644
 -                    w.lifecycle_events = false;
 -                    w.ui_generation = None;
 -                }
--            }
--        }
--        self.pending.fail_worker(plugin_id, supervisor_id);
-+        // Serving ended. Close this generation and start reaping the whole
-+        // group before respawning. If teardown already took the slot, it owns
-+        // the group; if it takes the slot next, it will join this same reap.
-         writer.abort();
--
--        // The loop returned: the worker closed its stdout (exited or crashed).
--        // Drop this generation's UI state (a respawn repopulates it); guarded by
--        // the generation so it never wipes a newer worker's state. Then reap the
--        // whole group so no forked helper is left behind, and let the caller
--        // decide whether to respawn.
-+        let reap = {
-+            let mut table = self.state.lock().await;
 +            let Some(w) = table
 +                .running
 +                .get_mut(plugin_id)
@@ -2227,9 +2211,17 @@ index 70509db..6654a23 100644
 +                Some(done)
 +            } else {
 +                None
-+            }
+             }
+-        }
 +        };
-+        self.pending.fail_worker(plugin_id, supervisor_id);
+         self.pending.fail_worker(plugin_id, supervisor_id);
+-        writer.abort();
+-
+-        // The loop returned: the worker closed its stdout (exited or crashed).
+-        // Drop this generation's UI state (a respawn repopulates it); guarded by
+-        // the generation so it never wipes a newer worker's state. Then reap the
+-        // whole group so no forked helper is left behind, and let the caller
+-        // decide whether to respawn.
          self.api.clear_ui(plugin_id, ui_generation);
 -        if pid != 0 {
 -            worker::reap_group_escalating(pid, REAP_GRACE).await;
@@ -2385,6 +2377,34 @@ index 70509db..6654a23 100644
          &self,
 -        plugin_id: &str,
 -        manifest_hash: &str,
+-    ) -> mpsc::UnboundedReceiver<WorkerInput> {
+-        let (tx, rx) = mpsc::unbounded_channel();
+-        let mut table = self.state.lock().await;
+-        let supervisor_id = table.next_supervisor_id;
+-        table.next_supervisor_id += 1;
+-        table.running.insert(
+-            plugin_id.to_string(),
+-            RunningWorker {
+-                supervisor_id,
+-                pid: 0,
+-                task: tokio::spawn(async {}),
+-                inbound: Some(tx),
+-                request_permits: new_request_permits(),
+-                manifest_hash: manifest_hash.to_string(),
+-                ui_generation: None,
+-                suggestions_hash: None,
+-                events_inbound: None,
+-                lifecycle_events: false,
+-                dropped_events: 0,
+-            },
+-        );
+-        rx
+-    }
+-
+-    /// A worker that records every line the host writes to its stdin.
+-    pub(crate) async fn register_inbound_test_worker(
+-        &self,
+-        plugin_id: &str,
 +        plugin: &LoadedPlugin,
      ) -> mpsc::UnboundedReceiver<WorkerInput> {
          let (tx, rx) = mpsc::unbounded_channel();
@@ -2404,34 +2424,6 @@ index 70509db..6654a23 100644
                  task: tokio::spawn(async {}),
                  inbound: Some(tx),
                  request_permits: new_request_permits(),
--                manifest_hash: manifest_hash.to_string(),
--                ui_generation: None,
--                suggestions_hash: None,
--                events_inbound: None,
--                lifecycle_events: false,
--                dropped_events: 0,
--            },
--        );
--        rx
--    }
--
--    /// A worker that records every line the host writes to its stdin.
--    pub(crate) async fn register_inbound_test_worker(
--        &self,
--        plugin_id: &str,
--    ) -> mpsc::UnboundedReceiver<WorkerInput> {
--        let (tx, rx) = mpsc::unbounded_channel();
--        let mut table = self.state.lock().await;
--        let supervisor_id = table.next_supervisor_id;
--        table.next_supervisor_id += 1;
--        table.running.insert(
--            plugin_id.to_string(),
--            RunningWorker {
--                supervisor_id,
--                pid: 0,
--                task: tokio::spawn(async {}),
--                inbound: Some(tx),
--                request_permits: new_request_permits(),
 -                manifest_hash: String::new(),
 +                identity: WorkerIdentity::new(plugin, generation),
 +                needs_replacement: false,
@@ -4076,7 +4068,7 @@ index 70509db..6654a23 100644
                  json!({}),
                  Duration::from_millis(20),
 diff --git i/src/plugin/install.rs w/src/plugin/install.rs
-index 9690b0a..ec8673b 100644
+index f8d9dbf..a543e6a 100644
 --- i/src/plugin/install.rs
 +++ w/src/plugin/install.rs
 @@ -11,21 +11,25 @@ use aoe_plugin_api::agent_integration::{AcpDeclaration, AcpEnv, AgentIntegration
@@ -4802,7 +4794,7 @@ index 9690b0a..ec8673b 100644
  }
  
  fn with_publication<T>(
-@@ -5531,6 +5763,379 @@ mod tests {
+@@ -5532,6 +5764,379 @@ mod tests {
          assert!(!Config::load().unwrap().plugins.contains_key("acme.thing"));
      }
  
@@ -5182,7 +5174,7 @@ index 9690b0a..ec8673b 100644
      /// Dismissing an update for a plugin that is not an installed external
      /// plugin must neither create a blank `[plugins.*]` entry nor record the
      /// dismissal on a source-less one.
-@@ -5693,8 +6298,9 @@ mod tests {
+@@ -5694,8 +6299,9 @@ mod tests {
              release.log_reader = Some(std::thread::spawn(move || {
                  std::io::copy(&mut log_reader, &mut std::io::sink())
              }));
@@ -5941,7 +5933,7 @@ index 219fa4a..0e5746a 100644
                  json!({}),
                  Duration::ZERO,
 diff --git i/src/plugin/mod.rs w/src/plugin/mod.rs
-index 1ae28ed..49e3a47 100644
+index cdfa925..29aeed4 100644
 --- i/src/plugin/mod.rs
 +++ w/src/plugin/mod.rs
 @@ -15,6 +15,7 @@ pub mod fetch;
@@ -5952,7 +5944,7 @@ index 1ae28ed..49e3a47 100644
  pub mod registry;
  pub mod source;
  pub mod update_check;
-@@ -37,13 +38,17 @@ pub(crate) mod worker_requests;
+@@ -38,13 +39,17 @@ pub(crate) mod worker_requests;
  
  pub mod launch;
  
@@ -5971,7 +5963,7 @@ index 1ae28ed..49e3a47 100644
  static REMOTE_EXPOSURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
  
  /// Called by `aoe serve --remote`; dev plugins then refuse to spawn workers.
-@@ -58,12 +63,18 @@ pub(crate) fn remote_exposure() -> bool {
+@@ -59,12 +64,18 @@ pub(crate) fn remote_exposure() -> bool {
  pub(crate) type NodeEnv = Vec<(&'static str, std::ffi::OsString)>;
  
  fn resolve_node() -> Option<crate::acp::node::ResolvedNode> {
@@ -5995,7 +5987,7 @@ index 1ae28ed..49e3a47 100644
  }
  
  fn absolute_node_path(
-@@ -95,6 +106,41 @@ pub(crate) fn node_env() -> NodeEnv {
+@@ -96,6 +107,41 @@ pub(crate) fn node_env() -> NodeEnv {
          .unwrap_or_default()
  }
  
@@ -6037,7 +6029,7 @@ index 1ae28ed..49e3a47 100644
  fn node_env_for(node: &std::path::Path) -> NodeEnv {
      let mut env = vec![("AOE_NODE", node.as_os_str().to_owned())];
      if let Some(bin_dir) = node.parent() {
-@@ -150,37 +196,96 @@ impl<T> RwLockSafe<T> for RwLock<T> {
+@@ -151,39 +197,98 @@ impl<T> RwLockSafe<T> for RwLock<T> {
  static REGISTRY: RwLock<Option<Arc<PluginRegistry>>> = RwLock::new(None);
  static REGISTRY_RELOAD: std::sync::Mutex<()> = std::sync::Mutex::new(());
  
@@ -6063,6 +6055,7 @@ index 1ae28ed..49e3a47 100644
 -    let config = crate::session::Config::load_or_warn();
 -    let reg = Arc::new(PluginRegistry::load(&config));
 -    *slot = Some(reg.clone());
+-    agent_integration::install_pane_rules(&reg);
 -    reg
 +    publish_registry_from_disk()
 +}
@@ -6094,6 +6087,7 @@ index 1ae28ed..49e3a47 100644
 -    let config = crate::session::Config::load_or_warn();
 -    let reg = Arc::new(PluginRegistry::load(&config));
 -    *REGISTRY.write_safe() = Some(reg.clone());
+-    agent_integration::install_pane_rules(&reg);
 -    reg
 +    let _reload = lock_registry_reload();
 +    publish_registry_from_disk()
@@ -6116,7 +6110,9 @@ index 1ae28ed..49e3a47 100644
 +}
 +
 +fn publish_registry(registry: Arc<PluginRegistry>) {
-+    *REGISTRY.write_safe() = Some(registry);
++    let mut slot = REGISTRY.write_safe();
++    agent_integration::install_pane_rules(&registry);
++    *slot = Some(registry);
 +}
 +
 +fn registry_from_disk() -> (Arc<PluginRegistry>, Option<anyhow::Error>) {
@@ -6153,7 +6149,7 @@ index 1ae28ed..49e3a47 100644
  }
  
  /// Test-only fixed registry, restored on drop.
-@@ -202,9 +307,7 @@ impl Drop for TestRegistryGuard {
+@@ -210,9 +315,7 @@ impl Drop for TestRegistryGuard {
  
  #[cfg(test)]
  pub(crate) fn install_test_registry(plugins: Vec<LoadedPlugin>) -> TestRegistryGuard {
@@ -6161,10 +6157,10 @@ index 1ae28ed..49e3a47 100644
 -        .lock()
 -        .unwrap_or_else(|error| error.into_inner());
 +    let reload = lock_registry_reload();
-     let previous = REGISTRY
-         .write_safe()
-         .replace(Arc::new(PluginRegistry::from_test_plugins(plugins)));
-@@ -335,6 +438,56 @@ mod node_env_tests {
+     let registry = Arc::new(PluginRegistry::from_test_plugins(plugins));
+     let previous = REGISTRY.write_safe().replace(registry.clone());
+     agent_integration::install_pane_rules(&registry);
+@@ -343,6 +446,56 @@ mod node_env_tests {
          assert_eq!(std::env::split_paths(&path).next().unwrap(), temp.path());
      }
  
@@ -7620,7 +7616,7 @@ index 354bb67..9b4fb90 100644
  /// only items stamped with the provider's current spec, so a worker that
  /// publishes late under an older manifest never surfaces under a newer one.
 diff --git i/src/plugin/suggestions/store.rs w/src/plugin/suggestions/store.rs
-index bc4ff4c..ea95466 100644
+index 6f59eda..350a512 100644
 --- i/src/plugin/suggestions/store.rs
 +++ w/src/plugin/suggestions/store.rs
 @@ -29,6 +29,9 @@ pub(crate) fn fix_method(
@@ -7687,7 +7683,7 @@ index bc4ff4c..ea95466 100644
      fn forgetting_a_publication_keeps_user_state() {
          let conn = store();
 diff --git i/src/plugin/update_check.rs w/src/plugin/update_check.rs
-index 2e89cb2..b5db586 100644
+index 66121b3..abafe45 100644
 --- i/src/plugin/update_check.rs
 +++ w/src/plugin/update_check.rs
 @@ -18,38 +18,44 @@ pub struct UpdateStatus {
@@ -7804,7 +7800,7 @@ index 2e89cb2..b5db586 100644
      let fetched = super::fetch::fetch(&candidate, Some(operation))
          .await
          .map_err(|e| format!("{e:#}"))?;
-@@ -204,7 +211,10 @@ fn numeric_version(version: &str) -> Option<Vec<u64>> {
+@@ -215,7 +222,10 @@ fn numeric_version(version: &str) -> Option<Vec<u64>> {
  
  /// The fetched candidate's version, or `None` when the update path would refuse
  /// it: an uninstallable candidate is not an update, and not a check error.
@@ -7816,7 +7812,7 @@ index 2e89cb2..b5db586 100644
      anyhow::ensure!(
          fetched.manifest.id.as_str() == target.id,
          "source now resolves to plugin {:?}, not {}",
-@@ -276,8 +286,8 @@ mod tests {
+@@ -315,8 +325,8 @@ mod tests {
      #[tokio::test]
      async fn errors_are_redacted() {
          let target = Target {
@@ -8012,7 +8008,7 @@ index 999eff6..22e41b2 100644
          ("POST", "/api/plugins/{id}/update/dismiss", Elevation::Elevated, "{\"fingerprint\":\"f\"}"),
          ("POST", "/api/plugins/{id}/worker/restart", Elevation::Elevated, "{}"),
 diff --git i/src/server/api/mod.rs w/src/server/api/mod.rs
-index 731962e..ccb48c9 100644
+index 7f80030..4f77a67 100644
 --- i/src/server/api/mod.rs
 +++ w/src/server/api/mod.rs
 @@ -69,6 +69,7 @@ pub use plugins::{
@@ -9081,10 +9077,10 @@ index a3753e9..eb67347 100644
      #[serial_test::serial]
      async fn a_lazy_pane_is_marked_in_the_snapshot_and_served_only_for_known_panes() {
 diff --git i/src/server/api/sessions/tests.rs w/src/server/api/sessions/tests.rs
-index e5da5bd..85ed3e5 100644
+index 375ebd0..e37551d 100644
 --- i/src/server/api/sessions/tests.rs
 +++ w/src/server/api/sessions/tests.rs
-@@ -8607,6 +8607,7 @@ struct PluginStatusFeed {
+@@ -8918,6 +8918,7 @@ struct PluginStatusFeed {
      rx: tokio::sync::mpsc::Receiver<String>,
      _host: std::sync::Arc<crate::plugin::host::PluginHost>,
      _dir: tempfile::TempDir,
@@ -9092,7 +9088,7 @@ index e5da5bd..85ed3e5 100644
  }
  
  impl PluginStatusFeed {
-@@ -8638,6 +8639,8 @@ impl PluginStatusFeed {
+@@ -8949,6 +8950,8 @@ impl PluginStatusFeed {
              state.runtime.work.clone(),
          )
          .unwrap();
@@ -9101,7 +9097,7 @@ index e5da5bd..85ed3e5 100644
          let rx = host.register_test_worker("acme.watcher", Some(16)).await;
          state.runtime.work.spawn(
              "plugin status test forwarder",
-@@ -8651,6 +8654,7 @@ impl PluginStatusFeed {
+@@ -8962,6 +8965,7 @@ impl PluginStatusFeed {
              rx,
              _host: host,
              _dir: dir,
@@ -9109,7 +9105,7 @@ index e5da5bd..85ed3e5 100644
          }
      }
  
-@@ -8679,6 +8683,7 @@ impl PluginStatusFeed {
+@@ -8990,6 +8994,7 @@ impl PluginStatusFeed {
  /// `kill_pane = false` no worker or pane teardown reports it, and the next poll tick snapshots the
  /// row already Idle, so unless the handler publishes the move no plugin ever hears of it.
  #[tokio::test]
@@ -9117,7 +9113,7 @@ index e5da5bd..85ed3e5 100644
  async fn archive_session_notifies_plugins_of_the_idle_it_settles_to() {
      let _home = crate::session::test_support::isolate_app_dir();
      let mut running = make_test_instance();
-@@ -8719,6 +8724,7 @@ async fn archive_session_notifies_plugins_of_the_idle_it_settles_to() {
+@@ -9030,6 +9035,7 @@ async fn archive_session_notifies_plugins_of_the_idle_it_settles_to() {
  /// the row already stopped and trailing ACP events are ignored for a stopped row, so unless
  /// the handler publishes the move itself no plugin ever hears of it.
  #[tokio::test]
@@ -9125,7 +9121,7 @@ index e5da5bd..85ed3e5 100644
  async fn stop_session_notifies_plugins() {
      let _home = crate::session::test_support::isolate_app_dir();
      let mut inst = make_test_instance();
-@@ -8740,6 +8746,7 @@ async fn stop_session_notifies_plugins() {
+@@ -9051,6 +9057,7 @@ async fn stop_session_notifies_plugins() {
  
  /// The same gap for the explicit structured start, which flips the live row to `Idle`.
  #[tokio::test]
@@ -9133,7 +9129,7 @@ index e5da5bd..85ed3e5 100644
  async fn start_session_notifies_plugins() {
      let _home = crate::session::test_support::isolate_app_dir();
      let mut inst = Instance::new("start-notify", "/tmp/aoe-start-notify");
-@@ -8764,6 +8771,7 @@ async fn start_session_notifies_plugins() {
+@@ -9075,6 +9082,7 @@ async fn start_session_notifies_plugins() {
  
  /// A canonical purge reservation publishes its transition before removal.
  #[tokio::test]
@@ -9141,7 +9137,7 @@ index e5da5bd..85ed3e5 100644
  async fn delete_session_notifies_plugins_that_the_session_is_deleting() {
      let _home = crate::session::test_support::isolate_app_dir();
      let state = delete_race_state("sess-delete-notify");
-@@ -8794,6 +8802,7 @@ async fn delete_session_notifies_plugins_that_the_session_is_deleting() {
+@@ -9105,6 +9113,7 @@ async fn delete_session_notifies_plugins_that_the_session_is_deleting() {
  
  /// Failed purge bookkeeping publishes only its committed error transition.
  #[tokio::test]
@@ -9392,22 +9388,11 @@ index 5f44802..b36e61f 100644
  
          let (_tx, brx) = broadcast::channel::<StatusChange>(2);
          let shutdown = CancellationToken::new();
---- i/src/server/runtime.rs
-+++ w/src/server/runtime.rs
-@@ -31,7 +31,7 @@
- };
- 
- pub(crate) struct NativeRuntime {
--    epoch: String,
-+    pub(crate) epoch: String,
-     namespace: String,
-     tmux_socket: Option<String>,
-     snapshots: watch::Sender<Option<Arc<PublishedSnapshot>>>,
 diff --git i/src/server/router.rs w/src/server/router.rs
-index 2646841..45433e5 100644
+index 12f21f5..0c6f39e 100644
 --- i/src/server/router.rs
 +++ w/src/server/router.rs
-@@ -510,7 +510,10 @@ pub(super) fn build_router(state: Arc<AppState>) -> Router {
+@@ -511,7 +511,10 @@ pub(super) fn build_router(state: Arc<AppState>) -> Router {
          )
          .route(
              "/api/plugins/{id}/uninstall",
@@ -9419,8 +9404,21 @@ index 2646841..45433e5 100644
          )
          .route("/api/plugins/jobs/{job_id}", get(api::plugin_job_status))
          .route(
+diff --git i/src/server/runtime.rs w/src/server/runtime.rs
+index 9dec410..73eebbc 100644
+--- i/src/server/runtime.rs
++++ w/src/server/runtime.rs
+@@ -31,7 +31,7 @@ use crate::daemon::{
+ };
+ 
+ pub(crate) struct NativeRuntime {
+-    epoch: String,
++    pub(crate) epoch: String,
+     namespace: String,
+     tmux_socket: Option<String>,
+     snapshots: watch::Sender<Option<Arc<PublishedSnapshot>>>,
 diff --git i/src/session/config/mod.rs w/src/session/config/mod.rs
-index c31bdff..6467fe6 100644
+index 211a679..caf8705 100644
 --- i/src/session/config/mod.rs
 +++ w/src/session/config/mod.rs
 @@ -184,7 +184,7 @@ pub struct PluginConfig {
@@ -9533,7 +9531,7 @@ index 971247a..632339d 100644
          format!("{provider_id}/{criterion}")
      } else {
 diff --git i/src/tmux/mod.rs w/src/tmux/mod.rs
-index 59e4c34..a1fc3ea 100644
+index 21d2a1f..38dc502 100644
 --- i/src/tmux/mod.rs
 +++ w/src/tmux/mod.rs
 @@ -73,12 +73,12 @@ pub mod test_support {
@@ -9624,11 +9622,11 @@ index 59e4c34..a1fc3ea 100644
 +    if let Some(route) = freebuf_capture_route() {
 +        route.apply(&mut cmd);
 +        return cmd;
-     }
++    }
 +    if let Some(socket) = tmux_socket() {
 +        let (flag, target) = socket.args();
 +        cmd.arg(flag).arg(target);
-+    }
+     }
 +    cmd
 +}
 +
@@ -9944,10 +9942,10 @@ index 59e4c34..a1fc3ea 100644
      fn socket_from_config_name_accepts_bare_names_only() {
          let named = |n: &str| Some(TmuxSocket::Name(n.to_string()));
 diff --git i/src/tui/app.rs w/src/tui/app.rs
-index a3b470b..9f3e9af 100644
+index 33cae9c..bb5566e 100644
 --- i/src/tui/app.rs
 +++ w/src/tui/app.rs
-@@ -646,7 +646,15 @@ impl App {
+@@ -748,7 +748,15 @@ impl App {
          ) {
              return;
          }
@@ -9965,7 +9963,7 @@ index a3b470b..9f3e9af 100644
          self.theme_palette_mode = palette_mode;
          self.needs_redraw = true;
 diff --git i/src/tui/dialogs/plugin_manager.rs w/src/tui/dialogs/plugin_manager.rs
-index 4d0de44..b9e752c 100644
+index 372cd9e..ba90660 100644
 --- i/src/tui/dialogs/plugin_manager.rs
 +++ w/src/tui/dialogs/plugin_manager.rs
 @@ -5,22 +5,25 @@
@@ -9996,9 +9994,9 @@ index 4d0de44..b9e752c 100644
  use crate::plugin::update_check::UpdateStatus;
 +use crate::plugin::{PluginRegistry, PluginView};
  use crate::tui::components::hint_buttons::ListMouse;
+ use crate::tui::components::text::wrapped_line_count;
  use crate::tui::styles::Theme;
- 
-@@ -39,7 +42,7 @@ struct Review {
+@@ -40,7 +43,7 @@ struct Review {
  /// Installed-plugin details, captured from the registry when opened so the
  /// popup never re-reads a registry that may reload underneath it.
  struct Details {
@@ -10007,7 +10005,7 @@ index 4d0de44..b9e752c 100644
      commands: Vec<String>,
      keybinds: Vec<String>,
      runtime: Option<String>,
-@@ -71,7 +74,7 @@ enum Popup {
+@@ -72,7 +75,7 @@ enum Popup {
      Review(Box<Review>),
      Install(Box<InstallConsent>),
      Reapprove(ReapproveConsent),
@@ -10016,7 +10014,7 @@ index 4d0de44..b9e752c 100644
      Details(Box<Details>),
      Progress(Progress),
  }
-@@ -86,41 +89,37 @@ enum Mode {
+@@ -87,41 +90,37 @@ enum Mode {
  /// A network task polled by [`PluginManagerDialog::tick`], spawned so a dead
  /// remote cannot freeze the UI.
  enum Pending {
@@ -10073,7 +10071,7 @@ index 4d0de44..b9e752c 100644
          Ok(accepted) => accepted,
          Err(error) => {
              let refused = matches!(
-@@ -130,13 +129,17 @@ async fn observe_update(
+@@ -131,13 +130,17 @@ async fn observe_update(
                      | HttpError::LocalPluginSourceRequired
                      | HttpError::PluginJobActive
                      | HttpError::PluginAlreadyInstalled
@@ -10094,7 +10092,7 @@ index 4d0de44..b9e752c 100644
              });
          }
      };
-@@ -152,11 +155,10 @@ async fn observe_update(
+@@ -153,11 +156,10 @@ async fn observe_update(
          let log = std::sync::Arc::new(response.log);
          let finished = match response.job.status {
              crate::daemon::PluginJobStatus::Running => None,
@@ -10110,7 +10108,7 @@ index 4d0de44..b9e752c 100644
          };
          events.send_modify(|state| {
              state.log = Some(log);
-@@ -172,10 +174,156 @@ async fn observe_update(
+@@ -173,10 +175,156 @@ async fn observe_update(
      }
  }
  
@@ -10268,7 +10266,7 @@ index 4d0de44..b9e752c 100644
      load_errors: Vec<String>,
      selected: usize,
      error: Option<String>,
-@@ -410,14 +558,19 @@ fn setting_type_label(t: aoe_plugin_api::SettingType) -> &'static str {
+@@ -367,14 +515,19 @@ fn setting_type_label(t: aoe_plugin_api::SettingType) -> &'static str {
  
  impl PluginManagerDialog {
      pub fn new() -> Self {
@@ -10292,7 +10290,7 @@ index 4d0de44..b9e752c 100644
              has_settings_pane: false,
              mode: Mode::Browse,
              pending: None,
-@@ -435,17 +588,11 @@ impl PluginManagerDialog {
+@@ -392,17 +545,11 @@ impl PluginManagerDialog {
              popup_scroll: Cell::new(0),
              popup_user_scrolled: false,
              mouse: RefCell::default(),
@@ -10313,7 +10311,7 @@ index 4d0de44..b9e752c 100644
      }
  
      /// Take and clear the "config mutated" flag.
-@@ -496,12 +643,69 @@ impl PluginManagerDialog {
+@@ -453,12 +600,69 @@ impl PluginManagerDialog {
      fn reload(&mut self) {
          // Only a config-mutating action reloads, so flag the mutation here.
          self.mutated = true;
@@ -10360,11 +10358,11 @@ index 4d0de44..b9e752c 100644
 +            self.pending = None;
 +            self.loading = None;
 +            self.pending_plugin = None;
-         }
++        }
 +        if matches!(&self.popup, Some(Popup::Review(review)) if invalidated(&review.id)) {
 +            self.popup = None;
 +            self.update_client = None;
-+        }
+         }
 +        self.selected = old_rows
 +            .get(self.selected)
 +            .and_then(|selected| rows.iter().position(|row| row.id == selected.id))
@@ -10387,7 +10385,7 @@ index 4d0de44..b9e752c 100644
      }
  
      fn open_popup(&mut self, popup: Popup) {
-@@ -564,7 +768,7 @@ impl PluginManagerDialog {
+@@ -521,7 +725,7 @@ impl PluginManagerDialog {
                  self.start_toggle();
                  DialogResult::Continue
              }
@@ -10396,7 +10394,7 @@ index 4d0de44..b9e752c 100644
                  self.open_details();
                  DialogResult::Continue
              }
-@@ -586,7 +790,7 @@ impl PluginManagerDialog {
+@@ -543,7 +747,7 @@ impl PluginManagerDialog {
              // Only when the last `c` check found an update available.
              KeyCode::Char('u') => {
                  if let Some(row) = self.rows.get(self.selected) {
@@ -10405,7 +10403,7 @@ index 4d0de44..b9e752c 100644
                          self.start_preview(row.id.clone());
                      }
                  }
-@@ -597,7 +801,7 @@ impl PluginManagerDialog {
+@@ -554,7 +758,7 @@ impl PluginManagerDialog {
                      if row.builtin {
                          self.info = Some(format!("{} is builtin; disable it instead.", row.id));
                      } else {
@@ -10414,7 +10412,7 @@ index 4d0de44..b9e752c 100644
                      }
                  }
                  DialogResult::Continue
-@@ -669,14 +873,14 @@ impl PluginManagerDialog {
+@@ -626,14 +830,14 @@ impl PluginManagerDialog {
                      DialogResult::Continue
                  }
              },
@@ -10432,7 +10430,7 @@ index 4d0de44..b9e752c 100644
                      DialogResult::Continue
                  }
              },
-@@ -707,6 +911,10 @@ impl PluginManagerDialog {
+@@ -664,6 +868,10 @@ impl PluginManagerDialog {
      /// Keys for the update review popup. The caller took it out of
      /// `self.popup`; put it back unless the key decided it.
      fn handle_review_key(&mut self, key: KeyEvent, review: Review) -> DialogResult<()> {
@@ -10443,7 +10441,7 @@ index 4d0de44..b9e752c 100644
          match key.code {
              KeyCode::Char('y') | KeyCode::Enter => {
                  self.start_apply(review.id, Some(review.fingerprint));
-@@ -823,8 +1031,7 @@ impl PluginManagerDialog {
+@@ -780,8 +988,7 @@ impl PluginManagerDialog {
          let Some(row) = self.rows.get(self.selected) else {
              return;
          };
@@ -10453,7 +10451,7 @@ index 4d0de44..b9e752c 100644
              return;
          };
          let m = &plugin.manifest;
-@@ -908,11 +1115,15 @@ impl PluginManagerDialog {
+@@ -865,11 +1072,15 @@ impl PluginManagerDialog {
          let Some(row) = self.rows.get(self.selected) else {
              return;
          };
@@ -10470,7 +10468,7 @@ index 4d0de44..b9e752c 100644
              Ok(consent) => self.open_popup(Popup::Reapprove(consent)),
              Err(e) => self.error = Some(format!("{e:#}")),
          }
-@@ -923,10 +1134,14 @@ impl PluginManagerDialog {
+@@ -880,10 +1091,14 @@ impl PluginManagerDialog {
              return;
          }
          let (tx, rx) = oneshot::channel();
@@ -10487,7 +10485,7 @@ index 4d0de44..b9e752c 100644
          self.loading = Some("Checking for updates…");
          self.error = None;
      }
-@@ -967,16 +1182,43 @@ impl PluginManagerDialog {
+@@ -924,16 +1139,43 @@ impl PluginManagerDialog {
              self.error = Some("Update refused: review it again on the local Daemon.".into());
              return;
          };
@@ -10534,7 +10532,7 @@ index 4d0de44..b9e752c 100644
              tx.send_if_modified(|state| {
                  if state.finished.is_some() {
                      false
-@@ -989,15 +1231,15 @@ impl PluginManagerDialog {
+@@ -946,15 +1188,15 @@ impl PluginManagerDialog {
              let _ = stopped.send(());
          });
          self.pending_plugin = Some(id.clone());
@@ -10553,7 +10551,7 @@ index 4d0de44..b9e752c 100644
          self.error = None;
      }
  
-@@ -1010,8 +1252,9 @@ impl PluginManagerDialog {
+@@ -967,8 +1209,9 @@ impl PluginManagerDialog {
              (!trimmed.is_empty()).then(|| trimmed.to_string())
          };
          let (tx, rx) = oneshot::channel();
@@ -10564,7 +10562,7 @@ index 4d0de44..b9e752c 100644
                  .await
                  .map_err(|e| format!("{e:#}"));
              let _ = tx.send(result);
-@@ -1029,9 +1272,17 @@ impl PluginManagerDialog {
+@@ -986,9 +1229,17 @@ impl PluginManagerDialog {
          let Some(result) = self.discover_rows.get(self.discover_selected) else {
              return;
          };
@@ -10585,7 +10583,7 @@ index 4d0de44..b9e752c 100644
          }
          let source = result.slug.clone();
          let (tx, rx) = oneshot::channel();
-@@ -1089,34 +1340,38 @@ impl PluginManagerDialog {
+@@ -1046,34 +1297,38 @@ impl PluginManagerDialog {
          self.error = None;
      }
  
@@ -10640,7 +10638,7 @@ index 4d0de44..b9e752c 100644
          match &mut self.popup {
              Some(Popup::Progress(progress)) => progress.done = Some(result),
              _ => match result {
-@@ -1133,17 +1388,27 @@ impl PluginManagerDialog {
+@@ -1090,17 +1345,27 @@ impl PluginManagerDialog {
              return false;
          };
          match pending {
@@ -10674,7 +10672,7 @@ index 4d0de44..b9e752c 100644
                      } else {
                          match (outdated, errors) {
                              (0, 0) => "All plugins up to date.".to_string(),
-@@ -1164,8 +1429,8 @@ impl PluginManagerDialog {
+@@ -1121,8 +1386,8 @@ impl PluginManagerDialog {
                  }
              },
              Pending::Discover(rx) => match rx.try_recv() {
@@ -10685,7 +10683,7 @@ index 4d0de44..b9e752c 100644
                      self.discover_selected = 0;
                      self.mode = Mode::Discover;
                      self.pending = None;
-@@ -1190,6 +1455,16 @@ impl PluginManagerDialog {
+@@ -1147,6 +1412,16 @@ impl PluginManagerDialog {
                  Ok(result) => {
                      self.pending = None;
                      self.loading = None;
@@ -10702,7 +10700,7 @@ index 4d0de44..b9e752c 100644
                      let result = result.map(|(client, preview)| {
                          self.update_client = Some(client);
                          preview
-@@ -1204,23 +1479,16 @@ impl PluginManagerDialog {
+@@ -1161,23 +1436,16 @@ impl PluginManagerDialog {
                              changelog,
                              notice,
                          }) => {
@@ -10736,7 +10734,7 @@ index 4d0de44..b9e752c 100644
                          }
                          // A dismissed version resurfaces only when a newer
                          // one appears.
-@@ -1258,7 +1526,7 @@ impl PluginManagerDialog {
+@@ -1215,7 +1483,7 @@ impl PluginManagerDialog {
                      true
                  }
              },
@@ -10745,7 +10743,7 @@ index 4d0de44..b9e752c 100644
                  if matches!(rx.has_changed(), Ok(false)) {
                      return false;
                  }
-@@ -1279,16 +1547,15 @@ impl PluginManagerDialog {
+@@ -1236,16 +1504,15 @@ impl PluginManagerDialog {
                  if let Some(result) = snapshot.finished {
                      self.pending = None;
                      self.loading = None;
@@ -10766,40 +10764,38 @@ index 4d0de44..b9e752c 100644
                  }
                  true
              }
-@@ -1332,6 +1599,24 @@ impl PluginManagerDialog {
+@@ -1289,42 +1556,37 @@ impl PluginManagerDialog {
                      true
                  }
              },
+-            Pending::InstallApply(rx) => match rx.try_recv() {
 +            Pending::UninstallPreview(rx) => match rx.try_recv() {
-+                Ok(result) => {
-+                    self.pending = None;
-+                    self.loading = None;
+                 Ok(result) => {
+                     self.pending = None;
+                     self.loading = None;
+-                    self.pending_plugin = None;
+-                    self.finish_operation(result);
 +                    match result {
 +                        Ok(consent) => self.open_popup(Popup::ConfirmUninstall(Box::new(consent))),
 +                        Err(message) => self.error = Some(message),
 +                    }
-+                    true
-+                }
-+                Err(TryRecvError::Empty) => false,
-+                Err(TryRecvError::Closed) => {
+                     true
+                 }
+                 Err(TryRecvError::Empty) => false,
+                 Err(TryRecvError::Closed) => {
 +                    self.error = Some("Uninstall preview failed.".into());
-+                    self.pending = None;
-+                    self.loading = None;
-+                    true
-+                }
-+            },
-             Pending::InstallApply(rx) => match rx.try_recv() {
-                 Ok(result) => {
                      self.pending = None;
-@@ -1348,29 +1633,6 @@ impl PluginManagerDialog {
+                     self.loading = None;
+-                    self.finish_operation(Err("Install failed.".to_string()));
                      true
                  }
              },
 -            Pending::Uninstall(rx) => match rx.try_recv() {
--                Ok(result) => {
--                    self.pending = None;
--                    self.loading = None;
--                    self.pending_plugin = None;
++            Pending::InstallApply(rx) => match rx.try_recv() {
+                 Ok(result) => {
+                     self.pending = None;
+                     self.loading = None;
+                     self.pending_plugin = None;
 -                    match result {
 -                        Ok(message) => {
 -                            self.info = Some(message);
@@ -10808,20 +10804,19 @@ index 4d0de44..b9e752c 100644
 -                        }
 -                        Err(message) => self.error = Some(message),
 -                    }
--                    true
--                }
--                Err(TryRecvError::Empty) => false,
--                Err(TryRecvError::Closed) => {
++                    self.finish_operation(result);
+                     true
+                 }
+                 Err(TryRecvError::Empty) => false,
+                 Err(TryRecvError::Closed) => {
 -                    self.error = Some("Uninstall failed.".to_string());
--                    self.pending = None;
--                    self.loading = None;
--                    true
--                }
--            },
-         }
-     }
- 
-@@ -1418,8 +1680,8 @@ impl PluginManagerDialog {
+                     self.pending = None;
+                     self.loading = None;
++                    self.finish_operation(Err("Install failed.".to_string()));
+                     true
+                 }
+             },
+@@ -1375,8 +1637,8 @@ impl PluginManagerDialog {
              Some(Popup::Review(review)) => self.render_review(f, rect, theme, review),
              Some(Popup::Install(consent)) => self.render_install_consent(f, rect, theme, consent),
              Some(Popup::Reapprove(consent)) => self.render_reapprove(f, rect, theme, consent),
@@ -10832,7 +10827,7 @@ index 4d0de44..b9e752c 100644
              }
              Some(Popup::Details(details)) => self.render_details(f, rect, theme, details),
              Some(Popup::Progress(progress)) => self.render_progress(f, rect, theme, progress),
-@@ -1750,17 +2012,42 @@ impl PluginManagerDialog {
+@@ -1707,17 +1969,42 @@ impl PluginManagerDialog {
          );
      }
  
@@ -10880,7 +10875,7 @@ index 4d0de44..b9e752c 100644
          let footer = vec![Line::from(Span::styled(
              "y uninstall · esc cancel",
              Style::default().fg(theme.dimmed),
-@@ -1782,7 +2069,7 @@ impl PluginManagerDialog {
+@@ -1739,7 +2026,7 @@ impl PluginManagerDialog {
          let view = &details.view;
          let state = if !view.enabled {
              "disabled"
@@ -10889,7 +10884,7 @@ index 4d0de44..b9e752c 100644
              "needs approval"
          } else {
              "enabled"
-@@ -1806,10 +2093,15 @@ impl PluginManagerDialog {
+@@ -1763,10 +2050,15 @@ impl PluginManagerDialog {
                  format!("Source: {source}"),
                  Style::default().fg(theme.dimmed),
              ))),
@@ -10906,7 +10901,7 @@ index 4d0de44..b9e752c 100644
          }
          if let Some(dir) = &details.dir {
              lines.push(Line::from(Span::styled(
-@@ -1817,6 +2109,12 @@ impl PluginManagerDialog {
+@@ -1774,6 +2066,12 @@ impl PluginManagerDialog {
                  Style::default().fg(theme.dimmed),
              )));
          }
@@ -10919,7 +10914,7 @@ index 4d0de44..b9e752c 100644
          lines.push(Line::from(""));
          if view.capabilities.is_empty() {
              lines.push(Line::from(Span::styled(
-@@ -2125,8 +2423,8 @@ impl PluginManagerDialog {
+@@ -2076,8 +2374,8 @@ impl PluginManagerDialog {
              .map(|row| {
                  let state = if !row.enabled {
                      ("disabled", theme.dimmed)
@@ -10930,7 +10925,7 @@ index 4d0de44..b9e752c 100644
                      ("needs approval", theme.waiting)
                  } else {
                      ("enabled", theme.running)
-@@ -2147,7 +2445,7 @@ impl PluginManagerDialog {
+@@ -2098,7 +2396,7 @@ impl PluginManagerDialog {
                      Span::styled(format!("{:<14}", state.0), Style::default().fg(state.1)),
                  ];
                  // Mark a row whose last `c` check found a newer version.
@@ -10939,7 +10934,7 @@ index 4d0de44..b9e752c 100644
                      spans.push(Span::styled("update! ", Style::default().fg(theme.accent)));
                  }
                  // Distinct slot names only; ids are in the details popup.
-@@ -2226,7 +2524,11 @@ impl PluginManagerDialog {
+@@ -2177,7 +2475,11 @@ impl PluginManagerDialog {
                  let mut spans = vec![
                      Span::styled(
                          format!("{:<10}", r.badge.as_str()),
@@ -10952,7 +10947,7 @@ index 4d0de44..b9e752c 100644
                      ),
                      Span::styled(
                          format!("{:<6}", format!("★{}", r.stars)),
-@@ -2234,6 +2536,12 @@ impl PluginManagerDialog {
+@@ -2185,6 +2487,12 @@ impl PluginManagerDialog {
                      ),
                      Span::styled(format!("{:<30}", r.slug), Style::default().fg(theme.text)),
                  ];
@@ -10965,7 +10960,7 @@ index 4d0de44..b9e752c 100644
                  spans.push(Span::styled(
                      format!("{:<14}", if r.suggestions { "✦ Suggestions" } else { "" }),
                      Style::default().fg(theme.accent),
-@@ -2278,10 +2586,17 @@ impl PluginManagerDialog {
+@@ -2229,10 +2537,17 @@ impl PluginManagerDialog {
                      theme.dimmed,
                  )
              } else {
@@ -10987,7 +10982,7 @@ index 4d0de44..b9e752c 100644
              }
          } else {
              let back = if self.embedded {
-@@ -2298,7 +2613,7 @@ impl PluginManagerDialog {
+@@ -2249,7 +2564,7 @@ impl PluginManagerDialog {
                  "r refresh",
              ];
              if let Some(row) = self.rows.get(self.selected) {
@@ -10996,7 +10991,7 @@ index 4d0de44..b9e752c 100644
                      hints.push("u update");
                  }
                  if row.needs_reapproval {
-@@ -2388,7 +2703,56 @@ mod wrapped_rows_tests {
+@@ -2333,7 +2648,56 @@ mod popup_scroll_tests {
  #[cfg(test)]
  mod mouse_tests {
      use super::*;
@@ -11054,7 +11049,7 @@ index 4d0de44..b9e752c 100644
  
      fn result(slug: &str) -> DiscoveryResult {
          DiscoveryResult {
-@@ -2398,18 +2762,396 @@ mod mouse_tests {
+@@ -2343,18 +2707,396 @@ mod mouse_tests {
              stars: 0,
              badge: DiscoveryBadge::Unvetted,
              featured: false,
@@ -11451,7 +11446,7 @@ index 4d0de44..b9e752c 100644
              let changelog = UpdateChangelog::unavailable("No changelog");
              let notice = "Unverified source: explicit reference may change.".to_owned();
              let preview = if expands_access {
-@@ -2465,8 +3207,8 @@ mod mouse_tests {
+@@ -2410,8 +3152,8 @@ mod mouse_tests {
      fn one_tick_observes_latest_terminal_log_after_sender_closed() {
          let _home = crate::session::test_support::isolate_app_dir();
          let mut dialog = PluginManagerDialog::new();
@@ -11462,7 +11457,7 @@ index 4d0de44..b9e752c 100644
          dialog.pending_plugin = Some("acme.latest".into());
          dialog.open_popup(Popup::Progress(Progress {
              title: "Updating acme.latest".into(),
-@@ -2509,6 +3251,205 @@ mod mouse_tests {
+@@ -2454,6 +3196,205 @@ mod mouse_tests {
          );
      }
  
@@ -11668,7 +11663,7 @@ index 4d0de44..b9e752c 100644
      #[test]
      #[serial_test::serial]
      fn discover_rows_mark_only_suggestions_plugins() {
-@@ -2526,6 +3467,35 @@ mod mouse_tests {
+@@ -2471,6 +3412,35 @@ mod mouse_tests {
          assert_ne!(marked, find(&buf, "owner/plain").1);
      }
  
@@ -11704,7 +11699,7 @@ index 4d0de44..b9e752c 100644
      #[test]
      #[serial_test::serial]
      fn rows_select_then_open_and_only_the_open_popup_s_hints_click() {
-@@ -2549,9 +3519,14 @@ mod mouse_tests {
+@@ -2494,9 +3464,14 @@ mod mouse_tests {
          );
          let (hint_x, hint_y) = find(&buf, "d re-search");
  
@@ -11721,7 +11716,7 @@ index 4d0de44..b9e752c 100644
          let buf = draw(100, 30, |f, theme| d.render(f, f.area(), theme));
          let (x, y) = find(&buf, "y uninstall");
          assert_eq!(
-@@ -2694,7 +3669,7 @@ mod daemon_update_tests {
+@@ -2639,7 +3614,7 @@ mod daemon_update_tests {
              },
          );
          let host = state.plugin_host.as_ref().unwrap();
@@ -13603,8 +13598,7 @@ index 1b4eda5..4709152 100644
 +    let mut names: Vec<&str> = custom.iter().map(|(name, _)| name.as_str()).collect();
 +    for name in builtin_theme_names() {
 +        names.push(name);
-     }
--    out
++    }
 +    unshadowed_plugin_themes(names, crate::plugin::active_plugin_themes())
 +}
 +
@@ -13618,7 +13612,8 @@ index 1b4eda5..4709152 100644
 +        // Keep only the first contribution for each name, matching load_theme.
 +        contributed
 +            .retain(|(name, _)| !claimed.contains(name.as_str()) && seen.insert(name.clone()));
-+    }
+     }
+-    out
 +    contributed
  }
  

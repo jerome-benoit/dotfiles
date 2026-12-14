@@ -15,23 +15,6 @@ let
     else
       upstreamOpencodePackage.overrideAttrs (previousAttrs: {
         node_modules = previousAttrs.node_modules.overrideAttrs (dependencyAttrs: {
-          # Workaround: upstream's published dependency hashes predate this pin's frozen lock.
-          # Remove when upstream hashes match fresh builds with the followed Bun.
-          outputHash =
-            if
-              (inputs.opencode.rev or null) == "1bd6c99484c787138ee5055d111d6cd1f4b83e9e"
-              && lib.any (
-                input: lib.getName input == "bun" && lib.getVersion input == "1.4.5"
-              ) dependencyAttrs.nativeBuildInputs
-            then
-              {
-                x86_64-linux = "sha256-WBSFlY7poVXqwP9fxeKhN56FlbTavayDx1Fmwv59hdU=";
-                aarch64-linux = "sha256-75hPJi73rnUOrJcmoghBfeUb+kssgAqZo5uWlb14gdY=";
-                aarch64-darwin = "sha256-4/HiQEDFZKiipUkrKTvLHlk1ooVvEnpjbQLQVtXqe/k=";
-              }
-              .${system} or dependencyAttrs.outputHash
-            else
-              dependencyAttrs.outputHash;
           # Workaround: recursive copies already include nested node_modules.
           # Remove when upstream prunes those descendants during installation.
           installPhase =
@@ -116,48 +99,35 @@ let
   mkDesktopPackage =
     let
       desktop = inputs.opencode.packages.${system}.opencode-desktop or null;
+      # Workaround: the selected Cargo.lock advances Rune before the hash updater does.
+      # Remove when the upstream hashes cover the selected Rune revision.
+      desktopHashOverride =
+        lib.optionalAttrs ((inputs.opencode.rev or null) == "b083f86ea60060b0c450abfdef9dda78c3eb6fb7")
+          {
+            desktopHashes =
+              let
+                upstream = (builtins.fromJSON (builtins.readFile "${inputs.opencode}/nix/hashes.json")).desktop;
+              in
+              upstream
+              // {
+                cargoGit = upstream.cargoGit // {
+                  "https://github.com/anomalyco/rune#42be125de005a3666ccc7a9fbae7d7df6c8b1bcb" =
+                    "sha256-9BckZSsZIN+ZMYjxYniZ4HHC0xX0gHpywwH79bA4wLc=";
+                };
+              };
+          };
     in
     if cfg.opencodePackage != null && desktop != null then
-      # Desktop selects its Electron major from package.json and resolves it in
-      # the flake's bare nixpkgs.legacyPackages, not the host's configured pkgs.
-      (desktop.override { opencode = cfg.opencodePackage; }).overrideAttrs (previousAttrs: {
-        # Workaround: version-only CLI stages collide across Nix builds.
-        # Remove with the substitution below when upstream isolates distinct CLI
-        # builds of the same version, architecture, and channel, and retains both
-        # bundled and adopted stages for the current architecture.
-        patches = (previousAttrs.patches or [ ]) ++ [ ../../../patches/opencode-nix-cli-stages.patch ];
-        postPatch =
-          (previousAttrs.postPatch or "")
-          + ''
-            substituteInPlace packages/desktop/src/main/service/desktop-cli.ts \
-              --replace-fail '@opencode-nix-cli-identity@' '${builtins.baseNameOf (toString cfg.opencodePackage)}'
-          ''
-          # Workaround: Icon Composer requires Xcode's actool, which is not a Nix build input.
-          # Remove when upstream's Darwin derivation can build without a host Xcode.
-          + lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
-            substituteInPlace packages/desktop/electron-builder.config.ts \
-              --replace-fail 'icon: "resources/icons/icon.icon"' 'icon: "resources/icons/icon.icns"'
-          '';
-
-        # Workaround: upstream stages the CLI outside the directory its Desktop build reads.
-        # Remove when upstream's Nix staging matches packages/cli/dist.
-        buildPhase =
-          let
-            staging = ''export OPENCODE_CLI_DIST="$TMPDIR/desktop-cli"'';
-            # Workaround: Electron fuse resets use codesign flags unsupported by sigtool.
-            # Remove when upstream's Darwin fuse-signature reset supports Nix's signing tools.
-            identityFlag = "--config.mac.identity=null";
-          in
-          assert lib.assertMsg (lib.hasInfix staging previousAttrs.buildPhase)
-            "OpenCode Desktop CLI staging changed; refresh the Nix workaround";
-          assert lib.assertMsg (
-            !pkgs.stdenv.hostPlatform.isDarwin || lib.hasInfix identityFlag previousAttrs.buildPhase
-          ) "OpenCode Desktop Darwin builder invocation changed; refresh the Nix workaround";
-          lib.replaceStrings ([ staging ] ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin identityFlag) (
-            [ ''export OPENCODE_CLI_DIST="$PWD/../cli/dist"'' ]
-            ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin "--config.mac.identity=null --config.electronFuses.resetAdHocDarwinSignature=false"
-          ) previousAttrs.buildPhase;
-      })
+      (desktop.override ({ opencode = cfg.opencodePackage; } // desktopHashOverride)).overrideAttrs
+        (previousAttrs: {
+          # Workaround: version-only CLI stages collide across Nix builds.
+          # Remove the patch and build identity together when upstream isolates
+          # same-version rebuilds and retains both bundled and adopted stages.
+          patches = (previousAttrs.patches or [ ]) ++ [ ../../../patches/opencode-nix-cli-stages.patch ];
+          env = (previousAttrs.env or { }) // {
+            OPENCODE_NIX_CLI_IDENTITY = builtins.baseNameOf (toString cfg.opencodePackage);
+          };
+        })
     else
       null;
 
