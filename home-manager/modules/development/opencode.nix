@@ -133,9 +133,14 @@ let
             // {
               OPENCODE_NIX_CLI_IDENTITY = builtins.baseNameOf (toString cfg.opencodePackage);
             }
-            // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
-              OPENCODE_NIX_MANAGED_CLI = "1";
-            };
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+            OPENCODE_NIX_MANAGED_CLI = "1";
+          };
+          # Workaround: upstream's darwin desktop build spawns libtool from zig's
+          # ghostty-vt step without providing cctools (upstream PR #70251).
+          # Remove when upstream adds cctools to the desktop darwin nativeBuildInputs.
+          nativeBuildInputs = (previousAttrs.nativeBuildInputs or [ ])
+            ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin pkgs.cctools;
         })
     else
       null;
