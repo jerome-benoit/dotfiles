@@ -9392,6 +9392,17 @@ index 5f44802..b36e61f 100644
  
          let (_tx, brx) = broadcast::channel::<StatusChange>(2);
          let shutdown = CancellationToken::new();
+--- i/src/server/runtime.rs
++++ w/src/server/runtime.rs
+@@ -31,7 +31,7 @@
+ };
+ 
+ pub(crate) struct NativeRuntime {
+-    epoch: String,
++    pub(crate) epoch: String,
+     namespace: String,
+     tmux_socket: Option<String>,
+     snapshots: watch::Sender<Option<Arc<PublishedSnapshot>>>,
 diff --git i/src/server/router.rs w/src/server/router.rs
 index 2646841..45433e5 100644
 --- i/src/server/router.rs
