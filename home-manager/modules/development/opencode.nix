@@ -123,10 +123,19 @@ let
           # Workaround: version-only CLI stages collide across Nix builds.
           # Remove the patch and build identity together when upstream isolates
           # same-version rebuilds and retains both bundled and adopted stages.
-          patches = (previousAttrs.patches or [ ]) ++ [ ../../../patches/opencode-nix-cli-stages.patch ];
-          env = (previousAttrs.env or { }) // {
-            OPENCODE_NIX_CLI_IDENTITY = builtins.baseNameOf (toString cfg.opencodePackage);
-          };
+          patches =
+            (previousAttrs.patches or [ ])
+            ++ [ ../../../patches/opencode-nix-cli-stages.patch ]
+            # Keep CLI installation independent of the copied macOS bundle.
+            ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin ../../../patches/opencode-nix-managed-cli.patch;
+          env =
+            (previousAttrs.env or { })
+            // {
+              OPENCODE_NIX_CLI_IDENTITY = builtins.baseNameOf (toString cfg.opencodePackage);
+            }
+            // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+              OPENCODE_NIX_MANAGED_CLI = "1";
+            };
         })
     else
       null;
