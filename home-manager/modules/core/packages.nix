@@ -126,6 +126,7 @@ in
       pkgs.codex
       pkgs.ghidra
       pkgs.gitleaks
+      pkgs.godot
       pkgs.lychee
       pkgs.nerd-fonts.jetbrains-mono
       pkgs.nil
