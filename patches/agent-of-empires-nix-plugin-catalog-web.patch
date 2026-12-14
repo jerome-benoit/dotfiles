@@ -1815,3 +1815,57 @@ index de4165e..36f726f 100644
    /** The featured index marks the manifest as declaring `[suggestions]`. */
    suggestions: boolean;
    install_command: string;
+diff --git i/tests/coverage-matrix.json w/tests/coverage-matrix.json
+index e807262..c38f23d 100644
+--- i/tests/coverage-matrix.json
++++ w/tests/coverage-matrix.json
+@@ -54,6 +54,14 @@
+       ],
+       "notes": "Marketplace install and installed-plugin update previews display agent declarations and escape hostile text before approval."
+     },
++    {
++      "id": "settings.plugin-job-refresh",
++      "kind": "vitest",
++      "risk": "high",
++      "specs": ["src/components/settings/__tests__/PluginsSettings.test.tsx"],
++      "components": ["web/src/components/settings/PluginsSettings.tsx", "web/src/components/settings/PluginMarketplace.tsx"],
++      "notes": "Marketplace badges and Install actions reflect the list after a plugin job, and an older search cannot restore a stale badge. Concurrent toggles preserve the newest list, and a failed job refresh retries once on close."
++    },
+     {
+       "id": "trash.unfinished-recovery",
+       "kind": "live-playwright",
+@@ -6759,7 +6767,7 @@
+       "id": "settings.plugins",
+       "kind": "vitest",
+       "risk": "high",
+-      "description": "Plugin cards show validation, including a warning-styled dev badge. Failed jobs retain their bounded tail and display the actual full-log path on the Daemon host.",
++      "description": "Plugin cards show validation, including a warning-styled dev badge. A Suggestions deep link shows Marketplace results while installed plugins are still loading. Failed jobs retain their bounded tail and display the actual full-log path on the Daemon host. Job refreshes cannot revert a confirmed toggle; a fresh list reconciles the job and toggle results.",
+       "specs": [
+         "src/components/settings/__tests__/PluginsSettings.test.tsx",
+         "src/components/settings/__tests__/PluginIdentityIcon.test.tsx"
+diff --git i/tests/settings-dialog-escape.spec.ts w/tests/settings-dialog-escape.spec.ts
+index be35fe2..6d015a3 100644
+--- i/tests/settings-dialog-escape.spec.ts
++++ w/tests/settings-dialog-escape.spec.ts
+@@ -215,6 +215,7 @@ for (const terminal of ["succeeded", "failed", "gone"] as const) {
+ 
+     state = terminal;
+     await expect(page.getByTestId("plugin-job-close")).toBeEnabled();
++    await expect.poll(() => pluginReloads).toBe(1);
+     if (terminal === "succeeded") {
+       await page.keyboard.press("ControlOrMeta+k");
+       const palette = page.getByRole("dialog", { name: "Command palette", exact: true });
+@@ -223,12 +224,11 @@ for (const terminal of ["succeeded", "failed", "gone"] as const) {
+       await page.keyboard.press("Escape");
+       await expect(palette).toBeHidden();
+       await expect(job).toBeVisible();
+-      expect(pluginReloads).toBe(0);
+     }
+     await page.keyboard.press("Escape");
+     await expect(job).toBeHidden();
+     await expect(page).toHaveURL(/\/settings\/plugins$/);
+-    await expect.poll(() => pluginReloads).toBe(1);
++    expect(pluginReloads).toBe(1);
+     expect(await publishedRequests(page, "/api/plugins/example.plugin/uninstall", "POST")).toHaveLength(1);
+     await page.keyboard.press("Escape");
+     await expect(page).toHaveURL(/\/$/);
