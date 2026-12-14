@@ -152,11 +152,15 @@ in
         External plugin IDs delivered by the default AoE package. Null selects
         all featured plugins supported on this platform. An empty list selects none.
         AoE cannot update or uninstall a package-managed copy. Its settings and
-        enabled state remain editable. Manual installations with the same ID take
-        precedence; removing them preserves settings and the enabled state.
+        enabled state remain editable. Existing manual installations with the
+        same ID take precedence; removing them preserves settings and the enabled
+        state if the package-managed copy takes over. To install a manual copy
+        of a package-managed plugin, first deselect its ID, remove any grant
+        for it, and switch the daemon to the new generation.
         Delivery does not install companion agent extensions. After applying the
-        generation, run `aoe serve --restart` using the new generation's binary
-        to load catalog changes. A TUI left open can relaunch the old binary.
+        generation, use its binary to run `aoe serve --restart` if the daemon
+        is running, or `aoe serve` otherwise. A TUI left open can relaunch the
+        old binary.
         Reminders requires Apple Silicon, macOS 14 or later, and permission to
         access Reminders.
       '';

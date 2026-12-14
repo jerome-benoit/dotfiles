@@ -233,7 +233,7 @@ index 305d33b..40e153f 100644
                  </div>
                );
 diff --git i/src/components/settings/PluginsSettings.tsx w/src/components/settings/PluginsSettings.tsx
-index a98d373..cec8fad 100644
+index a98d373e5..65055de11 100644
 --- i/src/components/settings/PluginsSettings.tsx
 +++ w/src/components/settings/PluginsSettings.tsx
 @@ -17,11 +17,13 @@ import { PluginInstallConsentModal } from "./PluginInstallConsentModal";
@@ -252,7 +252,7 @@ index a98d373..cec8fad 100644
  
  /** Plugin management: installed list with toggles and lifecycle jobs, plus the
   *  marketplace. Mutations need an elevated session; the fetch interceptor
-@@ -31,47 +33,122 @@ export function PluginsSettings({
+@@ -31,47 +33,124 @@ export function PluginsSettings({
    initialMarketplaceFilter,
  }: { readOnly?: boolean; initialMarketplaceFilter?: "suggestions" } = {}) {
    const [data, setData] = useState<PluginListResponse | null>(null);
@@ -298,7 +298,7 @@ index a98d373..cec8fad 100644
 -    const next = await fetchPlugins();
 -    if (next) {
 +  const adoptList = useCallback(
-+    (next: PluginListResponse, request: number, refreshDiscovery = false) => {
++    (next: PluginListResponse, request: number, fromJob = false) => {
 +      // A GET and a toggle both return full snapshots. Failed requests do not replace a snapshot.
 +      if (request < listRequests.current.adopted) return false;
 +      listRequests.current.adopted = request;
@@ -319,10 +319,12 @@ index a98d373..cec8fad 100644
 -      setError(null);
 -    } else {
 -      setError("Failed to load plugins.");
-+      if (refreshDiscovery || (previousOwners && (changed || previousOwners.size !== nextOwners.size))) {
-+        invalidateDiscovery();
-+      } else if (!previousOwners) {
-+        reconcileInitialList(nextOwners.values());
++      if (!fromJob) {
++        if (previousOwners && (changed || previousOwners.size !== nextOwners.size)) {
++          invalidateDiscovery();
++        } else if (!previousOwners) {
++          reconcileInitialList(nextOwners.values());
++        }
 +      }
 +      return true;
 +    },
@@ -330,7 +332,7 @@ index a98d373..cec8fad 100644
 +  );
 +
 +  const reload = useCallback(
-+    async (jobSettled = false) => {
++    async (fromJob = false) => {
 +      const requests = listRequests.current;
 +      const request = ++requests.started;
 +      requests.latestRead = request;
@@ -338,15 +340,13 @@ index a98d373..cec8fad 100644
 +      const next = await fetchPlugins();
 +      pendingReads.current--;
 +      const valid = request > requests.invalidatedReadsThrough;
-+      const adopted = valid && next && adoptList(next, request, jobSettled);
-+      // Discovery reads its own registry, including sources omitted from the list.
-+      if (jobSettled && !adopted) invalidateDiscovery();
++      const adopted = valid && next && adoptList(next, request, fromJob);
 +      if (valid && request === requests.latestRead) {
 +        setLoadError(next ? null : "Failed to load plugins.");
 +      }
 +      return adopted ? undefined : request;
 +    },
-+    [adoptList, invalidateDiscovery],
++    [adoptList],
 +  );
 +
 +  const reconcileList = () => {
@@ -367,8 +367,10 @@ index a98d373..cec8fad 100644
 +  };
 +
 +  const onJobSettled = useCallback(() => {
++    // Discovery reads its own registry. Invalidate now, not when the list or its retry returns.
++    invalidateDiscovery();
 +    jobRefresh.current = reload(true);
-+  }, [reload]);
++  }, [invalidateDiscovery, reload]);
 +
 +  const onJobClose = () => {
 +    setJob(null);
@@ -401,7 +403,7 @@ index a98d373..cec8fad 100644
  
    useEffect(() => {
      if (!confirmUninstall) return;
-@@ -88,14 +165,19 @@ export function PluginsSettings({
+@@ -88,14 +167,19 @@ export function PluginsSettings({
    }, [confirmUninstall]);
  
    const onToggle = async (plugin: PluginView, enabled: boolean) => {
@@ -424,7 +426,7 @@ index a98d373..cec8fad 100644
        }
      } finally {
        setBusy(false);
-@@ -106,16 +188,16 @@ export function PluginsSettings({
+@@ -106,16 +190,16 @@ export function PluginsSettings({
      if (!confirmUninstall) return;
      const plugin = confirmUninstall;
      setConfirmUninstall(null);
@@ -446,7 +448,7 @@ index a98d373..cec8fad 100644
    return (
      <div className="space-y-4">
        {/* Read-only (CityHall) hides the marketplace and every lifecycle control. */}
-@@ -127,7 +209,10 @@ export function PluginsSettings({
+@@ -127,7 +211,10 @@ export function PluginsSettings({
                type="button"
                role="tab"
                aria-selected={tab === t}
@@ -458,7 +460,7 @@ index a98d373..cec8fad 100644
                data-testid={`plugins-tab-${t}`}
                className={`-mb-px min-h-9 max-md:min-h-11 cursor-pointer border-b-2 md:text-body max-md:text-[15px] capitalize transition-colors ${
                  tab === t
-@@ -144,16 +229,26 @@ export function PluginsSettings({
+@@ -144,16 +231,26 @@ export function PluginsSettings({
        {tab === "marketplace" && (
          <PluginMarketplace
            market={market}
@@ -489,7 +491,7 @@ index a98d373..cec8fad 100644
              </PanelMessage>
            )}
  
-@@ -165,7 +260,7 @@ export function PluginsSettings({
+@@ -165,7 +262,7 @@ export function PluginsSettings({
              </Notice>
            )}
  
@@ -498,7 +500,7 @@ index a98d373..cec8fad 100644
              <button
                type="button"
                className={BUTTON_SECONDARY}
-@@ -214,7 +309,17 @@ export function PluginsSettings({
+@@ -214,7 +311,17 @@ export function PluginsSettings({
          </div>
        )}
  
@@ -517,7 +519,7 @@ index a98d373..cec8fad 100644
  
        {review && (
          <PluginUpdateConsentModal
-@@ -265,9 +370,13 @@ export function PluginsSettings({
+@@ -265,9 +372,13 @@ export function PluginsSettings({
          >
            <div className={`w-full max-w-sm ${DIALOG} p-5 text-sm`} onClick={(e) => e.stopPropagation()}>
              <h2 className="mb-2 text-[15px] font-semibold text-text-primary">Uninstall {confirmUninstall.name}?</h2>
@@ -533,7 +535,7 @@ index a98d373..cec8fad 100644
              </p>
              <div className="flex justify-end gap-2">
                <button
-@@ -295,10 +404,8 @@ export function PluginsSettings({
+@@ -295,10 +406,8 @@ export function PluginsSettings({
          <PluginJobProgressModal
            jobId={job.id}
            title={job.title}
@@ -547,7 +549,7 @@ index a98d373..cec8fad 100644
        )}
      </div>
 diff --git i/src/components/settings/__tests__/PluginsSettings.test.tsx w/src/components/settings/__tests__/PluginsSettings.test.tsx
-index e28435f..58db7c0 100644
+index e28435f88..0d5fa7795 100644
 --- i/src/components/settings/__tests__/PluginsSettings.test.tsx
 +++ w/src/components/settings/__tests__/PluginsSettings.test.tsx
 @@ -1,12 +1,16 @@
@@ -723,12 +725,12 @@ index e28435f..58db7c0 100644
    it("Check for updates surfaces a per-plugin error", async () => {
      outdated({ current: "", available: null, needs_update: false, error: "git not found" });
      renderWith();
-@@ -560,6 +644,45 @@ describe("marketplace", () => {
+@@ -560,6 +644,81 @@ describe("marketplace", () => {
      await waitFor(() => expect(screen.queryByTestId("plugin-install-consent-modal")).toBeNull());
      await screen.findByTestId("plugin-job-modal");
    });
 +
-+  it("refreshes Installed badges after the job list arrives and ignores an older search", async () => {
++  it("refreshes Installed badges at job completion and ignores an older search", async () => {
 +    const installedTracker = { ...TRACKER, badge: "installed" } satisfies PluginDiscoveryResult;
 +    const stale = Promise.withResolvers<DiscoverResult>();
 +    const fresh = Promise.withResolvers<DiscoverResult>();
@@ -751,11 +753,9 @@ index e28435f..58db7c0 100644
 +    await click("plugin-install-approve");
 +    await click("plugin-job-done");
 +    expect(api.fetchPlugins).toHaveBeenCalledTimes(2);
-+    expect(api.discoverPlugins).toHaveBeenCalledTimes(2);
++    expect(api.discoverPlugins).toHaveBeenCalledTimes(3);
 +
 +    // Another client removed the tracker after the older search read the registry.
-+    await act(async () => terminal.resolve(list([STATUS, { ...EXAMPLE, id: "acme.widget", source: WIDGET.slug }])));
-+    expect(api.discoverPlugins).toHaveBeenCalledTimes(3);
 +    await act(async () => stale.resolve({ kind: "ok", results: [WIDGET, installedTracker] }));
 +    expect(screen.queryByTestId(trackerId)).toBeNull();
 +
@@ -764,12 +764,50 @@ index e28435f..58db7c0 100644
 +    expect(tracker.queryByText("Installed.")).toBeNull();
 +    expect(tracker.getByRole("button", { name: "Install" })).toBeTruthy();
 +    expect(within(screen.getByTestId(`plugins-discover-result-${WIDGET.slug}`)).getByText("Installed.")).toBeTruthy();
++
++    await act(async () => terminal.resolve(list([STATUS, { ...EXAMPLE, id: "acme.widget", source: WIDGET.slug }])));
++    expect(api.discoverPlugins).toHaveBeenCalledTimes(3);
++  });
++
++  it.each(["terminal list", "retry"] as const)("keeps a post-job search when the %s returns", async (response) => {
++    const terminal = Promise.withResolvers<PluginListResponse | null>();
++    const retry = Promise.withResolvers<PluginListResponse>();
++    const submitted = Promise.withResolvers<DiscoverResult>();
++    api.fetchPlugins
++      .mockResolvedValueOnce(list([STATUS]))
++      .mockReturnValueOnce(terminal.promise)
++      .mockReturnValueOnce(retry.promise);
++    api.previewPluginInstall.mockResolvedValue(installConsent);
++
++    await search();
++    await click(`plugins-install-${WIDGET.slug}`);
++    await click("plugin-install-approve");
++    await click("plugin-job-done");
++
++    api.discoverPlugins.mockReturnValueOnce(submitted.promise);
++    const query = screen.getByTestId("plugins-discover-query");
++    fireEvent.change(query, { target: { value: "tracker" } });
++    await click("plugins-discover");
++    expect(api.discoverPlugins).toHaveBeenLastCalledWith("tracker");
++
++    const updated = list([STATUS, { ...EXAMPLE, id: "acme.widget", source: WIDGET.slug }]);
++    if (response === "retry") {
++      await act(async () => terminal.resolve(null));
++      expect(api.fetchPlugins).toHaveBeenCalledTimes(3);
++      await act(async () => retry.resolve(updated));
++    } else {
++      await act(async () => terminal.resolve(updated));
++    }
++
++    await act(async () => submitted.resolve({ kind: "ok", results: [TRACKER] }));
++    expect(await screen.findByTestId(`plugins-discover-result-${TRACKER.slug}`)).toBeTruthy();
++    expect(api.discoverPlugins).toHaveBeenCalledTimes(3);
 +  });
 +
    it("discloses plugin agent commands when they are the only install access", async () => {
      if (installConsent.kind !== "ok") throw new Error("expected an install consent fixture");
      api.previewPluginInstall.mockResolvedValue({
-@@ -647,33 +770,384 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -647,33 +806,384 @@ describe("marketplace suggestions badge and filter", () => {
      expect(api.discoverPlugins).toHaveBeenCalledTimes(1);
    });
  
@@ -1162,7 +1200,7 @@ index e28435f..58db7c0 100644
    it("explains an empty filtered list", async () => {
      api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [WIDGET] });
      renderWith();
-@@ -685,27 +1159,287 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -685,27 +1195,287 @@ describe("marketplace suggestions badge and filter", () => {
  });
  
  describe("uninstall and job progress", () => {
