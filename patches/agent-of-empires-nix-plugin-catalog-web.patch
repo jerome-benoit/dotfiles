@@ -1,8 +1,8 @@
-# base: agent-of-empires/agent-of-empires 455f0604bae0f983e08085bda534f64483fdc443 (web directory)
+# base: agent-of-empires/agent-of-empires 6e31c266ec35bed3bfb8fff7f624613306be3cdb (web directory)
 # prerequisites: no prior web patches; the running daemon needs agent-of-empires-nix-plugin-catalog.patch for catalog ownership and discovery badges.
 # intent: show Nix-managed plugin ownership and capability approval in the dashboard, and keep Marketplace discovery independent of the installed list.
 diff --git i/src/components/settings/PluginCard.tsx w/src/components/settings/PluginCard.tsx
-index 02458da51..4472d458b 100644
+index 02458da..4472d45 100644
 --- i/src/components/settings/PluginCard.tsx
 +++ w/src/components/settings/PluginCard.tsx
 @@ -10,6 +10,7 @@ interface Props {
@@ -252,7 +252,7 @@ index 305d33b..40e153f 100644
                  </div>
                );
 diff --git i/src/components/settings/PluginsSettings.tsx w/src/components/settings/PluginsSettings.tsx
-index a98d373e5..7d3fda940 100644
+index a98d373..7d3fda9 100644
 --- i/src/components/settings/PluginsSettings.tsx
 +++ w/src/components/settings/PluginsSettings.tsx
 @@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
@@ -311,6 +311,16 @@ index a98d373e5..7d3fda940 100644
 -  const updates = usePluginUpdates(setError, setJob);
 -  const market = usePluginMarketplace(setJob, initialMarketplaceFilter === "suggestions");
 -  const { discover } = market;
+-
+-  useEffect(() => {
+-    if (!initialMarketplaceFilter || readOnly) return;
+-    const timer = setTimeout(() => {
+-      void discover();
+-    }, 0);
+-    return () => clearTimeout(timer);
+-    // Once on mount; the cleared timer makes a StrictMode remount fire it once.
+-    // eslint-disable-next-line react-hooks/exhaustive-deps
+-  }, []);
 +  const updates = usePluginUpdates(setActionError, setJob);
 +  const { syncPlugins } = updates;
 +  const market = usePluginMarketplace(setJob, initialMarketplaceFilter === "suggestions", tab === "marketplace");
@@ -321,16 +331,6 @@ index a98d373e5..7d3fda940 100644
 +  const reconciliation = useRef<{ pending: Promise<void> | null; queued: boolean }>({ pending: null, queued: false });
 +  const jobRefresh = useRef<Promise<number | undefined> | null>(null);
  
--  useEffect(() => {
--    if (!initialMarketplaceFilter || readOnly) return;
--    const timer = setTimeout(() => {
--      void discover();
--    }, 0);
--    return () => clearTimeout(timer);
--    // Once on mount; the cleared timer makes a StrictMode remount fire it once.
--    // eslint-disable-next-line react-hooks/exhaustive-deps
--  }, []);
--
 -  const reload = useCallback(async () => {
 -    const next = await fetchPlugins();
 -    if (next) {
@@ -466,13 +466,6 @@ index a98d373e5..7d3fda940 100644
      }
    };
  
--  const onConfirmUninstall = async () => {
--    if (!confirmUninstall) return;
--    const plugin = confirmUninstall;
--    setConfirmUninstall(null);
--    const res = await startPluginUninstall(plugin.id);
--    if (res.kind === "ok") setJob({ id: res.jobId, title: `Uninstalling ${plugin.name}` });
--    else setError(res.message);
 +  const onPreviewUninstall = async ({ id, name }: PluginView) => {
 +    setUninstallBusy(true);
 +    setActionError(null);
@@ -483,15 +476,16 @@ index a98d373e5..7d3fda940 100644
 +    } finally {
 +      setUninstallBusy(false);
 +    }
-   };
- 
--  if (!data && !error) {
--    return <PanelMessage className="px-1">Loading plugins…</PanelMessage>;
--  }
-+  const onConfirmUninstall = async () => {
-+    if (!confirmUninstall) return;
++  };
++
+   const onConfirmUninstall = async () => {
+     if (!confirmUninstall) return;
+-    const plugin = confirmUninstall;
 +    const { id, name, plan } = confirmUninstall;
-+    setConfirmUninstall(null);
+     setConfirmUninstall(null);
+-    const res = await startPluginUninstall(plugin.id);
+-    if (res.kind === "ok") setJob({ id: res.jobId, title: `Uninstalling ${plugin.name}` });
+-    else setError(res.message);
 +    setUninstallBusy(true);
 +    try {
 +      const res = await startPluginUninstall(id, plan);
@@ -500,8 +494,12 @@ index a98d373e5..7d3fda940 100644
 +    } finally {
 +      setUninstallBusy(false);
 +    }
-+  };
+   };
  
+-  if (!data && !error) {
+-    return <PanelMessage className="px-1">Loading plugins…</PanelMessage>;
+-  }
+-
 +  const loading = !data && !loadError;
    const review = updates.review;
 +  const detailResult = detail?.marketplace ? market.results?.find((row) => row.slug === detail.source) : undefined;
@@ -536,8 +534,7 @@ index a98d373e5..7d3fda940 100644
 -          {error && (
 +          {loading && <PanelMessage className="px-1">Loading plugins…</PanelMessage>}
 +          {loadError && (
-             <PanelMessage tone="error" className="px-1">
--              {error}
++            <PanelMessage tone="error" className="px-1">
 +              {loadError}
 +            </PanelMessage>
 +          )}
@@ -547,7 +544,8 @@ index a98d373e5..7d3fda940 100644
 +            </PanelMessage>
 +          )}
 +          {actionError && (
-+            <PanelMessage tone="error" className="px-1">
+             <PanelMessage tone="error" className="px-1">
+-              {error}
 +              {actionError}
              </PanelMessage>
            )}
@@ -632,7 +630,7 @@ index a98d373e5..7d3fda940 100644
        )}
      </div>
 diff --git i/src/components/settings/__tests__/PluginsSettings.test.tsx w/src/components/settings/__tests__/PluginsSettings.test.tsx
-index e28435f88..cbb7ea2fa 100644
+index e28435f..cbb7ea2 100644
 --- i/src/components/settings/__tests__/PluginsSettings.test.tsx
 +++ w/src/components/settings/__tests__/PluginsSettings.test.tsx
 @@ -1,12 +1,16 @@
@@ -1955,7 +1953,7 @@ index 107502e..da11ae9 100644
      approveInstall,
      closeConsent: () => setConsent(null),
 diff --git i/src/lib/api.test.ts w/src/lib/api.test.ts
-index aa78a492b..2eb2af2c6 100644
+index 8b00309..6a7aca7 100644
 --- i/src/lib/api.test.ts
 +++ w/src/lib/api.test.ts
 @@ -62,6 +62,7 @@ const skill = {
@@ -1966,7 +1964,7 @@ index aa78a492b..2eb2af2c6 100644
  
  describe("project container override serialization", () => {
    it.each([true, false, undefined])("serializes %s without turning inherit into false", async (override) => {
-@@ -715,7 +716,11 @@ const requestCases: RequestCase[] = [
+@@ -719,7 +720,11 @@ const requestCases: RequestCase[] = [
        result: { kind: "ok", jobId: "j" },
      },
    ],
@@ -1979,7 +1977,7 @@ index aa78a492b..2eb2af2c6 100644
    [
      "GET /api/plugins/jobs/j%2F1?tail=200",
      () => api.fetchPluginJob("j/1"),
-@@ -783,6 +788,34 @@ describe("request shapes", () => {
+@@ -787,6 +792,34 @@ describe("request shapes", () => {
    });
  });
  
@@ -2015,10 +2013,10 @@ index aa78a492b..2eb2af2c6 100644
    const rows = (mcpAccess?: string) => runtimeJson({ sessions: [{ id: "s1", mcp_access: mcpAccess }] });
  
 diff --git i/src/lib/api.ts w/src/lib/api.ts
-index de4165e75..c8d3646ce 100644
+index cc89852..129e25a 100644
 --- i/src/lib/api.ts
 +++ w/src/lib/api.ts
-@@ -786,6 +786,9 @@ export interface PluginView {
+@@ -796,6 +796,9 @@ export interface PluginView {
    icon_asset_url: string | null;
    enabled: boolean;
    builtin: boolean;
@@ -2028,7 +2026,7 @@ index de4165e75..c8d3646ce 100644
    /** Validation provenance: "builtin" | "featured" | "community" | "local" | "dev". */
    validation: string;
    source: string | null;
-@@ -869,14 +872,17 @@ export async function fetchPluginUpdates(): Promise<PluginUpdatesResult> {
+@@ -879,14 +882,17 @@ export async function fetchPluginUpdates(): Promise<PluginUpdatesResult> {
    }
  }
  
@@ -2049,7 +2047,7 @@ index de4165e75..c8d3646ce 100644
    /** The featured index marks the manifest as declaring `[suggestions]`. */
    suggestions: boolean;
    install_command: string;
-@@ -1118,9 +1124,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
+@@ -1137,9 +1143,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
   *  remote moved since the preview) surfaces as a failed job, which the UI
   *  recovers from by re-previewing. */
  export async function applyPluginUpdate(id: string, expectedFingerprint: string | null): Promise<PluginJobStartResult> {
@@ -2063,7 +2061,7 @@ index de4165e75..c8d3646ce 100644
  }
  
  /** Structured install disclosure (`POST /api/plugins/install/preview`),
-@@ -1170,28 +1177,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
+@@ -1189,28 +1196,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
   *  read_only / elevation_required is handled by the fetch interceptor). */
  export type PluginJobStartResult = { kind: "ok"; jobId: string } | { kind: "error"; message: string };
  
@@ -2095,11 +2093,8 @@ index de4165e75..c8d3646ce 100644
 +    "/api/plugins/install",
 +    jsonInit("POST", { source, expected_fingerprint: expectedFingerprint }, ACCEPT_JSON),
 +  );
- }
- 
--/** Start a host-side uninstall job for an installed external plugin. */
--export async function startPluginUninstall(id: string): Promise<PluginJobStartResult> {
--  return startPluginJob(`/api/plugins/${encodeURIComponent(id)}/uninstall`, {});
++}
++
 +export interface PluginUninstallPlan {
 +  nix_fallback: boolean;
 +  fallback_available: boolean;
@@ -2128,8 +2123,11 @@ index de4165e75..c8d3646ce 100644
 +    (status) =>
 +      status === 200 ? "The Daemon did not return a valid uninstall plan." : `Uninstall preview failed (HTTP ${status}).`,
 +  );
-+}
-+
+ }
+ 
+-/** Start a host-side uninstall job for an installed external plugin. */
+-export async function startPluginUninstall(id: string): Promise<PluginJobStartResult> {
+-  return startPluginJob(`/api/plugins/${encodeURIComponent(id)}/uninstall`, {});
 +/** Start a host-side uninstall job only if the confirmed plan still applies. */
 +export function startPluginUninstall(id: string, { epoch, ...plan }: PluginUninstallPlan): Promise<PluginJobStartResult> {
 +  return startPluginJob(pluginUninstallPath(id), jsonInit("PUT", plan, { ...ACCEPT_JSON, "aoe-runtime-epoch": epoch }));
@@ -2137,7 +2135,7 @@ index de4165e75..c8d3646ce 100644
  
  /** A lifecycle job's status, mirroring the Rust `PluginJobStatus` tag. */
 diff --git i/tests/coverage-matrix.json w/tests/coverage-matrix.json
-index e807262..c38f23d 100644
+index e1fb41c..b970a73 100644
 --- i/tests/coverage-matrix.json
 +++ w/tests/coverage-matrix.json
 @@ -54,6 +54,14 @@
@@ -2155,7 +2153,7 @@ index e807262..c38f23d 100644
      {
        "id": "trash.unfinished-recovery",
        "kind": "live-playwright",
-@@ -6759,7 +6767,7 @@
+@@ -6956,7 +6964,7 @@
        "id": "settings.plugins",
        "kind": "vitest",
        "risk": "high",
@@ -2165,7 +2163,7 @@ index e807262..c38f23d 100644
          "src/components/settings/__tests__/PluginsSettings.test.tsx",
          "src/components/settings/__tests__/PluginIdentityIcon.test.tsx"
 diff --git i/tests/settings-dialog-escape.spec.ts w/tests/settings-dialog-escape.spec.ts
-index be35fe215..d152aad25 100644
+index be35fe2..d152aad 100644
 --- i/tests/settings-dialog-escape.spec.ts
 +++ w/tests/settings-dialog-escape.spec.ts
 @@ -18,6 +18,9 @@ const EXAMPLE = {

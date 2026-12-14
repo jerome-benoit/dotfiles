@@ -213,7 +213,6 @@ in
           "copilot"
           "pi"
           "droid"
-          "settl"
           "hermes"
           "kiro"
           "qwen"
@@ -222,12 +221,14 @@ in
           "prime-agent"
           "omp"
           "freebuff"
+          "grok"
         ]
       );
       default = "opencode";
       description = ''
         Agent ID written as session.default_tool when creating config.toml.
-        The `freebuff` ID requires the FreeBuf plugin to be enabled and approved.
+        The `freebuff` and `grok` IDs require the corresponding plugin to be enabled and approved.
+        Grok Build must be available on PATH as `grok`.
         This does not install the agent. Set to null to skip config creation.
       '';
     };

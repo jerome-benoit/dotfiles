@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent bebda65f463ba881ae09d5a7445a2ef803ad9cc9
+# base: NousResearch/hermes-agent 9a8f5e4f4c97d445bf555fec11b80fecbc801f0b
 # prerequisites: none (applied to the check source, not the wheel)
 # intent: verify prune and request-dump cleanup against the patched Python package.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/164679 partially addresses the runtime behavior.

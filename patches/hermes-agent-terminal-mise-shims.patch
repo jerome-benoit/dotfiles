@@ -1,4 +1,4 @@
-# base: hermes-agent bebda65f463ba881ae09d5a7445a2ef803ad9cc9
+# base: hermes-agent 9a8f5e4f4c97d445bf555fec11b80fecbc801f0b
 # prerequisites: no prior patches; substitute @HERMES_NIX_MISE_PATH@ with the Nix resolver.
 # intent: restore gateway mise shim priority after local login profiles, before snapshots and opted-in background commands.
 # upstream: local managed packaging contract; no exact upstream replacement established.

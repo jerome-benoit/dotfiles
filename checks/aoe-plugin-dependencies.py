@@ -370,6 +370,11 @@ requires-dist = [{ name = "pyyaml", specifier = ">=6.0.2" }]
         with self.assertRaisesRegex(ValueError, "unsupported Cargo lock package source"):
             self.refresh("cron")
 
+    def test_manifest_only_pin_rejects_a_runtime_even_when_verifying_an_existing_pin(self):
+        with self.assertRaisesRegex(ValueError, "grok: manifest-only plugin declares a runtime"):
+            refresh_dependencies(self.pins, {_PREFIX + "grok": (self.new, self.new)},
+                                 root=self.root, verify=True)
+
     def test_reminders_rejects_changes_to_binary_consumer(self):
         for source in (self.old, self.new):
             (source / "scripts").mkdir()

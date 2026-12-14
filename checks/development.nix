@@ -123,56 +123,6 @@ let
       modules.development.ollama.enable = false;
       services.ollama.package = pkgs.hello;
     }).config;
-  opencodeStages =
-    map
-      (
-        name:
-        let
-          cli = pkgs.writeShellScriptBin "opencode" ''
-            # ${name}
-            exit 0
-          '';
-          selectedInputs = inputs // {
-            opencode = inputs.opencode // {
-              packages.${pkgs.stdenv.hostPlatform.system}.opencode-desktop = lib.makeOverridable (
-                _: pkgs.hello
-              ) { };
-            };
-          };
-          config =
-            (configureWith selectedInputs {
-              modules.development.opencode = {
-                enable = true;
-                enableDesktop = true;
-                opencodePackage = cli;
-              };
-            }).config;
-          package = config.modules.development.opencode;
-          source = pkgs.runCommand "opencode-stages-${name}" { nativeBuildInputs = [ pkgs.patch ]; } ''
-            service=packages/desktop/src/main/service
-            mkdir -p "$service" "$out"
-            for file in cli-version.ts cli-stages.ts desktop-cli.ts; do
-              cp ${inputs.opencode}/"$service/$file" "$service/$file"
-            done
-            cp ${inputs.opencode}/packages/desktop/electron-builder.config.ts packages/desktop/
-            chmod -R u+w packages
-            for file in ${lib.escapeShellArgs package.desktopPackage.patches}; do
-              patch -p1 < "$file"
-            done
-            ${package.desktopPackage.postPatch}
-            cp "$service"/{cli-version,cli-stages}.ts "$out/"
-            ln -s ${opencodePackages.opencodePackage.node_modules}/packages/desktop/node_modules "$out/node_modules"
-          '';
-        in
-        {
-          inherit source;
-          identity = builtins.baseNameOf (toString package.opencodePackage);
-        }
-      )
-      [
-        "first"
-        "second"
-      ];
   seeded =
     (configure {
       modules.development = {
@@ -223,18 +173,9 @@ let
   overridden = desktop { desktopPackage = pkgs.hello; };
   optedOut = desktop { desktopPackage = null; };
   disabled = desktop { enableDesktop = false; };
-  customDependency = pkgs.writeTextDir "node_modules/custom-owner.json" ''{"owner":"custom-package"}'';
-  customCli = desktop {
-    opencodePackage =
-      inputs.opencode.packages.${pkgs.stdenv.hostPlatform.system}.default.overrideAttrs
-        {
-          node_modules = customDependency;
-        };
-  };
   scripts = pkgs.writeText "development-activation-fixtures.json" (
     builtins.toJSON {
       inherit fixtureHome;
-      inherit opencodeStages;
       runHelper = "${home-manager}/lib/bash/home-manager.sh";
       caveman =
         map
@@ -311,10 +252,6 @@ assert builtins.elem pkgs.hello overridden.home.packages;
 assert optedOut.modules.development.opencode.desktopPackage == null;
 assert map toString optedOut.home.packages == map toString disabled.home.packages;
 assert
-  opencodePackages.desktopPackage.node_modules == opencodePackages.opencodePackage.node_modules;
-assert customCli.modules.development.opencode.opencodePackage.node_modules == customDependency;
-assert customCli.modules.development.opencode.desktopPackage.node_modules == customDependency;
-assert
   if pkgs.stdenv.hostPlatform.isLinux then
     ollamaVulkanHost.modules.core.gpu.acceleration == "vulkan"
     && ollamaVulkanHost.modules.core.gpu.rocmTargets == [ ]
@@ -353,11 +290,12 @@ assert
     && !(ollamaEnabled.launchd.agents ? ollama)
     && !(builtins.elem pkgs.hello ollamaEnabled.home.packages)
     && ollamaEnabled.home.file ? ".Brewfile";
-pkgs.runCommand "check-development-integrations"
+pkgs.runCommandCC "check-development-integrations"
   {
     nativeBuildInputs = [
-      pkgs.nodejs_22
+      pkgs.patch
       pkgs.python3
+      pkgs.rustc
     ];
     passthru.tests.opencode-desktop =
       let
@@ -367,7 +305,7 @@ pkgs.runCommand "check-development-integrations"
           if pkgs.stdenv.hostPlatform.isDarwin then
             "${package}/Applications/OpenCode.app/Contents/Resources"
           else
-            "${package}/opt/opencode-desktop/resources";
+            "${package}/share/opencode";
       in
       pkgs.runCommand "check-opencode-desktop-bundle" { nativeBuildInputs = [ pkgs.python3 ]; } ''
         export HOME="$TMPDIR/home"
@@ -403,57 +341,15 @@ pkgs.runCommand "check-development-integrations"
       '';
   }
   ''
-    node --experimental-strip-types --input-type=module - ${scripts} <<'JS'
-    import assert from "node:assert/strict";
-    import { readFileSync } from "node:fs";
-    import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-    import { tmpdir } from "node:os";
-    import { join } from "node:path";
-    import { pathToFileURL } from "node:url";
-
-    const fixtures = JSON.parse(readFileSync(process.argv[2], "utf8"));
-    const [first, second] = fixtures.opencodeStages;
-    const { stageName, keptStages } = await import(pathToFileURL(join(first.source, "cli-version.ts")));
-    const { cleanStages } = await import(pathToFileURL(join(first.source, "cli-stages.ts")));
-    const { Effect, Layer } = await import(pathToFileURL(join(first.source, "node_modules/effect/dist/index.js")));
-    const { NodeFileSystem, NodePath } = await import(pathToFileURL(join(first.source, "node_modules/@effect/platform-node/dist/index.js")));
-    const exists = (file) => access(file).then(() => true, () => false);
-    for (const arch of ["x64", "arm64"]) {
-      const current = stageName("2.0.32", arch, first.identity);
-      const rebuilt = stageName("2.0.32", arch, second.identity);
-      const adopted = stageName("2.0.31", arch, second.identity);
-      const stale = stageName("2.0.30", arch, first.identity);
-      const otherArch = stageName("2.0.32", arch === "arm64" ? "x64" : "arm64", first.identity);
-      const nearMatch = stageName("2.0.320", arch, first.identity);
-      const legacy = stageName("2.0.32", arch);
-      assert.notEqual(current, rebuilt, "same-version Nix rebuilds need distinct executables");
-      assert.notEqual(current, otherArch, "architectures must not share a staged executable");
-      for (const running of ["2.0.32", "2.0.31", undefined]) {
-        const root = await mkdtemp(join(tmpdir(), "opencode-stages-"));
-        try {
-          for (const stage of [current, rebuilt, adopted, stale, otherArch, nearMatch, legacy]) {
-            await mkdir(join(root, stage));
-            await writeFile(join(root, stage, "opencode-cli"), stage);
-          }
-          await writeFile(join(root, "foreign-file"), "user-owned file");
-          await Effect.runPromise(cleanStages(join(root, current, "opencode-cli"), {
-            keep: keptStages("2.0.32", running, arch),
-          }).pipe(Effect.provide(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer))));
-          for (const stage of [current, rebuilt, legacy]) {
-            assert.ok(await exists(join(root, stage, "opencode-cli")), "retain every current-version identity");
-          }
-          assert.equal(await exists(join(root, adopted)), running === "2.0.31", "retain the adopted version, not stale versions");
-          for (const stage of [stale, otherArch, nearMatch]) {
-            assert.ok(!(await exists(join(root, stage))), "remove unrelated versions and architectures");
-          }
-          assert.equal(readFileSync(join(root, "foreign-file"), "utf8"), "user-owned file");
-        } finally {
-          await rm(root, { recursive: true, force: true });
-        }
-      }
-    }
-    console.log("opencode: Nix identity isolation and real-filesystem stage cleanup passed");
-    JS
+    sidecar=apps/desktop/src/workspace/servers/sidecar
+    mkdir -p "$sidecar"
+    cp ${opencodePackages.desktopPackage.src}/"$sidecar/cli.rs" "$sidecar/"
+    chmod u+w "$sidecar/cli.rs"
+    patch -p1 --fuzz=0 < ${../patches/opencode-nix-cli-stages.patch}
+    cp "$sidecar/cli/stages.rs" stages.rs
+    cp ${./opencode-stages.rs} opencode-stages.rs
+    rustc --edition 2024 opencode-stages.rs -o "$TMPDIR/opencode-stages"
+    "$TMPDIR/opencode-stages" "$TMPDIR"
     python3 - ${scripts} <<'PY'
     import json
     import os

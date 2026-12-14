@@ -220,12 +220,11 @@ Restart only the unfinished phase, with a bounded deadline.
 
 ### OpenCode Desktop stages
 
-Retire the stage patch and adjacent `postPatch` substitution together when the
-selected source isolates distinct CLI builds with the same version, architecture,
+Retire the stage patch and `OPENCODE_NIX_CLI_IDENTITY` override together when the
+Rust sidecar isolates distinct CLI builds with the same version, architecture,
 and channel, and retains both bundled and adopted stages for the current
 architecture. Test same-version Nix rebuilds; channel isolation alone is not
-enough. Assess the separate `OPENCODE_CLI_DIST` fix against the Desktop build's
-actual input directory.
+enough. Check native startup and bundling separately from stage identity.
 
 ### Caveman source pin
 
@@ -592,9 +591,8 @@ These examples require `filterdiff` from `patchutils` in `PATH`. If needed, ente
 
 ```bash
 # Choose one pattern after checking the diff paths. '*' also matches '/'.
-# For the runtime hunks of the carried OpenCode CLI stages patch only:
-pattern='packages/desktop/src/main/service/*'
-# For qmd instead, use: pattern='src/llm.ts'
+# For qmd:
+pattern='src/llm.ts'
 filterdiff -p1 -i "$pattern" "$PATCH_TMP/fresh.patch" > "$PATCH_TMP/filtered.patch"
 
 # GUARD: empty output = wrong pattern or PR changed scope
@@ -604,11 +602,10 @@ if [ ! -s "$PATCH_TMP/filtered.patch" ]; then
 fi
 ```
 
-Do not use the single-path filter for [OpenCode #68445](https://github.com/anomalyco/opencode/pull/68445).
-Keep the service changes, test, Vite injection and `env.d.ts` declaration
-together. The `nix/desktop.nix` change supplies the build ID when Nix evaluates
-the Desktop derivation. For a backport, set that input in the Desktop derivation
-override, not in `patchPhase`; a patch to the fetched source runs too late.
+[OpenCode #68445](https://github.com/anomalyco/opencode/pull/68445) targets the
+former Electron service, not the Rust sidecar. When rebasing the local patch,
+preserve its stage naming and cleanup together. Set the build identity in the
+Desktop derivation so Rust embeds it at compile time.
 
 If `filterdiff` is unavailable, remove only sections unrelated to the selected
 build, runtime and checks.

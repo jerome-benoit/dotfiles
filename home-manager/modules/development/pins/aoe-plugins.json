@@ -22,6 +22,13 @@
       "hash": "sha256-IJdRHnS7NRQaf//oqb6xCKpmIUZy8g9EexDBSr5+RHk=",
       "treeHash": "sha256:da656eaaa92790c4f4b0d8665638c4403f3283a27490bb41f63490098a336749"
     },
+    "agent-of-empires.grok": {
+      "repo": "plugin-grok",
+      "version": "0.1.0",
+      "rev": "f5cd4762532f8ef4b5491d3ed6070e028a5857fa",
+      "hash": "sha256-gGdhT9fLcTCk6yP3tPxQuDbPbsSkPJUNfXjzUKx27zA=",
+      "treeHash": "sha256:63b52264ea082b210ff4f31044586df289a89f11f814fd666918ece4cba10a47"
+    },
     "agent-of-empires.kanban": {
       "repo": "plugin-kanban",
       "version": "1.0.0",
