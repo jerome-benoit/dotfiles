@@ -225,6 +225,26 @@ let
         backend = "metal";
         gpu = throw "Metal must not evaluate CUDA policy";
       }
+      {
+        name = "rocm";
+        system = "x86_64-linux";
+        backend = "rocm";
+        gpu = {
+          acceleration = "rocm";
+          rocmTargets = [
+            "gfx906"
+            "gfx1030"
+          ];
+        };
+      }
+      {
+        name = "vulkan";
+        system = "x86_64-linux";
+        backend = "vulkan";
+        gpu = {
+          acceleration = "vulkan";
+        };
+      }
     ];
   colibriPlanChecks = lib.concatMapStringsSep "\n" (
     {
@@ -237,17 +257,20 @@ let
       isDarwin = platformPkgs.${system}.stdenv.hostPlatform.isDarwin;
       isCuda = backend == "cuda";
       cpuArch = if platformPkgs.${system}.stdenv.hostPlatform.isx86_64 then "x86-64-v3" else "armv8-a";
+      buildPhase = colibriBuildPhase system gpu;
     in
     ''
       echo "Colibri install plan: ${system}/${name}"
       (
         runHook() { :; }
+        cp() { printf 'cp %s\n' "$*"; }
+        mkdir() { :; }
         make() {
           command make "$@" --dry-run NVCC=true TRIPLET=${system} \
             UNAME_S=${if isDarwin then "Darwin" else "Linux"} \
             UNAME_M=${if isDarwin then "arm64" else lib.head (lib.splitString "-" system)}
         }
-        ${builtins.unsafeDiscardStringContext (colibriBuildPhase system gpu)}
+        ${builtins.unsafeDiscardStringContext buildPhase}
       ) > build-plan
       ${
         if isCuda then
@@ -272,7 +295,7 @@ let
         else
           ''
             engineCommand=$(grep ' colibri.c .* -o colibri ' build-plan)
-            if [[ $engineCommand == *-DCOLI_CUDA* ]]; then
+            if [[ $engineCommand == *-DCOLI_CUDA* && ${backend} != "rocm" ]]; then
               printf '%s\n' "Unexpected CUDA backend in ${system}/${name}: $engineCommand" >&2
               exit 1
             fi
@@ -282,6 +305,18 @@ let
                   [[ $engineCommand == *-DCOLI_METAL* ]]
                   [[ $engineCommand != *-march=* && $engineCommand != *-mcpu=* ]]
                   grep -q ' -c backend_metal.mm -o backend_metal.o' build-plan
+                ''
+              else if backend == "rocm" then
+                ''
+                  grep -- 'backend_cuda.cu' build-plan | grep -q -- '-DCOLI_HIP_NO_WMMA'
+                  grep -q -- '-lamdhip64' build-plan
+                ''
+              else if backend == "vulkan" then
+                ''
+                  [[ $engineCommand == *-DCOLI_VULKAN* ]]
+                  grep -q -- '-ldl' build-plan
+                  grep -q 'cp c/shaders/.*\.spv' build-plan
+                  grep -q 'lib/colibri/shaders' build-plan
                 ''
               else
                 ''
