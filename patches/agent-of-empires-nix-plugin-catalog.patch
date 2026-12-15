@@ -1,6 +1,6 @@
 # base: agent-of-empires/agent-of-empires 6e31c266ec35bed3bfb8fff7f624613306be3cdb
 # prerequisites: apply agent-of-empires-cursor-executable.patch, then agent-of-empires-serve-url-safety.patch.
-# intent: load read-only package-managed plugins while preserving manual ownership and explicit capability approval.
+# intent: load read-only Nix-managed plugins and their pinned capability grants without overriding manual installations.
 diff --git i/aoe-daemon-client/src/error.rs w/aoe-daemon-client/src/error.rs
 index 7e748f4..66922a5 100644
 --- i/aoe-daemon-client/src/error.rs
@@ -249,7 +249,7 @@ index 9aa3553..5697328 100644
          }
      }
 +    if let Some(hash) = nix_tree_hash.filter(|_| !plugin.granted) {
-+        println!("\nReview the plugin source and capabilities. Set this Home Manager option:");
++        println!("\nReview the plugin source and capabilities.\nAn explicit pluginGrants map replaces the defaults. Include all grants you want to keep:");
 +        println!(
 +            "  modules.development.aoe.pluginGrants.\"{}\" = \"{hash}\";",
 +            m.id

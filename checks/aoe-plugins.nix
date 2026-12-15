@@ -294,10 +294,10 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         ${catalogVerification "check-aoe-catalog-match" ungranted}
         for verify in ${catalogVerification "check-aoe-catalog-symlink-mismatch" (withForwardedExecutable false)} ${catalogVerification "check-aoe-catalog-wrapper-mismatch" (withForwardedExecutable true)}; do
           if "$verify" > catalog-error 2>&1; then
-            echo "AoE accepted a catalog not loaded by the resolved executable" >&2
+            echo "Activation accepted a catalog different from the one AoE reported" >&2
             exit 1
           fi
-          grep -F "the resolved binary's plugin catalog does not match" catalog-error
+          grep -F "the plugin catalog reported by AoE does not match" catalog-error
         done
 
         export HOME="$TMPDIR/home"

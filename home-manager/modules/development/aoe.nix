@@ -186,17 +186,18 @@ in
     pluginGrants = lib.mkOption {
       type = lib.types.nullOr (lib.types.attrsOf (lib.types.strMatching "sha256:[0-9a-f]{64}"));
       description = ''
-        Capability grants for the package-managed catalog. When unset or null,
-        the default package grants every selected plugin its pinned source tree
-        hash, including after pin updates. A custom package keeps its embedded
-        grants. An explicit map replaces the defaults; use an empty map for none.
-        Explicit selections and grants for a custom package require a matching
-        `linkFarm` catalog and an unmodified `writeText` recipe for any grants file.
-        Activation verifies the catalog reported by the installed AoE executable.
-        For an explicit grant, use the `tree hash` from `aoe plugin info <id>`.
-        If a manual copy takes precedence, use the Nix pin's `treeHash`.
-        Apply Home Manager and restart the daemon. Grants cover source, not
-        packaged executables or dependencies, and do not apply to manual copies.
+        Capability grants keyed by Nix-managed plugin ID, with pinned source
+        tree hashes as values. When unset or null, the default package approves
+        all selected plugins, including after pin updates. A custom package
+        keeps its embedded grants. An explicit map replaces the defaults;
+        `{ }` disables Nix-managed grants.
+        For a custom package, explicit selections and grants must match its
+        catalog. Activation fails if AoE cannot report that catalog.
+        Use the `tree hash` from `aoe plugin info <id>`, or the Nix pin's
+        `treeHash` if a manual copy takes precedence. Apply Home Manager and
+        restart AoE from the new generation.
+        Grants cover plugin sources, not built executables or dependencies,
+        and do not apply to manual copies.
       '';
     };
 
@@ -269,6 +270,7 @@ in
             packageCatalogKnown
             && packageEntries != null
             && lib.all canonicalCatalogPath (builtins.attrNames packageEntries)
+            # Reconstruct the recipes so evaluation checks the files activation will read.
             && (
               packageCatalog == null
               || packageCatalog.drvPath == (pkgs.linkFarm packageCatalog.name packageEntries).drvPath
@@ -305,7 +307,7 @@ in
               }
               expected=${lib.escapeShellArg catalogProbe}
               if [[ "$catalog" != "$expected" ]]; then
-                echo "aoe: the resolved binary's plugin catalog does not match the configured catalog" >&2
+                echo "aoe: the plugin catalog reported by AoE does not match the configured catalog" >&2
                 exit 1
               fi
             )
