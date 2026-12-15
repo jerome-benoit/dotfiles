@@ -100,6 +100,7 @@ let
   rocmBuild =
     let
       rocmPackages = pkgs.rocmPackages;
+      hipcc = "${rocmPackages.clr}/bin/hipcc";
       # ROCM_HOME holds the HIP headers, runtime and device bitcode; clr's wrapped
       # hipcc resolves its clang and device library path through its own env.
       rocmHome = pkgs.symlinkJoin {
@@ -126,9 +127,11 @@ let
       installShaders = false;
       rpathExtra = "";
       makeArgs =
-        "ARCH=${archBaseline} HIP=1 ROCM_HOME=${rocmHome} HIPCC=${rocmPackages.clr}/bin/hipcc"
+        "ARCH=${archBaseline} HIP=1 ROCM_HOME=${rocmHome} HIPCC=${hipcc}"
         + " HIP_ARCH=${lib.escapeShellArg (lib.concatStringsSep " " config.modules.core.gpu.rocmTargets)}"
-        + " HIPCC_COMPILE_FLAGS_APPEND=${lib.escapeShellArg "-I${rocmHome}/include"}";
+        + " HIPCC_COMPILE_FLAGS_APPEND=${lib.escapeShellArg "-I${rocmHome}/include"}"
+        # The DeepSeek V4 sub-Makefile uses NVCC for its HIP compiler.
+        + " NVCC=${hipcc}";
     };
 
   vulkanBuild = {
@@ -187,12 +190,20 @@ let
       # Workaround: the HIP compatibility header lacks the pointer attribute API used by cu_xb.cu.
       # Remove when the selected source builds cu_xb.o with HIP without this patch.
       ../../../patches/colibri-hip-pointer-attributes.patch
+      # Workaround: the HIP Makefile omits Inkling's GPU objects and compiles its kernel with nvcc.
+      # Remove when the HIP install recipe compiles and links Inkling's GPU backend.
+      ../../../patches/colibri-hip-ink-objects.patch
+      # Workaround: Inkling's GPU kernel bypasses the shared HIP compatibility header.
+      # Remove when the selected source compiles backend_cuda_ink.o with hipcc without this patch.
+      ../../../patches/colibri-hip-ink-kernel.patch
     ]
     ++ lib.optionals (pkgs.stdenv.hostPlatform.isLinux && finalAttrs.doCheck) [
       # Workaround: upstream OpenMP sizing tests depend on the host CPU quota.
       # Remove when upstream isolates the quota and fails on fixture setup errors.
       ../../../patches/colibri-openmp-cgroup-quota.patch
     ];
+
+    passthru = { inherit (build) makeArgs; };
 
     nativeBuildInputs = build.extraNativeBuildInputs;
     nativeCheckInputs = [ pkgs.buildPackages.python3Minimal ];
