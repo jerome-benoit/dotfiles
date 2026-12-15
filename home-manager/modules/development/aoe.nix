@@ -270,7 +270,8 @@ in
             && (
               cfg.plugins == null
               || (
-                unknownPlugins == [ ]
+                !(packageEntries ? plugins)
+                && unknownPlugins == [ ]
                 && packagePluginEntries == map (id: "plugins/${id}") (builtins.attrNames selectedPlugins)
               )
             )

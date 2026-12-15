@@ -453,21 +453,69 @@ index 28efee1..0d65826 100644
  }
  
  /// The launch command and ready markers the declaration owning `tool` provides,
-@@ -1510,6 +1517,11 @@
+@@ -1436,3 +1443,40 @@
++pub(crate) enum PermissionReply {
++    Terminal,
++    Native(AgentIntegrationSnapshot),
++    Unavailable,
++}
++
++pub(crate) fn permission_reply(instance: &Instance) -> PermissionReply {
++    if !replies_configured(instance) {
++        return PermissionReply::Terminal;
++    }
++    let registry = super::registry();
++    let Ok(Some(plugin)) = provider(&registry, &instance.tool) else {
++        return PermissionReply::Unavailable;
++    };
++    let report = read_report(
++        &instance.id,
++        &instance.tool,
++        plugin,
++        instance.is_sandboxed(),
++        active_launch(instance),
++    );
++    reply_from_report(
++        report,
++        !instance.is_sandboxed()
++            && nix_companion_optional(plugin, &instance.tool)
++            && instance.tool == "opencode",
++    )
++}
++
++fn reply_from_report(report: Result<ReportRead, ReportFailure>, fallback: bool) -> PermissionReply {
++    match report {
++        Ok(ReportRead::Snapshot(snapshot)) => PermissionReply::Native(snapshot),
++        Ok(ReportRead::Absent) if fallback => PermissionReply::Terminal,
++        _ => PermissionReply::Unavailable,
++    }
++}
++
+ /// Return a fresh verified provider snapshot when available.
+ pub fn snapshot(instance: &Instance) -> Option<AgentIntegrationSnapshot> {
+     if !eligible(instance) {
+@@ -1510,6 +1554,18 @@
++// Nix supplies the AoE manifests, not the companion extensions.
++fn nix_companion_optional(plugin: &super::LoadedPlugin, tool: &str) -> bool {
++    plugin.nix_managed()
++        && matches!(
++            (plugin.id(), tool),
++            ("agent-of-empires.opencode", "opencode") | ("agent-of-empires.omp", "omp")
++        )
++}
++
  /// Whether the declaration that owns `tool` reads panes when it has no report,
  /// which is what `detection.mode = "native_or_pane"` asks for.
  fn declares_pane_fallback(plugin: &super::LoadedPlugin, tool: &str) -> bool {
-+    // The Nix package does not install the OpenCode companion.
-+    // Keep pane status when the companion has not provided a usable report.
-+    if plugin.nix_managed() && plugin.id() == "agent-of-empires.opencode" && tool == "opencode" {
++    if nix_companion_optional(plugin, tool) {
 +        return true;
 +    }
      plugin.manifest.agent_integrations.iter().any(|entry| {
          entry.tool == tool
              && entry
-@@ -5010,3 +5022,14 @@
+@@ -5010,3 +5066,38 @@
 +    #[test]
-+    fn nix_catalog_opencode_keeps_pane_status_without_companion() {
++    fn nix_catalog_companion_integrations_keep_pane_status() {
 +        let mut plugin = report_plugin();
 +        plugin.manifest.id = aoe_plugin_api::PluginId::new("agent-of-empires.opencode").unwrap();
 +        plugin.manifest.agent_integrations[0].tool = "opencode".into();
@@ -475,6 +523,30 @@ index 28efee1..0d65826 100644
 +        plugin.validation = super::super::registry::ValidationState::NixFeatured;
 +        assert!(declares_pane_fallback(&plugin, "opencode"));
 +        assert!(!declares_pane_fallback(&plugin, "freebuf"));
++        plugin.manifest.id = aoe_plugin_api::PluginId::new("agent-of-empires.omp").unwrap();
++        plugin.manifest.agent_integrations[0].tool = "omp".into();
++        assert!(declares_pane_fallback(&plugin, "omp"));
++    }
++
++    #[test]
++    fn nix_catalog_terminal_replies_require_an_absent_report() {
++        assert!(matches!(
++            reply_from_report(Ok(ReportRead::Absent), true),
++            PermissionReply::Terminal
++        ));
++        assert!(matches!(
++            reply_from_report(Ok(ReportRead::Absent), false),
++            PermissionReply::Unavailable
++        ));
++        for failure in [
++            ReportFailure::stale("expired report"),
++            ReportFailure::rejected("invalid report"),
++        ] {
++            assert!(matches!(
++                reply_from_report(Err(failure), true),
++                PermissionReply::Unavailable
++            ));
++        }
 +    }
 +
      fn report_failure(tool: &str, plugin: &super::super::LoadedPlugin) -> ReportFailure {
@@ -12456,6 +12528,53 @@ index 80a6a52..0ae1ec2 100644
              .map(|agent| agent.display_name)
              .collect();
          assert_eq!(tool_options, display_names);
+diff --git i/src/tui/home/input.rs w/src/tui/home/input.rs
+--- i/src/tui/home/input.rs
++++ w/src/tui/home/input.rs
+@@ -8027,10 +8027,14 @@
+-        // Reply-enabled integrations fail closed instead of falling through to terminal keys.
+-        if crate::plugin::agent_integration::replies_configured(inst) {
+-            let Some(snapshot) = crate::plugin::agent_integration::snapshot(inst) else {
++        use crate::plugin::agent_integration::{permission_reply, PermissionReply};
++        let snapshot = match permission_reply(inst) {
++            PermissionReply::Terminal => None,
++            PermissionReply::Native(snapshot) => Some(snapshot),
++            PermissionReply::Unavailable => {
+-                self.info_dialog = Some(InfoDialog::new(
+-                    "Integration Unavailable",
+-                    "The approved provider report is missing, stale, or invalid. No response was sent.",
+-                ));
+-                return;
+-            };
++                self.info_dialog = Some(InfoDialog::new(
++                    "Integration Unavailable",
++                    "The approved provider report is missing, stale, or invalid. No response was sent.",
++                ));
++                return;
++            }
++        };
++        if let Some(snapshot) = snapshot {
+             if let Some(prompt) = snapshot.prompt.clone() {
+@@ -8070,3 +8074,2 @@
+-            // An approved integration never falls back to provider-specific key mappings.
+             self.info_dialog = Some(InfoDialog::new(
+                 "Integration Unavailable",
+diff --git i/src/tui/home/send.rs w/src/tui/home/send.rs
+--- i/src/tui/home/send.rs
++++ w/src/tui/home/send.rs
+@@ -339,3 +339,12 @@
++        use crate::plugin::agent_integration::{permission_reply, PermissionReply};
++        if !matches!(permission_reply(inst), PermissionReply::Terminal) {
++            self.info_dialog = Some(InfoDialog::new(
++                "Response Not Sent",
++                "The integration now owns replies for this session.",
++            ));
++            return;
++        }
++
+         let definition = if inst.declared_agent().is_some() {
+             crate::agents::get_agent(&inst.tool)
+         } else {
 diff --git i/src/tui/settings/input.rs w/src/tui/settings/input.rs
 index 44c0c1c..a1fdfce 100644
 --- i/src/tui/settings/input.rs

@@ -70,16 +70,25 @@ let
   catalogWithoutGrants = pkgs.linkFarm "aoe-catalog-without-grants" (
     removeAttrs grantedByDefault.aoePluginCatalog.entries [ "grants.json" ]
   );
-  packageWithoutGrantsFile = grantedByDefault.overrideAttrs (previous: {
-    installPhase =
-      builtins.replaceStrings
-        [ (builtins.unsafeDiscardStringContext (toString grantedByDefault.aoePluginCatalog)) ]
-        [ (toString catalogWithoutGrants) ]
-        previous.installPhase;
-    passthru = previous.passthru // {
-      aoePluginCatalog = catalogWithoutGrants;
-    };
-  });
+  withCatalog =
+    catalog:
+    grantedByDefault.overrideAttrs (previous: {
+      installPhase =
+        builtins.replaceStrings
+          [ (builtins.unsafeDiscardStringContext (toString grantedByDefault.aoePluginCatalog)) ]
+          [ (toString catalog) ]
+          previous.installPhase;
+      passthru = previous.passthru // {
+        aoePluginCatalog = catalog;
+      };
+    });
+  githubGrant = {
+    ${github} = packages.${github}.treeHash;
+  };
+  aggregateCatalog = pkgs.linkFarm "aoe-aggregate-catalog" {
+    plugins = pkgs.linkFarm "aoe-aggregate-plugins" { ${github} = packages.${github}; };
+    "grants.json" = pkgs.writeText "aoe-plugin-grants.json" (builtins.toJSON githubGrant);
+  };
   ungrantedByOptionDefault = configure {
     enableWeb = true;
     pluginGrants = lib.mkOptionDefault { };
@@ -166,7 +175,17 @@ assert !acceptsOptOut grantedByDefault;
 assert !acceptsOptOut grantedByDefault.outPath;
 assert acceptsOptOut ungranted;
 assert acceptsOptOut ungrantedSubset;
-assert acceptsOptOut packageWithoutGrantsFile;
+assert acceptsOptOut (withCatalog catalogWithoutGrants);
+assert accepts {
+  package = withCatalog aggregateCatalog;
+  pluginGrants = githubGrant;
+};
+assert
+  !accepts {
+    package = withCatalog aggregateCatalog;
+    plugins = [ ];
+    pluginGrants = githubGrant;
+  };
 assert acceptsOptOut grantedByDefault.aoeUnwrapped;
 assert subset.aoePluginCatalog.drvPath == explicitSubset.aoePluginCatalog.drvPath;
 assert package.aoeUnwrapped.drvPath == ungranted.aoeUnwrapped.drvPath;
