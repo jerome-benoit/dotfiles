@@ -173,6 +173,9 @@ let
     );
 
   effectiveContract = {
+    cb365 = {
+      inherit (sources.cb365) version sources;
+    };
     caveman = {
       inherit (sources.caveman)
         blocks
@@ -312,6 +315,15 @@ let
           ;;
         "https://github.com/can1357/oh-my-pi/releases/download/v9.9.9/omp-linux-x64")
           hash=sha256-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX=
+          ;;
+        "https://github.com/nz365guy/cb365/releases/download/v9.9.9/cb365_9.9.9_darwin_arm64.tar.gz")
+          hash=sha256-KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK=
+          ;;
+        "https://github.com/nz365guy/cb365/releases/download/v9.9.9/cb365_9.9.9_linux_amd64.tar.gz")
+          hash=sha256-JJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJ=
+          ;;
+        "https://github.com/nz365guy/cb365/releases/download/v9.9.9/cb365_9.9.9_linux_arm64.tar.gz")
+          hash=sha256-IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII=
           ;;
         ${lib.concatStringsSep "\n" (
           lib.mapAttrsToList (
@@ -587,6 +599,7 @@ pkgs.runCommandLocal "check-ci-contract"
 
     ompPin=home-manager/modules/development/pins/omp.json
     primePin=home-manager/modules/development/pins/prime-agent.json
+    cb365Pin=home-manager/modules/development/pins/cb365.json
     cavemanPin=home-manager/modules/development/pins/caveman.json
     aoePin=home-manager/modules/development/pins/aoe-plugins.json
     primeFixture="$TMPDIR/prime-source"
@@ -885,5 +898,21 @@ pkgs.runCommandLocal "check-ci-contract"
     test "$(git rev-parse HEAD)" = "$before"
     assert_tracked_clean
     assert_remote_unchanged "$remoteBefore"
+    base=$(git rev-parse HEAD)
+    jq '.version = "9.9.9"' "$cb365Pin" > "$TMPDIR/pin.json"
+    mv "$TMPDIR/pin.json" "$cb365Pin"
+    git add "$cb365Pin"
+    git commit --quiet -m "renovate: bump cb365"
+    remoteBefore=$(remote_head)
+    bash ${self}/scripts/fix-nix-hashes.sh update "$base"
+    assert_remote_unchanged "$remoteBefore"
+    push_fixture_head
+    jq -e '.version == "9.9.9"
+      and .hashes.darwin_arm64 == "sha256-KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK="
+      and .hashes.linux_amd64 == "sha256-JJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJ="
+      and .hashes.linux_arm64 == "sha256-IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII="' \
+      "$cb365Pin" >/dev/null
+    assert_tracked_clean
+
     touch "$out"
   ''

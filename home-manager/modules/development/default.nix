@@ -3,6 +3,7 @@
     ./aoe.nix
     ./bun.nix
     ./caveman.nix
+    ./cb365.nix
     ./ccusage.nix
     ./claude-code.nix
     ./colibri.nix

@@ -63,6 +63,7 @@ in
       };
       bun.enable = bunSupported && profileModules.development.bun;
       caveman.enable = profileModules.development.caveman;
+      cb365.enable = profileModules.development.cb365;
       ccusage.enable = profileModules.development.ccusage;
       claudeCode.enable = bunSupported && profileModules.development.claudeCode;
       colibri.enable = profileModules.development.colibri;

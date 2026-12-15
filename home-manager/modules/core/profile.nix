@@ -29,6 +29,7 @@ let
       };
       bun = true;
       caveman = true;
+      cb365 = true;
       ccusage = true;
       claudeCode = true;
       colibri = true;
@@ -112,6 +113,7 @@ let
       };
       bun = false;
       caveman = false;
+      cb365 = false;
       ccusage = false;
       claudeCode = false;
       colibri = true;
