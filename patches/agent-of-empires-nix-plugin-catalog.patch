@@ -882,7 +882,7 @@ index 28efee1..0d65826 100644
          return Err(ReportFailure::rejected(
              "integration report exceeds size limit",
          ));
-@@ -5010,3 +5243,114 @@
+@@ -5010,3 +5243,140 @@
 +    #[test]
 +    fn nix_catalog_companion_integrations_keep_pane_status() {
 +        let mut plugin = report_plugin();
@@ -977,6 +977,32 @@ index 28efee1..0d65826 100644
 +        instance.command = "opencode --model provider/model".into();
 +        assert!(terminal_permission_response(&instance, true).is_none());
 +        instance.command = "nono run -- opencode".into();
++        assert!(terminal_permission_response(&instance, true).is_none());
++    }
++
++    #[test]
++    fn nix_catalog_replies_accept_attested_absolute_opencode() {
++        let directory = tempfile::tempdir().unwrap();
++        let executable = directory.path().join("opencode");
++        let replacement = directory.path().join("replacement");
++        std::fs::write(&executable, []).unwrap();
++        std::fs::write(&replacement, []).unwrap();
++        let mut instance = Instance::new("absolute-opencode", "/tmp");
++        instance.tool = "opencode".into();
++        instance.command = executable.display().to_string();
++        instance.launch_executable = Some(executable);
++        instance.active_execution = Some(serde_json::from_value(serde_json::json!({
++            "launch_id": "native-opencode",
++            "binding": {
++                "agent": "opencode",
++                "stores": [],
++                "cwd": "/tmp",
++                "cwd_filesystem": "host",
++                "filesystem": "host"
++            }
++        })).unwrap());
++        assert!(terminal_permission_response(&instance, true).is_some());
++        instance.launch_executable = Some(replacement);
 +        assert!(terminal_permission_response(&instance, true).is_none());
 +    }
 +
@@ -12976,7 +13002,7 @@ index 80a6a52..0ae1ec2 100644
 diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.rs
 --- i/src/session/instance/accessors.rs
 +++ w/src/session/instance/accessors.rs
-@@ -552,34 +552,88 @@
+@@ -552,34 +552,99 @@
      pub(crate) fn launch_invokes_resolved_agent_directly(
          &self,
          agent: &crate::agents::AgentDef,
@@ -13015,6 +13041,17 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 +                return false;
 +            }
 +            let requested = std::path::Path::new(program);
++            if requested.is_absolute()
++                && requested.file_name().is_some_and(|name| name == agent.binary)
++                && self.active_execution.as_ref().is_some_and(|execution| {
++                    execution.container.is_none() && execution.binding.agent == agent.name
++                })
++            {
++                // This host launch already resolved the native agent and its executable.
++                return recorded.and_then(|path| path.canonicalize().ok()).is_some_and(|path| {
++                    requested.canonicalize().is_ok_and(|actual| actual == path)
++                });
++            }
 +            if recorded.is_none() && !requested.is_absolute() {
 +                return false;
 +            }
