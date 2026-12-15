@@ -487,6 +487,20 @@ index 28efee1..0d65826 100644
              .iter()
 +            .filter(move |entry| !plugin.nix_managed() || !manual_tools.contains(entry.tool.as_str()))
              .filter(move |entry| launch_declaration_applies(plugin, entry))
+@@ -366,6 +394,13 @@ impl DeclaredAgent {
+         &self.registry.all()[self.plugin_index]
+             .manifest
+             .agent_integrations[self.entry_index]
++    }
++
++    pub(crate) fn allows_session_command_override(&self) -> bool {
++        let plugin = &self.registry.all()[self.plugin_index];
++        plugin.nix_managed()
++            && plugin.id() == "agent-of-empires.omp"
++            && self.contribution().tool == "omp"
+     }
+ 
+     /// Whether the provider reports its own status, which needs the
 @@ -488,6 +516,18 @@ pub(crate) fn declared_agent<'a>(
      if custom_names.into_iter().any(|name| name == tool) {
          return None;
@@ -582,7 +596,7 @@ index 28efee1..0d65826 100644
 +        Ok(None) => match alias_claim {
              Ok(None) => false,
              Ok(Some(_)) => true,
-@@ -1417,22 +1459,177 @@
+@@ -1417,22 +1466,174 @@
  fn configured_for(instance: &Instance, replies: bool) -> bool {
 -    eligible(instance)
 -        // The registry decides whether any plugin can want this session, so the
@@ -745,18 +759,15 @@ index 28efee1..0d65826 100644
 +    instance: &Instance,
 +    alias: &str,
 +) -> (StatusClaim<'a>, StatusClaim<'a>) {
-+    let applicable = |tool: &str| {
-+        provider(registry, tool)
-+            .map(|claim| claim.filter(|plugin| !nix_claim_conflicts_with_launch(instance, plugin)))
-+    };
-+    let own = applicable(&instance.tool);
++    let own = provider(registry, &instance.tool)
++        .map(|claim| claim.filter(|plugin| !nix_claim_conflicts_with_launch(instance, plugin)));
 +    if alias == instance.tool {
 +        return (own, Ok(None));
 +    }
 +    match own {
-+        Ok(None) => (own, applicable(alias)),
++        Ok(None) => (own, provider(registry, alias)),
 +        Ok(Some(plugin)) if plugin.nix_managed() => {
-+            let alias_claim = applicable(alias);
++            let alias_claim = provider(registry, alias);
 +            let manual_alias = match &alias_claim {
 +                Ok(claim) => claim.is_some_and(|plugin| !plugin.nix_managed()),
 +                Err(_) => integration_claims(registry, alias).any(|plugin| !plugin.nix_managed()),
@@ -882,7 +893,7 @@ index 28efee1..0d65826 100644
          return Err(ReportFailure::rejected(
              "integration report exceeds size limit",
          ));
-@@ -5010,3 +5243,190 @@
+@@ -5010,3 +5247,193 @@
 +    #[test]
 +    fn nix_catalog_companion_integrations_keep_pane_status() {
 +        let mut plugin = report_plugin();
@@ -981,7 +992,7 @@ index 28efee1..0d65826 100644
 +    }
 +
 +    #[test]
-+    fn nix_catalog_replies_accept_attested_absolute_opencode() {
++    fn nix_catalog_replies_accept_direct_absolute_opencode() {
 +        let directory = tempfile::tempdir().unwrap();
 +        let executable = directory.path().join("opencode");
 +        let replacement = directory.path().join("replacement");
@@ -989,7 +1000,10 @@ index 28efee1..0d65826 100644
 +        std::fs::write(&replacement, []).unwrap();
 +        let mut instance = Instance::new("absolute-opencode", "/tmp");
 +        instance.tool = "opencode".into();
++        instance.command = replacement.display().to_string();
++        assert!(terminal_permission_response(&instance, true).is_none());
 +        instance.command = executable.display().to_string();
++        assert!(terminal_permission_response(&instance, true).is_some());
 +        instance.launch_executable = Some(executable);
 +        instance.active_execution = Some(serde_json::from_value(serde_json::json!({
 +            "launch_id": "native-opencode",
@@ -9819,6 +9833,18 @@ index a3753e9..5674880 100644
      #[tokio::test]
      #[serial_test::serial]
      async fn a_lazy_pane_is_marked_in_the_snapshot_and_served_only_for_known_panes() {
+diff --git i/src/server/api/sessions/cli_create.rs w/src/server/api/sessions/cli_create.rs
+--- i/src/server/api/sessions/cli_create.rs
++++ w/src/server/api/sessions/cli_create.rs
+@@ -316,7 +316,7 @@
+             name,
+             configured_custom_agents.iter().copied(),
+         )
+-        .is_some()
++        .is_some_and(|agent| !agent.allows_session_command_override())
+     };
+     // The bundled agent is not a registered tool, so the substring match below would
+     // turn its name into the agent that owns its alias. Name it exactly first.
 diff --git i/src/server/api/sessions/tests.rs w/src/server/api/sessions/tests.rs
 index 375ebd0..e37551d 100644
 --- i/src/server/api/sessions/tests.rs
@@ -13052,7 +13078,7 @@ index 80a6a52..0ae1ec2 100644
 diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.rs
 --- i/src/session/instance/accessors.rs
 +++ w/src/session/instance/accessors.rs
-@@ -552,34 +552,94 @@
+@@ -552,34 +552,101 @@
      pub(crate) fn launch_invokes_resolved_agent_directly(
          &self,
          agent: &crate::agents::AgentDef,
@@ -13086,7 +13112,14 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 +            let launcher = if nono { "nono" } else { agent.binary };
 +            let requested = std::path::Path::new(program);
 +            let Some(recorded) = self.launch_executable.as_deref() else {
-+                return program == launcher;
++                // A fresh direct host override can run without a managed conversation binding.
++                return program == launcher
++                    || (agent.binary == "opencode"
++                        && self.active_execution.is_none()
++                        && !self.is_sandboxed()
++                        && requested.is_absolute()
++                        && requested.file_name().is_some_and(|name| name == launcher)
++                        && requested.is_file());
 +            };
 +            if self.is_sandboxed() || !recorded.is_absolute() {
 +                return false;
