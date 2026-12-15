@@ -23,6 +23,7 @@ let
     else
       cfg.pluginGrants;
   unselectedGrants = lib.subtractLists pluginIds (builtins.attrNames pluginGrants);
+  packageCatalog = cfg.package.aoePluginCatalog or null;
   pluginCatalog =
     if unknownPlugins != [ ] then
       throw "aoe: plugins unavailable on ${system}: ${lib.concatStringsSep ", " unknownPlugins}"
@@ -177,7 +178,8 @@ in
         Capability grants for the package-managed catalog. When unset or null,
         each selected plugin is granted its pinned source tree hash, including
         after pin updates. An explicit map replaces those grants; use an empty
-        map for none.
+        map for none. An explicit map must match any catalog embedded in a
+        custom AoE package.
         For an explicit grant, use the `tree hash` from `aoe plugin info <id>`.
         If a manual copy takes precedence, use the Nix pin's `treeHash`.
         Apply Home Manager and restart the daemon. Grants cover source, not
@@ -249,8 +251,9 @@ in
     assertions = [
       {
         assertion =
-          (cfg.plugins == null || cfg.plugins == [ ]) && (cfg.pluginGrants == null || cfg.pluginGrants == { })
-          || (cfg.package != null && (cfg.package.aoePluginCatalog or null) == pluginCatalog);
+          (cfg.plugins == null || cfg.plugins == [ ])
+          && (cfg.pluginGrants == null || (cfg.pluginGrants == { } && packageCatalog == null))
+          || (cfg.package != null && packageCatalog == pluginCatalog);
         message = "aoe: explicit plugin selections and grants require the package-managed plugin catalog";
       }
     ];
