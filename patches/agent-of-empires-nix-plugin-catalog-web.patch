@@ -23,7 +23,7 @@ index 02458da..f6f5235 100644
    onOpen: () => void;
    onToggle: (enabled: boolean) => void;
    onUpdate: () => void;
-@@ -19,19 +21,75 @@ interface Props {
+@@ -19,19 +21,76 @@ interface Props {
  /** A plugin's short status badge. */
  export const PILL = "rounded px-1.5 py-0.5 font-mono text-[11px] md:text-meta leading-4";
  
@@ -74,6 +74,7 @@ index 02458da..f6f5235 100644
 +        </p>
 +      )}
 +      <p>
++        If this plugin already has a grant, replace its hash instead of adding a second entry.
 +        Apply Home Manager. For a daemon started in the background by AoE, run <code>aoe serve --restart</code> from the new generation.
 +        Otherwise, relaunch it as before with the new generation's binary. Open the new URL if it changed; otherwise refresh this page.
 +      </p>
@@ -100,7 +101,7 @@ index 02458da..f6f5235 100644
    return (
      <div className={`${CARD} py-3`} data-testid={`plugin-${plugin.id}`}>
        <div className="flex items-start justify-between gap-3">
-@@ -57,7 +115,8 @@ export function PluginCard({
+@@ -57,7 +116,8 @@ export function PluginCard({
              >
                {plugin.validation}
              </span>
@@ -110,7 +111,7 @@ index 02458da..f6f5235 100644
                <span
                  className={`${PILL} bg-status-warning/20 text-status-warning`}
                  data-testid={`plugin-needs-approval-${plugin.id}`}
-@@ -82,11 +141,14 @@ export function PluginCard({
+@@ -82,11 +142,14 @@ export function PluginCard({
              </p>
            )}
            {ui.length > 0 && <p className="mt-1 text-meta text-text-secondary">UI: {uniqueSlots(ui)}</p>}
@@ -126,7 +127,7 @@ index 02458da..f6f5235 100644
            {update?.needs_update && (
              <div className="mt-1 flex flex-wrap items-center gap-2">
                <span className="text-meta text-text-secondary">
-@@ -127,6 +189,7 @@ export function PluginCard({
+@@ -127,6 +190,7 @@ export function PluginCard({
                <button
                  type="button"
                  className={BUTTON_DANGER_GHOST_SM}
@@ -807,8 +808,8 @@ index e28435f..082ffff 100644
 +      api.fetchPlugins.mockResolvedValue(list([pending]));
 +      writeClipboard.mockResolvedValue(true);
 +      render(<PluginsSettings readOnly={readOnly} />);
-+
 +      const card = within(await screen.findByTestId(`plugin-${pending.id}`));
++      expect(card.getByText(/replace its hash instead of adding a second entry/)).toBeTruthy();
 +      expect(card.getByText(declaration)).toBeTruthy();
 +      expect(card.getByText("AOE_DAEMON_URL")).toBeTruthy();
 +      expect(card.getByText(/Use this declaration only if the tree hash matches/)).toBeTruthy();
