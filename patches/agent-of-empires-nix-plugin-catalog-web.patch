@@ -67,13 +67,13 @@ index 02458da..f6f5235 100644
 +        </>
 +      ) : (
 +        <p>
-+          Run <code>aoe plugin info {id}</code> on the daemon host for the source hash. Set it in{" "}
-+          <code>modules.development.aoe.pluginGrants</code>.
++          On the daemon host, get the <code>tree hash</code> from <code>aoe plugin info {id}</code>.
++          Set it in <code>modules.development.aoe.pluginGrants</code>.
 +        </p>
 +      )}
 +      <p>
-+        Apply Home Manager. From the new generation, run{" "}
-+        <code>aoe serve --restart</code> (or <code>aoe serve</code> if stopped).
++        Apply Home Manager. For a daemon started in the background by AoE, run <code>aoe serve --restart</code> from the new generation.
++        Otherwise, relaunch it as before with the new generation's binary. Then refresh this page.
 +      </p>
 +    </div>
 +  );
@@ -808,8 +808,8 @@ index e28435f..082ffff 100644
 +
 +      const card = within(await screen.findByTestId(`plugin-${pending.id}`));
 +      expect(card.getByText(declaration)).toBeTruthy();
-+      expect(card.getByText(/Apply Home Manager/)).toBeTruthy();
-+      expect(card.getByText("aoe serve --restart")).toBeTruthy();
++      expect(card.getByText(/daemon started in the background by AoE/)).toBeTruthy();
++      expect(card.getByText(/relaunch it as before.*refresh this page/)).toBeTruthy();
 +      await act(async () => fireEvent.click(card.getByRole("button", { name: "Copy Nix declaration" })));
 +      expect(writeClipboard).toHaveBeenCalledWith(declaration);
 +      expect(card.getByRole("status").textContent).toBe("Copied.");
@@ -841,7 +841,7 @@ index e28435f..082ffff 100644
 +      const card = within(await screen.findByTestId(`plugin-${plugin.id}`));
 +      expect(card.queryByRole("button", { name: "Copy Nix declaration" })).toBeNull();
 +      expect(card.queryByText(declaration)).toBeNull();
-+      expect(Boolean(card.queryByText("aoe plugin info example.plugin"))).toBe(showsCli);
++      expect(Boolean(card.queryByText("tree hash") && card.queryByText("aoe plugin info example.plugin"))).toBe(showsCli);
 +    });
 +  });
 +
