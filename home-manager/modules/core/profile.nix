@@ -28,6 +28,7 @@ let
         enableWeb = true;
       };
       bun = true;
+      cb365 = true;
       caveman = true;
       ccusage = true;
       claudeCode = true;
@@ -111,6 +112,7 @@ let
         enableWeb = false;
       };
       bun = false;
+      cb365 = false;
       caveman = false;
       ccusage = false;
       claudeCode = false;

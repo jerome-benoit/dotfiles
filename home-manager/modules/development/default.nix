@@ -2,6 +2,7 @@
   imports = [
     ./aoe.nix
     ./bun.nix
+    ./cb365.nix
     ./caveman.nix
     ./ccusage.nix
     ./claude-code.nix

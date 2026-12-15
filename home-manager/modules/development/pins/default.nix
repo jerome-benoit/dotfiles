@@ -11,6 +11,7 @@ let
   ompData = readPin ./omp.json;
   primeAgentData = readPin ./prime-agent.json;
   cavemanData = readPin ./caveman.json;
+  cb365Data = readPin ./cb365.json;
 
   expectedOmpKeys = [
     "darwin-arm64"
@@ -63,6 +64,19 @@ assert
         }
       ) binaries
     ) cavemanData.runtime.hashes;
+  };
+
+  cb365 = {
+    inherit (cb365Data) version;
+    sources = lib.mapAttrs (
+      platform: hash:
+      fetchurl {
+        url =
+          builtins.replaceStrings [ "{version}" "{platform}" ] [ cb365Data.version platform ]
+            cb365Data.urlTemplate;
+        inherit hash;
+      }
+    ) cb365Data.hashes;
   };
 
   omp = {
