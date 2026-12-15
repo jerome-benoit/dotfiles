@@ -71,7 +71,7 @@
     };
     hermes-labs-plugins = {
       # Remove the revision pin when upstream protects outstanding references during Copilot lock eviction.
-      url = "github:NousResearch/hermes-labs-plugins/5be87828a29338f8f15e9f5a372d47819a97d335";
+      url = "github:NousResearch/hermes-labs-plugins/2a204a70f100aca836fac8aa4f628e2705fa5d94";
       flake = false;
     };
     pyproject-nix = {
