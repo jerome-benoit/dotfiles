@@ -115,7 +115,6 @@ let
     in
     {
       extraBuildInputs = [
-        rocmPackages.hipcc
         rocmPackages.rocm-runtime
         rocmPackages.rocm-device-libs
         rocmPackages.clr

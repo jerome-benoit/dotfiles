@@ -258,12 +258,6 @@ let
       isCuda = backend == "cuda";
       cpuArch = if platformPkgs.${system}.stdenv.hostPlatform.isx86_64 then "x86-64-v3" else "armv8-a";
       buildPhase = colibriBuildPhase system gpu;
-      _shaderInstall =
-        if backend == "vulkan" then
-          assert lib.hasInfix "cp c/shaders/*.spv" buildPhase;
-          true
-        else
-          true;
     in
     ''
       echo "Colibri install plan: ${system}/${name}"
@@ -301,7 +295,7 @@ let
         else
           ''
             engineCommand=$(grep ' colibri.c .* -o colibri ' build-plan)
-            if [[ $engineCommand == *-DCOLI_CUDA* ]]; then
+            if [[ $engineCommand == *-DCOLI_CUDA* && ${backend} != "rocm" ]]; then
               printf '%s\n' "Unexpected CUDA backend in ${system}/${name}: $engineCommand" >&2
               exit 1
             fi
@@ -314,13 +308,14 @@ let
                 ''
               else if backend == "rocm" then
                 ''
-                  [[ $engineCommand == *-DCOLI_HIP_NO_WMMA* ]]
+                  grep -- 'backend_cuda.cu' build-plan | grep -q -- '-DCOLI_HIP_NO_WMMA'
                   grep -q -- '-lamdhip64' build-plan
                 ''
               else if backend == "vulkan" then
                 ''
                   [[ $engineCommand == *-DCOLI_VULKAN* ]]
                   grep -q -- '-ldl' build-plan
+                  grep -q 'cp c/shaders/\*.spv' build-plan
                 ''
               else
                 ''
