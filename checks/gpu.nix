@@ -636,6 +636,14 @@ pkgs.runCommandLocal "check-gpu-integration"
     # Recursive dry runs need the parent-built objects to exist as placeholders.
     touch c/{backend_cuda,cuda_chain,cu_xb,cu_tier}.o
     ${colibriPlanChecks}
+    ${lib.optionalString (pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isx86_64) ''
+      # Check the patched translation units without code generation, linking, or a GPU.
+      hipcc=${pkgs.rocmPackages.clr}/bin/hipcc
+      hipFlags=(-x hip --offload-arch=gfx1201 -fsyntax-only -nogpulib -I${pkgs.rocmPackages.rocwmma}/include)
+      "$hipcc" "''${hipFlags[@]}" -std=c++17 c/backend_cuda_ink.cu
+      "$hipcc" "''${hipFlags[@]}" -std=c++20 -DCOLI_DSV4_NO_TC -D_GNU_SOURCE c/backend_cuda_dsv4.cu
+      echo COLIBRI_HIP_SYNTAX_OK
+    ''}
     echo COLIBRI_CUDA_TARGETS_OK
     echo GPU_POLICY_OK
     touch "$out"
