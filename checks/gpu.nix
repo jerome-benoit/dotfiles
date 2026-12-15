@@ -263,7 +263,7 @@ let
       echo "Colibri install plan: ${system}/${name}"
       (
         runHook() { :; }
-        cp() { printf '%s\n' "$*"; }
+        cp() { printf 'cp %s\n' "$*"; }
         mkdir() { :; }
         make() {
           command make "$@" --dry-run NVCC=true TRIPLET=${system} \
@@ -315,7 +315,8 @@ let
                 ''
                   [[ $engineCommand == *-DCOLI_VULKAN* ]]
                   grep -q -- '-ldl' build-plan
-                  grep -q 'cp c/shaders/\*.spv' build-plan
+                  grep -q 'cp c/shaders/.*\.spv' build-plan
+                  grep -q 'lib/colibri/shaders' build-plan
                 ''
               else
                 ''
