@@ -33,6 +33,7 @@ let
   grantsFile = packageEntries."grants.json" or null;
   packageGrants = if grantsFile == null then { } else builtins.fromJSON grantsFile.text;
   explicitGrantIds = builtins.attrNames (if cfg.pluginGrants == null then { } else cfg.pluginGrants);
+  checkedPluginIds = lib.unique (lib.optionals (cfg.plugins != null) pluginIds ++ explicitGrantIds);
   matchesRecipe =
     actual: expected: actual.drvPath == expected.drvPath && toString actual == toString expected;
   pluginCatalog =
@@ -318,10 +319,10 @@ in
                 echo "aoe: the plugin catalog reported by AoE does not match the configured catalog" >&2
                 exit 1
               fi
-              ${lib.optionalString (packageEntries ? plugins && explicitGrantIds != [ ]) ''
-                for id in ${lib.escapeShellArgs explicitGrantIds}; do
+              ${lib.optionalString (checkedPluginIds != [ ]) ''
+                for id in ${lib.escapeShellArgs checkedPluginIds}; do
                   if [[ ! -d "''${catalog#catalog }/plugins/$id" ]]; then
-                    echo "aoe: grant for plugin absent from the installed catalog: $id" >&2
+                    echo "aoe: selected or granted plugin is not a directory in the installed catalog: $id" >&2
                     exit 1
                   fi
                 done
