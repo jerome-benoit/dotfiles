@@ -214,8 +214,11 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
             root = catalog / "plugins" / plugin
             assert aoe("hash", str(root)).stdout.strip() == metadata["treeHash"], plugin
             info = aoe("info", plugin).stdout
+            lines = {line.strip() for line in info.splitlines()}
+            source = next(line.split(":", 1)[1].strip() for line in lines if line.startswith("source:"))
+            assert Path(source).samefile(root), info
             grant = f'modules.development.aoe.pluginGrants."{plugin}" = "{metadata["treeHash"]}";'
-            assert (grant in {line.strip() for line in info.splitlines()}) == (plugin not in approved), info
+            assert (grant in lines) == (plugin not in approved), info
 
         # Board and FreeBuf get a real host below.
         probe_env = {key: os.environ[key] for key in
