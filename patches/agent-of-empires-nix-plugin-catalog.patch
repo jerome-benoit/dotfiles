@@ -218,7 +218,7 @@ index 611bf23..f447867 100644
          .filter(move |agent| !crate::plugin::bundled_agents::taken_over(&registry, agent.name))
  }
 diff --git i/src/cli/plugin.rs w/src/cli/plugin.rs
-index 9aa3553..66667c8 100644
+index 9aa3553..5697328 100644
 --- i/src/cli/plugin.rs
 +++ w/src/cli/plugin.rs
 @@ -117,6 +117,7 @@ pub async fn run(command: PluginCommands) -> Result<()> {
@@ -234,17 +234,33 @@ index 9aa3553..66667c8 100644
      println!("  validation: {}", plugin.validation.as_str());
      println!("  state:      {}", state_label(plugin));
 -    if let Some(source) = &plugin.source {
++    let nix_tree_hash = registry.nix_tree_hash(plugin.id());
 +    if plugin.nix_managed() {
-+        println!("  source:     Nix plugin catalog");
-+        if let Some(dir) = &plugin.dir {
-+            let hash = crate::plugin::integrity::tree_hash(dir)?;
++        if let (Some(dir), Some(hash)) = (&plugin.dir, nix_tree_hash) {
++            println!("  source:     {}", dir.display());
 +            println!("  tree hash:  {hash}");
 +        }
 +    } else if let Some(source) = &plugin.source {
          println!("  source:     {source}");
      }
      if m.capabilities.is_empty() {
-@@ -447,7 +454,7 @@ fn submission(
+@@ -247,6 +254,15 @@ fn run_info(id: &str) -> Result<()> {
+             println!("    {} -> {}{note}", kb.key, kb.command);
+         }
+     }
++    if let Some(hash) = nix_tree_hash.filter(|_| !plugin.granted) {
++        println!("\nReview the plugin source and capabilities. Set this Home Manager option:");
++        println!(
++            "  modules.development.aoe.pluginGrants.\"{}\" = \"{hash}\";",
++            m.id
++        );
++        println!("Apply Home Manager. Use the daemon's account and configuration environment.");
++        println!("From the new generation, run `aoe serve --restart` for an AoE-managed background daemon.\nOtherwise, relaunch it as before with the new generation's binary.");
++    }
+     Ok(())
+ }
+ 
+@@ -447,7 +463,7 @@ fn submission(
          Err(error) if matches!(&error,
              HttpError::Unauthorized | HttpError::ReadOnly | HttpError::LocalPluginSourceRequired
                  | HttpError::PluginJobActive
@@ -253,7 +269,7 @@ index 9aa3553..66667c8 100644
                  | HttpError::Daemon(crate::daemon::DaemonClientError::InvalidPathSegment)
          ) || matches!(&error, HttpError::Server { status, .. }
              if status.is_client_error() && *status != reqwest::StatusCode::REQUEST_TIMEOUT) => Err(error.into()),
-@@ -515,14 +522,16 @@ async fn run_discover(query: Option<&str>) -> Result<()> {
+@@ -515,14 +531,16 @@ async fn run_discover(query: Option<&str>) -> Result<()> {
              about
          );
      }
@@ -272,7 +288,7 @@ index 9aa3553..66667c8 100644
          return Ok(());
      }
      let mut any_outdated = false;
-@@ -556,6 +565,17 @@ mod tests {
+@@ -556,6 +574,17 @@ mod tests {
          Arc,
      };
  
@@ -290,7 +306,7 @@ index 9aa3553..66667c8 100644
      #[cfg(unix)]
      #[tokio::test]
      #[serial_test::serial]
-@@ -795,6 +815,21 @@ mod tests {
+@@ -795,6 +824,21 @@ mod tests {
          }
      }
  
@@ -6219,10 +6235,10 @@ index cdfa925..29aeed4 100644
          let env = node_env_for(Path::new("/opt/aoe/node/bin/node"));
 diff --git i/src/plugin/nix_catalog.rs w/src/plugin/nix_catalog.rs
 new file mode 100644
-index 0000000..6a8d639
+index 0000000..db2233d
 --- /dev/null
 +++ w/src/plugin/nix_catalog.rs
-@@ -0,0 +1,843 @@
+@@ -0,0 +1,910 @@
 +//! Discovery and validation of the package-relative immutable Nix plugin catalog.
 +
 +use std::collections::BTreeMap;
@@ -6556,6 +6572,13 @@ index 0000000..6a8d639
 +    }
 +}
 +
++#[derive(Default)]
++pub(super) struct LoadedCatalog {
++    pub(super) hidden_by_manual: Vec<String>,
++    /// Exact hashes accepted by `validate_plugin`, for this registry snapshot.
++    pub(super) tree_hashes: BTreeMap<String, String>,
++}
++
 +pub(super) fn load(
 +    root: &Path,
 +    manual_root: Option<&Path>,
@@ -6563,8 +6586,8 @@ index 0000000..6a8d639
 +    featured: &FeaturedIndex,
 +    plugins: &mut Vec<LoadedPlugin>,
 +    load_errors: &mut Vec<String>,
-+) -> Vec<String> {
-+    let mut hidden_by_manual = Vec::new();
++) -> LoadedCatalog {
++    let mut catalog = LoadedCatalog::default();
 +    let dir = root.join("plugins");
 +    let entries = match std::fs::read_dir(&dir) {
 +        Ok(entries) => entries,
@@ -6573,7 +6596,7 @@ index 0000000..6a8d639
 +                "reading Nix plugin catalog {}: {error}",
 +                dir.display()
 +            ));
-+            return hidden_by_manual;
++            return catalog;
 +        }
 +    };
 +    let grants = read_grants(root).unwrap_or_else(|error| {
@@ -6602,15 +6625,18 @@ index 0000000..6a8d639
 +                "Nix plugin {id:?} is hidden by the manual plugin at {}, which could not be loaded",
 +                root.join(id).display()
 +            ));
-+            hidden_by_manual.push(id.to_owned());
++            catalog.hidden_by_manual.push(id.to_owned());
 +            continue;
 +        }
 +        match load_plugin(&dir, id, config, featured, &grants) {
-+            Ok(plugin) => plugins.push(plugin),
++            Ok((plugin, tree_hash)) => {
++                catalog.tree_hashes.insert(id.to_owned(), tree_hash);
++                plugins.push(plugin);
++            }
 +            Err(error) => load_errors.push(format!("Nix plugin at {}: {error:#}", dir.display())),
 +        }
 +    }
-+    hidden_by_manual
++    catalog
 +}
 +
 +fn load_plugin(
@@ -6619,9 +6645,9 @@ index 0000000..6a8d639
 +    config: &Config,
 +    featured: &FeaturedIndex,
 +    grants: &BTreeMap<String, String>,
-+) -> Result<LoadedPlugin> {
++) -> Result<(LoadedPlugin, String)> {
 +    let (manifest, text, tree_hash) = validate_plugin(dir, id, featured)?;
-+    Ok(LoadedPlugin {
++    let plugin = LoadedPlugin {
 +        manifest,
 +        enabled: config.plugins.get(id).is_none_or(|plugin| plugin.enabled),
 +        trust: TrustLevel::Community,
@@ -6630,7 +6656,8 @@ index 0000000..6a8d639
 +        dir: Some(dir.to_path_buf()),
 +        manifest_hash: PluginManifest::hash_bytes(text.as_bytes()),
 +        granted: grants.get(id) == Some(&tree_hash),
-+    })
++    };
++    Ok((plugin, tree_hash))
 +}
 +
 +fn validate_plugin(
@@ -6790,6 +6817,62 @@ index 0000000..6a8d639
 +    }
 +
 +    #[test]
++    fn nix_catalog_views_expose_only_unapproved_validated_hashes() {
++        let catalog = tempfile::tempdir().unwrap();
++        let manual = tempfile::tempdir().unwrap();
++        let grants_path = catalog.path().join("grants.json");
++        let id = "aoe.approval-fixture";
++        let dir = catalog.path().join("plugins").join(id);
++        std::fs::create_dir_all(&dir).unwrap();
++        std::fs::write(
++            dir.join("aoe-plugin.toml"),
++            format!("id = \"{id}\"\nname = \"Fixture\"\nversion = \"1.0.0\"\napi_version = 4\n"),
++        )
++        .unwrap();
++        let hash = crate::plugin::integrity::tree_hash(&dir).unwrap();
++        let index = format!(
++            "[plugins.\"{id}\"]\nsource = \"gh:aoe/test\"\nversions = {{ \"1.0.0\" = \"{hash}\" }}"
++        );
++        let load = || {
++            crate::plugin::PluginRegistry::load_from(
++                &Config::default(),
++                Ok(manual.path().to_path_buf()),
++                Some(catalog.path()),
++                FeaturedIndex::from_toml_str(&index),
++            )
++        };
++        let row = |registry: &crate::plugin::PluginRegistry| {
++            serde_json::to_value(registry.views().find(|view| view.id == id).unwrap()).unwrap()
++        };
++        let write_grant = |value: &str| {
++            std::fs::write(
++                &grants_path,
++                serde_json::to_vec(&BTreeMap::from([(id, value)])).unwrap(),
++            )
++            .unwrap();
++        };
++
++        assert_eq!(row(&load())["nix_grant_hash"].as_str(), Some(hash.as_str()));
++        write_grant(&format!("sha256:{}", "0".repeat(64)));
++        let stale = load();
++        assert_eq!(row(&stale)["nix_grant_hash"].as_str(), Some(hash.as_str()));
++        write_grant(&hash);
++        let approved = row(&load());
++        assert_eq!(approved["granted"].as_bool(), Some(true));
++        assert!(approved.get("nix_grant_hash").is_none());
++
++        // The published view uses its attested snapshot, not a second tree walk.
++        std::fs::write(dir.join("changed"), "unattested").unwrap();
++        assert_eq!(row(&stale)["nix_grant_hash"].as_str(), Some(hash.as_str()));
++        let invalid = load();
++        assert!(invalid.get(id).is_none());
++        assert!(invalid.views().all(|view| serde_json::to_value(view)
++            .unwrap()
++            .get("nix_grant_hash")
++            .is_none()));
++    }
++
++    #[test]
 +    fn nix_catalog_resolves_only_relative_to_executable_in_store() {
 +        let temp = tempfile::tempdir().unwrap();
 +        let store = temp.path().join("custom-store");
@@ -6887,7 +6970,7 @@ index 0000000..6a8d639
 +            &mut plugins,
 +            &mut errors,
 +        );
-+        assert_eq!(hidden, [id]);
++        assert_eq!(hidden.hidden_by_manual, [id]);
 +        assert!(
 +            plugins.is_empty(),
 +            "a rejected manual plugin still owns its ID"
@@ -6911,7 +6994,7 @@ index 0000000..6a8d639
 +            &mut errors,
 +        );
 +        assert!(errors.is_empty(), "{errors:?}");
-+        assert!(hidden.is_empty());
++        assert!(hidden.hidden_by_manual.is_empty());
 +        assert_eq!(plugins[0].id(), id);
 +        assert!(plugins[0].nix_managed());
 +    }
@@ -7122,7 +7205,7 @@ index c7e1928..0e4cb16 100644
              params,
          )
 diff --git i/src/plugin/registry.rs w/src/plugin/registry.rs
-index dff63d6..40ad792 100644
+index dff63d6..e6b489b 100644
 --- i/src/plugin/registry.rs
 +++ w/src/plugin/registry.rs
 @@ -1,8 +1,13 @@
@@ -7171,7 +7254,7 @@ index dff63d6..40ad792 100644
  pub struct PluginRegistry {
      plugins: Vec<LoadedPlugin>,
      load_errors: Vec<String>,
-+    catalog_ids_hidden_by_unloaded_manual: Vec<String>,
++    nix_catalog: super::nix_catalog::LoadedCatalog,
 +    manual_generations: HashMap<String, uuid::Uuid>,
  }
  
@@ -7180,7 +7263,7 @@ index dff63d6..40ad792 100644
          Self {
              plugins,
              load_errors: Vec::new(),
-+            catalog_ids_hidden_by_unloaded_manual: Vec::new(),
++            nix_catalog: super::nix_catalog::LoadedCatalog::default(),
 +            manual_generations: HashMap::new(),
          }
      }
@@ -7213,7 +7296,7 @@ index dff63d6..40ad792 100644
  
          for builtin in BUILTINS {
              match PluginManifest::from_toml_str(builtin.manifest_toml) {
-@@ -143,18 +179,52 @@ impl PluginRegistry {
+@@ -143,18 +179,56 @@ impl PluginRegistry {
              }
          }
  
@@ -7240,7 +7323,7 @@ index dff63d6..40ad792 100644
 +                None
 +            }
 +        };
-+        let catalog_ids_hidden_by_unloaded_manual = nix_root
++        let nix_catalog = nix_root
 +            .map(|root| {
 +                super::nix_catalog::load(
 +                    root,
@@ -7256,19 +7339,23 @@ index dff63d6..40ad792 100644
          Self {
              plugins,
              load_errors,
-+            catalog_ids_hidden_by_unloaded_manual,
++            nix_catalog,
 +            manual_generations,
          }
      }
  
 +    pub(super) fn catalog_ids_hidden_by_unloaded_manual(&self) -> &[String] {
-+        &self.catalog_ids_hidden_by_unloaded_manual
++        &self.nix_catalog.hidden_by_manual
++    }
++
++    pub(crate) fn nix_tree_hash(&self, id: &str) -> Option<&str> {
++        self.nix_catalog.tree_hashes.get(id).map(String::as_str)
 +    }
 +
      pub fn all(&self) -> &[LoadedPlugin] {
          &self.plugins
      }
-@@ -196,20 +266,36 @@ fn validation_for(
+@@ -196,20 +270,36 @@ fn validation_for(
      }
  }
  
@@ -7313,7 +7400,7 @@ index dff63d6..40ad792 100644
          Ok(entries) => entries,
          Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
          Err(e) => {
-@@ -229,7 +315,13 @@ fn load_external(
+@@ -229,7 +319,13 @@ fn load_external(
          let dir = entry.path();
          let name = entry.file_name();
          let name = name.to_string_lossy();
@@ -7328,7 +7415,7 @@ index dff63d6..40ad792 100644
              continue;
          }
          let manifest_path = dir.join("aoe-plugin.toml");
-@@ -288,6 +380,7 @@ fn load_external(
+@@ -288,6 +384,7 @@ fn load_external(
              .map(|g| grant_covers(g, &manifest, &manifest_hash))
              .unwrap_or(false);
  
@@ -7336,7 +7423,7 @@ index dff63d6..40ad792 100644
          plugins.push(LoadedPlugin {
              manifest,
              enabled,
-@@ -305,6 +398,234 @@ fn load_external(
+@@ -305,6 +402,234 @@ fn load_external(
  mod tests {
      use super::*;
  
@@ -7824,28 +7911,64 @@ index 66121b3..abafe45 100644
          let cause =
              anyhow::anyhow!("clone https://user:hunter2@example.com/o/r failed token=hunter2");
 diff --git i/src/plugin/view.rs w/src/plugin/view.rs
-index d0555de..25b2e92 100644
+index d0555de..0e44a75 100644
 --- i/src/plugin/view.rs
 +++ w/src/plugin/view.rs
-@@ -15,6 +15,8 @@ pub struct PluginView {
+@@ -3,7 +3,7 @@
+ use aoe_plugin_api::UiSlot;
+ use serde::Serialize;
+ 
+-use super::registry::LoadedPlugin;
++use super::registry::{LoadedPlugin, PluginRegistry};
+ 
+ #[derive(Debug, Clone, Serialize)]
+ pub struct PluginView {
+@@ -15,6 +15,11 @@ pub struct PluginView {
      pub icon_asset_url: Option<String>,
      pub enabled: bool,
      pub builtin: bool,
 +    pub nix_managed: bool,
 +    pub nix_fallback: bool,
++    /// The validated source tree hash an unapproved Nix plugin needs in the catalog grants.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub nix_grant_hash: Option<String>,
      pub validation: String,
      pub source: Option<String>,
      pub capabilities: Vec<String>,
-@@ -66,6 +68,8 @@ impl LoadedPlugin {
+@@ -54,8 +59,21 @@ pub fn page_url(plugin_id: &str, page_id: &str) -> String {
+     format!("/api/plugins/{plugin_id}/pages/{page_id}")
+ }
+ 
++impl PluginRegistry {
++    pub(crate) fn views(&self) -> impl ExactSizeIterator<Item = PluginView> + '_ {
++        self.all().iter().map(|plugin| {
++            let nix_grant_hash = if plugin.nix_managed() && !plugin.granted {
++                self.nix_tree_hash(plugin.id()).map(str::to_owned)
++            } else {
++                None
++            };
++            plugin.view(nix_grant_hash)
++        })
++    }
++}
++
+ impl LoadedPlugin {
+-    pub fn view(&self) -> PluginView {
++    fn view(&self, nix_grant_hash: Option<String>) -> PluginView {
+         PluginView {
+             id: self.id().to_string(),
+             name: self.manifest.name.clone(),
+@@ -66,6 +84,9 @@ impl LoadedPlugin {
                  .then(|| format!("/plugin-icons/{}", self.id())),
              enabled: self.enabled,
              builtin: self.builtin(),
 +            nix_managed: self.nix_managed(),
 +            nix_fallback: super::nix_catalog::has_fallback(self),
++            nix_grant_hash,
              validation: self.validation.as_str().to_string(),
              source: self.source.clone(),
              capabilities: self.capability_ids(),
-@@ -82,7 +86,7 @@ impl LoadedPlugin {
+@@ -82,7 +103,7 @@ impl LoadedPlugin {
                  })
                  .collect(),
              granted: self.granted,
@@ -8028,7 +8151,7 @@ index 7f80030..4f77a67 100644
          ),
          (
 diff --git i/src/server/api/plugins.rs w/src/server/api/plugins.rs
-index a3753e9..eb67347 100644
+index a3753e9..5674880 100644
 --- i/src/server/api/plugins.rs
 +++ w/src/server/api/plugins.rs
 @@ -84,12 +84,14 @@ fn source_gate(source: &str, dev: bool, principal: Option<&Principal>) -> Result
@@ -8100,7 +8223,7 @@ index a3753e9..eb67347 100644
 +    let result = tokio::task::spawn_blocking(|| {
 +        let registry = plugin::registry();
 +        json!({
-+            "plugins": registry.all().iter().map(|p| p.view()).collect::<Vec<_>>(),
++            "plugins": registry.views().collect::<Vec<_>>(),
 +            "load_errors": registry.load_errors(),
 +        })
 +    })
@@ -9963,7 +10086,7 @@ index 33cae9c..bb5566e 100644
          self.theme_palette_mode = palette_mode;
          self.needs_redraw = true;
 diff --git i/src/tui/dialogs/plugin_manager.rs w/src/tui/dialogs/plugin_manager.rs
-index 372cd9e..ba90660 100644
+index 372cd9e..d552522 100644
 --- i/src/tui/dialogs/plugin_manager.rs
 +++ w/src/tui/dialogs/plugin_manager.rs
 @@ -5,22 +5,25 @@
@@ -10278,7 +10401,7 @@ index 372cd9e..ba90660 100644
 +
 +    fn from_registry(registry: Arc<PluginRegistry>, embedded: bool) -> Self {
 +        Self {
-+            rows: registry.all().iter().map(|p| p.view()).collect(),
++            rows: registry.views().collect(),
 +            load_errors: registry.load_errors().to_vec(),
 +            registry,
              selected: 0,
@@ -10321,7 +10444,7 @@ index 372cd9e..ba90660 100644
 +    }
 +
 +    pub(in crate::tui) fn refresh_from_registry(&mut self, registry: Arc<PluginRegistry>) {
-+        self.replace_rows(registry.all().iter().map(|p| p.view()).collect());
++        self.replace_rows(registry.views().collect());
          self.load_errors = registry.load_errors().to_vec();
 -        if self.selected >= self.rows.len() {
 -            self.selected = self.rows.len().saturating_sub(1);
@@ -10358,11 +10481,11 @@ index 372cd9e..ba90660 100644
 +            self.pending = None;
 +            self.loading = None;
 +            self.pending_plugin = None;
-+        }
+         }
 +        if matches!(&self.popup, Some(Popup::Review(review)) if invalidated(&review.id)) {
 +            self.popup = None;
 +            self.update_client = None;
-         }
++        }
 +        self.selected = old_rows
 +            .get(self.selected)
 +            .and_then(|selected| rows.iter().position(|row| row.id == selected.id))
@@ -10764,38 +10887,40 @@ index 372cd9e..ba90660 100644
                  }
                  true
              }
-@@ -1289,42 +1556,37 @@ impl PluginManagerDialog {
+@@ -1289,6 +1556,24 @@ impl PluginManagerDialog {
                      true
                  }
              },
--            Pending::InstallApply(rx) => match rx.try_recv() {
 +            Pending::UninstallPreview(rx) => match rx.try_recv() {
-                 Ok(result) => {
-                     self.pending = None;
-                     self.loading = None;
--                    self.pending_plugin = None;
--                    self.finish_operation(result);
++                Ok(result) => {
++                    self.pending = None;
++                    self.loading = None;
 +                    match result {
 +                        Ok(consent) => self.open_popup(Popup::ConfirmUninstall(Box::new(consent))),
 +                        Err(message) => self.error = Some(message),
 +                    }
-                     true
-                 }
-                 Err(TryRecvError::Empty) => false,
-                 Err(TryRecvError::Closed) => {
++                    true
++                }
++                Err(TryRecvError::Empty) => false,
++                Err(TryRecvError::Closed) => {
 +                    self.error = Some("Uninstall preview failed.".into());
++                    self.pending = None;
++                    self.loading = None;
++                    true
++                }
++            },
+             Pending::InstallApply(rx) => match rx.try_recv() {
+                 Ok(result) => {
                      self.pending = None;
-                     self.loading = None;
--                    self.finish_operation(Err("Install failed.".to_string()));
+@@ -1305,29 +1590,6 @@ impl PluginManagerDialog {
                      true
                  }
              },
 -            Pending::Uninstall(rx) => match rx.try_recv() {
-+            Pending::InstallApply(rx) => match rx.try_recv() {
-                 Ok(result) => {
-                     self.pending = None;
-                     self.loading = None;
-                     self.pending_plugin = None;
+-                Ok(result) => {
+-                    self.pending = None;
+-                    self.loading = None;
+-                    self.pending_plugin = None;
 -                    match result {
 -                        Ok(message) => {
 -                            self.info = Some(message);
@@ -10804,18 +10929,19 @@ index 372cd9e..ba90660 100644
 -                        }
 -                        Err(message) => self.error = Some(message),
 -                    }
-+                    self.finish_operation(result);
-                     true
-                 }
-                 Err(TryRecvError::Empty) => false,
-                 Err(TryRecvError::Closed) => {
+-                    true
+-                }
+-                Err(TryRecvError::Empty) => false,
+-                Err(TryRecvError::Closed) => {
 -                    self.error = Some("Uninstall failed.".to_string());
-                     self.pending = None;
-                     self.loading = None;
-+                    self.finish_operation(Err("Install failed.".to_string()));
-                     true
-                 }
-             },
+-                    self.pending = None;
+-                    self.loading = None;
+-                    true
+-                }
+-            },
+         }
+     }
+ 
 @@ -1375,8 +1637,8 @@ impl PluginManagerDialog {
              Some(Popup::Review(review)) => self.render_review(f, rect, theme, review),
              Some(Popup::Install(consent)) => self.render_install_consent(f, rect, theme, consent),
@@ -10901,20 +11027,27 @@ index 372cd9e..ba90660 100644
          }
          if let Some(dir) = &details.dir {
              lines.push(Line::from(Span::styled(
-@@ -1774,6 +2066,12 @@ impl PluginManagerDialog {
+@@ -1774,6 +2066,19 @@ impl PluginManagerDialog {
                  Style::default().fg(theme.dimmed),
              )));
          }
-+        if view.nix_managed && !view.granted {
++        if let Some(hash) = view.nix_grant_hash.as_deref() {
++            lines.push(Line::from(format!(
++                "Copy with `aoe plugin info {}` using this AoE binary.",
++                view.id
++            )));
 +            lines.push(Line::from(Span::styled(
-+                "Set modules.development.aoe.pluginGrants for this plugin to its reviewed source tree hash.",
++                format!(
++                    "modules.development.aoe.pluginGrants.\"{}\" = \"{hash}\";",
++                    view.id
++                ),
 +                Style::default().fg(theme.waiting),
 +            )));
 +        }
          lines.push(Line::from(""));
          if view.capabilities.is_empty() {
              lines.push(Line::from(Span::styled(
-@@ -2076,8 +2374,8 @@ impl PluginManagerDialog {
+@@ -2076,8 +2381,8 @@ impl PluginManagerDialog {
              .map(|row| {
                  let state = if !row.enabled {
                      ("disabled", theme.dimmed)
@@ -10925,7 +11058,7 @@ index 372cd9e..ba90660 100644
                      ("needs approval", theme.waiting)
                  } else {
                      ("enabled", theme.running)
-@@ -2098,7 +2396,7 @@ impl PluginManagerDialog {
+@@ -2098,7 +2403,7 @@ impl PluginManagerDialog {
                      Span::styled(format!("{:<14}", state.0), Style::default().fg(state.1)),
                  ];
                  // Mark a row whose last `c` check found a newer version.
@@ -10934,7 +11067,7 @@ index 372cd9e..ba90660 100644
                      spans.push(Span::styled("update! ", Style::default().fg(theme.accent)));
                  }
                  // Distinct slot names only; ids are in the details popup.
-@@ -2177,7 +2475,11 @@ impl PluginManagerDialog {
+@@ -2177,7 +2482,11 @@ impl PluginManagerDialog {
                  let mut spans = vec![
                      Span::styled(
                          format!("{:<10}", r.badge.as_str()),
@@ -10947,7 +11080,7 @@ index 372cd9e..ba90660 100644
                      ),
                      Span::styled(
                          format!("{:<6}", format!("★{}", r.stars)),
-@@ -2185,6 +2487,12 @@ impl PluginManagerDialog {
+@@ -2185,6 +2494,12 @@ impl PluginManagerDialog {
                      ),
                      Span::styled(format!("{:<30}", r.slug), Style::default().fg(theme.text)),
                  ];
@@ -10960,7 +11093,7 @@ index 372cd9e..ba90660 100644
                  spans.push(Span::styled(
                      format!("{:<14}", if r.suggestions { "✦ Suggestions" } else { "" }),
                      Style::default().fg(theme.accent),
-@@ -2229,10 +2537,17 @@ impl PluginManagerDialog {
+@@ -2229,10 +2544,17 @@ impl PluginManagerDialog {
                      theme.dimmed,
                  )
              } else {
@@ -10982,7 +11115,7 @@ index 372cd9e..ba90660 100644
              }
          } else {
              let back = if self.embedded {
-@@ -2249,7 +2564,7 @@ impl PluginManagerDialog {
+@@ -2249,7 +2571,7 @@ impl PluginManagerDialog {
                  "r refresh",
              ];
              if let Some(row) = self.rows.get(self.selected) {
@@ -10991,7 +11124,7 @@ index 372cd9e..ba90660 100644
                      hints.push("u update");
                  }
                  if row.needs_reapproval {
-@@ -2333,7 +2648,56 @@ mod popup_scroll_tests {
+@@ -2333,7 +2655,63 @@ mod popup_scroll_tests {
  #[cfg(test)]
  mod mouse_tests {
      use super::*;
@@ -11010,6 +11143,7 @@ index 372cd9e..ba90660 100644
 +            builtin: false,
 +            nix_managed: false,
 +            nix_fallback: false,
++            nix_grant_hash: None,
 +            validation: "community".into(),
 +            source: Some("gh:acme/widget".into()),
 +            capabilities: vec![],
@@ -11020,8 +11154,8 @@ index 372cd9e..ba90660 100644
 +    }
 +
 +    #[test]
-+    fn nix_catalog_details_explain_missing_grant() {
-+        const OPTION: &str = "modules.development.aoe.pluginGrants";
++    fn nix_catalog_details_show_the_registry_grant() {
++        let hash = format!("sha256:{}", "0123456789abcdef".repeat(4));
 +        let mut dialog = PluginManagerDialog::from_registry(
 +            Arc::new(PluginRegistry::from_test_plugins(Vec::new())),
 +            false,
@@ -11029,6 +11163,7 @@ index 372cd9e..ba90660 100644
 +        for (nix_managed, granted) in [(true, false), (true, true), (false, false)] {
 +            dialog.open_popup(Popup::Details(Box::new(Details {
 +                view: PluginView {
++                    nix_grant_hash: (nix_managed && !granted).then(|| hash.clone()),
 +                    nix_managed,
 +                    granted,
 +                    ..plugin_row("acme.widget")
@@ -11043,13 +11178,18 @@ index 372cd9e..ba90660 100644
 +                dialog.render(frame, frame.area(), theme)
 +            });
 +            find(&buffer, "Plugin details");
-+            assert_eq!(text(&buffer).contains(OPTION), nix_managed && !granted);
++            let body = text(&buffer);
++            assert_eq!(body.contains("pluginGrants."), nix_managed && !granted);
++            assert_eq!(
++                body.contains("Copy with `aoe plugin info acme.widget`"),
++                nix_managed && !granted,
++            );
 +        }
 +    }
  
      fn result(slug: &str) -> DiscoveryResult {
          DiscoveryResult {
-@@ -2343,18 +2707,396 @@ mod mouse_tests {
+@@ -2343,18 +2721,396 @@ mod mouse_tests {
              stars: 0,
              badge: DiscoveryBadge::Unvetted,
              featured: false,
@@ -11446,7 +11586,7 @@ index 372cd9e..ba90660 100644
              let changelog = UpdateChangelog::unavailable("No changelog");
              let notice = "Unverified source: explicit reference may change.".to_owned();
              let preview = if expands_access {
-@@ -2410,8 +3152,8 @@ mod mouse_tests {
+@@ -2410,8 +3166,8 @@ mod mouse_tests {
      fn one_tick_observes_latest_terminal_log_after_sender_closed() {
          let _home = crate::session::test_support::isolate_app_dir();
          let mut dialog = PluginManagerDialog::new();
@@ -11457,7 +11597,7 @@ index 372cd9e..ba90660 100644
          dialog.pending_plugin = Some("acme.latest".into());
          dialog.open_popup(Popup::Progress(Progress {
              title: "Updating acme.latest".into(),
-@@ -2454,6 +3196,205 @@ mod mouse_tests {
+@@ -2454,6 +3210,205 @@ mod mouse_tests {
          );
      }
  
@@ -11663,7 +11803,7 @@ index 372cd9e..ba90660 100644
      #[test]
      #[serial_test::serial]
      fn discover_rows_mark_only_suggestions_plugins() {
-@@ -2471,6 +3412,35 @@ mod mouse_tests {
+@@ -2471,6 +3426,35 @@ mod mouse_tests {
          assert_ne!(marked, find(&buf, "owner/plain").1);
      }
  
@@ -11699,7 +11839,7 @@ index 372cd9e..ba90660 100644
      #[test]
      #[serial_test::serial]
      fn rows_select_then_open_and_only_the_open_popup_s_hints_click() {
-@@ -2494,9 +3464,14 @@ mod mouse_tests {
+@@ -2494,9 +3478,14 @@ mod mouse_tests {
          );
          let (hint_x, hint_y) = find(&buf, "d re-search");
  
@@ -11716,7 +11856,7 @@ index 372cd9e..ba90660 100644
          let buf = draw(100, 30, |f, theme| d.render(f, f.area(), theme));
          let (x, y) = find(&buf, "y uninstall");
          assert_eq!(
-@@ -2639,7 +3614,7 @@ mod daemon_update_tests {
+@@ -2639,7 +3628,7 @@ mod daemon_update_tests {
              },
          );
          let host = state.plugin_host.as_ref().unwrap();

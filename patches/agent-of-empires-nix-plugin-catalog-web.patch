@@ -2,10 +2,20 @@
 # prerequisites: no prior web patches; the running daemon needs agent-of-empires-nix-plugin-catalog.patch for catalog ownership and discovery badges.
 # intent: show Nix-managed plugin ownership and capability approval in the dashboard, and keep Marketplace discovery independent of the installed list.
 diff --git i/src/components/settings/PluginCard.tsx w/src/components/settings/PluginCard.tsx
-index 02458da..4472d45 100644
+index 02458da..f6f5235 100644
 --- i/src/components/settings/PluginCard.tsx
 +++ w/src/components/settings/PluginCard.tsx
-@@ -10,6 +10,7 @@ interface Props {
+@@ -1,6 +1,7 @@
++import { useRef, useState } from "react";
+ import type { PluginUpdateStatus, PluginView } from "../../lib/api";
+-import { CARD } from "../../lib/surfaces";
+-import { BUTTON_DANGER_GHOST_SM, BUTTON_SECONDARY_SM } from "../../lib/surfaces";
++import { writeClipboard } from "../../lib/clipboard";
++import { BUTTON_DANGER_GHOST_SM, BUTTON_SECONDARY_SM, CARD } from "../../lib/surfaces";
+ import { PluginIdentityIcon } from "./PluginIdentityIcon";
+ import { uniqueSlots } from "./uniqueSlots";
+ 
+@@ -10,6 +11,7 @@ interface Props {
    readOnly: boolean;
    toggleBusy: boolean;
    updating: boolean;
@@ -13,7 +23,65 @@ index 02458da..4472d45 100644
    onOpen: () => void;
    onToggle: (enabled: boolean) => void;
    onUpdate: () => void;
-@@ -22,16 +23,18 @@ export const PILL = "rounded px-1.5 py-0.5 font-mono text-[11px] md:text-meta le
+@@ -19,19 +21,76 @@ interface Props {
+ /** A plugin's short status badge. */
+ export const PILL = "rounded px-1.5 py-0.5 font-mono text-[11px] md:text-meta leading-4";
+ 
++function NixApproval({ id, hash }: { id: string; hash?: string | null }) {
++  const declaration = hash ? `modules.development.aoe.pluginGrants."${id}" = "${hash}";` : null;
++  const codeRef = useRef<HTMLElement>(null);
++  const [feedback, setFeedback] = useState("");
++
++  async function copyDeclaration(text: string) {
++    if (await writeClipboard(text)) {
++      setFeedback("Copied.");
++      return;
++    }
++    const selection = window.getSelection();
++    if (codeRef.current && selection) {
++      const range = document.createRange();
++      range.selectNodeContents(codeRef.current);
++      selection.removeAllRanges();
++      selection.addRange(range);
++    }
++    setFeedback("Couldn't copy. Select and copy the declaration.");
++  }
++
++  return (
++    <div className="mt-1 space-y-1 text-[12px] md:text-meta text-text-secondary">
++      <p>
++        On the daemon host, use its account and configuration environment. Run <code>aoe plugin info {id}</code>
++        without <code>AOE_DAEMON_URL</code> or <code>--daemon-url</code>. If <code>aoe</code> resolves to a different
++        binary, replace it with the path to the daemon's binary.
++      </p>
++      {declaration ? (
++        <>
++          <p>Review the source and capabilities. Use this declaration only if the tree hash matches:</p>
++          <code ref={codeRef} className="block select-text break-all text-text-primary">
++            {declaration}
++          </code>
++          <div className="flex flex-wrap items-center gap-2">
++            <button type="button" className={BUTTON_SECONDARY_SM} onClick={() => void copyDeclaration(declaration)}>
++              Copy Nix declaration
++            </button>
++            <span role="status">{feedback}</span>
++          </div>
++        </>
++      ) : (
++        <p>
++          Get the <code>tree hash</code> from the command output.
++          Review the capabilities and the source pinned for that hash before setting it in <code>modules.development.aoe.pluginGrants</code>.
++        </p>
++      )}
++      <p>
++        If this plugin already has a grant, replace its hash instead of adding a second entry.
++        Apply Home Manager. For a daemon started in the background by AoE, run <code>aoe serve --restart</code> from the new generation.
++        Otherwise, relaunch it as before with the new generation's binary. Open the new URL if it changed; otherwise refresh this page.
++      </p>
++    </div>
++  );
++}
++
  /** One installed plugin: identity, badges, access, update state, and controls. */
  export function PluginCard({
    plugin,
@@ -33,7 +101,7 @@ index 02458da..4472d45 100644
    return (
      <div className={`${CARD} py-3`} data-testid={`plugin-${plugin.id}`}>
        <div className="flex items-start justify-between gap-3">
-@@ -57,7 +60,8 @@ export function PluginCard({
+@@ -57,7 +116,8 @@ export function PluginCard({
              >
                {plugin.validation}
              </span>
@@ -43,19 +111,23 @@ index 02458da..4472d45 100644
                <span
                  className={`${PILL} bg-status-warning/20 text-status-warning`}
                  data-testid={`plugin-needs-approval-${plugin.id}`}
-@@ -87,6 +91,11 @@ export function PluginCard({
+@@ -82,11 +142,14 @@ export function PluginCard({
+             </p>
+           )}
+           {ui.length > 0 && <p className="mt-1 text-meta text-text-secondary">UI: {uniqueSlots(ui)}</p>}
+-          {plugin.needs_reapproval && (
++          {!plugin.nix_managed && plugin.needs_reapproval && (
+             <p className="mt-1 text-[12px] md:text-meta text-status-warning">
                Installed but inactive. Re-approve with <code>aoe plugin update {plugin.id}</code>.
              </p>
            )}
 +          {plugin.nix_managed && !plugin.granted && (
-+            <p className="mt-1 text-[12px] md:text-meta text-status-warning">
-+              Installed but inactive. Grant access through the Nix plugin catalog.
-+            </p>
++            <NixApproval key={plugin.nix_grant_hash} id={plugin.id} hash={plugin.nix_grant_hash} />
 +          )}
            {update?.needs_update && (
              <div className="mt-1 flex flex-wrap items-center gap-2">
                <span className="text-meta text-text-secondary">
-@@ -127,6 +136,7 @@ export function PluginCard({
+@@ -127,6 +190,7 @@ export function PluginCard({
                <button
                  type="button"
                  className={BUTTON_DANGER_GHOST_SM}
@@ -630,7 +702,7 @@ index a98d373..7d3fda9 100644
        )}
      </div>
 diff --git i/src/components/settings/__tests__/PluginsSettings.test.tsx w/src/components/settings/__tests__/PluginsSettings.test.tsx
-index e28435f..cbb7ea2 100644
+index e28435f..082ffff 100644
 --- i/src/components/settings/__tests__/PluginsSettings.test.tsx
 +++ w/src/components/settings/__tests__/PluginsSettings.test.tsx
 @@ -1,12 +1,16 @@
@@ -650,7 +722,7 @@ index e28435f..cbb7ea2 100644
    PluginUpdateChangelog,
    PluginUpdatePreviewResult,
    PluginUpdateStatus,
-@@ -24,6 +28,7 @@ const api = vi.hoisted(() => ({
+@@ -24,11 +28,14 @@ const api = vi.hoisted(() => ({
    dismissPluginUpdate: vi.fn(),
    previewPluginInstall: vi.fn(),
    startPluginInstall: vi.fn(),
@@ -658,7 +730,14 @@ index e28435f..cbb7ea2 100644
    startPluginUninstall: vi.fn(),
    fetchPluginJob: vi.fn(),
  }));
-@@ -72,6 +77,9 @@ const EXAMPLE: PluginView = {
+ const reportInfo = vi.hoisted(() => vi.fn());
++const writeClipboard = vi.hoisted(() => vi.fn());
+ vi.mock("../../../lib/api", () => api);
++vi.mock("../../../lib/clipboard", () => ({ writeClipboard }));
+ vi.mock("../../../lib/toastBus", () => ({ reportInfo }));
+ 
+ import { PluginsSettings } from "../PluginsSettings";
+@@ -72,6 +79,9 @@ const EXAMPLE: PluginView = {
    ],
  };
  
@@ -668,7 +747,7 @@ index e28435f..cbb7ea2 100644
  const list = (plugins: PluginView[] = [STATUS, EXAMPLE], load_errors: string[] = []): PluginListResponse => ({
    plugins,
    load_errors,
-@@ -111,7 +119,7 @@ const details = (over: Record<string, unknown> = {}) =>
+@@ -111,7 +121,7 @@ const details = (over: Record<string, unknown> = {}) =>
      detail: { source: "gh:acme/widget", manifest: manifest(), manifest_error: null, release_tags: [], ...over },
    });
  
@@ -677,7 +756,7 @@ index e28435f..cbb7ea2 100644
    slug: "gh:acme/widget",
    html_url: "https://github.com/acme/widget",
    description: "A widget plugin.",
-@@ -119,8 +127,9 @@ const WIDGET = {
+@@ -119,8 +129,9 @@ const WIDGET = {
    badge: "unvetted",
    suggestions: false,
    install_command: "aoe plugin install gh:acme/widget",
@@ -688,7 +767,15 @@ index e28435f..cbb7ea2 100644
    ...WIDGET,
    slug: "gh:acme/tracker",
    description: "A tracker plugin.",
-@@ -140,12 +149,19 @@ beforeEach(() => {
+@@ -131,6 +142,7 @@ const TRACKER = {
+ beforeEach(() => {
+   Object.values(api).forEach((fn) => fn.mockReset());
+   reportInfo.mockReset();
++  writeClipboard.mockReset();
+   api.fetchPlugins.mockResolvedValue(list());
+   api.fetchPluginUpdates.mockResolvedValue({ kind: "ok", updates: [] });
+   api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [WIDGET] });
+@@ -140,12 +152,19 @@ beforeEach(() => {
    });
    api.applyPluginUpdate.mockResolvedValue({ kind: "ok", jobId: "job1" });
    api.startPluginInstall.mockResolvedValue({ kind: "ok", jobId: "job1" });
@@ -708,7 +795,64 @@ index e28435f..cbb7ea2 100644
  function renderWith(plugins?: PluginView[], loadErrors?: string[]) {
    if (plugins || loadErrors) api.fetchPlugins.mockResolvedValue(list(plugins, loadErrors));
    return render(<PluginsSettings />);
-@@ -236,6 +252,30 @@ describe("installed plugins", () => {
+@@ -167,6 +186,56 @@ describe("installed plugins", () => {
+     expect(screen.getByText(/not granted/)).toBeTruthy();
+   });
+ 
++  describe("Nix approval", () => {
++    const hash = `sha256:${"0123456789abcdef".repeat(4)}`;
++    const declaration = `modules.development.aoe.pluginGrants."example.plugin" = "${hash}";`;
++    const pending = { ...EXAMPLE, nix_managed: true, source: null, granted: false, nix_grant_hash: hash };
++
++    it.each([false, true])("shows the reviewed declaration in read-only mode: %s", async (readOnly) => {
++      api.fetchPlugins.mockResolvedValue(list([pending]));
++      writeClipboard.mockResolvedValue(true);
++      render(<PluginsSettings readOnly={readOnly} />);
++      const card = within(await screen.findByTestId(`plugin-${pending.id}`));
++      expect(card.getByText(/replace its hash instead of adding a second entry/)).toBeTruthy();
++      expect(card.getByText(declaration)).toBeTruthy();
++      expect(card.getByText("AOE_DAEMON_URL")).toBeTruthy();
++      expect(card.getByText(/Use this declaration only if the tree hash matches/)).toBeTruthy();
++      expect(card.getByText(/Open the new URL if it changed; otherwise refresh this page/)).toBeTruthy();
++      await act(async () => fireEvent.click(card.getByRole("button", { name: "Copy Nix declaration" })));
++      expect(writeClipboard).toHaveBeenCalledWith(declaration);
++      expect(card.getByRole("status").textContent).toBe("Copied.");
++      expect(api.setPluginEnabled).not.toHaveBeenCalled();
++    });
++
++    it("selects just the declaration when clipboard access fails", async () => {
++      writeClipboard.mockResolvedValue(false);
++      renderWith([pending]);
++
++      const card = within(await screen.findByTestId(`plugin-${pending.id}`));
++      try {
++        await act(async () => fireEvent.click(card.getByRole("button", { name: "Copy Nix declaration" })));
++        expect(card.getByRole("status").textContent).toBe("Couldn't copy. Select and copy the declaration.");
++        expect(window.getSelection()?.toString()).toBe(declaration);
++      } finally {
++        window.getSelection()?.removeAllRanges();
++      }
++    });
++
++    it.each([
++      ["manual installation", { ...pending, nix_managed: false, source: EXAMPLE.source }, false],
++      ["approved installation", { ...pending, granted: true }, false],
++      ["older daemon", { ...pending, nix_grant_hash: undefined }, true],
++      ["missing hash", { ...pending, nix_grant_hash: null }, true],
++    ] as const)("does not offer a declaration for %s", async (_label, plugin, showsCli) => {
++      renderWith([plugin]);
++      const card = within(await screen.findByTestId(`plugin-${plugin.id}`));
++      expect(Boolean(card.queryByText("aoe plugin info example.plugin"))).toBe(showsCli);
++      expect(card.queryByRole("button", { name: "Copy Nix declaration" })).toBeNull();
++      expect(card.queryByText(declaration)).toBeNull();
++      expect(Boolean(card.queryByText(/Review the capabilities and the source pinned for that hash/))).toBe(showsCli);
++    });
++  });
++
+   it("styles the dev validation badge as a warning", async () => {
+     renderWith([{ ...EXAMPLE, id: "agent-of-empires.claude", validation: "dev", source: "/src/claude" }]);
+     const badge = await screen.findByTestId("plugin-validation-agent-of-empires.claude");
+@@ -236,6 +305,30 @@ describe("installed plugins", () => {
      fireEvent.click(await screen.findByLabelText("Enable Agent Status Detection"));
      expect(await screen.findByText("Dashboard is read-only.")).toBeTruthy();
    });
@@ -739,7 +883,7 @@ index e28435f..cbb7ea2 100644
  });
  
  describe("detail modal", () => {
-@@ -315,21 +355,26 @@ describe("detail modal", () => {
+@@ -315,21 +408,26 @@ describe("detail modal", () => {
  });
  
  describe("updates", () => {
@@ -780,7 +924,7 @@ index e28435f..cbb7ea2 100644
    const consentPreview = (over: Record<string, unknown> = {}): PluginUpdatePreviewResult =>
      ({
        kind: "ok",
-@@ -379,6 +424,50 @@ describe("updates", () => {
+@@ -379,6 +477,50 @@ describe("updates", () => {
      expect(screen.getByTestId("plugin-example.plugin").textContent).toContain("abc1234 → def5678");
    });
  
@@ -831,7 +975,7 @@ index e28435f..cbb7ea2 100644
    it("Check for updates surfaces a per-plugin error", async () => {
      outdated({ current: "", available: null, needs_update: false, error: "git not found" });
      renderWith();
-@@ -560,6 +649,81 @@ describe("marketplace", () => {
+@@ -560,6 +702,81 @@ describe("marketplace", () => {
      await waitFor(() => expect(screen.queryByTestId("plugin-install-consent-modal")).toBeNull());
      await screen.findByTestId("plugin-job-modal");
    });
@@ -913,7 +1057,7 @@ index e28435f..cbb7ea2 100644
    it("discloses plugin agent commands when they are the only install access", async () => {
      if (installConsent.kind !== "ok") throw new Error("expected an install consent fixture");
      api.previewPluginInstall.mockResolvedValue({
-@@ -647,33 +811,384 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -647,33 +864,384 @@ describe("marketplace suggestions badge and filter", () => {
      expect(api.discoverPlugins).toHaveBeenCalledTimes(1);
    });
  
@@ -1306,7 +1450,7 @@ index e28435f..cbb7ea2 100644
    it("explains an empty filtered list", async () => {
      api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [WIDGET] });
      renderWith();
-@@ -685,27 +1200,314 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -685,27 +1253,314 @@ describe("marketplace suggestions badge and filter", () => {
  });
  
  describe("uninstall and job progress", () => {
@@ -2013,20 +2157,22 @@ index 8b00309..6a7aca7 100644
    const rows = (mcpAccess?: string) => runtimeJson({ sessions: [{ id: "s1", mcp_access: mcpAccess }] });
  
 diff --git i/src/lib/api.ts w/src/lib/api.ts
-index cc89852..129e25a 100644
+index cc89852..da4c7b7 100644
 --- i/src/lib/api.ts
 +++ w/src/lib/api.ts
-@@ -796,6 +796,9 @@ export interface PluginView {
+@@ -796,6 +796,11 @@ export interface PluginView {
    icon_asset_url: string | null;
    enabled: boolean;
    builtin: boolean;
 +  nix_managed?: boolean;
++  /** Catalog source tree hash needed to approve an ungranted Nix-managed plugin. */
++  nix_grant_hash?: string | null;
 +  /** A Nix-managed copy can take over when this manual installation is removed. */
 +  nix_fallback?: boolean;
    /** Validation provenance: "builtin" | "featured" | "community" | "local" | "dev". */
    validation: string;
    source: string | null;
-@@ -879,14 +882,17 @@ export async function fetchPluginUpdates(): Promise<PluginUpdatesResult> {
+@@ -879,14 +884,17 @@ export async function fetchPluginUpdates(): Promise<PluginUpdatesResult> {
    }
  }
  
@@ -2047,7 +2193,7 @@ index cc89852..129e25a 100644
    /** The featured index marks the manifest as declaring `[suggestions]`. */
    suggestions: boolean;
    install_command: string;
-@@ -1137,9 +1143,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
+@@ -1137,9 +1145,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
   *  remote moved since the preview) surfaces as a failed job, which the UI
   *  recovers from by re-previewing. */
  export async function applyPluginUpdate(id: string, expectedFingerprint: string | null): Promise<PluginJobStartResult> {
@@ -2061,7 +2207,7 @@ index cc89852..129e25a 100644
  }
  
  /** Structured install disclosure (`POST /api/plugins/install/preview`),
-@@ -1189,28 +1196,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
+@@ -1189,28 +1198,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
   *  read_only / elevation_required is handled by the fetch interceptor). */
  export type PluginJobStartResult = { kind: "ok"; jobId: string } | { kind: "error"; message: string };
  
@@ -2093,8 +2239,11 @@ index cc89852..129e25a 100644
 +    "/api/plugins/install",
 +    jsonInit("POST", { source, expected_fingerprint: expectedFingerprint }, ACCEPT_JSON),
 +  );
-+}
-+
+ }
+ 
+-/** Start a host-side uninstall job for an installed external plugin. */
+-export async function startPluginUninstall(id: string): Promise<PluginJobStartResult> {
+-  return startPluginJob(`/api/plugins/${encodeURIComponent(id)}/uninstall`, {});
 +export interface PluginUninstallPlan {
 +  nix_fallback: boolean;
 +  fallback_available: boolean;
@@ -2123,11 +2272,8 @@ index cc89852..129e25a 100644
 +    (status) =>
 +      status === 200 ? "The Daemon did not return a valid uninstall plan." : `Uninstall preview failed (HTTP ${status}).`,
 +  );
- }
- 
--/** Start a host-side uninstall job for an installed external plugin. */
--export async function startPluginUninstall(id: string): Promise<PluginJobStartResult> {
--  return startPluginJob(`/api/plugins/${encodeURIComponent(id)}/uninstall`, {});
++}
++
 +/** Start a host-side uninstall job only if the confirmed plan still applies. */
 +export function startPluginUninstall(id: string, { epoch, ...plan }: PluginUninstallPlan): Promise<PluginJobStartResult> {
 +  return startPluginJob(pluginUninstallPath(id), jsonInit("PUT", plan, { ...ACCEPT_JSON, "aoe-runtime-epoch": epoch }));
