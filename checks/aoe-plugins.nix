@@ -59,6 +59,10 @@ let
     enableWeb = true;
     pluginGrants = { };
   };
+  ungrantedByOptionDefault = configure {
+    enableWeb = true;
+    pluginGrants = lib.mkOptionDefault { };
+  };
   explicitSubset = configure {
     plugins = [ github ];
     pluginGrants.${github} = packages.${github}.treeHash;
@@ -123,6 +127,7 @@ assert !(builtins.tryEval (toString unknown.aoePluginCatalog)).success;
 assert !(builtins.tryEval (toString unselectedGrant.aoePluginCatalog)).success;
 assert grantedByDefault.aoePluginCatalog.drvPath == explicitlyGranted.aoePluginCatalog.drvPath;
 assert grantedByDefault.aoePluginCatalog.drvPath != ungranted.aoePluginCatalog.drvPath;
+assert ungrantedByOptionDefault.aoePluginCatalog.drvPath == ungranted.aoePluginCatalog.drvPath;
 assert subset.aoePluginCatalog.drvPath == explicitSubset.aoePluginCatalog.drvPath;
 assert package.aoeUnwrapped.drvPath == ungranted.aoeUnwrapped.drvPath;
 assert package.aoePluginCatalog.drvPath != grantedByDefault.aoePluginCatalog.drvPath;

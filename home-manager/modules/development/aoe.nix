@@ -173,12 +173,12 @@ in
 
     pluginGrants = lib.mkOption {
       type = lib.types.nullOr (lib.types.attrsOf (lib.types.strMatching "sha256:[0-9a-f]{64}"));
-      default = null;
       description = ''
-        Capability grants for the package-managed catalog. Null grants every
-        selected plugin its pinned source tree hash, including after pin updates.
-        An explicit map replaces those grants; use an empty map for none.
-        Copy explicit grants from the dashboard or `aoe plugin info <id>`.
+        Capability grants for the package-managed catalog. When unset or null,
+        each selected plugin is granted its pinned source tree hash, including
+        after pin updates. An explicit map replaces those grants; use an empty
+        map for none.
+        For an explicit grant, use the `tree hash` from `aoe plugin info <id>`.
         If a manual copy takes precedence, use the Nix pin's `treeHash`.
         Apply Home Manager and restart the daemon. Grants cover source, not
         packaged executables or dependencies, and do not apply to manual copies.
