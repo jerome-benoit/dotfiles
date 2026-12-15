@@ -1,0 +1,23 @@
+# base: JustVugg/colibri 3f367b9bd0b426db1856948c0df94219e1b1a0b7
+# prerequisites: none
+# intent: give the DeepSeek V4 sub-Makefile the parent's HIP_ARCH list expansion and rocWMMA exclusion.
+# upstream: none
+# issues: none
+# removal: when Makefile.deepseek-v4 expands HIP_ARCH per target and derives COLI_HIP_NO_WMMA from the parent's NO_WMMA_ARCHS.
+diff --git a/c/Makefile.deepseek-v4 b/c/Makefile.deepseek-v4
+index 5c6949d..11a206e 100644
+--- a/c/Makefile.deepseek-v4
++++ b/c/Makefile.deepseek-v4
+@@ -260,7 +260,11 @@ NO_TC = 1
+ # sums taken at each 32's first lane, broadcasts of width 32). On for gfx11
+ # (measured there); HIP_ARCH=native leaves it off.
+ HIP_WAVE64 ?= $(if $(filter gfx11%,$(HIP_ARCH)),1,0)
+-V4_NVCCFLAGS = -O3 -std=c++20 --offload-arch=$(HIP_ARCH) $(if $(filter 1,$(HIP_WAVE64)),-mwavefrontsize64) -DCOLI_DSV4_NO_TC -D_GNU_SOURCE -fPIC
++# Mirror the parent Makefile: expand a space-separated HIP_ARCH list and pass
++# -DCOLI_HIP_NO_WMMA for archs without matrix cores, so multi-target builds and
++# gfx906/gfx103x do not fail inside rocWMMA.
++NO_WMMA_ARCHS = gfx803 gfx900 gfx902 gfx904 gfx906 gfx90c gfx1010 gfx1011 gfx1012 gfx1013 gfx1030 gfx1031 gfx1032 gfx1033 gfx1034 gfx1035 gfx1036 gfx1103
++V4_NVCCFLAGS = -O3 -std=c++20 $(foreach a,$(HIP_ARCH),--offload-arch=$(a)) $(if $(filter $(HIP_ARCH),$(NO_WMMA_ARCHS)),-DCOLI_HIP_NO_WMMA,) $(if $(filter 1,$(HIP_WAVE64)),-mwavefrontsize64) -DCOLI_DSV4_NO_TC -D_GNU_SOURCE -fPIC
+ CFLAGS += -DCOLI_V4_GPU_TIER -DCOLI_V4_HIP
+ V4_WIN_EXTRA_OBJS += backend_cuda_dsv4.o
+ LDFLAGS += -L$(ROCM_HOME)/lib -Wl,-rpath,$(ROCM_HOME)/lib -lamdhip64 -lstdc++

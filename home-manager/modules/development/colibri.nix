@@ -50,6 +50,7 @@ let
     preMake = "";
     makeArgs = "ARCH= METAL=1 OMPDIR=${colibriOmp}"; # ARCH= keeps the build portable (no -mcpu=native)
     installShaders = false;
+    rpathExtra = "";
   };
 
   cudaBuild =
@@ -91,6 +92,7 @@ let
         + " ${lib.escapeShellArg "V4_CUDA_GENCODE=${cudaPackages.flags.gencodeString}"}"
         + lib.optionalString (cudaPackages.cudaOlder "12.8") " NO_TC=1";
       installShaders = false;
+      rpathExtra = "";
     };
 
   archBaseline = if pkgs.stdenv.hostPlatform.isx86_64 then "x86-64-v3" else "armv8-a";
@@ -98,7 +100,8 @@ let
   rocmBuild =
     let
       rocmPackages = pkgs.rocmPackages;
-      # HIPCC resolves headers, the HIP runtime and device bitcode under ROCM_HOME.
+      # ROCM_HOME holds the HIP headers, runtime and device bitcode; clr's wrapped
+      # hipcc resolves its clang and device library path through its own env.
       rocmHome = pkgs.symlinkJoin {
         name = "colibri-rocm-home";
         paths = [
@@ -106,6 +109,7 @@ let
           rocmPackages.rocm-runtime
           rocmPackages.rocm-device-libs
           rocmPackages.clr
+          rocmPackages.rocwmma
         ];
       };
     in
@@ -115,6 +119,7 @@ let
         rocmPackages.rocm-runtime
         rocmPackages.rocm-device-libs
         rocmPackages.clr
+        rocmPackages.rocwmma
         pkgs.stdenv.cc.cc.lib
       ];
       extraNativeBuildInputs = [ pkgs.autoAddDriverRunpath ]; # RUNPATH += /run/opengl-driver/lib for libamdhip64.so.1
@@ -122,7 +127,7 @@ let
       installShaders = false;
       rpathExtra = "";
       makeArgs =
-        "ARCH=${archBaseline} HIP=1 ROCM_HOME=${rocmHome} HIPCC=${rocmPackages.hipcc}/bin/hipcc"
+        "ARCH=${archBaseline} HIP=1 ROCM_HOME=${rocmHome} HIPCC=${rocmPackages.clr}/bin/hipcc"
         + " HIP_ARCH=${lib.escapeShellArg (lib.concatStringsSep " " config.modules.core.gpu.rocmTargets)}";
     };
 
@@ -173,6 +178,10 @@ let
       # Remove when upstream selects the backend first, preserves profile precedence and tier opt-outs,
       # owns V4 cache sizing, and accepts the V4 launcher environment in strict mode.
       ../../../patches/colibri-gpu-launch-defaults.patch
+      # Workaround: the DeepSeek V4 sub-Makefile does not expand a HIP_ARCH list nor
+      # inherit the parent's rocWMMA exclusion.
+      # Remove when Makefile.deepseek-v4 does both itself.
+      ../../../patches/colibri-deepseek-v4-hip-arch.patch
     ]
     ++ lib.optionals (pkgs.stdenv.hostPlatform.isLinux && finalAttrs.doCheck) [
       # Workaround: upstream OpenMP sizing tests depend on the host CPU quota.
