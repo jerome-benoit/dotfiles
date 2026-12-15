@@ -49,6 +49,7 @@ let
     extraNativeBuildInputs = [ ];
     preMake = "";
     makeArgs = "ARCH= METAL=1 OMPDIR=${colibriOmp}"; # ARCH= keeps the build portable (no -mcpu=native)
+    installShaders = false;
   };
 
   cudaBuild =
@@ -89,14 +90,64 @@ let
         + " ${lib.escapeShellArg "CUDA_GENCODE=${cudaPackages.flags.gencodeString}"}"
         + " ${lib.escapeShellArg "V4_CUDA_GENCODE=${cudaPackages.flags.gencodeString}"}"
         + lib.optionalString (cudaPackages.cudaOlder "12.8") " NO_TC=1";
+      installShaders = false;
     };
 
   archBaseline = if pkgs.stdenv.hostPlatform.isx86_64 then "x86-64-v3" else "armv8-a";
+
+  rocmBuild =
+    let
+      rocmPackages = pkgs.rocmPackages;
+      # HIPCC resolves headers, the HIP runtime and device bitcode under ROCM_HOME.
+      rocmHome = pkgs.symlinkJoin {
+        name = "colibri-rocm-home";
+        paths = [
+          rocmPackages.hipcc
+          rocmPackages.rocm-runtime
+          rocmPackages.rocm-device-libs
+          rocmPackages.clr
+        ];
+      };
+    in
+    {
+      extraBuildInputs = [
+        rocmPackages.hipcc
+        rocmPackages.rocm-runtime
+        rocmPackages.rocm-device-libs
+        rocmPackages.clr
+        pkgs.stdenv.cc.cc.lib
+      ];
+      extraNativeBuildInputs = [ pkgs.autoAddDriverRunpath ]; # RUNPATH += /run/opengl-driver/lib for libamdhip64.so.1
+      preMake = "";
+      installShaders = false;
+      rpathExtra = "";
+      makeArgs =
+        "ARCH=${archBaseline} HIP=1 ROCM_HOME=${rocmHome} HIPCC=${rocmPackages.hipcc}/bin/hipcc"
+        + " HIP_ARCH=${lib.escapeShellArg (lib.concatStringsSep " " config.modules.core.gpu.rocmTargets)}";
+    };
+
+  vulkanBuild = {
+    extraBuildInputs = [
+      pkgs.vulkan-headers
+      pkgs.vulkan-loader
+      pkgs.stdenv.cc.cc.lib
+    ];
+    extraNativeBuildInputs = [
+      pkgs.shaderc
+      pkgs.autoAddDriverRunpath
+    ];
+    preMake = "";
+    installShaders = true; # engines load .spv at runtime; upstream install omits them
+    rpathExtra = "${lib.getLib pkgs.vulkan-loader}/lib"; # engines dlopen libvulkan.so.1 without linking it
+    makeArgs = "ARCH=${archBaseline} VK=1 GLSLC=${lib.getExe pkgs.shaderc}";
+  };
 
   cpuBuild = {
     extraBuildInputs = [ pkgs.stdenv.cc.cc.lib ]; # libgomp.so.1 in the runtime closure
     extraNativeBuildInputs = [ ];
     preMake = "";
+    installShaders = false;
+    rpathExtra = "";
     makeArgs = "ARCH=${archBaseline}"; # portable ISA baseline
   };
 
@@ -105,6 +156,10 @@ let
       darwinBuild
     else if config.modules.core.gpu.acceleration == "cuda" then
       cudaBuild
+    else if config.modules.core.gpu.acceleration == "rocm" then
+      rocmBuild
+    else if config.modules.core.gpu.acceleration == "vulkan" then
+      vulkanBuild
     else
       cpuBuild;
 
@@ -128,12 +183,19 @@ let
     nativeBuildInputs = build.extraNativeBuildInputs;
     nativeCheckInputs = [ pkgs.buildPackages.python3Minimal ];
     buildInputs = build.extraBuildInputs;
+    postFixup = lib.optionalString (build.rpathExtra != "") ''
+      find "$out/lib/colibri" -type f -perm -111 -exec patchelf --add-rpath ${build.rpathExtra} {} +
+    '';
 
     # Compile independently of the Python runtime and dashboard.
     buildPhase = ''
       runHook preBuild
       ${build.preMake}
       make -C c install ${build.makeArgs} DESTDIR=$out PREFIX= BINDIR=/bin LIBEXECDIR=/lib/colibri
+      ${lib.optionalString build.installShaders ''
+        mkdir -p "$out/lib/colibri/shaders"
+        cp c/shaders/*.spv "$out/lib/colibri/shaders/"
+      ''}
       runHook postBuild
     '';
 
@@ -255,7 +317,7 @@ in
       type = lib.types.package;
       default = colibriPackage;
       defaultText = lib.literalExpression "colibriPackage";
-      description = "colibri package (Metal on Darwin, CUDA on Linux when available, otherwise CPU)";
+      description = "colibri package (Metal on Darwin, CUDA/ROCm/Vulkan on Linux when available, otherwise CPU)";
     };
   };
 
