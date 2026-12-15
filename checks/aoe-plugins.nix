@@ -108,6 +108,19 @@ let
       '';
     };
   };
+  wrappedGrantedPackage = (withCatalog catalogWithoutGrants).overrideAttrs (previous: {
+    installPhase = previous.installPhase + ''
+      chmod u+w "$out/bin"
+      ln -sfn ${lib.getExe grantedByDefault} "$out/bin/aoe"
+    '';
+  });
+  catalogVerification =
+    name: package:
+    pkgs.writeShellScript name
+      (configFor {
+        inherit package;
+        pluginGrants = { };
+      }).home.activation.aoeVerifyCatalog.data;
   ungrantedByOptionDefault = configure {
     enableWeb = true;
     pluginGrants = lib.mkOptionDefault { };
@@ -260,6 +273,13 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         ];
       }
       ''
+        ${catalogVerification "check-aoe-catalog-match" ungranted}
+        if ${catalogVerification "check-aoe-catalog-mismatch" wrappedGrantedPackage} > catalog-error 2>&1; then
+          echo "AoE accepted a catalog not loaded by the resolved executable" >&2
+          exit 1
+        fi
+        grep -F "the resolved binary's plugin catalog does not match" catalog-error
+
         export HOME="$TMPDIR/home"
         # Keep the canonical daemon socket path below the Darwin sockaddr_un limit.
         XDG_CONFIG_HOME=$(mktemp -d /tmp/aoe-config.XXXXXX)

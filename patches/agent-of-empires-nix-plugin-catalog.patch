@@ -682,7 +682,7 @@ index 28efee1..0d65826 100644
 +    plugin_id: &str,
 +) -> Option<&'static crate::agents::AgentDef<'static>> {
 +    let native = crate::agents::native_definition(&instance.tool)?;
-+    if !instance.launch_invokes_resolved_agent_directly(native) {
++    if !instance.launch_invokes_host_path_agent_directly(native) {
 +        return None;
 +    }
 +    if instance
@@ -759,7 +759,18 @@ index 28efee1..0d65826 100644
      // Report each ambiguous name once, whichever branch consumes it.
      if let Err(error) = &own_claim {
          warn_ambiguous(&instance.tool, error);
-@@ -5010,3 +5171,67 @@
+@@ -1618,7 +1779,9 @@
+             Some(ReportRead::Absent) => {
+                 // A provider publishes just after its launch, so this gap is the
+                 // normal state and not something to warn about.
+-                if !in_launch_gap(instance) {
++                if !in_launch_gap(instance)
++                    && !plugin.is_some_and(|plugin| nix_companion_optional(plugin, tool))
++                {
+                     warn_unusable_report(
+                         &instance.id,
+                         tool,
+@@ -5010,3 +5173,67 @@
 +    #[test]
 +    fn nix_catalog_companion_integrations_keep_pane_status() {
 +        let mut plugin = report_plugin();
@@ -12803,6 +12814,66 @@ index 80a6a52..0ae1ec2 100644
              .map(|agent| agent.display_name)
              .collect();
          assert_eq!(tool_options, display_names);
+diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.rs
+--- i/src/session/instance/accessors.rs
++++ w/src/session/instance/accessors.rs
+@@ -552,33 +552,53 @@
+     pub(crate) fn launch_invokes_resolved_agent_directly(
+         &self,
+         agent: &crate::agents::AgentDef,
+     ) -> bool {
++        self.launch_invokes_program_directly(|program| program == agent.binary)
++    }
++
++    pub(crate) fn launch_invokes_host_path_agent_directly(
++        &self,
++        agent: &crate::agents::AgentDef,
++    ) -> bool {
++        self.launch_invokes_program_directly(|program| {
++            if program == agent.binary {
++                return true;
++            }
++            let path = std::path::Path::new(program);
++            !self.is_sandboxed()
++                && path.is_absolute()
++                && which::which(agent.binary)
++                    .ok()
++                    .and_then(|native| native.canonicalize().ok())
++                    .is_some_and(|native| path.canonicalize().is_ok_and(|path| path == native))
++        })
++    }
++
++    fn launch_invokes_program_directly(&self, matches: impl FnOnce(&str) -> bool) -> bool {
+         let contains_active_shell_syntax = Self::contains_active_shell_syntax;
+         let raw_command = self.get_tool_command();
+         let launch_extra_args = if self.command.is_empty() {
+             crate::session::config::quote_model_value_in_args(&self.extra_args)
+         } else {
+             self.extra_args.clone()
+         };
+         if raw_command.trim().is_empty()
+             || contains_active_shell_syntax(&raw_command)
+             || contains_active_shell_syntax(&launch_extra_args)
+         {
+             return false;
+         }
+         let Some(parsed_command) = parse_launch_command(&raw_command) else {
+             return false;
+         };
+         let mut words = parsed_command.words;
+         if let Ok(extra) = shell_words::split(&self.extra_args) {
+             words.extend(extra);
+         } else {
+             return false;
+         }
+-        words
+-            .first()
+-            .is_some_and(|executable| executable == agent.binary)
++        words.first().is_some_and(|program| matches(program))
+             && !words.iter().any(|word| word == "--")
+     }
+ 
+     /// The basename of the program this launch actually runs, which is the
 diff --git i/src/tui/home/input.rs w/src/tui/home/input.rs
 --- i/src/tui/home/input.rs
 +++ w/src/tui/home/input.rs

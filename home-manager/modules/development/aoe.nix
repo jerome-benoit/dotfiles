@@ -191,6 +191,7 @@ in
         grants. An explicit map replaces the defaults; use an empty map for none.
         Explicit selections and grants for a custom package require a matching
         `linkFarm` catalog and an unmodified `writeText` recipe for any grants file.
+        Activation verifies the catalog beside the resolved native `aoe` binary.
         For an explicit grant, use the `tree hash` from `aoe plugin info <id>`.
         If a manual copy takes precedence, use the Nix pin's `treeHash`.
         Apply Home Manager and restart the daemon. Grants cover source, not
@@ -290,6 +291,36 @@ in
         message = "aoe: explicit plugin selections and grants must match the installed package's catalog";
       }
     ];
+
+    home.activation.aoeVerifyCatalog =
+      lib.mkIf (cfg.package != null && (cfg.plugins != null || cfg.pluginGrants != null))
+        (
+          lib.hm.dag.entryBefore [ "writeBoundary" ] ''
+            (
+              exe=$(${lib.getExe' pkgs.coreutils "realpath"} -e -- ${lib.escapeShellArg (lib.getExe' cfg.package "aoe")})
+              bin=''${exe%/*}
+              package=''${bin%/*}
+              store=$(${lib.getExe' pkgs.coreutils "realpath"} -e -- ${lib.escapeShellArg builtins.storeDir})
+              if [[ ''${bin##*/} != bin || ''${package%/*} != "$store" ]]; then
+                echo "aoe: the resolved native binary must live in a store package's bin directory" >&2
+                exit 1
+              fi
+              case "$(${lib.getExe' pkgs.coreutils "od"} -An -tx1 -N4 -- "$exe")" in
+                " 7f 45 4c 46"|" cf fa ed fe"|" ca fe ba be"|" ca fe ba bf") ;;
+                *)
+                  echo "aoe: cannot verify the plugin catalog of a wrapper executable" >&2
+                  exit 1
+                  ;;
+              esac
+              catalog=$(${lib.getExe' pkgs.coreutils "realpath"} -e -- "$package/share/aoe/plugin-catalog" 2>/dev/null || true)
+              expected=${lib.escapeShellArg (if packageCatalog == null then "" else toString packageCatalog)}
+              if [[ "$catalog" != "$expected" ]]; then
+                echo "aoe: the resolved binary's plugin catalog does not match the configured catalog" >&2
+                exit 1
+              fi
+            )
+          ''
+        );
 
     home.activation.aoeConfig = lib.mkIf (cfg.package != null && cfg.defaultTool != null) (
       lib.hm.dag.entryAfter [ "writeBoundary" ] ''
