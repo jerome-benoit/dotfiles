@@ -203,6 +203,8 @@ let
       ../../../patches/colibri-openmp-cgroup-quota.patch
     ];
 
+    passthru = { inherit (build) makeArgs; };
+
     nativeBuildInputs = build.extraNativeBuildInputs;
     nativeCheckInputs = [ pkgs.buildPackages.python3Minimal ];
     buildInputs = build.extraBuildInputs;

@@ -175,6 +175,10 @@ let
       ];
     }).config.modules.development.colibri.package.engines;
   colibriPatches = (colibriEngines "x86_64-linux" { acceleration = "default"; }).patches;
+  colibriHipSyntax = colibriEngines "x86_64-linux" {
+    acceleration = "rocm";
+    rocmTargets = [ "gfx1201" ];
+  };
   colibriPlans =
     lib.concatLists (
       lib.mapAttrsToList
@@ -638,10 +642,12 @@ pkgs.runCommandLocal "check-gpu-integration"
     ${colibriPlanChecks}
     ${lib.optionalString (pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isx86_64) ''
       # Check the patched translation units without code generation, linking, or a GPU.
-      hipcc=${pkgs.rocmPackages.clr}/bin/hipcc
-      hipFlags=(-x hip --offload-arch=gfx1201 -fsyntax-only -nogpulib -I${pkgs.rocmPackages.rocwmma}/include)
-      "$hipcc" "''${hipFlags[@]}" -std=c++17 c/backend_cuda_ink.cu
-      "$hipcc" "''${hipFlags[@]}" -std=c++20 -DCOLI_DSV4_NO_TC -D_GNU_SOURCE c/backend_cuda_dsv4.cu
+      checkHipSyntax() {
+        make -C c TRIPLET=x86_64-linux UNAME_S=Linux UNAME_M=x86_64 ${colibriHipSyntax.makeArgs} \
+          --eval='override export HIPCC_COMPILE_FLAGS_APPEND += -fsyntax-only -nogpulib' "$@"
+      }
+      checkHipSyntax backend_cuda_ink.o
+      checkHipSyntax -f Makefile.deepseek-v4 backend_cuda_dsv4.o
       echo COLIBRI_HIP_SYNTAX_OK
     ''}
     echo COLIBRI_CUDA_TARGETS_OK
