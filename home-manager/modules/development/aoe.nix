@@ -24,6 +24,14 @@ let
       cfg.pluginGrants;
   unselectedGrants = lib.subtractLists pluginIds (builtins.attrNames pluginGrants);
   packageCatalog = cfg.package.aoePluginCatalog or null;
+  packageCatalogKnown = cfg.package == null || cfg.package ? aoePluginCatalog;
+  packageEntries = if packageCatalog == null then { } else packageCatalog.entries or null;
+  packagePluginEntries = lib.filter (lib.hasPrefix "plugins/") (builtins.attrNames packageEntries);
+  packageGrants =
+    if packageCatalog == null then
+      { }
+    else
+      builtins.fromJSON (packageEntries."grants.json".text or "null");
   pluginCatalog =
     if unknownPlugins != [ ] then
       throw "aoe: plugins unavailable on ${system}: ${lib.concatStringsSep ", " unknownPlugins}"
@@ -77,6 +85,9 @@ let
           };
           passthru =
             (previousAttrs.passthru or { })
+            // {
+              aoePluginCatalog = null;
+            }
             // lib.optionalAttrs cfg.enableWeb {
               inherit (pluginWebFrontend) npmDeps;
               aoeWebFrontend = pluginWebFrontend;
@@ -178,8 +189,8 @@ in
         Capability grants for the package-managed catalog. When unset or null,
         each selected plugin is granted its pinned source tree hash, including
         after pin updates. An explicit map replaces those grants; use an empty
-        map for none. An explicit map must match any catalog embedded in a
-        custom AoE package.
+        map for none. Explicit selections and grants for a custom AoE package
+        require catalog metadata and must match its packaged selection or grants.
         For an explicit grant, use the `tree hash` from `aoe plugin info <id>`.
         If a manual copy takes precedence, use the Nix pin's `treeHash`.
         Apply Home Manager and restart the daemon. Grants cover source, not
@@ -251,10 +262,20 @@ in
     assertions = [
       {
         assertion =
-          (cfg.plugins == null || cfg.plugins == [ ])
-          && (cfg.pluginGrants == null || (cfg.pluginGrants == { } && packageCatalog == null))
-          || (cfg.package != null && packageCatalog == pluginCatalog);
-        message = "aoe: explicit plugin selections and grants require the package-managed plugin catalog";
+          (cfg.plugins == null && cfg.pluginGrants == null)
+          || (
+            packageCatalogKnown
+            && packageEntries != null
+            && (
+              cfg.plugins == null
+              || (
+                unknownPlugins == [ ]
+                && packagePluginEntries == map (id: "plugins/${id}") (builtins.attrNames selectedPlugins)
+              )
+            )
+            && (cfg.pluginGrants == null || cfg.pluginGrants == packageGrants)
+          );
+        message = "aoe: explicit plugin selections and grants must match the installed package's catalog";
       }
     ];
 

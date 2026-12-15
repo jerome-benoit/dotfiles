@@ -27,14 +27,13 @@ let
       ];
     }).config;
   configure = settings: (configFor settings).modules.development.aoe.package;
+  accepts = settings: (builtins.tryEval (configFor settings).home.activationPackage.drvPath).success;
   acceptsOptOut =
     package:
-    (builtins.tryEval
-      (configFor {
-        inherit package;
-        pluginGrants = { };
-      }).home.activationPackage.drvPath
-    ).success;
+    accepts {
+      inherit package;
+      pluginGrants = { };
+    };
   freebuf = "agent-of-empires.aoe-freebuf";
   github = "agent-of-empires.github";
   kanban = "agent-of-empires.kanban";
@@ -71,6 +70,10 @@ let
   ungrantedByOptionDefault = configure {
     enableWeb = true;
     pluginGrants = lib.mkOptionDefault { };
+  };
+  ungrantedSubset = configure {
+    plugins = [ github ];
+    pluginGrants = { };
   };
   explicitSubset = configure {
     plugins = [ github ];
@@ -137,8 +140,19 @@ assert !(builtins.tryEval (toString unselectedGrant.aoePluginCatalog)).success;
 assert grantedByDefault.aoePluginCatalog.drvPath == explicitlyGranted.aoePluginCatalog.drvPath;
 assert grantedByDefault.aoePluginCatalog.drvPath != ungranted.aoePluginCatalog.drvPath;
 assert ungrantedByOptionDefault.aoePluginCatalog.drvPath == ungranted.aoePluginCatalog.drvPath;
+assert
+  !accepts {
+    package = grantedByDefault;
+    plugins = [ ];
+  };
+assert accepts {
+  package = grantedByDefault.aoeUnwrapped;
+  plugins = [ ];
+};
 assert !acceptsOptOut grantedByDefault;
+assert !acceptsOptOut grantedByDefault.outPath;
 assert acceptsOptOut ungranted;
+assert acceptsOptOut ungrantedSubset;
 assert acceptsOptOut grantedByDefault.aoeUnwrapped;
 assert subset.aoePluginCatalog.drvPath == explicitSubset.aoePluginCatalog.drvPath;
 assert package.aoeUnwrapped.drvPath == ungranted.aoeUnwrapped.drvPath;
