@@ -192,8 +192,8 @@ in
         the default package grants every selected plugin its pinned source tree
         hash, including after pin updates. A custom package keeps its embedded
         grants. An explicit map replaces the defaults; use an empty map for none.
-        Explicit selections and grants for a custom package require matching
-        catalog metadata.
+        Explicit selections and grants for a custom package require a matching
+        `linkFarm` catalog with an unmodified build recipe.
         For an explicit grant, use the `tree hash` from `aoe plugin info <id>`.
         If a manual copy takes precedence, use the Nix pin's `treeHash`.
         Apply Home Manager and restart the daemon. Grants cover source, not
@@ -270,6 +270,10 @@ in
             packageCatalogKnown
             && packageEntries != null
             && lib.all canonicalCatalogPath (builtins.attrNames packageEntries)
+            && (
+              packageCatalog == null
+              || packageCatalog.drvPath == (pkgs.linkFarm packageCatalog.name packageEntries).drvPath
+            )
             && (
               cfg.plugins == null
               || (

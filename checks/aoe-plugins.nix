@@ -93,6 +93,11 @@ let
     "plugins/${github}" = packages.${github};
     "./grants.json" = pkgs.writeText "aoe-plugin-grants.json" (builtins.toJSON githubGrant);
   };
+  catalogWithUnlistedGrants = catalogWithoutGrants.overrideAttrs (previous: {
+    buildCommand = previous.buildCommand + ''
+      ln -s ${pkgs.writeText "aoe-plugin-grants.json" (builtins.toJSON githubGrant)} grants.json
+    '';
+  });
   ungrantedByOptionDefault = configure {
     enableWeb = true;
     pluginGrants = lib.mkOptionDefault { };
@@ -181,6 +186,7 @@ assert acceptsOptOut ungranted;
 assert acceptsOptOut ungrantedSubset;
 assert acceptsOptOut (withCatalog catalogWithoutGrants);
 assert !acceptsOptOut (withCatalog aliasedGrantsCatalog);
+assert !acceptsOptOut (withCatalog catalogWithUnlistedGrants);
 assert accepts {
   package = withCatalog aggregateCatalog;
   pluginGrants = githubGrant;
