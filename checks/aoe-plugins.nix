@@ -108,12 +108,24 @@ let
       '';
     };
   };
-  wrappedGrantedPackage = (withCatalog catalogWithoutGrants).overrideAttrs (previous: {
-    installPhase = previous.installPhase + ''
-      chmod u+w "$out/bin"
-      ln -sfn ${lib.getExe grantedByDefault} "$out/bin/aoe"
-    '';
-  });
+  withForwardedExecutable =
+    wrap:
+    (withCatalog catalogWithoutGrants).overrideAttrs (previous: {
+      nativeBuildInputs = (previous.nativeBuildInputs or [ ]) ++ lib.optional wrap pkgs.makeBinaryWrapper;
+      installPhase = previous.installPhase + ''
+        chmod u+w "$out/bin"
+        rm "$out/bin/aoe"
+        ${if wrap then "makeBinaryWrapper" else "ln -s"} ${lib.getExe grantedByDefault} "$out/bin/aoe"
+      '';
+    });
+  catalogWithUnselectedGrant = pkgs.linkFarm "aoe-unselected-grant-catalog" {
+    "plugins/${github}" = packages.${github};
+    "grants.json" = pkgs.writeText "aoe-plugin-grants.json" (
+      builtins.toJSON {
+        ${kanban} = packages.${kanban}.treeHash;
+      }
+    );
+  };
   catalogVerification =
     name: package:
     pkgs.writeShellScript name
@@ -211,6 +223,12 @@ assert acceptsOptOut (withCatalog catalogWithoutGrants);
 assert !acceptsOptOut (withCatalog aliasedGrantsCatalog);
 assert !acceptsOptOut (withCatalog catalogWithUnlistedGrants);
 assert !acceptsOptOut (withCatalog catalogWithRewrittenGrants);
+assert
+  !accepts {
+    package = withCatalog catalogWithUnselectedGrant;
+    plugins = [ github ];
+    pluginGrants.${kanban} = packages.${kanban}.treeHash;
+  };
 assert accepts {
   package = withCatalog aggregateCatalog;
   pluginGrants = githubGrant;
@@ -274,11 +292,13 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
       }
       ''
         ${catalogVerification "check-aoe-catalog-match" ungranted}
-        if ${catalogVerification "check-aoe-catalog-mismatch" wrappedGrantedPackage} > catalog-error 2>&1; then
-          echo "AoE accepted a catalog not loaded by the resolved executable" >&2
-          exit 1
-        fi
-        grep -F "the resolved binary's plugin catalog does not match" catalog-error
+        for verify in ${catalogVerification "check-aoe-catalog-symlink-mismatch" (withForwardedExecutable false)} ${catalogVerification "check-aoe-catalog-wrapper-mismatch" (withForwardedExecutable true)}; do
+          if "$verify" > catalog-error 2>&1; then
+            echo "AoE accepted a catalog not loaded by the resolved executable" >&2
+            exit 1
+          fi
+          grep -F "the resolved binary's plugin catalog does not match" catalog-error
+        done
 
         export HOME="$TMPDIR/home"
         # Keep the canonical daemon socket path below the Darwin sockaddr_un limit.

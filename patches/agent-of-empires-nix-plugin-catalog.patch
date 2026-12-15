@@ -387,7 +387,7 @@ diff --git i/src/main.rs w/src/main.rs
 index 6ab443e..6d279a9 100644
 --- i/src/main.rs
 +++ w/src/main.rs
-@@ -58,9 +58,26 @@ fn serve_unavailable_error(cli: &Cli) -> Option<clap::Error> {
+@@ -58,10 +58,34 @@ fn serve_unavailable_error(cli: &Cli) -> Option<clap::Error> {
  }
  
  fn main() -> Result<()> {
@@ -414,8 +414,16 @@ index 6ab443e..6d279a9 100644
 -    let _ = args.next();
 +    let mut args = args.map(|arg| arg.into_string().unwrap());
      let helper = args.next();
++    if helper.as_deref() == Some("__nix-plugin-catalog") {
++        match agent_of_empires::plugin::nix_catalog::root() {
++            Some(path) => println!("catalog {}", path.display()),
++            None => println!("none"),
++        }
++        return Ok(());
++    }
      if helper.as_deref() == Some("__frozen-env") {
          return agent_of_empires::process::exec_frozen_environment();
+     }
 diff --git i/src/plugin/agent_integration.rs w/src/plugin/agent_integration.rs
 index 28efee1..0d65826 100644
 --- i/src/plugin/agent_integration.rs
@@ -574,7 +582,7 @@ index 28efee1..0d65826 100644
 +        Ok(None) => match alias_claim {
              Ok(None) => false,
              Ok(Some(_)) => true,
-@@ -1417,22 +1459,133 @@
+@@ -1417,22 +1459,140 @@
  fn configured_for(instance: &Instance, replies: bool) -> bool {
 -    eligible(instance)
 -        // The registry decides whether any plugin can want this session, so the
@@ -630,11 +638,7 @@ index 28efee1..0d65826 100644
 +        return PermissionReply::Unavailable;
 +    };
 +    let companion_optional = nix_companion_optional(plugin, &instance.tool);
-+    if companion_optional
-+        && instance
-+            .declared_agent()
-+            .is_some_and(|agent| agent.plugin_id() != plugin.id())
-+    {
++    if nix_claim_conflicts_with_launch(instance, plugin) {
 +        return PermissionReply::Terminal;
 +    }
 +    let report = read_report(
@@ -682,7 +686,7 @@ index 28efee1..0d65826 100644
 +    plugin_id: &str,
 +) -> Option<&'static crate::agents::AgentDef<'static>> {
 +    let native = crate::agents::native_definition(&instance.tool)?;
-+    if !instance.launch_invokes_host_path_agent_directly(native) {
++    if !instance.launch_invokes_native_agent_directly(native) {
 +        return None;
 +    }
 +    if instance
@@ -694,6 +698,13 @@ index 28efee1..0d65826 100644
 +    Some(native)
 +}
 +
++fn nix_claim_conflicts_with_launch(instance: &Instance, plugin: &super::LoadedPlugin) -> bool {
++    plugin.nix_managed()
++        && instance
++            .declared_agent()
++            .is_some_and(|agent| agent.plugin_id() != plugin.id())
++}
++
 +type StatusClaim<'a> = Result<Option<&'a super::LoadedPlugin>>;
 +
 +fn status_claims<'a>(
@@ -701,14 +712,18 @@ index 28efee1..0d65826 100644
 +    instance: &Instance,
 +    alias: &str,
 +) -> (StatusClaim<'a>, StatusClaim<'a>) {
-+    let own = provider(registry, &instance.tool);
++    let applicable = |tool: &str| {
++        provider(registry, tool)
++            .map(|claim| claim.filter(|plugin| !nix_claim_conflicts_with_launch(instance, plugin)))
++    };
++    let own = applicable(&instance.tool);
 +    if alias == instance.tool {
 +        return (own, Ok(None));
 +    }
 +    match own {
-+        Ok(None) => (own, provider(registry, alias)),
++        Ok(None) => (own, applicable(alias)),
 +        Ok(Some(plugin)) if plugin.nix_managed() => {
-+            let alias_claim = provider(registry, alias);
++            let alias_claim = applicable(alias);
 +            if custom_ownership(instance, &instance.tool) == CustomOwnership::Custom
 +                || alias_claim.as_ref().is_ok_and(|claim| claim.is_some_and(|p| !p.nix_managed()))
 +            {
@@ -724,7 +739,7 @@ index 28efee1..0d65826 100644
  /// Return a fresh verified provider snapshot when available.
  pub fn snapshot(instance: &Instance) -> Option<AgentIntegrationSnapshot> {
      if !eligible(instance) {
-@@ -1510,6 +1663,18 @@
+@@ -1510,6 +1670,18 @@
 +// Nix supplies the AoE manifests, not the companion extensions.
 +fn nix_companion_optional(plugin: &super::LoadedPlugin, tool: &str) -> bool {
 +    plugin.nix_managed()
@@ -743,7 +758,7 @@ index 28efee1..0d65826 100644
      plugin.manifest.agent_integrations.iter().any(|entry| {
          entry.tool == tool
              && entry
-@@ -1530,14 +1695,10 @@
+@@ -1530,14 +1702,10 @@
      let registry = super::registry();
 -    let own_claim = provider(&registry, &instance.tool);
      let alias = crate::tmux::status_rules::detection_tool(
@@ -759,7 +774,7 @@ index 28efee1..0d65826 100644
      // Report each ambiguous name once, whichever branch consumes it.
      if let Err(error) = &own_claim {
          warn_ambiguous(&instance.tool, error);
-@@ -1618,7 +1779,9 @@
+@@ -1618,7 +1786,9 @@
              Some(ReportRead::Absent) => {
                  // A provider publishes just after its launch, so this gap is the
                  // normal state and not something to warn about.
@@ -770,7 +785,7 @@ index 28efee1..0d65826 100644
                      warn_unusable_report(
                          &instance.id,
                          tool,
-@@ -5010,3 +5173,67 @@
+@@ -5010,3 +5180,67 @@
 +    #[test]
 +    fn nix_catalog_companion_integrations_keep_pane_status() {
 +        let mut plugin = report_plugin();
@@ -6341,7 +6356,7 @@ index cdfa925..29aeed4 100644
  pub mod install;
  pub use aoe_plugin_api::integrity;
  pub mod lockfile;
-+pub(crate) mod nix_catalog;
++pub mod nix_catalog;
  pub mod registry;
  pub mod source;
  pub mod update_check;
@@ -6666,7 +6681,7 @@ index 0000000..db2233d
 +    CATALOG.as_ref()
 +}
 +
-+pub(super) fn root() -> Option<&'static Path> {
++pub fn root() -> Option<&'static Path> {
 +    catalog().map(|catalog| catalog.root.as_path())
 +}
 +
@@ -12817,7 +12832,7 @@ index 80a6a52..0ae1ec2 100644
 diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.rs
 --- i/src/session/instance/accessors.rs
 +++ w/src/session/instance/accessors.rs
-@@ -552,33 +552,53 @@
+@@ -552,33 +552,63 @@
      pub(crate) fn launch_invokes_resolved_agent_directly(
          &self,
          agent: &crate::agents::AgentDef,
@@ -12825,7 +12840,7 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 +        self.launch_invokes_program_directly(|program| program == agent.binary)
 +    }
 +
-+    pub(crate) fn launch_invokes_host_path_agent_directly(
++    pub(crate) fn launch_invokes_native_agent_directly(
 +        &self,
 +        agent: &crate::agents::AgentDef,
 +    ) -> bool {
@@ -12833,13 +12848,23 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 +            if program == agent.binary {
 +                return true;
 +            }
-+            let path = std::path::Path::new(program);
-+            !self.is_sandboxed()
-+                && path.is_absolute()
-+                && which::which(agent.binary)
-+                    .ok()
-+                    .and_then(|native| native.canonicalize().ok())
-+                    .is_some_and(|native| path.canonicalize().is_ok_and(|path| path == native))
++            if self.is_sandboxed() {
++                return false;
++            }
++            let requested = std::path::Path::new(program);
++            let launched = if requested.is_absolute() {
++                requested
++            } else if let Some(path) = self.launch_executable.as_deref() {
++                path
++            } else {
++                return false;
++            };
++            launched.canonicalize().is_ok_and(|actual| {
++                launched
++                    .with_file_name(agent.binary)
++                    .canonicalize()
++                    .is_ok_and(|native| native == actual)
++            })
 +        })
 +    }
 +
