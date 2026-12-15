@@ -1,33 +1,35 @@
 # base: JustVugg/colibri 3f367b9bd0b426db1856948c0df94219e1b1a0b7
 # prerequisites: none
-# intent: make backend_cuda_ink.cu compile under hipcc: qualify host memcpy with std:: (HIP declares a __device__ memcpy) and use the maskless __shfl_down on AMD (HIP's __shfl_down_sync template requires a 64-bit mask).
+# intent: reuse Colibri's HIP compatibility header for Inkling's GPU kernel.
 # upstream: none
-# issues: https://github.com/JustVugg/colibri/issues/3393
-# removal: when backend_cuda_ink.cu routes through backend_gpu_compat.h or uses HIP-safe intrinsics directly.
---- a/c/backend_cuda_ink.cu	2026-12-15 23:36:13.334022801 +0100
-+++ b/c/backend_cuda_ink.cu	2026-12-15 23:36:13.367774476 +0100
-@@ -5,6 +5,7 @@
+# issues: none
+# removal: when the selected source compiles backend_cuda_ink.o with hipcc without this patch.
+diff --git a/c/backend_gpu_compat.h b/c/backend_gpu_compat.h
+--- a/c/backend_gpu_compat.h
++++ b/c/backend_gpu_compat.h
+@@ -96,6 +96,8 @@
+ #define cudaGetLastError         hipGetLastError
+ #define cudaPeekAtLastError      hipPeekAtLastError   /* cu_xb.cu */
+ #define cudaSetDevice            hipSetDevice
++#define cudaSetDeviceFlags       hipSetDeviceFlags
++#define cudaDeviceScheduleSpin   hipDeviceScheduleSpin
+ #define cudaGetDeviceCount       hipGetDeviceCount
+ #define cudaDeviceProp           hipDeviceProp_t
+ #define cudaGetDeviceProperties  hipGetDeviceProperties
+diff --git a/c/backend_cuda_ink.cu b/c/backend_cuda_ink.cu
+--- a/c/backend_cuda_ink.cu
++++ b/c/backend_cuda_ink.cu
+@@ -5,4 +5,9 @@
++#if defined(__HIP_PLATFORM_AMD__) || defined(__HIP__)
++#include "backend_gpu_compat.h"
++#else
  #include <cuda_runtime.h>
  #include <cuda_bf16.h>
- #include <stdio.h>
-+#include <cstring>
- #include "backend_cuda_ink.h"
- 
- static cudaStream_t g_st;
-@@ -66,7 +67,12 @@
-         float xb = __bfloat162float(__float2bfloat16(xs[i + 1]));
-         acc += __bfloat162float(wv.x) * xa + __bfloat162float(wv.y) * xb;
-     }
-+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIP__)
-+    /* HIP's __shfl_down_sync template demands a 64-bit mask; __shfl_down has none. */
-+    for (int off = 16; off; off >>= 1) acc += __shfl_down(acc, off);
-+#else
-     for (int off = 16; off; off >>= 1) acc += __shfl_down_sync(0xffffffffu, acc, off);
 +#endif
-     if (!lane) y[(size_t)s * O + o] = acc;
- }
- 
-@@ -85,13 +91,13 @@
++#include <cstring>
+ #include <stdio.h>
+ #include "backend_cuda_ink.h"
+@@ -85,14 +90,14 @@
              cudaMallocHost(&g_hy, yn * 2) != cudaSuccess) { g_dy = g_hy = nullptr; g_ycap = 0; return -1; }
          g_ycap = yn * 2;
      }
@@ -43,3 +45,4 @@
      return 0;
  }
  
+ static const ColiInkCudaOps g_ink_ops = {

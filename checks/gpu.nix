@@ -152,7 +152,7 @@ let
       flag = lib.findFirst (lib.hasPrefix "-DCMAKE_CUDA_ARCHITECTURES") "" package.cmakeFlags;
     in
     lib.splitString ";" (lib.last (lib.splitString "=" flag));
-  colibriBuildPhase =
+  colibriEngines =
     system: gpu:
     (lib.evalModules {
       specialArgs = {
@@ -173,7 +173,8 @@ let
           };
         }
       ];
-    }).config.modules.development.colibri.package.engines.buildPhase;
+    }).config.modules.development.colibri.package.engines;
+  colibriPatches = (colibriEngines "x86_64-linux" { acceleration = "default"; }).patches;
   colibriPlans =
     lib.concatLists (
       lib.mapAttrsToList
@@ -226,18 +227,6 @@ let
         gpu = throw "Metal must not evaluate CUDA policy";
       }
       {
-        name = "rocm";
-        system = "x86_64-linux";
-        backend = "rocm";
-        gpu = {
-          acceleration = "rocm";
-          rocmTargets = [
-            "gfx906"
-            "gfx1030"
-          ];
-        };
-      }
-      {
         name = "vulkan";
         system = "x86_64-linux";
         backend = "vulkan";
@@ -245,19 +234,55 @@ let
           acceleration = "vulkan";
         };
       }
-    ];
+    ]
+    ++
+      lib.mapAttrsToList
+        (
+          name:
+          {
+            targets,
+            noWmma ? false,
+            wave64 ? false,
+          }:
+          {
+            inherit name noWmma wave64;
+            system = "x86_64-linux";
+            backend = "rocm";
+            gpu = {
+              acceleration = "rocm";
+              rocmTargets = targets;
+            };
+          }
+        )
+        {
+          rocm-mixed = {
+            targets = [
+              "gfx906"
+              "gfx1030"
+              "gfx1201"
+            ];
+            noWmma = true;
+          };
+          rocm-rdna3 = {
+            targets = [ "gfx1102" ];
+            wave64 = true;
+          };
+          rocm-rdna4.targets = [ "gfx1201" ];
+        };
   colibriPlanChecks = lib.concatMapStringsSep "\n" (
     {
       name,
       system,
       gpu,
       backend,
+      noWmma ? false,
+      wave64 ? false,
     }:
     let
       isDarwin = platformPkgs.${system}.stdenv.hostPlatform.isDarwin;
       isCuda = backend == "cuda";
       cpuArch = if platformPkgs.${system}.stdenv.hostPlatform.isx86_64 then "x86-64-v3" else "armv8-a";
-      buildPhase = colibriBuildPhase system gpu;
+      buildPhase = (colibriEngines system gpu).buildPhase;
     in
     ''
       echo "Colibri install plan: ${system}/${name}"
@@ -266,7 +291,7 @@ let
         cp() { printf 'cp %s\n' "$*"; }
         mkdir() { :; }
         make() {
-          command make "$@" --dry-run NVCC=true TRIPLET=${system} \
+          command make "$@" --dry-run ${lib.optionalString isCuda "NVCC=true "}TRIPLET=${system} \
             UNAME_S=${if isDarwin then "Darwin" else "Linux"} \
             UNAME_M=${if isDarwin then "arm64" else lib.head (lib.splitString "-" system)}
         }
@@ -308,8 +333,29 @@ let
                 ''
               else if backend == "rocm" then
                 ''
-                  grep -- 'backend_cuda.cu' build-plan | grep -q -- '-DCOLI_HIP_NO_WMMA'
-                  grep -q -- '-lamdhip64' build-plan
+                  for source in backend_cuda backend_cuda_ink backend_cuda_dsv4; do
+                    compile=$(grep " -c $source.cu " build-plan)
+                    [[ $compile == *'/bin/hipcc"'* ]]
+                    for target in ${lib.escapeShellArgs gpu.rocmTargets}; do
+                      [[ $compile == *"--offload-arch=$target "* ]]
+                    done
+                    if [[ $compile == *-DCOLI_HIP_NO_WMMA* ]]; then
+                      test ${lib.boolToString noWmma} = true
+                    else
+                      test ${lib.boolToString noWmma} = false
+                    fi
+                  done
+                  v4Command=$(grep ' -c backend_cuda_dsv4.cu ' build-plan)
+                  [[ $v4Command == *-DCOLI_DSV4_NO_TC* ]]
+                  if [[ $v4Command == *-mwavefrontsize64* ]]; then
+                    test ${lib.boolToString wave64} = true
+                  else
+                    test ${lib.boolToString wave64} = false
+                  fi
+                  inkCommand=$(grep ' inkling.c .* -o inkling ' build-plan)
+                  [[ $inkCommand == *' backend_cuda_ink.o '* &&
+                     $inkCommand == *' cu_tier.o '* &&
+                     $inkCommand == *-lamdhip64* ]]
                 ''
               else if backend == "vulkan" then
                 ''
@@ -575,6 +621,7 @@ pkgs.runCommandLocal "check-gpu-integration"
       pkgs.bash
       pkgs.coreutils
       pkgs.gnumake
+      pkgs.patch
       pkgs.shellcheck
     ];
   }
@@ -585,6 +632,7 @@ pkgs.runCommandLocal "check-gpu-integration"
     # Discarded store references above are only printed by make's dry run.
     cp -R ${inputs.colibri}/c c
     chmod -R u+w c
+    ${lib.concatMapStringsSep "\n" (patch: "patch -p1 --fuzz=0 < ${patch}") colibriPatches}
     # Recursive dry runs need the parent-built objects to exist as placeholders.
     touch c/{backend_cuda,cuda_chain,cu_xb,cu_tier}.o
     ${colibriPlanChecks}
