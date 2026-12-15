@@ -1,4 +1,5 @@
 {
+  "renovate": "datasource=github-releases depName=nz365guy/cb365",
   "version": "0.4.9",
   "urlTemplate": "https://github.com/nz365guy/cb365/releases/download/v{version}/cb365_{version}_{platform}.tar.gz",
   "hashes": {
