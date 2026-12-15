@@ -3,7 +3,7 @@
 # intent: give the DeepSeek V4 sub-Makefile the parent's HIP_ARCH list expansion and rocWMMA exclusion.
 # upstream: none
 # issues: none
-# removal: when Makefile.deepseek-v4 expands HIP_ARCH per target and derives COLI_HIP_NO_WMMA from the parent's NO_WMMA_ARCHS.
+# removal: when Makefile.deepseek-v4 expands HIP_ARCH per target and mirrors the parent's NO_WMMA_ARCHS list.
 diff --git a/c/Makefile.deepseek-v4 b/c/Makefile.deepseek-v4
 index 5c6949d..11a206e 100644
 --- a/c/Makefile.deepseek-v4
