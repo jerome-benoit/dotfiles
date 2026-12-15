@@ -127,7 +127,8 @@ let
       rpathExtra = "";
       makeArgs =
         "ARCH=${archBaseline} HIP=1 ROCM_HOME=${rocmHome} HIPCC=${rocmPackages.clr}/bin/hipcc"
-        + " HIP_ARCH=${lib.escapeShellArg (lib.concatStringsSep " " config.modules.core.gpu.rocmTargets)}";
+        + " HIP_ARCH=${lib.escapeShellArg (lib.concatStringsSep " " config.modules.core.gpu.rocmTargets)}"
+        + " HIPCC_COMPILE_FLAGS_APPEND=${lib.escapeShellArg "-I${rocmHome}/include"}";
     };
 
   vulkanBuild = {
@@ -143,7 +144,9 @@ let
     preMake = "";
     installShaders = true; # engines load .spv at runtime; upstream install omits them
     rpathExtra = "${lib.getLib pkgs.vulkan-loader}/lib"; # engines dlopen libvulkan.so.1 without linking it
-    makeArgs = "ARCH=${archBaseline} VK=1 GLSLC=${lib.getExe pkgs.shaderc}";
+    makeArgs =
+      "ARCH=${archBaseline} VK=1 GLSLC=${lib.getExe pkgs.shaderc}"
+      + " EXTRA_CFLAGS=${lib.escapeShellArg "-I${lib.getDev pkgs.vulkan-headers}/include"}";
   };
 
   cpuBuild = {

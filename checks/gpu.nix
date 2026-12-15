@@ -263,7 +263,7 @@ let
       echo "Colibri install plan: ${system}/${name}"
       (
         runHook() { :; }
-        cp() { :; }
+        cp() { printf '%s\n' "$*"; }
         mkdir() { :; }
         make() {
           command make "$@" --dry-run NVCC=true TRIPLET=${system} \
