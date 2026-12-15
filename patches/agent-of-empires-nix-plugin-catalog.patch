@@ -9907,14 +9907,14 @@ diff --git i/src/server/api/sessions/cli_create.rs w/src/server/api/sessions/cli
          {
              body.command_override = command.to_owned();
          }
-@@ -547,7 +565,48 @@
+@@ -547,7 +565,70 @@
  #[cfg(test)]
  mod tests {
      use super::*;
 +
 +    #[test]
 +    #[ignore = "requires the default Nix plugin catalog"]
-+    #[serial_test::serial]
++    #[serial_test::serial(hook_base)]
 +    fn default_catalog_preserves_omp_cli_and_native_replies() {
 +        let catalog = std::env::var_os("AOE_TEST_DEFAULT_CATALOG").expect("default AoE catalog");
 +        let home = tempfile::tempdir().unwrap();
@@ -9929,6 +9929,28 @@ diff --git i/src/server/api/sessions/cli_create.rs w/src/server/api/sessions/cli
 +            assert!(registry.get(id).is_some_and(|plugin| plugin.nix_managed() && plugin.active()));
 +        }
 +        let _registry = crate::plugin::install_owned_test_registry(registry);
++        let (_hooks, _, _hook_dir) = crate::hooks::test_support::BaseGuard::ready();
++        let mut omp = crate::session::Instance::new("catalog-omp", home.path().to_str().unwrap());
++        omp.tool = "omp".into();
++        crate::session::builder::apply_agent_launch_config(
++            &mut omp, &crate::session::config::SessionConfig::default(),
++            "--model sonnet[1m]", "", Some(false),
++        );
++        assert!(omp.command.is_empty());
++        let prepared = omp.prepare_catalog_test_command().unwrap().unwrap();
++        assert!(prepared.contains("sonnet[1m]") && !prepared.contains("--model sonnet[1m]"),
++            "{prepared}");
++        use crate::plugin::agent_integration::{permission_reply, PermissionReply};
++        omp.status = crate::session::Status::Waiting;
++        assert!(matches!(permission_reply(&omp), PermissionReply::CompanionAbsent));
++        omp.command = "env FOO=1 omp 'a'".into();
++        omp.extra_args.clear();
++        omp.sandbox_info = Some(serde_json::from_value(serde_json::json!({
++            "enabled": true, "image": "test-image", "container_name": "catalog-omp"
++        })).unwrap());
++        assert!(matches!(permission_reply(&omp), PermissionReply::CompanionAbsent));
++        omp.command = "env FOO=1 other omp".into();
++        assert!(matches!(permission_reply(&omp), PermissionReply::Unavailable));
 +        for command in ["omp --model sonnet", "omp -- 'pi'", "env FOO=1 omp 'pi'"] {
 +            let body: CreateSessionBody = serde_json::from_value(serde_json::json!({
 +                "path": home.path(), "tool": "", "view": "terminal", "scratch": true
@@ -10297,6 +10319,43 @@ index 9dec410..73eebbc 100644
      namespace: String,
      tmux_socket: Option<String>,
      snapshots: watch::Sender<Option<Arc<PublishedSnapshot>>>,
+diff --git i/src/session/builder.rs w/src/session/builder.rs
+--- i/src/session/builder.rs
++++ w/src/session/builder.rs
+@@ -41,6 +41,7 @@
+     }
+ 
+     let command = match command_override {
++        "" if instance.command.is_empty() && uses_implicit_nix_omp(instance, session) => String::new(),
+         "" => session.resolve_tool_command(&instance.tool),
+         set => set.to_string(),
+     };
+@@ -49,6 +50,17 @@
+     }
+ 
+     instance.yolo_mode = yolo_mode.unwrap_or(session.yolo_mode_default);
++}
++
++// Keep the packaged native default implicit so launch and capture apply the
++// usual OMP argument handling. Explicit commands and manual providers keep
++// their existing configuration precedence.
++fn uses_implicit_nix_omp(instance: &Instance, session: &super::config::SessionConfig) -> bool {
++    instance.tool == "omp"
++        && instance.declared_agent_in(session).is_some_and(|agent| {
++            agent.allows_session_command_override()
++                && agent.contribution().command.as_deref() == Some("omp")
++        })
+ }
+ 
+ /// Parameters for creating a new session instance.
+@@ -1117,6 +1129,7 @@
+     if instance.command.trim().is_empty()
+         && crate::agents::get_agent(&params.tool).is_none()
+         && params.tool != crate::acp::quickstart::BUNDLED_AGENT
++        && !uses_implicit_nix_omp(&instance, &config.session)
+     {
+         bail!(
+             "No launch command resolved for custom agent '{}'. Config may have changed since validation.",
 diff --git i/src/session/config/mod.rs w/src/session/config/mod.rs
 index 211a679..caf8705 100644
 --- i/src/session/config/mod.rs
@@ -13189,7 +13248,7 @@ index 80a6a52..0ae1ec2 100644
 diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.rs
 --- i/src/session/instance/accessors.rs
 +++ w/src/session/instance/accessors.rs
-@@ -552,34 +552,141 @@
+@@ -552,34 +552,140 @@
      pub(crate) fn launch_invokes_resolved_agent_directly(
          &self,
          agent: &crate::agents::AgentDef,
@@ -13219,7 +13278,6 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 +            };
 +            if agent.binary == "omp" && names_program(program, "env") {
 +                return Self::is_omp_env_argv(words)
-+                    && !self.is_sandboxed()
 +                    && self.active_execution.is_none()
 +                    && self.launch_executable.is_none();
 +            }
@@ -13538,6 +13596,22 @@ diff --git i/src/tui/home/tests/live_send_mode.rs w/src/tui/home/tests/live_send
  }
  
  /// A lock-loss flag from the live-send worker (another window stole the size-owner lock)
+diff --git i/src/session/instance/launch_command.rs w/src/session/instance/launch_command.rs
+--- i/src/session/instance/launch_command.rs
++++ w/src/session/instance/launch_command.rs
+@@ -1163,6 +1163,12 @@
+     ) -> Result<PreparedLaunch> {
+         let file_watch = crate::file_watch::FileWatchService::noop();
+         self.prepare_launch_command_in(CaptureStorage::Profiles(&file_watch), expected_conversation)
++    }
++
++    #[cfg(test)]
++    pub(crate) fn prepare_catalog_test_command(&mut self) -> Result<Option<String>> {
++        self.prepare_launch_command(self.conversation_state())
++            .map(|launch| launch.command)
+     }
+ 
+     pub(super) fn prepare_launch_command_in(
 diff --git i/src/session/instance/ready.rs w/src/session/instance/ready.rs
 --- i/src/session/instance/ready.rs
 +++ w/src/session/instance/ready.rs
