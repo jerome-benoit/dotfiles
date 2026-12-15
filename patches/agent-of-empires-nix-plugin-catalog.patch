@@ -582,7 +582,7 @@ index 28efee1..0d65826 100644
 +        Ok(None) => match alias_claim {
              Ok(None) => false,
              Ok(Some(_)) => true,
-@@ -1417,22 +1459,173 @@
+@@ -1417,22 +1459,177 @@
  fn configured_for(instance: &Instance, replies: bool) -> bool {
 -    eligible(instance)
 -        // The registry decides whether any plugin can want this session, so the
@@ -757,8 +757,12 @@ index 28efee1..0d65826 100644
 +        Ok(None) => (own, applicable(alias)),
 +        Ok(Some(plugin)) if plugin.nix_managed() => {
 +            let alias_claim = applicable(alias);
++            let manual_alias = match &alias_claim {
++                Ok(claim) => claim.is_some_and(|plugin| !plugin.nix_managed()),
++                Err(_) => integration_claims(registry, alias).any(|plugin| !plugin.nix_managed()),
++            };
 +            if custom_ownership(instance, &instance.tool) == CustomOwnership::Custom
-+                || alias_claim.as_ref().is_ok_and(|claim| claim.is_some_and(|p| !p.nix_managed()))
++                || manual_alias
 +            {
 +                (Ok(None), alias_claim)
 +            } else {
@@ -772,7 +776,7 @@ index 28efee1..0d65826 100644
  /// Return a fresh verified provider snapshot when available.
  pub fn snapshot(instance: &Instance) -> Option<AgentIntegrationSnapshot> {
      if !eligible(instance) {
-@@ -1510,6 +1703,18 @@
+@@ -1510,6 +1707,18 @@
 +// Nix supplies the AoE manifests, not the companion extensions.
 +fn nix_companion_optional(plugin: &super::LoadedPlugin, tool: &str) -> bool {
 +    plugin.nix_managed()
@@ -791,7 +795,7 @@ index 28efee1..0d65826 100644
      plugin.manifest.agent_integrations.iter().any(|entry| {
          entry.tool == tool
              && entry
-@@ -1530,14 +1735,10 @@
+@@ -1530,14 +1739,10 @@
      let registry = super::registry();
 -    let own_claim = provider(&registry, &instance.tool);
      let alias = crate::tmux::status_rules::detection_tool(
@@ -807,7 +811,24 @@ index 28efee1..0d65826 100644
      // Report each ambiguous name once, whichever branch consumes it.
      if let Err(error) = &own_claim {
          warn_ambiguous(&instance.tool, error);
-@@ -1618,7 +1819,9 @@
+@@ -1593,12 +1798,15 @@
+         None
+     } else {
+         let read = plugin.and_then(|plugin| {
+-            match read_report(
++            match read_report_since(
+                 &instance.id,
+                 tool,
+                 plugin,
+                 instance.is_sandboxed(),
+                 active_launch(instance),
++                instance
++                    .capture_started_at
++                    .filter(|_| nix_companion_optional(plugin, tool)),
+             ) {
+                 Ok(read) => Some(read),
+                 Err(failure) => {
+@@ -1618,7 +1826,9 @@
              Some(ReportRead::Absent) => {
                  // A provider publishes just after its launch, so this gap is the
                  // normal state and not something to warn about.
@@ -818,7 +839,7 @@ index 28efee1..0d65826 100644
                      warn_unusable_report(
                          &instance.id,
                          tool,
-@@ -1789,8 +1992,19 @@
+@@ -1789,8 +1999,19 @@
      tool: &str,
      plugin: &super::LoadedPlugin,
      sandboxed: bool,
@@ -838,7 +859,7 @@ index 28efee1..0d65826 100644
      let Some(dir) =
          dir_guard::open_instance_dir_read_only(instance_id).map_err(ReportFailure::rejected)?
      else {
-@@ -1812,9 +2026,21 @@
+@@ -1812,9 +2033,21 @@
              )),
              false => Ok(ReportRead::Absent),
          };
@@ -861,7 +882,7 @@ index 28efee1..0d65826 100644
          return Err(ReportFailure::rejected(
              "integration report exceeds size limit",
          ));
-@@ -5010,3 +5236,103 @@
+@@ -5010,3 +5243,114 @@
 +    #[test]
 +    fn nix_catalog_companion_integrations_keep_pane_status() {
 +        let mut plugin = report_plugin();
@@ -945,6 +966,17 @@ index 28efee1..0d65826 100644
 +        let mut instance = Instance::new("replacement", "/tmp");
 +        instance.tool = "omp".into();
 +        instance.command = "alternative-omp".into();
++        assert!(terminal_permission_response(&instance, true).is_none());
++    }
++
++    #[test]
++    fn nix_catalog_replies_reject_a_conflicting_launch_record() {
++        let mut instance = Instance::new("conflicting-launch", "/tmp");
++        instance.tool = "opencode".into();
++        instance.launch_executable = Some(std::path::PathBuf::from("/"));
++        instance.command = "opencode --model provider/model".into();
++        assert!(terminal_permission_response(&instance, true).is_none());
++        instance.command = "nono run -- opencode".into();
 +        assert!(terminal_permission_response(&instance, true).is_none());
 +    }
 +
@@ -12944,7 +12976,7 @@ index 80a6a52..0ae1ec2 100644
 diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.rs
 --- i/src/session/instance/accessors.rs
 +++ w/src/session/instance/accessors.rs
-@@ -552,34 +552,84 @@
+@@ -552,34 +552,88 @@
      pub(crate) fn launch_invokes_resolved_agent_directly(
          &self,
          agent: &crate::agents::AgentDef,
@@ -12963,41 +12995,45 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 +            let Some(program) = words.first() else {
 +                return false;
 +            };
-+            if agent.binary == "opencode"
-+                && program == "nono"
-+                && words.get(1).is_some_and(|word| word == "run")
-+            {
-+                return words.iter().position(|word| word == "--").is_some_and(|index| {
-+                    words.get(index + 1).is_some_and(|word| word == agent.binary)
-+                });
-+            }
-+            if words.iter().any(|word| word == "--") {
++            let nono = agent.binary == "opencode" && program == "nono";
++            if nono {
++                if !words.get(1).is_some_and(|word| word == "run")
++                    || !words.iter().position(|word| word == "--").is_some_and(|index| {
++                        words.get(index + 1).is_some_and(|word| word == agent.binary)
++                    })
++                {
++                    return false;
++                }
++            } else if words.iter().any(|word| word == "--") {
 +                return false;
 +            }
-+            if program == agent.binary {
++            let recorded = self.launch_executable.as_deref();
++            if recorded.is_none() && (program == agent.binary || nono) {
 +                return true;
 +            }
 +            if self.is_sandboxed() {
 +                return false;
 +            }
 +            let requested = std::path::Path::new(program);
-+            let launched = if requested.is_absolute() {
-+                requested
-+            } else if let Some(path) = self.launch_executable.as_deref() {
-+                path
-+            } else {
++            if recorded.is_none() && !requested.is_absolute() {
 +                return false;
-+            };
-+            let Some(native) = which::which(agent.binary)
++            }
++            let entries = self.resolved_host_environment();
++            let path = crate::session::environment::resolve_host_environment_pairs(&entries)
++                .into_iter()
++                .rev()
++                .find_map(|(key, value)| (key == "PATH").then_some(value.into()))
++                .or_else(|| std::env::var_os("PATH"));
++            let launcher = if nono { "nono" } else { agent.binary };
++            let Some(native) = which::which_in(launcher, path, &self.project_path)
 +                .ok()
 +                .and_then(|path| path.canonicalize().ok())
 +            else {
 +                return false;
 +            };
-+            launched.canonicalize().is_ok_and(|actual| actual == native)
-+                && self.launch_executable.as_ref().is_none_or(|recorded| {
-+                    recorded.canonicalize().is_ok_and(|actual| actual == native)
-+                })
++            recorded.is_none_or(|path| path.canonicalize().is_ok_and(|actual| actual == native))
++                && (!requested.is_absolute()
++                    || requested.canonicalize().is_ok_and(|actual| actual == native))
 +        })
 +    }
 +
