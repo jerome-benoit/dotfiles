@@ -254,8 +254,8 @@ index 9aa3553..5697328 100644
 +            "  modules.development.aoe.pluginGrants.\"{}\" = \"{hash}\";",
 +            m.id
 +        );
-+        println!("Apply Home Manager. For a daemon started in the background by AoE, run `aoe serve --restart` from the new generation.");
-+        println!("Otherwise, relaunch it as before with the new generation's binary.");
++        println!("Apply Home Manager. Use the daemon's account and configuration environment.");
++        println!("From the new generation, run `aoe serve --restart` for an AoE-managed background daemon.\nOtherwise, relaunch it as before with the new generation's binary.");
 +    }
      Ok(())
  }

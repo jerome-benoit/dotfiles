@@ -50,7 +50,7 @@ index 02458da..f6f5235 100644
 +  return (
 +    <div className="mt-1 space-y-1 text-[12px] md:text-meta text-text-secondary">
 +      <p>
-+        On the daemon host, run the commands below as the daemon's user and with its configuration environment.
++        On the daemon host, use its account and configuration environment. Run <code>plugin info</code> without <code>AOE_DAEMON_URL</code> or <code>--daemon-url</code>.
 +      </p>
 +      {declaration ? (
 +        <>
@@ -792,7 +792,7 @@ index e28435f..082ffff 100644
  function renderWith(plugins?: PluginView[], loadErrors?: string[]) {
    if (plugins || loadErrors) api.fetchPlugins.mockResolvedValue(list(plugins, loadErrors));
    return render(<PluginsSettings />);
-@@ -167,6 +186,55 @@ describe("installed plugins", () => {
+@@ -167,6 +186,56 @@ describe("installed plugins", () => {
      expect(screen.getByText(/not granted/)).toBeTruthy();
    });
  
@@ -808,6 +808,7 @@ index e28435f..082ffff 100644
 +
 +      const card = within(await screen.findByTestId(`plugin-${pending.id}`));
 +      expect(card.getByText(declaration)).toBeTruthy();
++      expect(card.getByText("AOE_DAEMON_URL")).toBeTruthy();
 +      expect(card.getByText(/Use this declaration only if the tree hash matches/)).toBeTruthy();
 +      expect(card.getByText(/Open the new URL if it changed; otherwise refresh this page/)).toBeTruthy();
 +      await act(async () => fireEvent.click(card.getByRole("button", { name: "Copy Nix declaration" })));
@@ -848,7 +849,7 @@ index e28435f..082ffff 100644
    it("styles the dev validation badge as a warning", async () => {
      renderWith([{ ...EXAMPLE, id: "agent-of-empires.claude", validation: "dev", source: "/src/claude" }]);
      const badge = await screen.findByTestId("plugin-validation-agent-of-empires.claude");
-@@ -236,6 +304,30 @@ describe("installed plugins", () => {
+@@ -236,6 +305,30 @@ describe("installed plugins", () => {
      fireEvent.click(await screen.findByLabelText("Enable Agent Status Detection"));
      expect(await screen.findByText("Dashboard is read-only.")).toBeTruthy();
    });
@@ -879,7 +880,7 @@ index e28435f..082ffff 100644
  });
  
  describe("detail modal", () => {
-@@ -315,21 +407,26 @@ describe("detail modal", () => {
+@@ -315,21 +408,26 @@ describe("detail modal", () => {
  });
  
  describe("updates", () => {
@@ -920,7 +921,7 @@ index e28435f..082ffff 100644
    const consentPreview = (over: Record<string, unknown> = {}): PluginUpdatePreviewResult =>
      ({
        kind: "ok",
-@@ -379,6 +476,50 @@ describe("updates", () => {
+@@ -379,6 +477,50 @@ describe("updates", () => {
      expect(screen.getByTestId("plugin-example.plugin").textContent).toContain("abc1234 → def5678");
    });
  
@@ -971,7 +972,7 @@ index e28435f..082ffff 100644
    it("Check for updates surfaces a per-plugin error", async () => {
      outdated({ current: "", available: null, needs_update: false, error: "git not found" });
      renderWith();
-@@ -560,6 +701,81 @@ describe("marketplace", () => {
+@@ -560,6 +702,81 @@ describe("marketplace", () => {
      await waitFor(() => expect(screen.queryByTestId("plugin-install-consent-modal")).toBeNull());
      await screen.findByTestId("plugin-job-modal");
    });
@@ -1053,7 +1054,7 @@ index e28435f..082ffff 100644
    it("discloses plugin agent commands when they are the only install access", async () => {
      if (installConsent.kind !== "ok") throw new Error("expected an install consent fixture");
      api.previewPluginInstall.mockResolvedValue({
-@@ -647,33 +863,384 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -647,33 +864,384 @@ describe("marketplace suggestions badge and filter", () => {
      expect(api.discoverPlugins).toHaveBeenCalledTimes(1);
    });
  
@@ -1446,7 +1447,7 @@ index e28435f..082ffff 100644
    it("explains an empty filtered list", async () => {
      api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [WIDGET] });
      renderWith();
-@@ -685,27 +1252,314 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -685,27 +1253,314 @@ describe("marketplace suggestions badge and filter", () => {
  });
  
  describe("uninstall and job progress", () => {
