@@ -100,6 +100,7 @@ let
   rocmBuild =
     let
       rocmPackages = pkgs.rocmPackages;
+      hipcc = "${rocmPackages.clr}/bin/hipcc";
       # ROCM_HOME holds the HIP headers, runtime and device bitcode; clr's wrapped
       # hipcc resolves its clang and device library path through its own env.
       rocmHome = pkgs.symlinkJoin {
@@ -112,6 +113,18 @@ let
           rocmPackages.rocwmma
         ];
       };
+      # Workaround: backend_cuda_ink.cu and backend_cuda_dsv4.cu include CUDA headers
+      # (<cuda_runtime.h>, <cuda_fp8.h>, <cublasLt.h>, ...) directly instead of routing
+      # through backend_gpu_compat.h, so hipcc cannot compile them without these shims.
+      # Upstream's own ROCm recipe (JustVugg/colibri PR #1756) supplies the same set.
+      # Remove when the selected source compiles both files under hipcc directly.
+      cudaShims = pkgs.runCommand "colibri-cuda-shims" { } ''
+        mkdir -p "$out"
+        cp -r ${../../../patches/colibri-cuda-shims}/. "$out"/
+      '';
+      offloadArchs = lib.concatMapStringsSep " " (
+        a: "--offload-arch=${a}"
+      ) config.modules.core.gpu.rocmTargets;
     in
     {
       extraBuildInputs = [
@@ -126,9 +139,17 @@ let
       installShaders = false;
       rpathExtra = "";
       makeArgs =
-        "ARCH=${archBaseline} HIP=1 ROCM_HOME=${rocmHome} HIPCC=${rocmPackages.clr}/bin/hipcc"
+        "ARCH=${archBaseline} HIP=1 ROCM_HOME=${rocmHome} HIPCC=${hipcc}"
         + " HIP_ARCH=${lib.escapeShellArg (lib.concatStringsSep " " config.modules.core.gpu.rocmTargets)}"
-        + " HIPCC_COMPILE_FLAGS_APPEND=${lib.escapeShellArg "-I${rocmHome}/include"}";
+        + " HIPCC_COMPILE_FLAGS_APPEND=${lib.escapeShellArg "-I${rocmHome}/include"}"
+        # Workaround: the HIP=1 branch leaves the nvcc-only ink/dsv4 objects unset and the
+        # backend_cuda_{ink,dsv4}.o rules hardcode nvcc. Drive them through hipcc with the
+        # CUDA shims, wire inkling's objects in, and disable the NVIDIA-only tensor-core
+        # (cuBLASLt) paths. Mirrors upstream PR #1756; remove together with cudaShims.
+        + " NVCC=${hipcc}"
+        + " NVCCFLAGS=${lib.escapeShellArg "-I${cudaShims} ${offloadArchs} -O3 -fPIC -DCOLI_CUDA"}"
+        + " V4_NVCCFLAGS=${lib.escapeShellArg "-O3 -std=c++20 ${offloadArchs} -DCOLI_DSV4_NO_TC -D_GNU_SOURCE -fPIC -I${cudaShims}"}"
+        + " NO_TC=1";
     };
 
   vulkanBuild = {
@@ -187,6 +208,13 @@ let
       # Workaround: the HIP compatibility header lacks the pointer attribute API used by cu_xb.cu.
       # Remove when the selected source builds cu_xb.o with HIP without this patch.
       ../../../patches/colibri-hip-pointer-attributes.patch
+      # Workaround: the HIP=1 branch does not define INK_CUDA_OBJ, so inkling and its tests
+      # link without backend_cuda_ink.o/cu_tier.o and die on undefined cut_*/ink_cuda_* symbols.
+      # Remove when Makefile's HIP=1 branch sets INK_CUDA_OBJ itself.
+      ../../../patches/colibri-hip-ink-objects.patch
+      # Workaround: backend_cuda_ink.cu uses host memcpy and a 32-bit __shfl_down_sync mask,
+      # both invalid under hipcc. Remove when the file is HIP-safe.
+      ../../../patches/colibri-hip-ink-kernel.patch
     ]
     ++ lib.optionals (pkgs.stdenv.hostPlatform.isLinux && finalAttrs.doCheck) [
       # Workaround: upstream OpenMP sizing tests depend on the host CPU quota.

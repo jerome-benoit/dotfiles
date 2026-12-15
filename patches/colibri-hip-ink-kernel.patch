@@ -1,0 +1,45 @@
+# base: JustVugg/colibri 3f367b9bd0b426db1856948c0df94219e1b1a0b7
+# prerequisites: none
+# intent: make backend_cuda_ink.cu compile under hipcc: qualify host memcpy with std:: (HIP declares a __device__ memcpy) and use the maskless __shfl_down on AMD (HIP's __shfl_down_sync template requires a 64-bit mask).
+# upstream: none
+# issues: https://github.com/JustVugg/colibri/issues/3393
+# removal: when backend_cuda_ink.cu routes through backend_gpu_compat.h or uses HIP-safe intrinsics directly.
+--- a/c/backend_cuda_ink.cu	2026-12-15 23:36:13.334022801 +0100
++++ b/c/backend_cuda_ink.cu	2026-12-15 23:36:13.367774476 +0100
+@@ -5,6 +5,7 @@
+ #include <cuda_runtime.h>
+ #include <cuda_bf16.h>
+ #include <stdio.h>
++#include <cstring>
+ #include "backend_cuda_ink.h"
+ 
+ static cudaStream_t g_st;
+@@ -66,7 +67,12 @@
+         float xb = __bfloat162float(__float2bfloat16(xs[i + 1]));
+         acc += __bfloat162float(wv.x) * xa + __bfloat162float(wv.y) * xb;
+     }
++#if defined(__HIP_PLATFORM_AMD__) || defined(__HIP__)
++    /* HIP's __shfl_down_sync template demands a 64-bit mask; __shfl_down has none. */
++    for (int off = 16; off; off >>= 1) acc += __shfl_down(acc, off);
++#else
+     for (int off = 16; off; off >>= 1) acc += __shfl_down_sync(0xffffffffu, acc, off);
++#endif
+     if (!lane) y[(size_t)s * O + o] = acc;
+ }
+ 
+@@ -85,13 +91,13 @@
+             cudaMallocHost(&g_hy, yn * 2) != cudaSuccess) { g_dy = g_hy = nullptr; g_ycap = 0; return -1; }
+         g_ycap = yn * 2;
+     }
+-    memcpy(g_hx, x, xn);
++    std::memcpy(g_hx, x, xn);
+     cudaMemcpyAsync(g_dx, g_hx, xn, cudaMemcpyHostToDevice, g_st);
+     dim3 grid((unsigned)((O + 3) / 4), (unsigned)S);
+     mm_bf16_kernel<<<grid, 128, 0, g_st>>>((const __nv_bfloat16 *)W, g_dx, g_dy, I, O);
+     cudaMemcpyAsync(g_hy, g_dy, yn, cudaMemcpyDeviceToHost, g_st);
+     if (cudaStreamSynchronize(g_st) != cudaSuccess) return -1;
+-    memcpy(y, g_hy, yn);
++    std::memcpy(y, g_hy, yn);
+     return 0;
+ }
+ 

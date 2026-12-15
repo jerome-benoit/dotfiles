@@ -1,0 +1,17 @@
+# base: JustVugg/colibri 3f367b9bd0b426db1856948c0df94219e1b1a0b7
+# prerequisites: none
+# intent: define INK_CUDA_OBJ in the HIP=1 branch so inkling and its tests link the bf16 ink matrices (backend_cuda_ink.o) plus the CUDA/HIP objects.
+# upstream: none
+# issues: none
+# removal: when Makefile's HIP=1 branch sets INK_CUDA_OBJ itself (or the inkling link rule falls back to CUDA_OBJ).
+diff --git a/c/Makefile b/c/Makefile
+--- a/c/Makefile
++++ b/c/Makefile
+@@ -703,6 +703,7 @@
+ CFLAGS    += -DCOLI_CUDA
+ LDFLAGS   += -L$(ROCM_HOME)/lib -Wl,-rpath,$(ROCM_HOME)/lib -lamdhip64 -lstdc++
+ CUDA_OBJ   = backend_cuda.o cuda_chain.o cu_xb.o cu_tier.o
++INK_CUDA_OBJ = backend_cuda_ink.o $(CUDA_OBJ)
+ GPUCC      = $(HIPCC)
+ GPUFLAGS   = $(HIPCCFLAGS)
+ GPUCC_NAME = hipcc (set ROCM_HOME or HIPCC)
