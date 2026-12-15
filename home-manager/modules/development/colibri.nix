@@ -184,6 +184,9 @@ let
       # inherit the parent's rocWMMA exclusion.
       # Remove when Makefile.deepseek-v4 does both itself.
       ../../../patches/colibri-deepseek-v4-hip-arch.patch
+      # Workaround: the HIP compatibility header lacks the pointer attribute API used by cu_xb.cu.
+      # Remove when the selected source builds cu_xb.o with HIP without this patch.
+      ../../../patches/colibri-hip-pointer-attributes.patch
     ]
     ++ lib.optionals (pkgs.stdenv.hostPlatform.isLinux && finalAttrs.doCheck) [
       # Workaround: upstream OpenMP sizing tests depend on the host CPU quota.
