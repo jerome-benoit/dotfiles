@@ -9873,31 +9873,33 @@ diff --git i/src/server/api/sessions/cli_create.rs w/src/server/api/sessions/cli
      };
      // The bundled agent is not a registered tool, so the substring match below would
      // turn its name into the agent that owns its alias. Name it exactly first.
-@@ -333,9 +333,30 @@
-         body.tool = normalize_tool(command)
-             .or_else(|| plugin_tool(command))
-+            .or_else(|| {
-+                if !crate::session::Instance::is_omp_env_command(command) {
-+                    return None;
-+                }
-+                crate::plugin::agent_integration::declared_agent(
-+                    plugin_registry.clone(),
-+                    "omp",
-+                    configured_custom_agents.iter().copied(),
-+                )
-+                .filter(|agent| agent.allows_session_command_override())
-+                .map(|_| "omp".to_owned())
-+            })
-             .with_context(|| unknown_tool(&format!("Unknown tool in command: {command}")))?;
-+        let nix_native_default = !config.session.agent_command_override.get(&body.tool)
-+            .is_some_and(|command| !command.trim().is_empty())
-+            && !configured_custom_agents.contains(&body.tool.as_str())
-+            && crate::plugin::agent_integration::declared_agent(
+@@ -331,11 +331,29 @@
+     let explicit_tool = !body.tool.trim().is_empty() || options.command.is_some();
+     if let Some(command) = options.command.as_deref() {
+-        body.tool = normalize_tool(command)
+-            .or_else(|| plugin_tool(command))
+-            .with_context(|| unknown_tool(&format!("Unknown tool in command: {command}")))?;
++        let nix_omp_available = || {
++            crate::plugin::agent_integration::declared_agent(
 +                plugin_registry.clone(),
-+                &body.tool,
++                "omp",
 +                configured_custom_agents.iter().copied(),
 +            )
-+            .is_some_and(|agent| agent.allows_session_command_override());
++            .is_some_and(|agent| agent.allows_session_command_override())
++        };
++        let explicit_nix_omp =
++            crate::session::Instance::is_omp_launch_command(command) && nix_omp_available();
++        body.tool = if explicit_nix_omp {
++            "omp".to_owned()
++        } else {
++            normalize_tool(command)
++                .or_else(|| plugin_tool(command))
++                .with_context(|| unknown_tool(&format!("Unknown tool in command: {command}")))?
++        };
++        let nix_native_default = body.tool == "omp"
++            && !config.session.agent_command_override.get(&body.tool)
++                .is_some_and(|command| !command.trim().is_empty())
++            && (explicit_nix_omp || nix_omp_available());
          if command.trim().contains(' ')
              && body.command_override.is_empty()
 -            && config.session.resolve_tool_command(&body.tool).is_empty()
@@ -9905,7 +9907,7 @@ diff --git i/src/server/api/sessions/cli_create.rs w/src/server/api/sessions/cli
          {
              body.command_override = command.to_owned();
          }
-@@ -547,7 +568,48 @@
+@@ -547,7 +565,48 @@
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -9927,9 +9929,9 @@ diff --git i/src/server/api/sessions/cli_create.rs w/src/server/api/sessions/cli
 +            assert!(registry.get(id).is_some_and(|plugin| plugin.nix_managed() && plugin.active()));
 +        }
 +        let _registry = crate::plugin::install_owned_test_registry(registry);
-+        for command in ["omp --model sonnet", "env FOO=1 omp 'a'"] {
++        for command in ["omp --model sonnet", "omp -- 'pi'", "env FOO=1 omp 'pi'"] {
 +            let body: CreateSessionBody = serde_json::from_value(serde_json::json!({
-+                "path": home.path(), "view": "terminal", "scratch": true
++                "path": home.path(), "tool": "", "view": "terminal", "scratch": true
 +            })).unwrap();
 +            let (body, _) = resolve_host_creation(body, crate::daemon::CliCreationOptions {
 +                command: Some(command.into()),
@@ -13187,7 +13189,7 @@ index 80a6a52..0ae1ec2 100644
 diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.rs
 --- i/src/session/instance/accessors.rs
 +++ w/src/session/instance/accessors.rs
-@@ -552,34 +552,137 @@
+@@ -552,34 +552,141 @@
      pub(crate) fn launch_invokes_resolved_agent_directly(
          &self,
          agent: &crate::agents::AgentDef,
@@ -13272,9 +13274,13 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 +        })
 +    }
 +
-+    pub(crate) fn is_omp_env_command(command: &str) -> bool {
++    pub(crate) fn is_omp_launch_command(command: &str) -> bool {
 +        !Self::contains_active_shell_syntax(command)
-+            && parse_launch_command(command).is_some_and(|parsed| Self::is_omp_env_argv(&parsed.words))
++            && parse_launch_command(command).is_some_and(|parsed| {
++                parsed.words.first().is_some_and(|program| {
++                    std::path::Path::new(program).file_name().is_some_and(|name| name == "omp")
++                }) || Self::is_omp_env_argv(&parsed.words)
++            })
 +    }
 +
 +    fn is_omp_env_argv(words: &[String]) -> bool {
