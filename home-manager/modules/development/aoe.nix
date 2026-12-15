@@ -28,10 +28,10 @@ let
   packageEntries = if packageCatalog == null then { } else packageCatalog.entries or null;
   packagePluginEntries = lib.filter (lib.hasPrefix "plugins/") (builtins.attrNames packageEntries);
   packageGrants =
-    if packageCatalog == null then
-      { }
+    if packageEntries ? "grants.json" then
+      builtins.fromJSON (packageEntries."grants.json".text or "null")
     else
-      builtins.fromJSON (packageEntries."grants.json".text or "null");
+      { };
   pluginCatalog =
     if unknownPlugins != [ ] then
       throw "aoe: plugins unavailable on ${system}: ${lib.concatStringsSep ", " unknownPlugins}"
@@ -187,10 +187,11 @@ in
       type = lib.types.nullOr (lib.types.attrsOf (lib.types.strMatching "sha256:[0-9a-f]{64}"));
       description = ''
         Capability grants for the package-managed catalog. When unset or null,
-        each selected plugin is granted its pinned source tree hash, including
-        after pin updates. An explicit map replaces those grants; use an empty
-        map for none. Explicit selections and grants for a custom AoE package
-        require catalog metadata and must match its packaged selection or grants.
+        the default package grants every selected plugin its pinned source tree
+        hash, including after pin updates. A custom package keeps its embedded
+        grants. An explicit map replaces the defaults; use an empty map for none.
+        Explicit selections and grants for a custom package require matching
+        catalog metadata.
         For an explicit grant, use the `tree hash` from `aoe plugin info <id>`.
         If a manual copy takes precedence, use the Nix pin's `treeHash`.
         Apply Home Manager and restart the daemon. Grants cover source, not

@@ -453,6 +453,33 @@ index 28efee1..0d65826 100644
  }
  
  /// The launch command and ready markers the declaration owning `tool` provides,
+@@ -1510,6 +1517,11 @@
+ /// Whether the declaration that owns `tool` reads panes when it has no report,
+ /// which is what `detection.mode = "native_or_pane"` asks for.
+ fn declares_pane_fallback(plugin: &super::LoadedPlugin, tool: &str) -> bool {
++    // The Nix package does not install the OpenCode companion.
++    // Keep pane status when the companion has not provided a usable report.
++    if plugin.nix_managed() && plugin.id() == "agent-of-empires.opencode" && tool == "opencode" {
++        return true;
++    }
+     plugin.manifest.agent_integrations.iter().any(|entry| {
+         entry.tool == tool
+             && entry
+@@ -5010,3 +5022,14 @@
++    #[test]
++    fn nix_catalog_opencode_keeps_pane_status_without_companion() {
++        let mut plugin = report_plugin();
++        plugin.manifest.id = aoe_plugin_api::PluginId::new("agent-of-empires.opencode").unwrap();
++        plugin.manifest.agent_integrations[0].tool = "opencode".into();
++        assert!(!declares_pane_fallback(&plugin, "opencode"));
++        plugin.validation = super::super::registry::ValidationState::NixFeatured;
++        assert!(declares_pane_fallback(&plugin, "opencode"));
++        assert!(!declares_pane_fallback(&plugin, "freebuf"));
++    }
++
+     fn report_failure(tool: &str, plugin: &super::super::LoadedPlugin) -> ReportFailure {
+         read_report("host-test", tool, plugin, false, None)
+             .expect_err("the report must be unusable")
 diff --git i/src/plugin/auto_update.rs w/src/plugin/auto_update.rs
 index d5651a0..bce5acc 100644
 --- i/src/plugin/auto_update.rs

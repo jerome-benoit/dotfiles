@@ -67,6 +67,19 @@ let
     enableWeb = true;
     pluginGrants = { };
   };
+  catalogWithoutGrants = pkgs.linkFarm "aoe-catalog-without-grants" (
+    removeAttrs grantedByDefault.aoePluginCatalog.entries [ "grants.json" ]
+  );
+  packageWithoutGrantsFile = grantedByDefault.overrideAttrs (previous: {
+    installPhase =
+      builtins.replaceStrings
+        [ (builtins.unsafeDiscardStringContext (toString grantedByDefault.aoePluginCatalog)) ]
+        [ (toString catalogWithoutGrants) ]
+        previous.installPhase;
+    passthru = previous.passthru // {
+      aoePluginCatalog = catalogWithoutGrants;
+    };
+  });
   ungrantedByOptionDefault = configure {
     enableWeb = true;
     pluginGrants = lib.mkOptionDefault { };
@@ -153,6 +166,7 @@ assert !acceptsOptOut grantedByDefault;
 assert !acceptsOptOut grantedByDefault.outPath;
 assert acceptsOptOut ungranted;
 assert acceptsOptOut ungrantedSubset;
+assert acceptsOptOut packageWithoutGrantsFile;
 assert acceptsOptOut grantedByDefault.aoeUnwrapped;
 assert subset.aoePluginCatalog.drvPath == explicitSubset.aoePluginCatalog.drvPath;
 assert package.aoeUnwrapped.drvPath == ungranted.aoeUnwrapped.drvPath;
