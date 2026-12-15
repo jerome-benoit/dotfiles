@@ -882,7 +882,7 @@ index 28efee1..0d65826 100644
          return Err(ReportFailure::rejected(
              "integration report exceeds size limit",
          ));
-@@ -5010,3 +5243,165 @@
+@@ -5010,3 +5243,190 @@
 +    #[test]
 +    fn nix_catalog_companion_integrations_keep_pane_status() {
 +        let mut plugin = report_plugin();
@@ -1003,6 +1003,31 @@ index 28efee1..0d65826 100644
 +        })).unwrap());
 +        assert!(terminal_permission_response(&instance, true).is_some());
 +        instance.launch_executable = Some(replacement);
++        assert!(terminal_permission_response(&instance, true).is_none());
++    }
++
++    #[test]
++    fn nix_catalog_replies_use_the_recorded_host_launch() {
++        let directory = tempfile::tempdir().unwrap();
++        let launcher = directory.path().join("opencode");
++        std::fs::write(&launcher, []).unwrap();
++        let mut instance = Instance::new("daemon-opencode", "/tmp");
++        instance.tool = "opencode".into();
++        instance.command = "opencode --model provider/model".into();
++        instance.launch_executable = Some(launcher);
++        assert!(terminal_permission_response(&instance, true).is_none());
++        instance.active_execution = Some(serde_json::from_value(serde_json::json!({
++            "launch_id": "daemon-opencode",
++            "binding": {
++                "agent": "opencode",
++                "stores": [],
++                "cwd": "/tmp",
++                "cwd_filesystem": "host",
++                "filesystem": "host"
++            }
++        })).unwrap());
++        assert!(terminal_permission_response(&instance, true).is_some());
++        instance.launch_executable = Some(directory.path().join("not-opencode"));
 +        assert!(terminal_permission_response(&instance, true).is_none());
 +    }
 +
@@ -13027,7 +13052,7 @@ index 80a6a52..0ae1ec2 100644
 diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.rs
 --- i/src/session/instance/accessors.rs
 +++ w/src/session/instance/accessors.rs
-@@ -552,34 +552,108 @@
+@@ -552,34 +552,94 @@
      pub(crate) fn launch_invokes_resolved_agent_directly(
          &self,
          agent: &crate::agents::AgentDef,
@@ -13058,50 +13083,36 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 +            } else if words.iter().any(|word| word == "--") {
 +                return false;
 +            }
-+            let recorded = self.launch_executable.as_deref();
-+            if recorded.is_none() && (program == agent.binary || nono) {
-+                return true;
-+            }
-+            if self.is_sandboxed() {
-+                return false;
-+            }
-+            let requested = std::path::Path::new(program);
-+            if requested.is_absolute()
-+                && requested.file_name().is_some_and(|name| name == agent.binary)
-+                && self.active_execution.as_ref().is_some_and(|execution| {
-+                    execution.container.is_none() && execution.binding.agent == agent.name
-+                })
-+            {
-+                // This host launch already resolved the native agent and its executable.
-+                return recorded.and_then(|path| path.canonicalize().ok()).is_some_and(|path| {
-+                    requested.canonicalize().is_ok_and(|actual| actual == path)
-+                });
-+            }
-+            if recorded.is_none() && !requested.is_absolute() {
-+                return false;
-+            }
-+            let path = assignments
-+                .iter()
-+                .rev()
-+                .find_map(|(key, value)| (key == "PATH").then(|| std::ffi::OsString::from(value)))
-+                .or_else(|| {
-+                    let entries = self.resolved_host_environment();
-+                    crate::session::environment::resolve_host_environment_pairs(&entries)
-+                        .into_iter()
-+                        .rev()
-+                        .find_map(|(key, value)| (key == "PATH").then_some(value.into()))
-+                })
-+                .or_else(|| std::env::var_os("PATH"));
 +            let launcher = if nono { "nono" } else { agent.binary };
-+            let Some(native) = which::which_in(launcher, path, &self.project_path)
-+                .ok()
-+                .and_then(|path| path.canonicalize().ok())
-+            else {
-+                return false;
++            let requested = std::path::Path::new(program);
++            let Some(recorded) = self.launch_executable.as_deref() else {
++                return program == launcher;
 +            };
-+            recorded.is_none_or(|path| path.canonicalize().is_ok_and(|actual| actual == native))
-+                && (!requested.is_absolute()
-+                    || requested.canonicalize().is_ok_and(|actual| actual == native))
++            if self.is_sandboxed() || !recorded.is_absolute() {
++                return false;
++            }
++            let same_executable = |expected: &std::path::Path| {
++                recorded.canonicalize().ok().is_some_and(|actual| {
++                    expected.canonicalize().is_ok_and(|expected| actual == expected)
++                })
++            };
++            let host_binding = self.active_execution.as_ref().is_some_and(|execution| {
++                execution.container.is_none() && execution.binding.agent == agent.name
++            });
++            if requested.is_absolute() {
++                return host_binding
++                    && requested.file_name().is_some_and(|name| name == launcher)
++                    && same_executable(requested);
++            }
++            if program != launcher {
++                return false;
++            }
++            if let Some((_, path)) = assignments.iter().rev().find(|(key, _)| key == "PATH") {
++                return which::which_in(launcher, Some(path), &self.project_path)
++                    .is_ok_and(|expected| same_executable(&expected));
++            }
++            // The launching process may have a different PATH from the TUI.
++            host_binding && recorded.file_name().is_some_and(|name| name == launcher)
 +        })
 +    }
 +
