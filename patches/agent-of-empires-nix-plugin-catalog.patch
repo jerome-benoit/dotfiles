@@ -882,7 +882,7 @@ index 28efee1..0d65826 100644
          return Err(ReportFailure::rejected(
              "integration report exceeds size limit",
          ));
-@@ -5010,3 +5243,140 @@
+@@ -5010,3 +5243,165 @@
 +    #[test]
 +    fn nix_catalog_companion_integrations_keep_pane_status() {
 +        let mut plugin = report_plugin();
@@ -1001,6 +1001,31 @@ index 28efee1..0d65826 100644
 +                "filesystem": "host"
 +            }
 +        })).unwrap());
++        assert!(terminal_permission_response(&instance, true).is_some());
++        instance.launch_executable = Some(replacement);
++        assert!(terminal_permission_response(&instance, true).is_none());
++    }
++
++    #[test]
++    fn nix_catalog_replies_use_the_last_inline_path() {
++        use std::os::unix::fs::PermissionsExt;
++
++        let directory = tempfile::tempdir().unwrap();
++        let other_directory = tempfile::tempdir().unwrap();
++        let executable = directory.path().join("opencode");
++        let replacement = other_directory.path().join("opencode");
++        for path in [&executable, &replacement] {
++            std::fs::write(path, []).unwrap();
++            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
++        }
++        let mut instance = Instance::new("inline-path-opencode", "/tmp");
++        instance.tool = "opencode".into();
++        instance.command = format!(
++            "PATH={} PATH={} opencode",
++            shell_words::quote(&other_directory.path().to_string_lossy()),
++            shell_words::quote(&directory.path().to_string_lossy()),
++        );
++        instance.launch_executable = Some(executable);
 +        assert!(terminal_permission_response(&instance, true).is_some());
 +        instance.launch_executable = Some(replacement);
 +        assert!(terminal_permission_response(&instance, true).is_none());
@@ -13002,12 +13027,12 @@ index 80a6a52..0ae1ec2 100644
 diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.rs
 --- i/src/session/instance/accessors.rs
 +++ w/src/session/instance/accessors.rs
-@@ -552,34 +552,99 @@
+@@ -552,34 +552,108 @@
      pub(crate) fn launch_invokes_resolved_agent_directly(
          &self,
          agent: &crate::agents::AgentDef,
      ) -> bool {
-+        self.launch_matches_argv(|words| {
++        self.launch_matches_argv(|words, _| {
 +            words.first().is_some_and(|program| program == agent.binary)
 +                && !words.iter().any(|word| word == "--")
 +        })
@@ -13017,7 +13042,7 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 +        &self,
 +        agent: &crate::agents::AgentDef,
 +    ) -> bool {
-+        self.launch_matches_argv(|words| {
++        self.launch_matches_argv(|words, assignments| {
 +            let Some(program) = words.first() else {
 +                return false;
 +            };
@@ -13055,11 +13080,17 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 +            if recorded.is_none() && !requested.is_absolute() {
 +                return false;
 +            }
-+            let entries = self.resolved_host_environment();
-+            let path = crate::session::environment::resolve_host_environment_pairs(&entries)
-+                .into_iter()
++            let path = assignments
++                .iter()
 +                .rev()
-+                .find_map(|(key, value)| (key == "PATH").then_some(value.into()))
++                .find_map(|(key, value)| (key == "PATH").then(|| std::ffi::OsString::from(value)))
++                .or_else(|| {
++                    let entries = self.resolved_host_environment();
++                    crate::session::environment::resolve_host_environment_pairs(&entries)
++                        .into_iter()
++                        .rev()
++                        .find_map(|(key, value)| (key == "PATH").then_some(value.into()))
++                })
 +                .or_else(|| std::env::var_os("PATH"));
 +            let launcher = if nono { "nono" } else { agent.binary };
 +            let Some(native) = which::which_in(launcher, path, &self.project_path)
@@ -13074,7 +13105,10 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 +        })
 +    }
 +
-+    fn launch_matches_argv(&self, matches: impl FnOnce(&[String]) -> bool) -> bool {
++    fn launch_matches_argv(
++        &self,
++        matches: impl FnOnce(&[String], &[(String, String)]) -> bool,
++    ) -> bool {
          let contains_active_shell_syntax = Self::contains_active_shell_syntax;
          let raw_command = self.get_tool_command();
          let launch_extra_args = if self.command.is_empty() {
@@ -13101,7 +13135,7 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 -            .first()
 -            .is_some_and(|executable| executable == agent.binary)
 -            && !words.iter().any(|word| word == "--")
-+        matches(&words)
++        matches(&words, &parsed_command.assignments)
      }
  
      /// The basename of the program this launch actually runs, which is the
