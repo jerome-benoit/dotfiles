@@ -89,6 +89,10 @@ let
     plugins = pkgs.linkFarm "aoe-aggregate-plugins" { ${github} = packages.${github}; };
     "grants.json" = pkgs.writeText "aoe-plugin-grants.json" (builtins.toJSON githubGrant);
   };
+  aliasedGrantsCatalog = pkgs.linkFarm "aoe-aliased-grants-catalog" {
+    "plugins/${github}" = packages.${github};
+    "./grants.json" = pkgs.writeText "aoe-plugin-grants.json" (builtins.toJSON githubGrant);
+  };
   ungrantedByOptionDefault = configure {
     enableWeb = true;
     pluginGrants = lib.mkOptionDefault { };
@@ -176,6 +180,7 @@ assert !acceptsOptOut grantedByDefault.outPath;
 assert acceptsOptOut ungranted;
 assert acceptsOptOut ungrantedSubset;
 assert acceptsOptOut (withCatalog catalogWithoutGrants);
+assert !acceptsOptOut (withCatalog aliasedGrantsCatalog);
 assert accepts {
   package = withCatalog aggregateCatalog;
   pluginGrants = githubGrant;

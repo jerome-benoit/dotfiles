@@ -420,7 +420,50 @@ diff --git i/src/plugin/agent_integration.rs w/src/plugin/agent_integration.rs
 index 28efee1..0d65826 100644
 --- i/src/plugin/agent_integration.rs
 +++ w/src/plugin/agent_integration.rs
-@@ -488,6 +488,18 @@ pub(crate) fn declared_agent<'a>(
+@@ -30,19 +30,38 @@
+-    let mut matches = registry.active().filter(|plugin| {
++    preferred_provider(integration_claims(registry, tool), tool)
++}
++
++fn integration_claims<'a, 'b>(
++    registry: &'a super::PluginRegistry,
++    tool: &'b str,
++) -> impl Iterator<Item = &'a super::LoadedPlugin> + use<'a, 'b> {
++    registry.active().filter(move |plugin| {
+         plugin
+             .manifest
+             .capabilities
+             .iter()
+             .any(|capability| capability.as_str() == "session.integration")
+             && plugin
+                 .manifest
+                 .agent_integrations
+                 .iter()
+                 .any(|entry| entry.tool == tool)
+-    });
+-    let selected = matches.next();
++    })
++}
++
++fn preferred_provider<'a>(
++    claims: impl Iterator<Item = &'a super::LoadedPlugin>,
++    tool: &str,
++) -> Result<Option<&'a super::LoadedPlugin>> {
++    let mut manual = (None, false);
++    let mut packaged = (None, false);
++    for plugin in claims {
++        let (selected, ambiguous) = if plugin.nix_managed() { &mut packaged } else { &mut manual };
++        *ambiguous |= selected.replace(plugin).is_some();
++    }
++    let (selected, ambiguous) = if manual.0.is_some() { manual } else { packaged };
+     ensure!(
+-        matches.next().is_none(),
++        !ambiguous,
+         "multiple approved integrations claim {tool}"
+     );
+     Ok(selected)
+ }
+@@ -488,6 +507,18 @@ pub(crate) fn declared_agent<'a>(
      if custom_names.into_iter().any(|name| name == tool) {
          return None;
      }
@@ -439,7 +482,7 @@ index 28efee1..0d65826 100644
      if let Some(builtin) = reserved_builtin(tool) {
          for plugin in registry.active().filter(|plugin| {
              plugin
-@@ -517,12 +529,7 @@ pub(crate) fn declared_agent<'a>(
+@@ -517,12 +548,7 @@ pub(crate) fn declared_agent<'a>(
              }
          }
      }
@@ -453,9 +496,44 @@ index 28efee1..0d65826 100644
  }
  
  /// The launch command and ready markers the declaration owning `tool` provides,
-@@ -1436,3 +1443,40 @@
+@@ -1417,22 +1443,68 @@
+ fn configured_for(instance: &Instance, replies: bool) -> bool {
+-    eligible(instance)
+-        // The registry decides whether any plugin can want this session, so the
+-        // configuration is only read once one does.
+-        && super::registry().active().any(|plugin| {
+-            plugin
+-                .manifest
+-                .capabilities
+-                .iter()
+-                .any(|c| c.as_str() == "session.integration")
+-                && plugin
+-                    .manifest
+-                    .agent_integrations
+-                    .iter()
+-                    .any(|entry| entry.tool == instance.tool && (!replies || entry.replies))
+-        })
+-        && custom_ownership(instance, &instance.tool) == CustomOwnership::Plugin
++    if !eligible(instance) {
++        return false;
++    }
++    let registry = super::registry();
++    let tool = instance.tool.as_str();
++    let wants = |plugin: &super::LoadedPlugin| {
++        plugin.manifest.agent_integrations.iter().any(|entry| {
++            entry.tool == tool && (!replies || entry.replies)
++        })
++    };
++    let claimed = match provider(&registry, tool) {
++        Ok(plugin) => plugin.is_some_and(wants),
++        Err(_) => integration_claims(&registry, tool).any(wants),
++    };
++    claimed && custom_ownership(instance, tool) == CustomOwnership::Plugin
+ }
+ 
 +pub(crate) enum PermissionReply {
 +    Terminal,
++    CompanionAbsent,
 +    Native(AgentIntegrationSnapshot),
 +    Unavailable,
 +}
@@ -475,26 +553,35 @@ index 28efee1..0d65826 100644
 +        instance.is_sandboxed(),
 +        active_launch(instance),
 +    );
-+    reply_from_report(
-+        report,
-+        !instance.is_sandboxed()
-+            && nix_companion_optional(plugin, &instance.tool)
-+            && instance.tool == "opencode",
-+    )
++    reply_from_report(report, nix_companion_optional(plugin, &instance.tool))
 +}
 +
 +fn reply_from_report(report: Result<ReportRead, ReportFailure>, fallback: bool) -> PermissionReply {
 +    match report {
 +        Ok(ReportRead::Snapshot(snapshot)) => PermissionReply::Native(snapshot),
-+        Ok(ReportRead::Absent) if fallback => PermissionReply::Terminal,
++        Ok(ReportRead::Absent) if fallback => PermissionReply::CompanionAbsent,
 +        _ => PermissionReply::Unavailable,
 +    }
++}
++
++pub(crate) fn terminal_permission_response(
++    instance: &Instance,
++    companion_absent: bool,
++) -> Option<crate::agents::PermissionResponse<'static>> {
++    let definition = if companion_absent {
++        crate::agents::native_definition(&instance.tool)
++    } else if instance.declared_agent().is_some() {
++        crate::agents::get_agent(&instance.tool)
++    } else {
++        crate::agents::execution_definition(&instance.tool, &instance.command)
++    };
++    definition.and_then(|agent| agent.permission_response)
 +}
 +
  /// Return a fresh verified provider snapshot when available.
  pub fn snapshot(instance: &Instance) -> Option<AgentIntegrationSnapshot> {
      if !eligible(instance) {
-@@ -1510,6 +1554,18 @@
+@@ -1510,6 +1582,18 @@
 +// Nix supplies the AoE manifests, not the companion extensions.
 +fn nix_companion_optional(plugin: &super::LoadedPlugin, tool: &str) -> bool {
 +    plugin.nix_managed()
@@ -513,7 +600,7 @@ index 28efee1..0d65826 100644
      plugin.manifest.agent_integrations.iter().any(|entry| {
          entry.tool == tool
              && entry
-@@ -5010,3 +5066,38 @@
+@@ -5010,3 +5094,49 @@
 +    #[test]
 +    fn nix_catalog_companion_integrations_keep_pane_status() {
 +        let mut plugin = report_plugin();
@@ -532,7 +619,7 @@ index 28efee1..0d65826 100644
 +    fn nix_catalog_terminal_replies_require_an_absent_report() {
 +        assert!(matches!(
 +            reply_from_report(Ok(ReportRead::Absent), true),
-+            PermissionReply::Terminal
++            PermissionReply::CompanionAbsent
 +        ));
 +        assert!(matches!(
 +            reply_from_report(Ok(ReportRead::Absent), false),
@@ -547,6 +634,17 @@ index 28efee1..0d65826 100644
 +                PermissionReply::Unavailable
 +            ));
 +        }
++    }
++
++    #[test]
++    fn nix_catalog_provider_preserves_unique_manual_claim() {
++        let manual = report_plugin();
++        let mut packaged = report_plugin();
++        packaged.validation = super::super::registry::ValidationState::NixFeatured;
++        let selected = preferred_provider([&packaged, &manual].into_iter(), "omp").unwrap();
++        assert!(selected.is_some_and(|plugin| std::ptr::eq(plugin, &manual)));
++        let other_manual = report_plugin();
++        assert!(preferred_provider([&manual, &packaged, &other_manual].into_iter(), "omp").is_err());
 +    }
 +
      fn report_failure(tool: &str, plugin: &super::super::LoadedPlugin) -> ReportFailure {
@@ -12531,14 +12629,17 @@ index 80a6a52..0ae1ec2 100644
 diff --git i/src/tui/home/input.rs w/src/tui/home/input.rs
 --- i/src/tui/home/input.rs
 +++ w/src/tui/home/input.rs
-@@ -8027,10 +8027,14 @@
+@@ -8027,10 +8027,17 @@
 -        // Reply-enabled integrations fail closed instead of falling through to terminal keys.
 -        if crate::plugin::agent_integration::replies_configured(inst) {
 -            let Some(snapshot) = crate::plugin::agent_integration::snapshot(inst) else {
-+        use crate::plugin::agent_integration::{permission_reply, PermissionReply};
-+        let snapshot = match permission_reply(inst) {
-+            PermissionReply::Terminal => None,
-+            PermissionReply::Native(snapshot) => Some(snapshot),
++        use crate::plugin::agent_integration::{
++            permission_reply, terminal_permission_response, PermissionReply,
++        };
++        let (snapshot, companion_absent) = match permission_reply(inst) {
++            PermissionReply::Terminal => (None, false),
++            PermissionReply::CompanionAbsent => (None, true),
++            PermissionReply::Native(snapshot) => (Some(snapshot), false),
 +            PermissionReply::Unavailable => {
 -                self.info_dialog = Some(InfoDialog::new(
 -                    "Integration Unavailable",
@@ -12555,26 +12656,54 @@ diff --git i/src/tui/home/input.rs w/src/tui/home/input.rs
 +        };
 +        if let Some(snapshot) = snapshot {
              if let Some(prompt) = snapshot.prompt.clone() {
-@@ -8070,3 +8074,2 @@
+@@ -8070,3 +8077,2 @@
 -            // An approved integration never falls back to provider-specific key mappings.
              self.info_dialog = Some(InfoDialog::new(
                  "Integration Unavailable",
+@@ -8078,3 +8084,3 @@
+-        if let Some(agent) = inst.declared_agent() {
++        if let Some(agent) = inst.declared_agent().filter(|_| !companion_absent) {
+             if let Some(dialog) = agent
+                 .with_definition(|definition| {
+@@ -8099,9 +8105,3 @@
+-        // A declared pane never takes the native keys of the agent it replaced.
+-        let definition = if inst.declared_agent().is_some() {
+-            crate::agents::get_agent(&tool)
+-        } else {
+-            crate::agents::execution_definition(&tool, &inst.command)
+-        };
+-        let Some(response) = definition.and_then(|a| a.permission_response) else {
++        let Some(response) = terminal_permission_response(inst, companion_absent) else {
+             self.info_dialog = Some(InfoDialog::new(
+                 "Not Supported",
 diff --git i/src/tui/home/send.rs w/src/tui/home/send.rs
 --- i/src/tui/home/send.rs
 +++ w/src/tui/home/send.rs
-@@ -339,3 +339,12 @@
-+        use crate::plugin::agent_integration::{permission_reply, PermissionReply};
-+        if !matches!(permission_reply(inst), PermissionReply::Terminal) {
-+            self.info_dialog = Some(InfoDialog::new(
-+                "Response Not Sent",
-+                "The integration now owns replies for this session.",
-+            ));
-+            return;
-+        }
-+
-         let definition = if inst.declared_agent().is_some() {
-             crate::agents::get_agent(&inst.tool)
-         } else {
+@@ -339,9 +339,18 @@
+-        let definition = if inst.declared_agent().is_some() {
+-            crate::agents::get_agent(&inst.tool)
+-        } else {
+-            crate::agents::execution_definition(&inst.tool, &inst.command)
+-        };
+-        let Some(response) = definition.and_then(|a| a.permission_response) else {
++        use crate::plugin::agent_integration::{
++            permission_reply, terminal_permission_response, PermissionReply,
++        };
++        let companion_absent = match permission_reply(inst) {
++            PermissionReply::Terminal => false,
++            PermissionReply::CompanionAbsent => true,
++            _ => {
++                self.info_dialog = Some(InfoDialog::new(
++                    "Response Not Sent",
++                    "The integration now owns replies for this session.",
++                ));
++                return;
++            }
++        };
++        let Some(response) = terminal_permission_response(inst, companion_absent) else {
+             return;
+         };
+         let Some(tokens) = permission_response_tokens(&response, choice) else {
 diff --git i/src/tui/settings/input.rs w/src/tui/settings/input.rs
 index 44c0c1c..a1fdfce 100644
 --- i/src/tui/settings/input.rs

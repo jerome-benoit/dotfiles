@@ -26,6 +26,8 @@ let
   packageCatalog = cfg.package.aoePluginCatalog or null;
   packageCatalogKnown = cfg.package == null || cfg.package ? aoePluginCatalog;
   packageEntries = if packageCatalog == null then { } else packageCatalog.entries or null;
+  canonicalCatalogPath =
+    name: lib.all (part: part != "" && part != "." && part != "..") (lib.splitString "/" name);
   packagePluginEntries = lib.filter (lib.hasPrefix "plugins/") (builtins.attrNames packageEntries);
   packageGrants =
     if packageEntries ? "grants.json" then
@@ -267,6 +269,7 @@ in
           || (
             packageCatalogKnown
             && packageEntries != null
+            && lib.all canonicalCatalogPath (builtins.attrNames packageEntries)
             && (
               cfg.plugins == null
               || (
