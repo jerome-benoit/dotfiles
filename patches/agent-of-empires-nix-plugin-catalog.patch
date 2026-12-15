@@ -582,7 +582,7 @@ index 28efee1..0d65826 100644
 +        Ok(None) => match alias_claim {
              Ok(None) => false,
              Ok(Some(_)) => true,
-@@ -1417,22 +1459,176 @@
+@@ -1417,22 +1459,173 @@
  fn configured_for(instance: &Instance, replies: bool) -> bool {
 -    eligible(instance)
 -        // The registry decides whether any plugin can want this session, so the
@@ -641,17 +641,17 @@ index 28efee1..0d65826 100644
 +    if nix_claim_conflicts_with_launch(instance, plugin) {
 +        return PermissionReply::Terminal;
 +    }
-+    let report = read_report(
++    let fallback =
++        companion_optional && exact_native_reply_agent(instance, plugin.id()).is_some();
++    let report = read_report_since(
 +        &instance.id,
 +        &instance.tool,
 +        plugin,
 +        instance.is_sandboxed(),
 +        active_launch(instance),
++        instance.capture_started_at.filter(|_| fallback),
 +    );
-+    reply_from_report(
-+        report,
-+        companion_optional && exact_native_reply_agent(instance, plugin.id()).is_some(),
-+    )
++    reply_from_report(report, fallback)
 +}
 +
 +fn reply_from_report(report: Result<ReportRead, ReportFailure>, fallback: bool) -> PermissionReply {
@@ -711,7 +711,6 @@ index 28efee1..0d65826 100644
 +}
 +
 +pub(crate) struct TerminalReplyTarget {
-+    companion_absent: bool,
 +    generation: u64,
 +    started_at: Option<std::time::SystemTime>,
 +    tool: String,
@@ -720,9 +719,8 @@ index 28efee1..0d65826 100644
 +}
 +
 +impl TerminalReplyTarget {
-+    pub(crate) fn new(instance: &Instance, companion_absent: bool) -> Self {
++    pub(crate) fn new(instance: &Instance) -> Self {
 +        Self {
-+            companion_absent,
 +            generation: instance.lifecycle_generation,
 +            started_at: instance.capture_started_at,
 +            tool: instance.tool.clone(),
@@ -731,9 +729,8 @@ index 28efee1..0d65826 100644
 +        }
 +    }
 +
-+    pub(crate) fn matches(&self, instance: &Instance, companion_absent: bool) -> bool {
-+        self.companion_absent == companion_absent
-+            && self.generation == instance.lifecycle_generation
++    pub(crate) fn matches(&self, instance: &Instance) -> bool {
++        self.generation == instance.lifecycle_generation
 +            && self.started_at == instance.capture_started_at
 +            && self.tool == instance.tool
 +            && self.command == instance.get_tool_command()
@@ -775,7 +772,7 @@ index 28efee1..0d65826 100644
  /// Return a fresh verified provider snapshot when available.
  pub fn snapshot(instance: &Instance) -> Option<AgentIntegrationSnapshot> {
      if !eligible(instance) {
-@@ -1510,6 +1706,18 @@
+@@ -1510,6 +1703,18 @@
 +// Nix supplies the AoE manifests, not the companion extensions.
 +fn nix_companion_optional(plugin: &super::LoadedPlugin, tool: &str) -> bool {
 +    plugin.nix_managed()
@@ -794,7 +791,7 @@ index 28efee1..0d65826 100644
      plugin.manifest.agent_integrations.iter().any(|entry| {
          entry.tool == tool
              && entry
-@@ -1530,14 +1738,10 @@
+@@ -1530,14 +1735,10 @@
      let registry = super::registry();
 -    let own_claim = provider(&registry, &instance.tool);
      let alias = crate::tmux::status_rules::detection_tool(
@@ -810,7 +807,7 @@ index 28efee1..0d65826 100644
      // Report each ambiguous name once, whichever branch consumes it.
      if let Err(error) = &own_claim {
          warn_ambiguous(&instance.tool, error);
-@@ -1618,7 +1822,9 @@
+@@ -1618,7 +1819,9 @@
              Some(ReportRead::Absent) => {
                  // A provider publishes just after its launch, so this gap is the
                  // normal state and not something to warn about.
@@ -821,7 +818,50 @@ index 28efee1..0d65826 100644
                      warn_unusable_report(
                          &instance.id,
                          tool,
-@@ -5010,3 +5216,82 @@
+@@ -1789,8 +1992,19 @@
+     tool: &str,
+     plugin: &super::LoadedPlugin,
+     sandboxed: bool,
+     launch: Option<&str>,
++) -> std::result::Result<ReportRead, ReportFailure> {
++    read_report_since(instance_id, tool, plugin, sandboxed, launch, None)
++}
++
++fn read_report_since(
++    instance_id: &str,
++    tool: &str,
++    plugin: &super::LoadedPlugin,
++    sandboxed: bool,
++    launch: Option<&str>,
++    started_at: Option<std::time::SystemTime>,
+ ) -> std::result::Result<ReportRead, ReportFailure> {
+     let Some(dir) =
+         dir_guard::open_instance_dir_read_only(instance_id).map_err(ReportFailure::rejected)?
+     else {
+@@ -1812,9 +2026,21 @@
+             )),
+             false => Ok(ReportRead::Absent),
+         };
+     };
+-    check_file(&meta, sandboxed)?;
++    let file_check = check_file(&meta, sandboxed);
++    // A report from before this launch cannot claim its replies. An untrusted
++    // file or a stale report written during this launch still fails closed.
++    if let Some(started_at) = started_at {
++        if !file_check
++            .as_ref()
++            .is_err_and(|failure| !matches!(failure.kind, ReportFailureKind::Stale))
++            && meta.modified().is_ok_and(|modified| modified < started_at)
++        {
++            return Ok(ReportRead::Absent);
++        }
++    }
++    file_check?;
+     if bytes.len() > MAX_REPORT_BYTES {
+         return Err(ReportFailure::rejected(
+             "integration report exceeds size limit",
+         ));
+@@ -5010,3 +5236,103 @@
 +    #[test]
 +    fn nix_catalog_companion_integrations_keep_pane_status() {
 +        let mut plugin = report_plugin();
@@ -869,14 +909,35 @@ index 28efee1..0d65826 100644
 +    }
 +
 +    #[test]
-+    fn nix_catalog_terminal_response_rejects_route_and_launch_changes() {
++    #[serial_test::serial(hook_base)]
++    fn nix_catalog_previous_launch_reports_are_absent_only_for_current_fallback() {
++        let (_guard, base, _tmp) = crate::hooks::test_support::BaseGuard::ready();
++        let plugin = report_plugin();
++        let dir = dir_guard::open_instance_dir("host-test").unwrap();
++        let leaf = format!("integration-{}.json", plugin.id());
++        dir_guard::write_atomic(dir.as_fd(), &leaf, &serde_json::to_vec(&snapshot()).unwrap()).unwrap();
++        let file = std::fs::OpenOptions::new().write(true)
++            .open(base.join("host-test").join(&leaf)).unwrap();
++        let now = std::time::SystemTime::now();
++        file.set_modified(now - REPORT_MAX_AGE - std::time::Duration::from_secs(60)).unwrap();
++        assert!(matches!(
++            read_report_since("host-test", "omp", &plugin, false, None, Some(now)),
++            Ok(ReportRead::Absent)
++        ));
++        assert!(read_report("host-test", "omp", &plugin, false, None).is_err());
++        assert!(read_report_since(
++            "host-test", "omp", &plugin, false, None, Some(std::time::SystemTime::UNIX_EPOCH)
++        ).is_err());
++    }
++
++    #[test]
++    fn nix_catalog_terminal_response_rejects_launch_changes() {
 +        let mut instance = Instance::new("terminal-reply", "/tmp");
 +        instance.tool = "opencode".into();
-+        let target = TerminalReplyTarget::new(&instance, true);
-+        assert!(target.matches(&instance, true));
-+        assert!(!target.matches(&instance, false));
++        let target = TerminalReplyTarget::new(&instance);
++        assert!(target.matches(&instance));
 +        instance.capture_started_at = Some(std::time::SystemTime::UNIX_EPOCH);
-+        assert!(!target.matches(&instance, true));
++        assert!(!target.matches(&instance));
 +    }
 +
 +    #[test]
@@ -12982,7 +13043,7 @@ diff --git i/src/tui/home/input.rs w/src/tui/home/input.rs
 -                            PermissionResponseTarget::Terminal(session_id) => {
 -                                self.execute_permission_response(&session_id, choice);
 +                            PermissionResponseTarget::Terminal(session_id, target) => {
-+                                self.execute_permission_response(&session_id, choice, &target);
++                                self.execute_permission_response(&session_id, choice, target.as_ref());
                              }
                              PermissionResponseTarget::Declared { session_id, agent } => {
                                  self.execute_declared_permission_response(
@@ -13037,8 +13098,8 @@ diff --git i/src/tui/home/input.rs w/src/tui/home/input.rs
              ));
              return;
          };
-+        let target =
-+            crate::plugin::agent_integration::TerminalReplyTarget::new(inst, companion_absent);
++        let target = companion_absent
++            .then(|| crate::plugin::agent_integration::TerminalReplyTarget::new(inst));
          self.session_dialog_target = self.selected_dialog_target();
 -        self.pending_permission_response = Some(PermissionResponseTarget::Terminal(id));
 +        self.pending_permission_response =
@@ -13057,7 +13118,7 @@ diff --git i/src/tui/home/mod.rs w/src/tui/home/mod.rs
 -    Terminal(String),
 +    Terminal(
 +        String,
-+        crate::plugin::agent_integration::TerminalReplyTarget,
++        Option<crate::plugin::agent_integration::TerminalReplyTarget>,
 +    ),
      Declared {
          session_id: String,
@@ -13071,22 +13132,26 @@ diff --git i/src/tui/home/send.rs w/src/tui/home/send.rs
          &mut self,
          session_id: &str,
          choice: crate::tui::dialogs::PermissionResponseChoice,
-+        target: &crate::plugin::agent_integration::TerminalReplyTarget,
++        target: Option<&crate::plugin::agent_integration::TerminalReplyTarget>,
      ) {
          if !self.session_feed.native_interaction_available() {
              self.info_dialog = Some(InfoDialog::new(
-@@ -333,15 +334,39 @@
+@@ -333,15 +334,43 @@
          let Some(inst) = self.get_instance(session_id) else {
              return;
          };
-+        let (_input_lock, row) = match inst.lock_for_input_with_row() {
-+            Ok(locked) => locked,
-+            Err(error) => {
-+                self.info_dialog = Some(InfoDialog::new("Respond Failed", &error.to_string()));
-+                return;
++        let locked = if target.is_some() {
++            match inst.lock_for_input_with_row() {
++                Ok(locked) => Some(locked),
++                Err(error) => {
++                    self.info_dialog = Some(InfoDialog::new("Respond Failed", &error.to_string()));
++                    return;
++                }
 +            }
++        } else {
++            None
 +        };
-+        let inst = &row;
++        let inst = locked.as_ref().map_or(inst, |(_, row)| row);
          if inst.is_structured() {
              return;
          }
@@ -13100,8 +13165,8 @@ diff --git i/src/tui/home/send.rs w/src/tui/home/send.rs
 +            permission_reply, terminal_permission_response, PermissionReply,
 +        };
 +        let companion_absent = match permission_reply(inst) {
-+            PermissionReply::Terminal => false,
-+            PermissionReply::CompanionAbsent => true,
++            PermissionReply::Terminal if target.is_none() => false,
++            PermissionReply::CompanionAbsent if target.is_some() => true,
 +            _ => {
 +                self.info_dialog = Some(InfoDialog::new(
 +                    "Response Not Sent",
@@ -13110,7 +13175,7 @@ diff --git i/src/tui/home/send.rs w/src/tui/home/send.rs
 +                return;
 +            }
 +        };
-+        if !target.matches(inst, companion_absent) {
++        if target.is_some_and(|target| !target.matches(inst)) {
 +            self.info_dialog = Some(InfoDialog::new(
 +                "Response Not Sent",
 +                "The agent or reply mode changed. Open the response dialog again.",
@@ -13121,7 +13186,7 @@ diff --git i/src/tui/home/send.rs w/src/tui/home/send.rs
              return;
          };
          let Some(tokens) = permission_response_tokens(&response, choice) else {
-@@ -357,13 +382,6 @@
+@@ -357,13 +386,17 @@
                  return;
              }
          };
@@ -13132,10 +13197,21 @@ diff --git i/src/tui/home/send.rs w/src/tui/home/send.rs
 -                return;
 -            }
 -        };
++        let _input_lock = if locked.is_none() {
++            match inst.lock_for_input() {
++                Ok(lock) => Some(lock),
++                Err(error) => {
++                    self.info_dialog = Some(InfoDialog::new("Respond Failed", &error.to_string()));
++                    return;
++                }
++            }
++        } else {
++            None
++        };
          if let Err(e) = tmux_session.send_key_tokens(tokens) {
              self.info_dialog = Some(InfoDialog::new(
                  "Respond Failed",
-@@ -399,5 +417,8 @@
+@@ -399,5 +432,8 @@
          if inst.is_structured()
 -            || crate::plugin::agent_integration::replies_configured(inst)
 +            || !matches!(
@@ -13148,21 +13224,14 @@ diff --git i/src/tui/home/send.rs w/src/tui/home/send.rs
 diff --git i/src/tui/home/tests/live_send_mode.rs w/src/tui/home/tests/live_send_mode.rs
 --- i/src/tui/home/tests/live_send_mode.rs
 +++ w/src/tui/home/tests/live_send_mode.rs
-@@ -97,9 +97,16 @@
+@@ -97,9 +97,9 @@
      assert_eq!(env.view.sidebar_source, SidebarSource::Daemon);
      assert!(env.view.live_send.is_none());
      assert!(!env.view.session_feed.native_interaction_available());
 -    env.view
 -        .execute_permission_response(&id, crate::tui::dialogs::PermissionResponseChoice::Allow);
-+    let target = crate::plugin::agent_integration::TerminalReplyTarget::new(
-+        env.view.get_instance(&id).unwrap(),
-+        false,
-+    );
-+    env.view.execute_permission_response(
-+        &id,
-+        crate::tui::dialogs::PermissionResponseChoice::Allow,
-+        &target,
-+    );
++    env.view
++        .execute_permission_response(&id, crate::tui::dialogs::PermissionResponseChoice::Allow, None);
      assert!(env.view.info_dialog.is_some());
  }
  
