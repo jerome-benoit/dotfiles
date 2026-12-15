@@ -160,7 +160,12 @@ let
         checkPhase = ''
           runHook preCheck
           AOE_TEST_DEFAULT_CATALOG=${grantedByDefault.aoePluginCatalog} \
-            PATH=${lib.makeBinPath [ (pkgs.writeShellScriptBin "omp" "exit 0") ]}:$PATH \
+            PATH=${
+              lib.makeBinPath [
+                pkgs.which
+                (pkgs.writeShellScriptBin "omp" "exit 0")
+              ]
+            }:$PATH \
             cargoWithProfile test --locked --package agent-of-empires --lib \
               default_catalog_preserves_omp_cli_and_native_replies -- --ignored
           cargoWithProfile test --locked --package agent-of-empires --package aoe-daemon-client --lib -- \

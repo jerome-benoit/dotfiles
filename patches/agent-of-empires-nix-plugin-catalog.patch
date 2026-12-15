@@ -6817,18 +6817,28 @@ index cdfa925..29aeed4 100644
  }
  
  /// Test-only fixed registry, restored on drop.
-@@ -210,9 +315,7 @@ impl Drop for TestRegistryGuard {
+@@ -210,13 +315,16 @@ impl Drop for TestRegistryGuard {
  
  #[cfg(test)]
  pub(crate) fn install_test_registry(plugins: Vec<LoadedPlugin>) -> TestRegistryGuard {
 -    let reload = REGISTRY_RELOAD
 -        .lock()
 -        .unwrap_or_else(|error| error.into_inner());
+-    let registry = Arc::new(PluginRegistry::from_test_plugins(plugins));
++    install_owned_test_registry(PluginRegistry::from_test_plugins(plugins))
++}
++
++#[cfg(test)]
++pub(crate) fn install_owned_test_registry(registry: PluginRegistry) -> TestRegistryGuard {
 +    let reload = lock_registry_reload();
-     let registry = Arc::new(PluginRegistry::from_test_plugins(plugins));
++    let registry = Arc::new(registry);
      let previous = REGISTRY.write_safe().replace(registry.clone());
      agent_integration::install_pane_rules(&registry);
-@@ -343,6 +446,56 @@ mod node_env_tests {
+     TestRegistryGuard {
+         previous,
+         _reload: reload,
+     }
+@@ -343,6 +449,56 @@ mod node_env_tests {
          assert_eq!(std::env::split_paths(&path).next().unwrap(), temp.path());
      }
  
@@ -9863,9 +9873,21 @@ diff --git i/src/server/api/sessions/cli_create.rs w/src/server/api/sessions/cli
      };
      // The bundled agent is not a registered tool, so the substring match below would
      // turn its name into the agent that owns its alias. Name it exactly first.
-@@ -333,9 +333,18 @@
+@@ -333,9 +333,30 @@
          body.tool = normalize_tool(command)
              .or_else(|| plugin_tool(command))
++            .or_else(|| {
++                if !crate::session::Instance::is_omp_env_command(command) {
++                    return None;
++                }
++                crate::plugin::agent_integration::declared_agent(
++                    plugin_registry.clone(),
++                    "omp",
++                    configured_custom_agents.iter().copied(),
++                )
++                .filter(|agent| agent.allows_session_command_override())
++                .map(|_| "omp".to_owned())
++            })
              .with_context(|| unknown_tool(&format!("Unknown tool in command: {command}")))?;
 +        let nix_native_default = !config.session.agent_command_override.get(&body.tool)
 +            .is_some_and(|command| !command.trim().is_empty())
@@ -9883,7 +9905,7 @@ diff --git i/src/server/api/sessions/cli_create.rs w/src/server/api/sessions/cli
          {
              body.command_override = command.to_owned();
          }
-@@ -547,7 +556,46 @@
+@@ -547,7 +568,48 @@
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -9904,16 +9926,18 @@ diff --git i/src/server/api/sessions/cli_create.rs w/src/server/api/sessions/cli
 +        for id in ["agent-of-empires.omp", "agent-of-empires.opencode"] {
 +            assert!(registry.get(id).is_some_and(|plugin| plugin.nix_managed() && plugin.active()));
 +        }
-+        let _registry = crate::plugin::install_test_registry(registry.all().to_vec());
-+        let body: CreateSessionBody = serde_json::from_value(serde_json::json!({
-+            "path": home.path(), "tool": "omp", "view": "terminal", "scratch": true
-+        })).unwrap();
-+        let command = "omp --model sonnet";
-+        let (body, _) = resolve_host_creation(body, crate::daemon::CliCreationOptions {
-+            command: Some(command.into()),
-+            ..Default::default()
-+        }, None, "default").unwrap();
-+        assert_eq!(body.command_override, command);
++        let _registry = crate::plugin::install_owned_test_registry(registry);
++        for command in ["omp --model sonnet", "env FOO=1 omp 'a'"] {
++            let body: CreateSessionBody = serde_json::from_value(serde_json::json!({
++                "path": home.path(), "view": "terminal", "scratch": true
++            })).unwrap();
++            let (body, _) = resolve_host_creation(body, crate::daemon::CliCreationOptions {
++                command: Some(command.into()),
++                ..Default::default()
++            }, None, "default").unwrap();
++            assert_eq!(body.tool, "omp");
++            assert_eq!(body.command_override, command);
++        }
 +        for (tool, command) in [("omp", "omp -- 'hi'"), ("omp", "env FOO=1 omp 'a'"),
 +            ("opencode", "opencode2"), ("opencode", "nono run -- opencode2")] {
 +            let mut instance = crate::session::Instance::new(
@@ -13163,7 +13187,7 @@ index 80a6a52..0ae1ec2 100644
 diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.rs
 --- i/src/session/instance/accessors.rs
 +++ w/src/session/instance/accessors.rs
-@@ -552,34 +552,123 @@
+@@ -552,34 +552,137 @@
      pub(crate) fn launch_invokes_resolved_agent_directly(
          &self,
          agent: &crate::agents::AgentDef,
@@ -13192,15 +13216,7 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 +                    || (agent.binary == "opencode" && names_program(word, "opencode2"))
 +            };
 +            if agent.binary == "omp" && names_program(program, "env") {
-+                // Only a literal, nonempty assignment prefix is transparent.
-+                let mut args = words[1..].iter();
-+                let literal = |word: &str| word.split_once('=').is_some_and(|(key, _)| {
-+                    let mut chars = key.chars();
-+                    chars.next().is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
-+                        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
-+                });
-+                return args.next().is_some_and(|word| literal(word))
-+                    && args.find(|word| !literal(word)).is_some_and(|word| names_agent(word))
++                return Self::is_omp_env_argv(words)
 +                    && !self.is_sandboxed()
 +                    && self.active_execution.is_none()
 +                    && self.launch_executable.is_none();
@@ -13254,6 +13270,28 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 +            // The launching process may have a different PATH from the TUI.
 +            host_binding && recorded.file_name().is_some_and(|name| name == launcher)
 +        })
++    }
++
++    pub(crate) fn is_omp_env_command(command: &str) -> bool {
++        !Self::contains_active_shell_syntax(command)
++            && parse_launch_command(command).is_some_and(|parsed| Self::is_omp_env_argv(&parsed.words))
++    }
++
++    fn is_omp_env_argv(words: &[String]) -> bool {
++        let names_program = |word: &str, name: &str| {
++            let path = std::path::Path::new(word);
++            word == name || (path.is_absolute() && path.file_name().is_some_and(|file| file == name))
++        };
++        let [program, first, rest @ ..] = words else {
++            return false;
++        };
++        let literal = |word: &str| word.split_once('=').is_some_and(|(key, _)| {
++            let mut chars = key.chars();
++            chars.next().is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
++                && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
++        });
++        names_program(program, "env") && literal(first)
++            && rest.iter().find(|word| !literal(word)).is_some_and(|word| names_program(word, "omp"))
 +    }
 +
 +    fn launch_matches_argv(
