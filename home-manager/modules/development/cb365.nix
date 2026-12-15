@@ -23,12 +23,19 @@ let
     .${hp.system} or null;
 
   cb365Package =
-    if platformKey != null && pins.sources ? ${platformKey} then
+    if platformKey != null then
       stdenv.mkDerivation {
         pname = "cb365";
         inherit (pins) version;
         src = pins.sources.${platformKey};
         sourceRoot = ".";
+        # Linux releases link against the glibc/libgcc of their build
+        # environment (amd64 is CGO-built) instead of bundling them.
+        nativeBuildInputs = lib.optionals hp.isLinux [ pkgs.autoPatchelfHook ];
+        buildInputs = lib.optionals hp.isLinux [
+          pkgs.glibc
+          pkgs.stdenv.cc.cc.lib
+        ];
         installPhase = ''
           runHook preInstall
           install -Dm755 cb365 -t $out/bin
@@ -38,6 +45,12 @@ let
           description = "Scriptable Microsoft 365 CLI (mail, calendar, tasks, Teams)";
           homepage = "https://github.com/nz365guy/cb365";
           license = licenses.mit;
+          platforms = [
+            "aarch64-darwin"
+            "aarch64-linux"
+            "x86_64-linux"
+          ];
+          sourceProvenance = [ sourceTypes.binaryNativeCode ];
           mainProgram = "cb365";
         };
       }
@@ -57,7 +70,7 @@ in
 
     package = config.modules.core.lib.mkOptionalPackageOption {
       default = cb365Package;
-      defaultText = lib.literalExpression "cb365Package";
+      defaultText = lib.literalExpression "prebuilt cb365 release binary for the host platform";
       description = "cb365 CLI package";
     };
   };

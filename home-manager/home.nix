@@ -62,8 +62,8 @@ in
         enableWeb = profileModules.development.aoe.enableWeb;
       };
       bun.enable = bunSupported && profileModules.development.bun;
-      cb365.enable = profileModules.development.cb365;
       caveman.enable = profileModules.development.caveman;
+      cb365.enable = profileModules.development.cb365;
       ccusage.enable = profileModules.development.ccusage;
       claudeCode.enable = bunSupported && profileModules.development.claudeCode;
       colibri.enable = profileModules.development.colibri;

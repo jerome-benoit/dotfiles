@@ -13,6 +13,11 @@ let
   cavemanData = readPin ./caveman.json;
   cb365Data = readPin ./cb365.json;
 
+  expectedCb365Keys = [
+    "darwin_arm64"
+    "linux_amd64"
+    "linux_arm64"
+  ];
   expectedOmpKeys = [
     "darwin-arm64"
     "linux-arm64"
@@ -28,6 +33,7 @@ let
 in
 assert builtins.attrNames ompData.hashes == expectedOmpKeys;
 assert builtins.attrNames primeAgentData.python == expectedPrimePythonKeys;
+assert builtins.attrNames cb365Data.hashes == expectedCb365Keys;
 assert
   primeAgentData.rlmExtraPackages == lib.sort builtins.lessThan primeAgentData.rlmExtraPackages;
 {

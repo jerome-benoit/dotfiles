@@ -28,8 +28,8 @@ let
         enableWeb = true;
       };
       bun = true;
-      cb365 = true;
       caveman = true;
+      cb365 = true;
       ccusage = true;
       claudeCode = true;
       colibri = true;
@@ -112,8 +112,8 @@ let
         enableWeb = false;
       };
       bun = false;
-      cb365 = false;
       caveman = false;
+      cb365 = false;
       ccusage = false;
       claudeCode = false;
       colibri = true;
