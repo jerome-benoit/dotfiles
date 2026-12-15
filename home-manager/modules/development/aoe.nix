@@ -29,11 +29,8 @@ let
   canonicalCatalogPath =
     name: lib.all (part: part != "" && part != "." && part != "..") (lib.splitString "/" name);
   packagePluginEntries = lib.filter (lib.hasPrefix "plugins/") (builtins.attrNames packageEntries);
-  packageGrants =
-    if packageEntries ? "grants.json" then
-      builtins.fromJSON (packageEntries."grants.json".text or "null")
-    else
-      { };
+  grantsFile = packageEntries."grants.json" or null;
+  packageGrants = if grantsFile == null then { } else builtins.fromJSON grantsFile.text;
   pluginCatalog =
     if unknownPlugins != [ ] then
       throw "aoe: plugins unavailable on ${system}: ${lib.concatStringsSep ", " unknownPlugins}"
@@ -193,7 +190,7 @@ in
         hash, including after pin updates. A custom package keeps its embedded
         grants. An explicit map replaces the defaults; use an empty map for none.
         Explicit selections and grants for a custom package require a matching
-        `linkFarm` catalog with an unmodified build recipe.
+        `linkFarm` catalog and an unmodified `writeText` recipe for any grants file.
         For an explicit grant, use the `tree hash` from `aoe plugin info <id>`.
         If a manual copy takes precedence, use the Nix pin's `treeHash`.
         Apply Home Manager and restart the daemon. Grants cover source, not
@@ -273,6 +270,12 @@ in
             && (
               packageCatalog == null
               || packageCatalog.drvPath == (pkgs.linkFarm packageCatalog.name packageEntries).drvPath
+            )
+            && (
+              grantsFile == null
+              || (
+                grantsFile ? text && grantsFile.drvPath == (pkgs.writeText grantsFile.name grantsFile.text).drvPath
+              )
             )
             && (
               cfg.plugins == null

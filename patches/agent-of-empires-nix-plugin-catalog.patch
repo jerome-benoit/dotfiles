@@ -463,7 +463,23 @@ index 28efee1..0d65826 100644
      );
      Ok(selected)
  }
-@@ -488,6 +507,18 @@ pub(crate) fn declared_agent<'a>(
+@@ -275,6 +294,15 @@
++    let manual_tools: std::collections::HashSet<_> = registry
++        .active()
++        .filter(|plugin| !plugin.nix_managed())
++        .flat_map(|plugin| plugin.manifest.agent_integrations.iter().map(move |entry| (plugin, entry)))
++        .filter(|(plugin, entry)| entry.command.is_some() && launch_declaration_applies(plugin, entry))
++        .map(|(_, entry)| entry.tool.as_str())
++        .collect();
++    let manual_tools = &manual_tools;
+     let candidates = registry.active().flat_map(|plugin| {
+         plugin
+             .manifest
+             .agent_integrations
+             .iter()
++            .filter(move |entry| !plugin.nix_managed() || !manual_tools.contains(entry.tool.as_str()))
+             .filter(move |entry| launch_declaration_applies(plugin, entry))
+@@ -488,6 +516,18 @@ pub(crate) fn declared_agent<'a>(
      if custom_names.into_iter().any(|name| name == tool) {
          return None;
      }
@@ -482,7 +498,7 @@ index 28efee1..0d65826 100644
      if let Some(builtin) = reserved_builtin(tool) {
          for plugin in registry.active().filter(|plugin| {
              plugin
-@@ -503,26 +534,25 @@ pub(crate) fn declared_agent<'a>(
+@@ -503,26 +543,25 @@ pub(crate) fn declared_agent<'a>(
 -    let mut selected = None;
 +    let mut manual = (None, false);
 +    let mut packaged = (None, false);
@@ -519,7 +535,7 @@ index 28efee1..0d65826 100644
  }
  
  /// The launch command and ready markers the declaration owning `tool` provides,
-@@ -1124,8 +1154,5 @@
+@@ -1124,8 +1163,5 @@
 -/// A tool two active plugins claim is dropped, because `declared_agent` refuses
 -/// an ambiguous declaration and a pane verdict for such a row would name a
 -/// provider the host did not pick. Claims are counted over every applicable
@@ -532,14 +548,14 @@ index 28efee1..0d65826 100644
 -    let mut declared: Vec<(&str, Vec<crate::tmux::detect::DeclaredRule>)> = Vec::new();
 +    let mut claims = HashMap::<&str, [usize; 2]>::new();
 +    let mut declared = Vec::new();
-@@ -1140,1 +1167,2 @@
+@@ -1140,1 +1176,2 @@
 -            *claims.entry(entry.tool.as_str()).or_default() += 1;
 +            let tier = usize::from(plugin.nix_managed());
 +            claims.entry(entry.tool.as_str()).or_default()[tier] += 1;
-@@ -1149,1 +1177,1 @@
+@@ -1149,1 +1186,1 @@
 -            declared.push((entry.tool.as_str(), rules));
 +            declared.push((entry.tool.as_str(), tier, rules));
-@@ -1155,2 +1183,6 @@
+@@ -1155,2 +1192,6 @@
 -            .filter(|(tool, _)| claims[tool] == 1)
 -            .map(|(tool, rules)| (tool.to_string(), rules))
 +            .filter(|(tool, tier, _)| {
@@ -548,12 +564,17 @@ index 28efee1..0d65826 100644
 +                *tier == preferred && counts[preferred] == 1
 +            })
 +            .map(|(tool, _, rules)| (tool.to_string(), rules))
-@@ -1218,3 +1250,3 @@
+@@ -1218,6 +1259,7 @@
      let registry = super::registry();
 -    match provider(&registry, &instance.tool) {
-+    match direct_status_claim(&registry, instance) {
++    let (own, alias_claim) = status_claims(&registry, instance, alias);
++    match own {
          Ok(None) if alias == instance.tool => false,
-@@ -1417,22 +1449,117 @@
+-        Ok(None) => match provider(&registry, alias) {
++        Ok(None) => match alias_claim {
+             Ok(None) => false,
+             Ok(Some(_)) => true,
+@@ -1417,22 +1459,133 @@
  fn configured_for(instance: &Instance, replies: bool) -> bool {
 -    eligible(instance)
 -        // The registry decides whether any plugin can want this session, so the
@@ -661,7 +682,7 @@ index 28efee1..0d65826 100644
 +    plugin_id: &str,
 +) -> Option<&'static crate::agents::AgentDef<'static>> {
 +    let native = crate::agents::native_definition(&instance.tool)?;
-+    if !instance.command.is_empty() && instance.command != native.binary {
++    if !instance.launch_invokes_resolved_agent_directly(native) {
 +        return None;
 +    }
 +    if instance
@@ -673,21 +694,37 @@ index 28efee1..0d65826 100644
 +    Some(native)
 +}
 +
-+fn direct_status_claim<'a>(
++type StatusClaim<'a> = Result<Option<&'a super::LoadedPlugin>>;
++
++fn status_claims<'a>(
 +    registry: &'a super::PluginRegistry,
 +    instance: &Instance,
-+) -> Result<Option<&'a super::LoadedPlugin>> {
-+    let claim = provider(registry, &instance.tool)?;
-+    Ok(claim.filter(|plugin| {
-+        !plugin.nix_managed()
-+            || custom_ownership(instance, &instance.tool) != CustomOwnership::Custom
-+    }))
++    alias: &str,
++) -> (StatusClaim<'a>, StatusClaim<'a>) {
++    let own = provider(registry, &instance.tool);
++    if alias == instance.tool {
++        return (own, Ok(None));
++    }
++    match own {
++        Ok(None) => (own, provider(registry, alias)),
++        Ok(Some(plugin)) if plugin.nix_managed() => {
++            let alias_claim = provider(registry, alias);
++            if custom_ownership(instance, &instance.tool) == CustomOwnership::Custom
++                || alias_claim.as_ref().is_ok_and(|claim| claim.is_some_and(|p| !p.nix_managed()))
++            {
++                (Ok(None), alias_claim)
++            } else {
++                (own, Ok(None))
++            }
++        }
++        _ => (own, Ok(None)),
++    }
 +}
 +
  /// Return a fresh verified provider snapshot when available.
  pub fn snapshot(instance: &Instance) -> Option<AgentIntegrationSnapshot> {
      if !eligible(instance) {
-@@ -1510,6 +1637,18 @@
+@@ -1510,6 +1663,18 @@
 +// Nix supplies the AoE manifests, not the companion extensions.
 +fn nix_companion_optional(plugin: &super::LoadedPlugin, tool: &str) -> bool {
 +    plugin.nix_managed()
@@ -706,17 +743,23 @@ index 28efee1..0d65826 100644
      plugin.manifest.agent_integrations.iter().any(|entry| {
          entry.tool == tool
              && entry
-@@ -1530,3 +1669,3 @@
+@@ -1530,14 +1695,10 @@
      let registry = super::registry();
 -    let own_claim = provider(&registry, &instance.tool);
-+    let own_claim = direct_status_claim(&registry, instance);
      let alias = crate::tmux::status_rules::detection_tool(
-@@ -1537,3 +1676,3 @@
-     let alias_claim = match own_claim {
+         &instance.source_profile,
+         &instance.tool,
+         &instance.detect_as,
+     );
+-    let alias_claim = match own_claim {
 -        Ok(None) => provider(&registry, &alias),
-+        Ok(None) if alias.as_ref() != instance.tool => provider(&registry, &alias),
-         _ => Ok(None),
-@@ -5010,3 +5149,57 @@
+-        _ => Ok(None),
+-    };
++    let (own_claim, alias_claim) = status_claims(&registry, instance, &alias);
+     // Report each ambiguous name once, whichever branch consumes it.
+     if let Err(error) = &own_claim {
+         warn_ambiguous(&instance.tool, error);
+@@ -5010,3 +5171,67 @@
 +    #[test]
 +    fn nix_catalog_companion_integrations_keep_pane_status() {
 +        let mut plugin = report_plugin();
@@ -768,6 +811,16 @@ index 28efee1..0d65826 100644
 +        let mut instance = Instance::new("replacement", "/tmp");
 +        instance.tool = "omp".into();
 +        instance.command = "alternative-omp".into();
++        assert!(terminal_permission_response(&instance, true).is_none());
++    }
++
++    #[test]
++    fn nix_catalog_opencode_replies_accept_native_arguments() {
++        let mut instance = Instance::new("native-args", "/tmp");
++        instance.tool = "opencode".into();
++        instance.command = "opencode --model provider/model".into();
++        assert!(terminal_permission_response(&instance, true).is_some());
++        instance.command = "opencode; different-program".into();
 +        assert!(terminal_permission_response(&instance, true).is_none());
 +    }
 +
@@ -12828,6 +12881,16 @@ diff --git i/src/tui/home/send.rs w/src/tui/home/send.rs
              return;
          };
          let Some(tokens) = permission_response_tokens(&response, choice) else {
+@@ -399,5 +408,8 @@
+         if inst.is_structured()
+-            || crate::plugin::agent_integration::replies_configured(inst)
++            || !matches!(
++                crate::plugin::agent_integration::permission_reply(inst),
++                crate::plugin::agent_integration::PermissionReply::Terminal
++            )
+             || !inst
+                 .declared_agent()
+                 .is_some_and(|current| current.same_identity(agent))
 diff --git i/src/tui/settings/input.rs w/src/tui/settings/input.rs
 index 44c0c1c..a1fdfce 100644
 --- i/src/tui/settings/input.rs

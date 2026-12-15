@@ -98,6 +98,16 @@ let
       ln -s ${pkgs.writeText "aoe-plugin-grants.json" (builtins.toJSON githubGrant)} grants.json
     '';
   });
+  catalogWithRewrittenGrants = pkgs.linkFarm "aoe-rewritten-grants-catalog" {
+    "plugins/${github}" = packages.${github};
+    "grants.json" = pkgs.writeTextFile {
+      name = "aoe-plugin-grants.json";
+      text = "{}";
+      checkPhase = ''
+        printf '%s' ${lib.escapeShellArg (builtins.toJSON githubGrant)} > "$target"
+      '';
+    };
+  };
   ungrantedByOptionDefault = configure {
     enableWeb = true;
     pluginGrants = lib.mkOptionDefault { };
@@ -187,6 +197,7 @@ assert acceptsOptOut ungrantedSubset;
 assert acceptsOptOut (withCatalog catalogWithoutGrants);
 assert !acceptsOptOut (withCatalog aliasedGrantsCatalog);
 assert !acceptsOptOut (withCatalog catalogWithUnlistedGrants);
+assert !acceptsOptOut (withCatalog catalogWithRewrittenGrants);
 assert accepts {
   package = withCatalog aggregateCatalog;
   pluginGrants = githubGrant;
