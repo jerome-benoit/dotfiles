@@ -16,8 +16,26 @@ let
   availablePlugins = import ./aoe-plugins.nix { inherit pkgs; };
   pluginIds = if cfg.plugins == null then builtins.attrNames availablePlugins else cfg.plugins;
   unknownPlugins = lib.subtractLists (builtins.attrNames availablePlugins) pluginIds;
-  unselectedGrants = lib.subtractLists pluginIds (builtins.attrNames cfg.pluginGrants);
   selectedPlugins = lib.genAttrs pluginIds (id: availablePlugins.${id});
+  pluginGrants =
+    if cfg.pluginGrants == null then
+      lib.mapAttrs (_: plugin: plugin.treeHash) selectedPlugins
+    else
+      cfg.pluginGrants;
+  unselectedGrants = lib.subtractLists pluginIds (builtins.attrNames pluginGrants);
+  packageCatalog = cfg.package.aoePluginCatalog or null;
+  catalogProbe = if packageCatalog == null then "none" else "catalog ${packageCatalog}";
+  packageCatalogKnown = cfg.package == null || cfg.package ? aoePluginCatalog;
+  packageEntries = if packageCatalog == null then { } else packageCatalog.entries or null;
+  canonicalCatalogPath =
+    name: lib.all (part: part != "" && part != "." && part != "..") (lib.splitString "/" name);
+  packagePluginEntries = lib.filter (lib.hasPrefix "plugins/") (builtins.attrNames packageEntries);
+  grantsFile = packageEntries."grants.json" or null;
+  packageGrants = if grantsFile == null then { } else builtins.fromJSON grantsFile.text;
+  explicitGrantIds = builtins.attrNames (if cfg.pluginGrants == null then { } else cfg.pluginGrants);
+  checkedPluginIds = lib.unique (lib.optionals (cfg.plugins != null) pluginIds ++ explicitGrantIds);
+  matchesRecipe =
+    actual: expected: actual.drvPath == expected.drvPath && toString actual == toString expected;
   pluginCatalog =
     if unknownPlugins != [ ] then
       throw "aoe: plugins unavailable on ${system}: ${lib.concatStringsSep ", " unknownPlugins}"
@@ -34,7 +52,7 @@ let
         ++ [
           {
             name = "grants.json";
-            path = pkgs.writeText "aoe-plugin-grants.json" (builtins.toJSON cfg.pluginGrants);
+            path = pkgs.writeText "aoe-plugin-grants.json" (builtins.toJSON pluginGrants);
           }
         ]
         ++ lib.optional (selectedPlugins ? "agent-of-empires.kanban") {
@@ -71,6 +89,9 @@ let
           };
           passthru =
             (previousAttrs.passthru or { })
+            // {
+              aoePluginCatalog = null;
+            }
             // lib.optionalAttrs cfg.enableWeb {
               inherit (pluginWebFrontend) npmDeps;
               aoeWebFrontend = pluginWebFrontend;
@@ -167,14 +188,20 @@ in
     };
 
     pluginGrants = lib.mkOption {
-      type = lib.types.attrsOf (lib.types.strMatching "sha256:[0-9a-f]{64}");
-      default = { };
+      type = lib.types.nullOr (lib.types.attrsOf (lib.types.strMatching "sha256:[0-9a-f]{64}"));
       description = ''
-        Capability grants keyed by plugin ID and bound to its source tree hash.
-        Copy the declaration from the dashboard or `aoe plugin info <id>`.
-        If a manual copy takes precedence, use the Nix pin's `treeHash`.
-        Apply Home Manager and restart the daemon. Review each new hash.
-        The hash covers source, not packaged executables or dependencies.
+        Capability grants keyed by Nix-managed plugin ID, with pinned source
+        tree hashes as values. When unset or null, the default package approves
+        all selected plugins, including after pin updates. A custom package
+        keeps its embedded grants. An explicit map replaces the defaults;
+        `{ }` disables Nix-managed grants.
+        For a custom package, explicit selections and grants must match its
+        catalog. Activation fails if AoE cannot report that catalog.
+        Use the `tree hash` from `aoe plugin info <id>`, or the Nix pin's
+        `treeHash` if a manual copy takes precedence. Apply Home Manager and
+        restart AoE from the new generation.
+        Grants cover plugin sources, not built executables or dependencies,
+        and do not apply to manual copies.
       '';
     };
 
@@ -242,11 +269,67 @@ in
     assertions = [
       {
         assertion =
-          (cfg.plugins == null || cfg.plugins == [ ]) && cfg.pluginGrants == { }
-          || (cfg.package != null && (cfg.package.aoePluginCatalog or null) == pluginCatalog);
-        message = "aoe: explicit plugin selections and grants require the package-managed plugin catalog";
+          (cfg.plugins == null && cfg.pluginGrants == null)
+          || (
+            packageCatalogKnown
+            && packageEntries != null
+            && lib.all canonicalCatalogPath (builtins.attrNames packageEntries)
+            # Reconstruct the recipes so evaluation checks the files activation will read.
+            && (
+              packageCatalog == null
+              || matchesRecipe packageCatalog (pkgs.linkFarm packageCatalog.name packageEntries)
+            )
+            && (
+              grantsFile == null
+              || (grantsFile ? text && matchesRecipe grantsFile (pkgs.writeText grantsFile.name grantsFile.text))
+            )
+            && (
+              cfg.plugins == null
+              || (
+                !(packageEntries ? plugins)
+                && unknownPlugins == [ ]
+                && packagePluginEntries == map (id: "plugins/${id}") (builtins.attrNames selectedPlugins)
+                && lib.subtractLists pluginIds (builtins.attrNames packageGrants) == [ ]
+              )
+            )
+            && (
+              cfg.pluginGrants == null
+              || (
+                cfg.pluginGrants == packageGrants
+                && lib.all (id: canonicalCatalogPath id && !lib.hasInfix "/" id) explicitGrantIds
+                && (packageEntries ? plugins || lib.all (id: packageEntries ? "plugins/${id}") explicitGrantIds)
+              )
+            )
+          );
+        message = "aoe: explicit plugin selections and grants must match the installed package's catalog";
       }
     ];
+
+    home.activation.aoeVerifyCatalog =
+      lib.mkIf (cfg.package != null && (cfg.plugins != null || cfg.pluginGrants != null))
+        (
+          lib.hm.dag.entryBefore [ "writeBoundary" ] ''
+            (
+              catalog=$(${lib.escapeShellArg (lib.getExe' cfg.package "aoe")} __nix-plugin-catalog) || {
+                echo "aoe: the installed executable cannot report its plugin catalog" >&2
+                exit 1
+              }
+              expected=${lib.escapeShellArg catalogProbe}
+              if [[ "$catalog" != "$expected" ]]; then
+                echo "aoe: the plugin catalog reported by AoE does not match the configured catalog" >&2
+                exit 1
+              fi
+              ${lib.optionalString (checkedPluginIds != [ ]) ''
+                for id in ${lib.escapeShellArgs checkedPluginIds}; do
+                  if [[ ! -d "''${catalog#catalog }/plugins/$id" ]]; then
+                    echo "aoe: selected or granted plugin is not a directory in the installed catalog: $id" >&2
+                    exit 1
+                  fi
+                done
+              ''}
+            )
+          ''
+        );
 
     home.activation.aoeConfig = lib.mkIf (cfg.package != null && cfg.defaultTool != null) (
       lib.hm.dag.entryAfter [ "writeBoundary" ] ''

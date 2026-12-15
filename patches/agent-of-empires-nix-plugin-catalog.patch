@@ -1,6 +1,6 @@
 # base: agent-of-empires/agent-of-empires 6e31c266ec35bed3bfb8fff7f624613306be3cdb
 # prerequisites: apply agent-of-empires-cursor-executable.patch, then agent-of-empires-serve-url-safety.patch.
-# intent: load read-only package-managed plugins while preserving manual ownership and explicit capability approval.
+# intent: load read-only Nix-managed plugins and their pinned capability grants without overriding manual installations.
 diff --git i/aoe-daemon-client/src/error.rs w/aoe-daemon-client/src/error.rs
 index 7e748f4..66922a5 100644
 --- i/aoe-daemon-client/src/error.rs
@@ -249,7 +249,7 @@ index 9aa3553..5697328 100644
          }
      }
 +    if let Some(hash) = nix_tree_hash.filter(|_| !plugin.granted) {
-+        println!("\nReview the plugin source and capabilities. Set this Home Manager option:");
++        println!("\nReview the plugin source and capabilities.\nAn explicit pluginGrants map replaces the defaults. Include all grants you want to keep:");
 +        println!(
 +            "  modules.development.aoe.pluginGrants.\"{}\" = \"{hash}\";",
 +            m.id
@@ -387,7 +387,7 @@ diff --git i/src/main.rs w/src/main.rs
 index 6ab443e..6d279a9 100644
 --- i/src/main.rs
 +++ w/src/main.rs
-@@ -58,9 +58,26 @@ fn serve_unavailable_error(cli: &Cli) -> Option<clap::Error> {
+@@ -58,10 +58,34 @@ fn serve_unavailable_error(cli: &Cli) -> Option<clap::Error> {
  }
  
  fn main() -> Result<()> {
@@ -414,13 +414,94 @@ index 6ab443e..6d279a9 100644
 -    let _ = args.next();
 +    let mut args = args.map(|arg| arg.into_string().unwrap());
      let helper = args.next();
++    if helper.as_deref() == Some("__nix-plugin-catalog") {
++        match agent_of_empires::plugin::nix_catalog::root() {
++            Some(path) => println!("catalog {}", path.display()),
++            None => println!("none"),
++        }
++        return Ok(());
++    }
      if helper.as_deref() == Some("__frozen-env") {
          return agent_of_empires::process::exec_frozen_environment();
+     }
 diff --git i/src/plugin/agent_integration.rs w/src/plugin/agent_integration.rs
 index 28efee1..0d65826 100644
 --- i/src/plugin/agent_integration.rs
 +++ w/src/plugin/agent_integration.rs
-@@ -488,6 +488,18 @@ pub(crate) fn declared_agent<'a>(
+@@ -30,19 +30,38 @@
+-    let mut matches = registry.active().filter(|plugin| {
++    preferred_provider(integration_claims(registry, tool), tool)
++}
++
++fn integration_claims<'a, 'b>(
++    registry: &'a super::PluginRegistry,
++    tool: &'b str,
++) -> impl Iterator<Item = &'a super::LoadedPlugin> + use<'a, 'b> {
++    registry.active().filter(move |plugin| {
+         plugin
+             .manifest
+             .capabilities
+             .iter()
+             .any(|capability| capability.as_str() == "session.integration")
+             && plugin
+                 .manifest
+                 .agent_integrations
+                 .iter()
+                 .any(|entry| entry.tool == tool)
+-    });
+-    let selected = matches.next();
++    })
++}
++
++fn preferred_provider<'a>(
++    claims: impl Iterator<Item = &'a super::LoadedPlugin>,
++    tool: &str,
++) -> Result<Option<&'a super::LoadedPlugin>> {
++    let mut manual = (None, false);
++    let mut packaged = (None, false);
++    for plugin in claims {
++        let (selected, ambiguous) = if plugin.nix_managed() { &mut packaged } else { &mut manual };
++        *ambiguous |= selected.replace(plugin).is_some();
++    }
++    let (selected, ambiguous) = if manual.0.is_some() { manual } else { packaged };
+     ensure!(
+-        matches.next().is_none(),
++        !ambiguous,
+         "multiple approved integrations claim {tool}"
+     );
+     Ok(selected)
+ }
+@@ -275,6 +294,15 @@
++    let manual_tools: std::collections::HashSet<_> = registry
++        .active()
++        .filter(|plugin| !plugin.nix_managed())
++        .flat_map(|plugin| plugin.manifest.agent_integrations.iter().map(move |entry| (plugin, entry)))
++        .filter(|(plugin, entry)| entry.command.is_some() && launch_declaration_applies(plugin, entry))
++        .map(|(_, entry)| entry.tool.as_str())
++        .collect();
++    let manual_tools = &manual_tools;
+     let candidates = registry.active().flat_map(|plugin| {
+         plugin
+             .manifest
+             .agent_integrations
+             .iter()
++            .filter(move |entry| !plugin.nix_managed() || !manual_tools.contains(entry.tool.as_str()))
+             .filter(move |entry| launch_declaration_applies(plugin, entry))
+@@ -366,6 +394,13 @@ impl DeclaredAgent {
+         &self.registry.all()[self.plugin_index]
+             .manifest
+             .agent_integrations[self.entry_index]
++    }
++
++    pub(crate) fn allows_session_command_override(&self) -> bool {
++        let plugin = &self.registry.all()[self.plugin_index];
++        plugin.nix_managed()
++            && plugin.id() == "agent-of-empires.omp"
++            && self.contribution().tool == "omp"
+     }
+ 
+     /// Whether the provider reports its own status, which needs the
+@@ -488,6 +516,18 @@ pub(crate) fn declared_agent<'a>(
      if custom_names.into_iter().any(|name| name == tool) {
          return None;
      }
@@ -439,7 +520,29 @@ index 28efee1..0d65826 100644
      if let Some(builtin) = reserved_builtin(tool) {
          for plugin in registry.active().filter(|plugin| {
              plugin
-@@ -517,12 +529,7 @@ pub(crate) fn declared_agent<'a>(
+@@ -503,26 +543,25 @@ pub(crate) fn declared_agent<'a>(
+-    let mut selected = None;
++    let mut manual = (None, false);
++    let mut packaged = (None, false);
+     for (plugin_index, plugin) in registry.all().iter().enumerate() {
+         if !plugin.active() {
+             continue;
+         }
+         for (entry_index, entry) in plugin.manifest.agent_integrations.iter().enumerate() {
+             if entry.tool == tool
+                 && entry.command.is_some()
+                 && launch_declaration_applies(plugin, entry)
+             {
+-                if selected.is_some() {
+-                    return None;
+-                }
+-                selected = Some((plugin_index, entry_index));
++                let (selected, ambiguous) = if plugin.nix_managed() {
++                    &mut packaged
++                } else {
++                    &mut manual
++                };
++                *ambiguous |= selected.replace((plugin_index, entry_index)).is_some();
              }
          }
      }
@@ -449,10 +552,559 @@ index 28efee1..0d65826 100644
 -        plugin_index,
 -        entry_index,
 -    })
-+    selected
++    let (selected, ambiguous) = if manual.0.is_some() { manual } else { packaged };
++    if ambiguous { None } else { selected }
  }
  
  /// The launch command and ready markers the declaration owning `tool` provides,
+@@ -1124,8 +1163,5 @@
+-/// A tool two active plugins claim is dropped, because `declared_agent` refuses
+-/// an ambiguous declaration and a pane verdict for such a row would name a
+-/// provider the host did not pick. Claims are counted over every applicable
+-/// declaration, not only the ones carrying rules, so a claim without rules still
+-/// makes the name ambiguous.
++/// Like launch selection, count all eligible claims in the preferred tier,
++/// including declarations without pane rules.
+ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
+-    let mut claims: HashMap<&str, usize> = HashMap::new();
+-    let mut declared: Vec<(&str, Vec<crate::tmux::detect::DeclaredRule>)> = Vec::new();
++    let mut claims = HashMap::<&str, [usize; 2]>::new();
++    let mut declared = Vec::new();
+@@ -1140,1 +1176,2 @@
+-            *claims.entry(entry.tool.as_str()).or_default() += 1;
++            let tier = usize::from(plugin.nix_managed());
++            claims.entry(entry.tool.as_str()).or_default()[tier] += 1;
+@@ -1149,1 +1186,1 @@
+-            declared.push((entry.tool.as_str(), rules));
++            declared.push((entry.tool.as_str(), tier, rules));
+@@ -1155,2 +1192,6 @@
+-            .filter(|(tool, _)| claims[tool] == 1)
+-            .map(|(tool, rules)| (tool.to_string(), rules))
++            .filter(|(tool, tier, _)| {
++                let counts = claims[tool];
++                let preferred = usize::from(counts[0] == 0);
++                *tier == preferred && counts[preferred] == 1
++            })
++            .map(|(tool, _, rules)| (tool.to_string(), rules))
+@@ -1218,6 +1259,7 @@
+     let registry = super::registry();
+-    match provider(&registry, &instance.tool) {
++    let (own, alias_claim) = status_claims(&registry, instance, alias);
++    match own {
+         Ok(None) if alias == instance.tool => false,
+-        Ok(None) => match provider(&registry, alias) {
++        Ok(None) => match alias_claim {
+             Ok(None) => false,
+             Ok(Some(_)) => true,
+@@ -1417,22 +1466,174 @@
+ fn configured_for(instance: &Instance, replies: bool) -> bool {
+-    eligible(instance)
+-        // The registry decides whether any plugin can want this session, so the
+-        // configuration is only read once one does.
+-        && super::registry().active().any(|plugin| {
+-            plugin
+-                .manifest
+-                .capabilities
+-                .iter()
+-                .any(|c| c.as_str() == "session.integration")
+-                && plugin
+-                    .manifest
+-                    .agent_integrations
+-                    .iter()
+-                    .any(|entry| entry.tool == instance.tool && (!replies || entry.replies))
+-        })
+-        && custom_ownership(instance, &instance.tool) == CustomOwnership::Plugin
++    if !eligible(instance) {
++        return false;
++    }
++    let registry = super::registry();
++    let tool = instance.tool.as_str();
++    let wants = |plugin: &super::LoadedPlugin| {
++        plugin.manifest.agent_integrations.iter().any(|entry| {
++            entry.tool == tool && (!replies || entry.replies)
++        })
++    };
++    let claimed = match provider(&registry, tool) {
++        Ok(plugin) => plugin.is_some_and(wants),
++        Err(_) => {
++            let manual = integration_claims(&registry, tool).any(|plugin| !plugin.nix_managed());
++            integration_claims(&registry, tool)
++                .filter(|plugin| plugin.nix_managed() != manual)
++                .any(wants)
++        }
++    };
++    claimed && custom_ownership(instance, tool) == CustomOwnership::Plugin
+ }
+ 
++pub(crate) enum PermissionReply {
++    Terminal,
++    CompanionAbsent,
++    Native(AgentIntegrationSnapshot),
++    Unavailable,
++}
++
++pub(crate) fn permission_reply(instance: &Instance) -> PermissionReply {
++    if !replies_configured(instance) {
++        return PermissionReply::Terminal;
++    }
++    let registry = super::registry();
++    let Ok(Some(plugin)) = provider(&registry, &instance.tool) else {
++        return PermissionReply::Unavailable;
++    };
++    let companion_optional = nix_companion_optional(plugin, &instance.tool);
++    if nix_claim_conflicts_with_launch(instance, plugin) {
++        return PermissionReply::Terminal;
++    }
++    let fallback =
++        companion_optional && exact_native_reply_agent(instance, plugin.id()).is_some();
++    let report = read_report_since(
++        &instance.id,
++        &instance.tool,
++        plugin,
++        instance.is_sandboxed(),
++        active_launch(instance),
++        instance.capture_started_at.filter(|_| fallback),
++    );
++    reply_from_report(report, fallback)
++}
++
++fn reply_from_report(report: Result<ReportRead, ReportFailure>, fallback: bool) -> PermissionReply {
++    match report {
++        Ok(ReportRead::Snapshot(snapshot)) => PermissionReply::Native(snapshot),
++        Ok(ReportRead::Absent) if fallback => PermissionReply::CompanionAbsent,
++        _ => PermissionReply::Unavailable,
++    }
++}
++
++pub(crate) fn terminal_permission_response(
++    instance: &Instance,
++    companion_absent: bool,
++) -> Option<crate::agents::PermissionResponse<'static>> {
++    let definition = if companion_absent {
++        let plugin_id = match instance.tool.as_str() {
++            "omp" => "agent-of-empires.omp",
++            "opencode" => "agent-of-empires.opencode",
++            _ => return None,
++        };
++        exact_native_reply_agent(instance, plugin_id)
++    } else if let Some(declared) = instance.declared_agent() {
++        if instance.tool == "omp" && declared.plugin_id() == "agent-of-empires.omp" {
++            exact_native_reply_agent(instance, declared.plugin_id())
++        } else {
++            crate::agents::get_agent(&instance.tool)
++        }
++    } else {
++        crate::agents::execution_definition(&instance.tool, &instance.command)
++    };
++    definition.and_then(|agent| agent.permission_response)
++}
++
++fn exact_native_reply_agent(
++    instance: &Instance,
++    plugin_id: &str,
++) -> Option<&'static crate::agents::AgentDef<'static>> {
++    let native = crate::agents::native_definition(&instance.tool)?;
++    if !instance.launch_invokes_native_agent_directly(native) {
++        return None;
++    }
++    if instance
++        .declared_agent()
++        .is_some_and(|agent| agent.plugin_id() != plugin_id)
++    {
++        return None;
++    }
++    Some(native)
++}
++
++fn nix_claim_conflicts_with_launch(instance: &Instance, plugin: &super::LoadedPlugin) -> bool {
++    plugin.nix_managed()
++        && effective_config(instance)
++            .ok()
++            .and_then(|config| instance.declared_agent_in(&config.session))
++            .is_some_and(|agent| agent.plugin_id() != plugin.id())
++}
++
++pub(crate) struct TerminalReplyTarget {
++    generation: u64,
++    started_at: Option<std::time::SystemTime>,
++    tool: String,
++    command: String,
++    executable: Option<std::path::PathBuf>,
++}
++
++impl TerminalReplyTarget {
++    pub(crate) fn new(instance: &Instance) -> Self {
++        Self {
++            generation: instance.lifecycle_generation,
++            started_at: instance.capture_started_at,
++            tool: instance.tool.clone(),
++            command: instance.get_tool_command().into_owned(),
++            executable: instance.launch_executable.clone(),
++        }
++    }
++
++    pub(crate) fn matches(&self, instance: &Instance) -> bool {
++        self.generation == instance.lifecycle_generation
++            && self.started_at == instance.capture_started_at
++            && self.tool == instance.tool
++            && self.command == instance.get_tool_command()
++            && self.executable == instance.launch_executable
++    }
++}
++
++type StatusClaim<'a> = Result<Option<&'a super::LoadedPlugin>>;
++
++fn status_claims<'a>(
++    registry: &'a super::PluginRegistry,
++    instance: &Instance,
++    alias: &str,
++) -> (StatusClaim<'a>, StatusClaim<'a>) {
++    let own = provider(registry, &instance.tool)
++        .map(|claim| claim.filter(|plugin| !nix_claim_conflicts_with_launch(instance, plugin)));
++    if alias == instance.tool {
++        return (own, Ok(None));
++    }
++    match own {
++        Ok(None) => (own, provider(registry, alias)),
++        Ok(Some(plugin)) if plugin.nix_managed() => {
++            let alias_claim = provider(registry, alias);
++            let manual_alias = match &alias_claim {
++                Ok(claim) => claim.is_some_and(|plugin| !plugin.nix_managed()),
++                Err(_) => integration_claims(registry, alias).any(|plugin| !plugin.nix_managed()),
++            };
++            if custom_ownership(instance, &instance.tool) == CustomOwnership::Custom
++                || manual_alias
++            {
++                (Ok(None), alias_claim)
++            } else {
++                (own, Ok(None))
++            }
++        }
++        _ => (own, Ok(None)),
++    }
++}
++
+ /// Return a fresh verified provider snapshot when available.
+ pub fn snapshot(instance: &Instance) -> Option<AgentIntegrationSnapshot> {
+     if !eligible(instance) {
+@@ -1510,6 +1707,18 @@
++// Nix supplies the AoE manifests, not the companion extensions.
++fn nix_companion_optional(plugin: &super::LoadedPlugin, tool: &str) -> bool {
++    plugin.nix_managed()
++        && matches!(
++            (plugin.id(), tool),
++            ("agent-of-empires.opencode", "opencode") | ("agent-of-empires.omp", "omp")
++        )
++}
++
+ /// Whether the declaration that owns `tool` reads panes when it has no report,
+ /// which is what `detection.mode = "native_or_pane"` asks for.
+ fn declares_pane_fallback(plugin: &super::LoadedPlugin, tool: &str) -> bool {
++    if nix_companion_optional(plugin, tool) {
++        return true;
++    }
+     plugin.manifest.agent_integrations.iter().any(|entry| {
+         entry.tool == tool
+             && entry
+@@ -1530,14 +1739,10 @@
+     let registry = super::registry();
+-    let own_claim = provider(&registry, &instance.tool);
+     let alias = crate::tmux::status_rules::detection_tool(
+         &instance.source_profile,
+         &instance.tool,
+         &instance.detect_as,
+     );
+-    let alias_claim = match own_claim {
+-        Ok(None) => provider(&registry, &alias),
+-        _ => Ok(None),
+-    };
++    let (own_claim, alias_claim) = status_claims(&registry, instance, &alias);
+     // Report each ambiguous name once, whichever branch consumes it.
+     if let Err(error) = &own_claim {
+         warn_ambiguous(&instance.tool, error);
+@@ -1593,12 +1798,15 @@
+         None
+     } else {
+         let read = plugin.and_then(|plugin| {
+-            match read_report(
++            match read_report_since(
+                 &instance.id,
+                 tool,
+                 plugin,
+                 instance.is_sandboxed(),
+                 active_launch(instance),
++                instance
++                    .capture_started_at
++                    .filter(|_| nix_companion_optional(plugin, tool)),
+             ) {
+                 Ok(read) => Some(read),
+                 Err(failure) => {
+@@ -1618,7 +1826,9 @@
+             Some(ReportRead::Absent) => {
+                 // A provider publishes just after its launch, so this gap is the
+                 // normal state and not something to warn about.
+-                if !in_launch_gap(instance) {
++                if !in_launch_gap(instance)
++                    && !plugin.is_some_and(|plugin| nix_companion_optional(plugin, tool))
++                {
+                     warn_unusable_report(
+                         &instance.id,
+                         tool,
+@@ -1789,8 +1999,19 @@
+     tool: &str,
+     plugin: &super::LoadedPlugin,
+     sandboxed: bool,
+     launch: Option<&str>,
++) -> std::result::Result<ReportRead, ReportFailure> {
++    read_report_since(instance_id, tool, plugin, sandboxed, launch, None)
++}
++
++fn read_report_since(
++    instance_id: &str,
++    tool: &str,
++    plugin: &super::LoadedPlugin,
++    sandboxed: bool,
++    launch: Option<&str>,
++    started_at: Option<std::time::SystemTime>,
+ ) -> std::result::Result<ReportRead, ReportFailure> {
+     let Some(dir) =
+         dir_guard::open_instance_dir_read_only(instance_id).map_err(ReportFailure::rejected)?
+     else {
+@@ -1812,9 +2033,21 @@
+             )),
+             false => Ok(ReportRead::Absent),
+         };
+     };
+-    check_file(&meta, sandboxed)?;
++    let file_check = check_file(&meta, sandboxed);
++    // A report from before this launch cannot claim its replies. An untrusted
++    // file or a stale report written during this launch still fails closed.
++    if let Some(started_at) = started_at {
++        if !file_check
++            .as_ref()
++            .is_err_and(|failure| !matches!(failure.kind, ReportFailureKind::Stale))
++            && meta.modified().is_ok_and(|modified| modified < started_at)
++        {
++            return Ok(ReportRead::Absent);
++        }
++    }
++    file_check?;
+     if bytes.len() > MAX_REPORT_BYTES {
+         return Err(ReportFailure::rejected(
+             "integration report exceeds size limit",
+         ));
+@@ -5010,3 +5247,211 @@
++    #[test]
++    fn nix_catalog_companion_integrations_keep_pane_status() {
++        let mut plugin = report_plugin();
++        plugin.manifest.id = aoe_plugin_api::PluginId::new("agent-of-empires.opencode").unwrap();
++        plugin.manifest.agent_integrations[0].tool = "opencode".into();
++        assert!(!declares_pane_fallback(&plugin, "opencode"));
++        plugin.validation = super::super::registry::ValidationState::NixFeatured;
++        assert!(declares_pane_fallback(&plugin, "opencode"));
++        assert!(!declares_pane_fallback(&plugin, "freebuf"));
++        plugin.manifest.id = aoe_plugin_api::PluginId::new("agent-of-empires.omp").unwrap();
++        plugin.manifest.agent_integrations[0].tool = "omp".into();
++        assert!(declares_pane_fallback(&plugin, "omp"));
++    }
++
++    #[test]
++    fn nix_catalog_terminal_replies_require_an_absent_report() {
++        assert!(matches!(
++            reply_from_report(Ok(ReportRead::Absent), true),
++            PermissionReply::CompanionAbsent
++        ));
++        assert!(matches!(
++            reply_from_report(Ok(ReportRead::Absent), false),
++            PermissionReply::Unavailable
++        ));
++        for failure in [
++            ReportFailure::stale("expired report"),
++            ReportFailure::rejected("invalid report"),
++        ] {
++            assert!(matches!(
++                reply_from_report(Err(failure), true),
++                PermissionReply::Unavailable
++            ));
++        }
++    }
++
++    #[test]
++    fn nix_catalog_provider_preserves_unique_manual_claim() {
++        let manual = report_plugin();
++        let mut packaged = report_plugin();
++        packaged.validation = super::super::registry::ValidationState::NixFeatured;
++        let selected = preferred_provider([&packaged, &manual].into_iter(), "omp").unwrap();
++        assert!(selected.is_some_and(|plugin| std::ptr::eq(plugin, &manual)));
++        let other_manual = report_plugin();
++        assert!(preferred_provider([&manual, &packaged, &other_manual].into_iter(), "omp").is_err());
++    }
++
++    #[test]
++    #[serial_test::serial(hook_base)]
++    fn nix_catalog_previous_launch_reports_are_absent_only_for_current_fallback() {
++        let (_guard, base, _tmp) = crate::hooks::test_support::BaseGuard::ready();
++        let plugin = report_plugin();
++        let dir = dir_guard::open_instance_dir("host-test").unwrap();
++        let leaf = format!("integration-{}.json", plugin.id());
++        dir_guard::write_atomic(dir.as_fd(), &leaf, &serde_json::to_vec(&snapshot()).unwrap()).unwrap();
++        let file = std::fs::OpenOptions::new().write(true)
++            .open(base.join("host-test").join(&leaf)).unwrap();
++        let now = std::time::SystemTime::now();
++        file.set_modified(now - REPORT_MAX_AGE - std::time::Duration::from_secs(60)).unwrap();
++        assert!(matches!(
++            read_report_since("host-test", "omp", &plugin, false, None, Some(now)),
++            Ok(ReportRead::Absent)
++        ));
++        assert!(read_report("host-test", "omp", &plugin, false, None).is_err());
++        assert!(read_report_since(
++            "host-test", "omp", &plugin, false, None, Some(std::time::SystemTime::UNIX_EPOCH)
++        ).is_err());
++    }
++
++    #[test]
++    fn nix_catalog_terminal_response_rejects_launch_changes() {
++        let mut instance = Instance::new("terminal-reply", "/tmp");
++        instance.tool = "opencode".into();
++        let target = TerminalReplyTarget::new(&instance);
++        assert!(target.matches(&instance));
++        instance.capture_started_at = Some(std::time::SystemTime::UNIX_EPOCH);
++        assert!(!target.matches(&instance));
++    }
++
++    #[test]
++    fn nix_catalog_omp_replies_do_not_target_a_replacement_command() {
++        let mut instance = Instance::new("replacement", "/tmp");
++        instance.tool = "omp".into();
++        instance.command = "alternative-omp".into();
++        assert!(terminal_permission_response(&instance, true).is_none());
++    }
++
++    #[test]
++    fn nix_catalog_replies_reject_a_conflicting_launch_record() {
++        let mut instance = Instance::new("conflicting-launch", "/tmp");
++        instance.tool = "opencode".into();
++        instance.launch_executable = Some(std::path::PathBuf::from("/"));
++        instance.command = "opencode --model provider/model".into();
++        assert!(terminal_permission_response(&instance, true).is_none());
++        instance.command = "nono run -- opencode".into();
++        assert!(terminal_permission_response(&instance, true).is_none());
++    }
++
++    #[test]
++    fn nix_catalog_replies_accept_direct_absolute_opencode() {
++        let directory = tempfile::tempdir().unwrap();
++        let executable = directory.path().join("opencode");
++        let replacement = directory.path().join("replacement");
++        std::fs::write(&executable, []).unwrap();
++        std::fs::write(&replacement, []).unwrap();
++        let mut instance = Instance::new("absolute-opencode", "/tmp");
++        instance.tool = "opencode".into();
++        instance.command = replacement.display().to_string();
++        assert!(terminal_permission_response(&instance, true).is_none());
++        instance.command = executable.display().to_string();
++        assert!(terminal_permission_response(&instance, true).is_some());
++        instance.launch_executable = Some(executable);
++        instance.active_execution = Some(serde_json::from_value(serde_json::json!({
++            "launch_id": "native-opencode",
++            "binding": {
++                "agent": "opencode",
++                "stores": [],
++                "cwd": "/tmp",
++                "cwd_filesystem": "host",
++                "filesystem": "host"
++            }
++        })).unwrap());
++        assert!(terminal_permission_response(&instance, true).is_some());
++        instance.launch_executable = Some(replacement);
++        assert!(terminal_permission_response(&instance, true).is_none());
++        let wrapper = directory.path().join("nono");
++        std::fs::write(&wrapper, []).unwrap();
++        let wrapper_command = shell_words::quote(&wrapper.to_string_lossy()).into_owned();
++        let target = directory.path().join("opencode");
++        let target_command = shell_words::quote(&target.to_string_lossy()).into_owned();
++        let host_execution = instance.active_execution.take();
++        instance.launch_executable = None;
++        for program in ["opencode", target_command.as_str()] {
++            instance.command = format!("{wrapper_command} run -- {program}");
++            assert!(terminal_permission_response(&instance, true).is_some());
++        }
++        instance.active_execution = host_execution;
++        instance.launch_executable = Some(target);
++        assert!(terminal_permission_response(&instance, true).is_none());
++        instance.launch_executable = Some(wrapper);
++        assert!(terminal_permission_response(&instance, true).is_some());
++        instance.command = format!("{wrapper_command} run -- other-tool opencode");
++        assert!(terminal_permission_response(&instance, true).is_none());
++    }
++
++    #[test]
++    fn nix_catalog_replies_use_the_recorded_host_launch() {
++        let directory = tempfile::tempdir().unwrap();
++        let launcher = directory.path().join("opencode");
++        std::fs::write(&launcher, []).unwrap();
++        let mut instance = Instance::new("daemon-opencode", "/tmp");
++        instance.tool = "opencode".into();
++        instance.command = "opencode --model provider/model".into();
++        instance.launch_executable = Some(launcher);
++        assert!(terminal_permission_response(&instance, true).is_none());
++        instance.active_execution = Some(serde_json::from_value(serde_json::json!({
++            "launch_id": "daemon-opencode",
++            "binding": {
++                "agent": "opencode",
++                "stores": [],
++                "cwd": "/tmp",
++                "cwd_filesystem": "host",
++                "filesystem": "host"
++            }
++        })).unwrap());
++        assert!(terminal_permission_response(&instance, true).is_some());
++        instance.launch_executable = Some(directory.path().join("not-opencode"));
++        assert!(terminal_permission_response(&instance, true).is_none());
++    }
++
++    #[test]
++    fn nix_catalog_replies_use_the_last_inline_path() {
++        use std::os::unix::fs::PermissionsExt;
++
++        let directory = tempfile::tempdir().unwrap();
++        let other_directory = tempfile::tempdir().unwrap();
++        let executable = directory.path().join("opencode");
++        let replacement = other_directory.path().join("opencode");
++        for path in [&executable, &replacement] {
++            std::fs::write(path, []).unwrap();
++            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
++        }
++        let mut instance = Instance::new("inline-path-opencode", "/tmp");
++        instance.tool = "opencode".into();
++        instance.command = format!(
++            "PATH={} PATH={} opencode",
++            shell_words::quote(&other_directory.path().to_string_lossy()),
++            shell_words::quote(&directory.path().to_string_lossy()),
++        );
++        instance.launch_executable = Some(executable);
++        assert!(terminal_permission_response(&instance, true).is_some());
++        instance.launch_executable = Some(replacement);
++        assert!(terminal_permission_response(&instance, true).is_none());
++    }
++
++    #[test]
++    fn nix_catalog_opencode_replies_accept_native_arguments() {
++        let mut instance = Instance::new("native-args", "/tmp");
++        instance.tool = "opencode".into();
++        instance.command = "opencode --model provider/model".into();
++        assert!(terminal_permission_response(&instance, true).is_some());
++        instance.command = "nono run --profile opencode-dev --allow-cwd -- opencode".into();
++        assert!(terminal_permission_response(&instance, true).is_some());
++        instance.command = "nono run -- different-program opencode".into();
++        assert!(terminal_permission_response(&instance, true).is_none());
++        instance.command = "opencode; different-program".into();
++        assert!(terminal_permission_response(&instance, true).is_none());
++    }
++
+     fn report_failure(tool: &str, plugin: &super::super::LoadedPlugin) -> ReportFailure {
+         read_report("host-test", tool, plugin, false, None)
+             .expect_err("the report must be unusable")
 diff --git i/src/plugin/auto_update.rs w/src/plugin/auto_update.rs
 index d5651a0..bce5acc 100644
 --- i/src/plugin/auto_update.rs
@@ -5956,7 +6608,7 @@ index cdfa925..29aeed4 100644
  pub mod install;
  pub use aoe_plugin_api::integrity;
  pub mod lockfile;
-+pub(crate) mod nix_catalog;
++pub mod nix_catalog;
  pub mod registry;
  pub mod source;
  pub mod update_check;
@@ -6165,18 +6817,28 @@ index cdfa925..29aeed4 100644
  }
  
  /// Test-only fixed registry, restored on drop.
-@@ -210,9 +315,7 @@ impl Drop for TestRegistryGuard {
+@@ -210,13 +315,16 @@ impl Drop for TestRegistryGuard {
  
  #[cfg(test)]
  pub(crate) fn install_test_registry(plugins: Vec<LoadedPlugin>) -> TestRegistryGuard {
 -    let reload = REGISTRY_RELOAD
 -        .lock()
 -        .unwrap_or_else(|error| error.into_inner());
+-    let registry = Arc::new(PluginRegistry::from_test_plugins(plugins));
++    install_owned_test_registry(PluginRegistry::from_test_plugins(plugins))
++}
++
++#[cfg(test)]
++pub(crate) fn install_owned_test_registry(registry: PluginRegistry) -> TestRegistryGuard {
 +    let reload = lock_registry_reload();
-     let registry = Arc::new(PluginRegistry::from_test_plugins(plugins));
++    let registry = Arc::new(registry);
      let previous = REGISTRY.write_safe().replace(registry.clone());
      agent_integration::install_pane_rules(&registry);
-@@ -343,6 +446,56 @@ mod node_env_tests {
+     TestRegistryGuard {
+         previous,
+         _reload: reload,
+     }
+@@ -343,6 +449,56 @@ mod node_env_tests {
          assert_eq!(std::env::split_paths(&path).next().unwrap(), temp.path());
      }
  
@@ -6281,7 +6943,7 @@ index 0000000..db2233d
 +    CATALOG.as_ref()
 +}
 +
-+pub(super) fn root() -> Option<&'static Path> {
++pub fn root() -> Option<&'static Path> {
 +    catalog().map(|catalog| catalog.root.as_path())
 +}
 +
@@ -9199,6 +9861,123 @@ index a3753e9..5674880 100644
      #[tokio::test]
      #[serial_test::serial]
      async fn a_lazy_pane_is_marked_in_the_snapshot_and_served_only_for_known_panes() {
+diff --git i/src/server/api/sessions/cli_create.rs w/src/server/api/sessions/cli_create.rs
+--- i/src/server/api/sessions/cli_create.rs
++++ w/src/server/api/sessions/cli_create.rs
+@@ -316,7 +316,7 @@
+             name,
+             configured_custom_agents.iter().copied(),
+         )
+-        .is_some()
++        .is_some_and(|agent| !agent.allows_session_command_override())
+     };
+     // The bundled agent is not a registered tool, so the substring match below would
+     // turn its name into the agent that owns its alias. Name it exactly first.
+@@ -331,11 +331,29 @@
+     let explicit_tool = !body.tool.trim().is_empty() || options.command.is_some();
+     if let Some(command) = options.command.as_deref() {
+-        body.tool = normalize_tool(command)
+-            .or_else(|| plugin_tool(command))
+-            .with_context(|| unknown_tool(&format!("Unknown tool in command: {command}")))?;
++        let nix_omp_available = || {
++            crate::plugin::agent_integration::declared_agent(
++                plugin_registry.clone(),
++                "omp",
++                configured_custom_agents.iter().copied(),
++            )
++            .is_some_and(|agent| agent.allows_session_command_override())
++        };
++        let explicit_nix_omp =
++            crate::session::Instance::is_omp_launch_command(command) && nix_omp_available();
++        body.tool = if explicit_nix_omp {
++            "omp".to_owned()
++        } else {
++            normalize_tool(command)
++                .or_else(|| plugin_tool(command))
++                .with_context(|| unknown_tool(&format!("Unknown tool in command: {command}")))?
++        };
++        let nix_native_default = body.tool == "omp"
++            && !config.session.agent_command_override.get(&body.tool)
++                .is_some_and(|command| !command.trim().is_empty())
++            && (explicit_nix_omp || nix_omp_available());
+         if command.trim().contains(' ')
+             && body.command_override.is_empty()
+-            && config.session.resolve_tool_command(&body.tool).is_empty()
++            && (nix_native_default || config.session.resolve_tool_command(&body.tool).is_empty())
+         {
+             body.command_override = command.to_owned();
+         }
+@@ -547,7 +565,70 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[test]
++    #[ignore = "requires the default Nix plugin catalog"]
++    #[serial_test::serial(hook_base)]
++    fn default_catalog_preserves_omp_cli_and_native_replies() {
++        let catalog = std::env::var_os("AOE_TEST_DEFAULT_CATALOG").expect("default AoE catalog");
++        let home = tempfile::tempdir().unwrap();
++        let _app = crate::session::test_support::isolate_app_dir_at(home.path());
++        let registry = crate::plugin::registry::PluginRegistry::load_from(
++            &crate::session::config::Config::default(),
++            Ok(home.path().join("plugins")),
++            Some(std::path::Path::new(&catalog)),
++            crate::plugin::featured::FeaturedIndex::load(),
++        );
++        for id in ["agent-of-empires.omp", "agent-of-empires.opencode"] {
++            assert!(registry.get(id).is_some_and(|plugin| plugin.nix_managed() && plugin.active()));
++        }
++        let _registry = crate::plugin::install_owned_test_registry(registry);
++        let (_hooks, _, _hook_dir) = crate::hooks::test_support::BaseGuard::ready();
++        let mut omp = crate::session::Instance::new("catalog-omp", home.path().to_str().unwrap());
++        omp.tool = "omp".into();
++        crate::session::builder::apply_agent_launch_config(
++            &mut omp, &crate::session::config::SessionConfig::default(),
++            "--model sonnet[1m]", "", Some(false),
++        );
++        assert!(omp.command.is_empty());
++        let prepared = omp.prepare_catalog_test_command().unwrap().unwrap();
++        assert!(prepared.contains("sonnet[1m]") && !prepared.contains("--model sonnet[1m]"),
++            "{prepared}");
++        use crate::plugin::agent_integration::{permission_reply, PermissionReply};
++        omp.status = crate::session::Status::Waiting;
++        assert!(matches!(permission_reply(&omp), PermissionReply::CompanionAbsent));
++        omp.command = "env FOO=1 omp 'a'".into();
++        omp.extra_args.clear();
++        omp.sandbox_info = Some(serde_json::from_value(serde_json::json!({
++            "enabled": true, "image": "test-image", "container_name": "catalog-omp"
++        })).unwrap());
++        assert!(matches!(permission_reply(&omp), PermissionReply::CompanionAbsent));
++        omp.command = "env FOO=1 other omp".into();
++        assert!(matches!(permission_reply(&omp), PermissionReply::Unavailable));
++        for command in ["omp --model sonnet", "omp -- 'pi'", "env FOO=1 omp 'pi'"] {
++            let body: CreateSessionBody = serde_json::from_value(serde_json::json!({
++                "path": home.path(), "tool": "", "view": "terminal", "scratch": true
++            })).unwrap();
++            let (body, _) = resolve_host_creation(body, crate::daemon::CliCreationOptions {
++                command: Some(command.into()),
++                ..Default::default()
++            }, None, "default").unwrap();
++            assert_eq!(body.tool, "omp");
++            assert_eq!(body.command_override, command);
++        }
++        for (tool, command) in [("omp", "omp -- 'hi'"), ("omp", "env FOO=1 omp 'a'"),
++            ("opencode", "opencode2"), ("opencode", "nono run -- opencode2")] {
++            let mut instance = crate::session::Instance::new(
++                "default-catalog-test", home.path().to_str().unwrap(),
++            );
++            instance.tool = tool.into();
++            instance.command = command.into();
++            assert!(crate::plugin::agent_integration::terminal_permission_response(
++                &instance, true,
++            ).is_some(), "{command}");
++        }
++    }
+ 
+     #[test]
+     #[serial_test::serial]
+     fn plugin_owned_override_follows_the_configured_command() {
 diff --git i/src/server/api/sessions/tests.rs w/src/server/api/sessions/tests.rs
 index 375ebd0..e37551d 100644
 --- i/src/server/api/sessions/tests.rs
@@ -9540,6 +10319,43 @@ index 9dec410..73eebbc 100644
      namespace: String,
      tmux_socket: Option<String>,
      snapshots: watch::Sender<Option<Arc<PublishedSnapshot>>>,
+diff --git i/src/session/builder.rs w/src/session/builder.rs
+--- i/src/session/builder.rs
++++ w/src/session/builder.rs
+@@ -41,6 +41,7 @@
+     }
+ 
+     let command = match command_override {
++        "" if instance.command.is_empty() && uses_implicit_nix_omp(instance, session) => String::new(),
+         "" => session.resolve_tool_command(&instance.tool),
+         set => set.to_string(),
+     };
+@@ -49,6 +50,17 @@
+     }
+ 
+     instance.yolo_mode = yolo_mode.unwrap_or(session.yolo_mode_default);
++}
++
++// Keep the packaged native default implicit so launch and capture apply the
++// usual OMP argument handling. Explicit commands and manual providers keep
++// their existing configuration precedence.
++fn uses_implicit_nix_omp(instance: &Instance, session: &super::config::SessionConfig) -> bool {
++    instance.tool == "omp"
++        && instance.declared_agent_in(session).is_some_and(|agent| {
++            agent.allows_session_command_override()
++                && agent.contribution().command.as_deref() == Some("omp")
++        })
+ }
+ 
+ /// Parameters for creating a new session instance.
+@@ -1117,6 +1129,7 @@
+     if instance.command.trim().is_empty()
+         && crate::agents::get_agent(&params.tool).is_none()
+         && params.tool != crate::acp::quickstart::BUNDLED_AGENT
++        && !uses_implicit_nix_omp(&instance, &config.session)
+     {
+         bail!(
+             "No launch command resolved for custom agent '{}'. Config may have changed since validation.",
 diff --git i/src/session/config/mod.rs w/src/session/config/mod.rs
 index 211a679..caf8705 100644
 --- i/src/session/config/mod.rs
@@ -12429,6 +13245,414 @@ index 80a6a52..0ae1ec2 100644
              .map(|agent| agent.display_name)
              .collect();
          assert_eq!(tool_options, display_names);
+diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.rs
+--- i/src/session/instance/accessors.rs
++++ w/src/session/instance/accessors.rs
+@@ -552,34 +552,140 @@
+     pub(crate) fn launch_invokes_resolved_agent_directly(
+         &self,
+         agent: &crate::agents::AgentDef,
+     ) -> bool {
++        self.launch_matches_argv(|words, _| {
++            words.first().is_some_and(|program| program == agent.binary)
++                && !words.iter().any(|word| word == "--")
++        })
++    }
++
++    pub(crate) fn launch_invokes_native_agent_directly(
++        &self,
++        agent: &crate::agents::AgentDef,
++    ) -> bool {
++        self.launch_matches_argv(|words, assignments| {
++            let Some(program) = words.first() else {
++                return false;
++            };
++            let names_program = |word: &str, name: &str| {
++                let path = std::path::Path::new(word);
++                word == name
++                    || (path.is_absolute() && path.file_name().is_some_and(|part| part == name))
++            };
++            let names_agent = |word: &str| {
++                names_program(word, agent.binary)
++                    || (agent.binary == "opencode" && names_program(word, "opencode2"))
++            };
++            if agent.binary == "omp" && names_program(program, "env") {
++                return Self::is_omp_env_argv(words)
++                    && self.active_execution.is_none()
++                    && self.launch_executable.is_none();
++            }
++            let nono = agent.binary == "opencode" && names_program(program, "nono");
++            if nono {
++                if !words.get(1).is_some_and(|word| word == "run")
++                    || !words.iter().position(|word| word == "--").is_some_and(|index| {
++                        words.get(index + 1).is_some_and(|word| names_agent(word))
++                    })
++                {
++                    return false;
++                }
++            } else if !names_agent(program) || (agent.binary != "omp" && words.iter().any(|word| word == "--")) {
++                return false;
++            }
++            let requested = std::path::Path::new(program);
++            let launcher = requested.file_name().and_then(|name| name.to_str()).unwrap_or(program);
++            let Some(recorded) = self.launch_executable.as_deref() else {
++                // A fresh direct host override can run without a managed conversation binding.
++                return program == launcher
++                    || (self.active_execution.is_none()
++                        && !self.is_sandboxed()
++                        && requested.is_absolute()
++                        && names_program(program, launcher)
++                        && requested.is_file());
++            };
++            if self.is_sandboxed() || !recorded.is_absolute() {
++                return false;
++            }
++            let same_executable = |expected: &std::path::Path| {
++                recorded.canonicalize().ok().is_some_and(|actual| {
++                    expected.canonicalize().is_ok_and(|expected| actual == expected)
++                })
++            };
++            let host_binding = self.active_execution.as_ref().is_some_and(|execution| {
++                execution.container.is_none() && execution.binding.agent == agent.name
++            });
++            if requested.is_absolute() {
++                return host_binding
++                    && names_program(program, launcher)
++                    && same_executable(requested);
++            }
++            if program != launcher {
++                return false;
++            }
++            if let Some((_, path)) = assignments.iter().rev().find(|(key, _)| key == "PATH") {
++                return which::which_in(launcher, Some(path), &self.project_path)
++                    .is_ok_and(|expected| same_executable(&expected));
++            }
++            // The launching process may have a different PATH from the TUI.
++            host_binding && recorded.file_name().is_some_and(|name| name == launcher)
++        })
++    }
++
++    pub(crate) fn is_omp_launch_command(command: &str) -> bool {
++        !Self::contains_active_shell_syntax(command)
++            && parse_launch_command(command).is_some_and(|parsed| {
++                parsed.words.first().is_some_and(|program| {
++                    std::path::Path::new(program).file_name().is_some_and(|name| name == "omp")
++                }) || Self::is_omp_env_argv(&parsed.words)
++            })
++    }
++
++    fn is_omp_env_argv(words: &[String]) -> bool {
++        let names_program = |word: &str, name: &str| {
++            let path = std::path::Path::new(word);
++            word == name || (path.is_absolute() && path.file_name().is_some_and(|file| file == name))
++        };
++        let [program, first, rest @ ..] = words else {
++            return false;
++        };
++        let literal = |word: &str| word.split_once('=').is_some_and(|(key, _)| {
++            let mut chars = key.chars();
++            chars.next().is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
++                && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
++        });
++        names_program(program, "env") && literal(first)
++            && rest.iter().find(|word| !literal(word)).is_some_and(|word| names_program(word, "omp"))
++    }
++
++    fn launch_matches_argv(
++        &self,
++        matches: impl FnOnce(&[String], &[(String, String)]) -> bool,
++    ) -> bool {
+         let contains_active_shell_syntax = Self::contains_active_shell_syntax;
+         let raw_command = self.get_tool_command();
+         let launch_extra_args = if self.command.is_empty() {
+             crate::session::config::quote_model_value_in_args(&self.extra_args)
+         } else {
+             self.extra_args.clone()
+         };
+         if raw_command.trim().is_empty()
+             || contains_active_shell_syntax(&raw_command)
+             || contains_active_shell_syntax(&launch_extra_args)
+         {
+             return false;
+         }
+         let Some(parsed_command) = parse_launch_command(&raw_command) else {
+             return false;
+         };
+         let mut words = parsed_command.words;
+         if let Ok(extra) = shell_words::split(&self.extra_args) {
+             words.extend(extra);
+         } else {
+             return false;
+         }
+-        words
+-            .first()
+-            .is_some_and(|executable| executable == agent.binary)
+-            && !words.iter().any(|word| word == "--")
++        matches(&words, &parsed_command.assignments)
+     }
+ 
+     /// The basename of the program this launch actually runs, which is the
+     /// token a live process carries in argv.
+diff --git i/src/tui/home/input.rs w/src/tui/home/input.rs
+--- i/src/tui/home/input.rs
++++ w/src/tui/home/input.rs
+@@ -3296,8 +3296,8 @@
+                     self.permission_response_dialog = None;
+                     if let Some(target) = self.pending_permission_response.take() {
+                         match target {
+-                            PermissionResponseTarget::Terminal(session_id) => {
+-                                self.execute_permission_response(&session_id, choice);
++                            PermissionResponseTarget::Terminal(session_id, target) => {
++                                self.execute_permission_response(&session_id, choice, target.as_ref());
+                             }
+                             PermissionResponseTarget::Declared { session_id, agent } => {
+                                 self.execute_declared_permission_response(
+@@ -8027,10 +8027,17 @@
+-        // Reply-enabled integrations fail closed instead of falling through to terminal keys.
+-        if crate::plugin::agent_integration::replies_configured(inst) {
+-            let Some(snapshot) = crate::plugin::agent_integration::snapshot(inst) else {
++        use crate::plugin::agent_integration::{
++            permission_reply, terminal_permission_response, PermissionReply,
++        };
++        let (snapshot, companion_absent) = match permission_reply(inst) {
++            PermissionReply::Terminal => (None, false),
++            PermissionReply::CompanionAbsent => (None, true),
++            PermissionReply::Native(snapshot) => (Some(snapshot), false),
++            PermissionReply::Unavailable => {
+-                self.info_dialog = Some(InfoDialog::new(
+-                    "Integration Unavailable",
+-                    "The approved provider report is missing, stale, or invalid. No response was sent.",
+-                ));
+-                return;
+-            };
++                self.info_dialog = Some(InfoDialog::new(
++                    "Integration Unavailable",
++                    "The approved provider report is missing, stale, or invalid. No response was sent.",
++                ));
++                return;
++            }
++        };
++        if let Some(snapshot) = snapshot {
+             if let Some(prompt) = snapshot.prompt.clone() {
+@@ -8070,3 +8077,2 @@
+-            // An approved integration never falls back to provider-specific key mappings.
+             self.info_dialog = Some(InfoDialog::new(
+                 "Integration Unavailable",
+@@ -8078,3 +8084,3 @@
+-        if let Some(agent) = inst.declared_agent() {
++        if let Some(agent) = inst.declared_agent().filter(|_| !companion_absent) {
+             if let Some(dialog) = agent
+                 .with_definition(|definition| {
+@@ -8099,9 +8105,3 @@
+-        // A declared pane never takes the native keys of the agent it replaced.
+-        let definition = if inst.declared_agent().is_some() {
+-            crate::agents::get_agent(&tool)
+-        } else {
+-            crate::agents::execution_definition(&tool, &inst.command)
+-        };
+-        let Some(response) = definition.and_then(|a| a.permission_response) else {
++        let Some(response) = terminal_permission_response(inst, companion_absent) else {
+             self.info_dialog = Some(InfoDialog::new(
+                 "Not Supported",
+@@ -8109,9 +8109,12 @@
+             ));
+             return;
+         };
++        let target = companion_absent
++            .then(|| crate::plugin::agent_integration::TerminalReplyTarget::new(inst));
+         self.session_dialog_target = self.selected_dialog_target();
+-        self.pending_permission_response = Some(PermissionResponseTarget::Terminal(id));
++        self.pending_permission_response =
++            Some(PermissionResponseTarget::Terminal(id, target));
+         self.permission_response_dialog = Some(crate::tui::dialogs::PermissionResponseDialog::new(
+             &title,
+             response.allow_always,
+         ));
+diff --git i/src/tui/home/mod.rs w/src/tui/home/mod.rs
+--- i/src/tui/home/mod.rs
++++ w/src/tui/home/mod.rs
+@@ -117,7 +117,10 @@
+ }
+ 
+ pub(super) enum PermissionResponseTarget {
+-    Terminal(String),
++    Terminal(
++        String,
++        Option<crate::plugin::agent_integration::TerminalReplyTarget>,
++    ),
+     Declared {
+         session_id: String,
+         agent: crate::plugin::agent_integration::DeclaredAgent,
+diff --git i/src/tui/home/send.rs w/src/tui/home/send.rs
+--- i/src/tui/home/send.rs
++++ w/src/tui/home/send.rs
+@@ -317,7 +317,8 @@
+-    pub fn execute_permission_response(
++    pub(crate) fn execute_permission_response(
+         &mut self,
+         session_id: &str,
+         choice: crate::tui::dialogs::PermissionResponseChoice,
++        target: Option<&crate::plugin::agent_integration::TerminalReplyTarget>,
+     ) {
+         if !self.session_feed.native_interaction_available() {
+             self.info_dialog = Some(InfoDialog::new(
+@@ -333,15 +334,43 @@
+         let Some(inst) = self.get_instance(session_id) else {
+             return;
+         };
++        let locked = if target.is_some() {
++            match inst.lock_for_input_with_row() {
++                Ok(locked) => Some(locked),
++                Err(error) => {
++                    self.info_dialog = Some(InfoDialog::new("Respond Failed", &error.to_string()));
++                    return;
++                }
++            }
++        } else {
++            None
++        };
++        let inst = locked.as_ref().map_or(inst, |(_, row)| row);
+         if inst.is_structured() {
+             return;
+         }
+-        let definition = if inst.declared_agent().is_some() {
+-            crate::agents::get_agent(&inst.tool)
+-        } else {
+-            crate::agents::execution_definition(&inst.tool, &inst.command)
+-        };
+-        let Some(response) = definition.and_then(|a| a.permission_response) else {
++        use crate::plugin::agent_integration::{
++            permission_reply, terminal_permission_response, PermissionReply,
++        };
++        let companion_absent = match permission_reply(inst) {
++            PermissionReply::Terminal if target.is_none() => false,
++            PermissionReply::CompanionAbsent if target.is_some() => true,
++            _ => {
++                self.info_dialog = Some(InfoDialog::new(
++                    "Response Not Sent",
++                    "The integration now owns replies for this session.",
++                ));
++                return;
++            }
++        };
++        if target.is_some_and(|target| !target.matches(inst)) {
++            self.info_dialog = Some(InfoDialog::new(
++                "Response Not Sent",
++                "The agent or reply mode changed. Open the response dialog again.",
++            ));
++            return;
++        }
++        let Some(response) = terminal_permission_response(inst, companion_absent) else {
+             return;
+         };
+         let Some(tokens) = permission_response_tokens(&response, choice) else {
+@@ -357,13 +386,17 @@
+                 return;
+             }
+         };
+-        let _input_lock = match inst.lock_for_input() {
+-            Ok(lock) => lock,
+-            Err(error) => {
+-                self.info_dialog = Some(InfoDialog::new("Respond Failed", &error.to_string()));
+-                return;
+-            }
+-        };
++        let _input_lock = if locked.is_none() {
++            match inst.lock_for_input() {
++                Ok(lock) => Some(lock),
++                Err(error) => {
++                    self.info_dialog = Some(InfoDialog::new("Respond Failed", &error.to_string()));
++                    return;
++                }
++            }
++        } else {
++            None
++        };
+         if let Err(e) = tmux_session.send_key_tokens(tokens) {
+             self.info_dialog = Some(InfoDialog::new(
+                 "Respond Failed",
+@@ -399,5 +432,8 @@
+         if inst.is_structured()
+-            || crate::plugin::agent_integration::replies_configured(inst)
++            || !matches!(
++                crate::plugin::agent_integration::permission_reply(inst),
++                crate::plugin::agent_integration::PermissionReply::Terminal
++            )
+             || !inst
+                 .declared_agent()
+                 .is_some_and(|current| current.same_identity(agent))
+diff --git i/src/tui/home/tests/live_send_mode.rs w/src/tui/home/tests/live_send_mode.rs
+--- i/src/tui/home/tests/live_send_mode.rs
++++ w/src/tui/home/tests/live_send_mode.rs
+@@ -97,9 +97,9 @@
+     assert_eq!(env.view.sidebar_source, SidebarSource::Daemon);
+     assert!(env.view.live_send.is_none());
+     assert!(!env.view.session_feed.native_interaction_available());
+-    env.view
+-        .execute_permission_response(&id, crate::tui::dialogs::PermissionResponseChoice::Allow);
++    env.view
++        .execute_permission_response(&id, crate::tui::dialogs::PermissionResponseChoice::Allow, None);
+     assert!(env.view.info_dialog.is_some());
+ }
+ 
+ /// A lock-loss flag from the live-send worker (another window stole the size-owner lock)
+diff --git i/src/session/instance/launch_command.rs w/src/session/instance/launch_command.rs
+--- i/src/session/instance/launch_command.rs
++++ w/src/session/instance/launch_command.rs
+@@ -1163,6 +1163,12 @@
+     ) -> Result<PreparedLaunch> {
+         let file_watch = crate::file_watch::FileWatchService::noop();
+         self.prepare_launch_command_in(CaptureStorage::Profiles(&file_watch), expected_conversation)
++    }
++
++    #[cfg(test)]
++    pub(crate) fn prepare_catalog_test_command(&mut self) -> Result<Option<String>> {
++        self.prepare_launch_command(self.conversation_state())
++            .map(|launch| launch.command)
+     }
+ 
+     pub(super) fn prepare_launch_command_in(
+diff --git i/src/session/instance/ready.rs w/src/session/instance/ready.rs
+--- i/src/session/instance/ready.rs
++++ w/src/session/instance/ready.rs
+@@ -174,18 +174,24 @@
+     /// Rechecks the stored row under the lifecycle lock, which CLI archive and trash also take;
+     /// hold the returned guard until the send lands. `ensure_pane_ready` takes the same lock, so
+     /// call this after it.
+     pub(crate) fn lock_for_input(&self) -> Result<crate::session::storage::StorageFlock> {
++        self.lock_for_input_with_row().map(|(lock, _)| lock)
++    }
++
++    pub(crate) fn lock_for_input_with_row(
++        &self,
++    ) -> Result<(crate::session::storage::StorageFlock, Self)> {
+         let storage = crate::session::storage::Storage::new(
+             &self.effective_profile(),
+             self.resolve_file_watch(),
+         )?;
+         let lock = storage.acquire_instance_lifecycle_lock(&self.id)?;
+         let Some(row) = storage.load()?.into_iter().find(|row| row.id == self.id) else {
+             return Err(SessionGone.into());
+         };
+         row.ensure_startable()?;
+-        Ok(lock)
++        Ok((lock, row))
+     }
+ 
+     /// Best-effort wait for a freshly-started pane to settle past its initial
+     /// shell/splash so subsequent `send-keys` land in the agent instead of a
+diff --git i/src/tui/home/tests/permission_response_dialog.rs w/src/tui/home/tests/permission_response_dialog.rs
+--- i/src/tui/home/tests/permission_response_dialog.rs
++++ w/src/tui/home/tests/permission_response_dialog.rs
+@@ -93,7 +93,7 @@
+         if opens {
+             assert!(matches!(
+                 env.view.pending_permission_response,
+-                Some(PermissionResponseTarget::Terminal(ref target)) if *target == id
++                Some(PermissionResponseTarget::Terminal(ref target, _)) if *target == id
+             ));
+         }
+     }
 diff --git i/src/tui/settings/input.rs w/src/tui/settings/input.rs
 index 44c0c1c..a1fdfce 100644
 --- i/src/tui/settings/input.rs

@@ -5,7 +5,7 @@
 }:
 let
   inherit (pkgs) lib;
-  configure =
+  configFor =
     settings:
     (home-manager.lib.homeManagerConfiguration {
       inherit pkgs;
@@ -25,7 +25,15 @@ let
           // settings;
         }
       ];
-    }).config.modules.development.aoe.package;
+    }).config;
+  configure = settings: (configFor settings).modules.development.aoe.package;
+  accepts = settings: (builtins.tryEval (configFor settings).home.activationPackage.drvPath).success;
+  acceptsOptOut =
+    package:
+    accepts {
+      inherit package;
+      pluginGrants = { };
+    };
   freebuf = "agent-of-empires.aoe-freebuf";
   github = "agent-of-empires.github";
   kanban = "agent-of-empires.kanban";
@@ -50,7 +58,97 @@ let
   empty = configure { plugins = [ ]; };
   subset = configure { plugins = [ github ]; };
   unknown = configure { plugins = [ "does.not.exist" ]; };
-  ungranted = configure { enableWeb = true; };
+  grantedByDefault = configure { enableWeb = true; };
+  explicitlyGranted = configure {
+    enableWeb = true;
+    pluginGrants = lib.mapAttrs (_: plugin: plugin.treeHash) packages;
+  };
+  ungranted = configure {
+    enableWeb = true;
+    pluginGrants = { };
+  };
+  catalogWithoutGrants = pkgs.linkFarm "aoe-catalog-without-grants" (
+    removeAttrs grantedByDefault.aoePluginCatalog.entries [ "grants.json" ]
+  );
+  withCatalog =
+    catalog:
+    grantedByDefault.overrideAttrs (previous: {
+      installPhase =
+        builtins.replaceStrings
+          [ (builtins.unsafeDiscardStringContext (toString grantedByDefault.aoePluginCatalog)) ]
+          [ (toString catalog) ]
+          previous.installPhase;
+      passthru = previous.passthru // {
+        aoePluginCatalog = catalog;
+      };
+    });
+  githubGrant = {
+    ${github} = packages.${github}.treeHash;
+  };
+  aggregateCatalog = pkgs.linkFarm "aoe-aggregate-catalog" {
+    plugins = pkgs.linkFarm "aoe-aggregate-plugins" { ${github} = packages.${github}; };
+    "grants.json" = pkgs.writeText "aoe-plugin-grants.json" (builtins.toJSON githubGrant);
+  };
+  aliasedGrantsCatalog = pkgs.linkFarm "aoe-aliased-grants-catalog" {
+    "plugins/${github}" = packages.${github};
+    "./grants.json" = pkgs.writeText "aoe-plugin-grants.json" (builtins.toJSON githubGrant);
+  };
+  catalogWithUnlistedGrants = catalogWithoutGrants.overrideAttrs (previous: {
+    buildCommand = previous.buildCommand + ''
+      ln -s ${pkgs.writeText "aoe-plugin-grants.json" (builtins.toJSON githubGrant)} grants.json
+    '';
+  });
+  catalogWithRewrittenGrants = pkgs.linkFarm "aoe-rewritten-grants-catalog" {
+    "plugins/${github}" = packages.${github};
+    "grants.json" = pkgs.writeTextFile {
+      name = "aoe-plugin-grants.json";
+      text = "{}";
+      checkPhase = ''
+        printf '%s' ${lib.escapeShellArg (builtins.toJSON githubGrant)} > "$target"
+      '';
+    };
+  };
+  withForwardedExecutable =
+    wrap:
+    (withCatalog catalogWithoutGrants).overrideAttrs (previous: {
+      nativeBuildInputs = (previous.nativeBuildInputs or [ ]) ++ lib.optional wrap pkgs.makeBinaryWrapper;
+      installPhase = previous.installPhase + ''
+        chmod u+w "$out/bin"
+        rm "$out/bin/aoe"
+        ${if wrap then "makeBinaryWrapper" else "ln -s"} ${lib.getExe grantedByDefault} "$out/bin/aoe"
+      '';
+    });
+  catalogWithUnselectedGrant = pkgs.linkFarm "aoe-unselected-grant-catalog" {
+    "plugins/${github}" = packages.${github};
+    "grants.json" = pkgs.writeText "aoe-plugin-grants.json" (
+      builtins.toJSON {
+        ${kanban} = packages.${kanban}.treeHash;
+      }
+    );
+  };
+  catalogVerification =
+    name: package:
+    pkgs.writeShellScript name
+      (configFor {
+        inherit package;
+        pluginGrants = { };
+      }).home.activation.aoeVerifyCatalog.data;
+  ungrantedByOptionDefault = configure {
+    enableWeb = true;
+    pluginGrants = lib.mkOptionDefault { };
+  };
+  ungrantedSubset = configure {
+    plugins = [ github ];
+    pluginGrants = { };
+  };
+  explicitSubset = configure {
+    plugins = [ github ];
+    pluginGrants.${github} = packages.${github}.treeHash;
+  };
+  unselectedGrant = configure {
+    plugins = [ github ];
+    pluginGrants.${kanban} = packages.${kanban}.treeHash;
+  };
   rust =
     inputs.agent-of-empires.checks.${pkgs.stdenv.hostPlatform.system}.aoe-test.overrideAttrs
       (previousAttrs: {
@@ -61,6 +159,15 @@ let
         __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
         checkPhase = ''
           runHook preCheck
+          AOE_TEST_DEFAULT_CATALOG=${grantedByDefault.aoePluginCatalog} \
+            PATH=${
+              lib.makeBinPath [
+                pkgs.which
+                (pkgs.writeShellScriptBin "omp" "exit 0")
+              ]
+            }:$PATH \
+            cargoWithProfile test --locked --package agent-of-empires --lib \
+              default_catalog_preserves_omp_cli_and_native_replies -- --ignored
           cargoWithProfile test --locked --package agent-of-empires --package aoe-daemon-client --lib -- \
             nix_catalog_ plugin::discover::tests ownership_change_ plugin_settings_merge_tests \
             managed_worker_ managed_plugin_refusal plugin_failures_use_fixed_headers \
@@ -104,7 +211,52 @@ in
 assert empty.aoePluginCatalog == null && empty.aoePlugins == { };
 assert builtins.attrNames subset.aoePlugins == [ github ];
 assert !(builtins.tryEval (toString unknown.aoePluginCatalog)).success;
+assert !(builtins.tryEval (toString unselectedGrant.aoePluginCatalog)).success;
+assert grantedByDefault.aoePluginCatalog.drvPath == explicitlyGranted.aoePluginCatalog.drvPath;
+assert grantedByDefault.aoePluginCatalog.drvPath != ungranted.aoePluginCatalog.drvPath;
+assert ungrantedByOptionDefault.aoePluginCatalog.drvPath == ungranted.aoePluginCatalog.drvPath;
+assert
+  !accepts {
+    package = grantedByDefault;
+    plugins = [ ];
+  };
+assert accepts {
+  package = grantedByDefault.aoeUnwrapped;
+  plugins = [ ];
+};
+assert !acceptsOptOut grantedByDefault;
+assert !acceptsOptOut grantedByDefault.outPath;
+assert acceptsOptOut ungranted;
+assert acceptsOptOut ungrantedSubset;
+assert acceptsOptOut (withCatalog catalogWithoutGrants);
+assert !acceptsOptOut (withCatalog aliasedGrantsCatalog);
+assert !acceptsOptOut (withCatalog catalogWithUnlistedGrants);
+assert !acceptsOptOut (withCatalog catalogWithRewrittenGrants);
+assert
+  !accepts {
+    package = withCatalog catalogWithUnselectedGrant;
+    plugins = [ github ];
+    pluginGrants.${kanban} = packages.${kanban}.treeHash;
+  };
+assert accepts {
+  package = withCatalog aggregateCatalog;
+  pluginGrants = githubGrant;
+};
+assert
+  !accepts {
+    package = withCatalog catalogWithUnselectedGrant;
+    pluginGrants.${kanban} = packages.${kanban}.treeHash;
+  };
+assert
+  !accepts {
+    package = withCatalog aggregateCatalog;
+    plugins = [ ];
+    pluginGrants = githubGrant;
+  };
+assert acceptsOptOut grantedByDefault.aoeUnwrapped;
+assert subset.aoePluginCatalog.drvPath == explicitSubset.aoePluginCatalog.drvPath;
 assert package.aoeUnwrapped.drvPath == ungranted.aoeUnwrapped.drvPath;
+assert package.aoePluginCatalog.drvPath != grantedByDefault.aoePluginCatalog.drvPath;
 assert package.aoePluginCatalog.drvPath != ungranted.aoePluginCatalog.drvPath;
 assert empty.aoeUnwrapped.drvPath == subset.aoeUnwrapped.drvPath;
 assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
@@ -153,6 +305,15 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         ];
       }
       ''
+        ${catalogVerification "check-aoe-catalog-match" ungranted}
+        for verify in ${catalogVerification "check-aoe-catalog-symlink-mismatch" (withForwardedExecutable false)} ${catalogVerification "check-aoe-catalog-wrapper-mismatch" (withForwardedExecutable true)}; do
+          if "$verify" > catalog-error 2>&1; then
+            echo "Activation accepted a catalog different from the one AoE reported" >&2
+            exit 1
+          fi
+          grep -F "the plugin catalog reported by AoE does not match" catalog-error
+        done
+
         export HOME="$TMPDIR/home"
         # Keep the canonical daemon socket path below the Darwin sockaddr_un limit.
         XDG_CONFIG_HOME=$(mktemp -d /tmp/aoe-config.XXXXXX)
