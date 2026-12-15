@@ -139,7 +139,8 @@ let
           # Workaround: upstream's darwin desktop build shells out to libtool via
           # zig's ghostty-vt step (upstream PR #70251).
           # Remove when upstream adds cctools to the desktop darwin nativeBuildInputs.
-          nativeBuildInputs = (previousAttrs.nativeBuildInputs or [ ])
+          nativeBuildInputs =
+            (previousAttrs.nativeBuildInputs or [ ])
             ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin pkgs.cctools;
         })
     else
