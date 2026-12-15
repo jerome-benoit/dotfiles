@@ -11027,11 +11027,15 @@ index 372cd9e..d552522 100644
          }
          if let Some(dir) = &details.dir {
              lines.push(Line::from(Span::styled(
-@@ -1774,6 +2066,15 @@ impl PluginManagerDialog {
+@@ -1774,6 +2066,19 @@ impl PluginManagerDialog {
                  Style::default().fg(theme.dimmed),
              )));
          }
 +        if let Some(hash) = view.nix_grant_hash.as_deref() {
++            lines.push(Line::from(format!(
++                "Copy with `aoe plugin info {}` using this AoE binary.",
++                view.id
++            )));
 +            lines.push(Line::from(Span::styled(
 +                format!(
 +                    "modules.development.aoe.pluginGrants.\"{}\" = \"{hash}\";",
@@ -11043,7 +11047,7 @@ index 372cd9e..d552522 100644
          lines.push(Line::from(""));
          if view.capabilities.is_empty() {
              lines.push(Line::from(Span::styled(
-@@ -2076,8 +2377,8 @@ impl PluginManagerDialog {
+@@ -2076,8 +2381,8 @@ impl PluginManagerDialog {
              .map(|row| {
                  let state = if !row.enabled {
                      ("disabled", theme.dimmed)
@@ -11054,7 +11058,7 @@ index 372cd9e..d552522 100644
                      ("needs approval", theme.waiting)
                  } else {
                      ("enabled", theme.running)
-@@ -2098,7 +2399,7 @@ impl PluginManagerDialog {
+@@ -2098,7 +2403,7 @@ impl PluginManagerDialog {
                      Span::styled(format!("{:<14}", state.0), Style::default().fg(state.1)),
                  ];
                  // Mark a row whose last `c` check found a newer version.
@@ -11063,7 +11067,7 @@ index 372cd9e..d552522 100644
                      spans.push(Span::styled("update! ", Style::default().fg(theme.accent)));
                  }
                  // Distinct slot names only; ids are in the details popup.
-@@ -2177,7 +2478,11 @@ impl PluginManagerDialog {
+@@ -2177,7 +2482,11 @@ impl PluginManagerDialog {
                  let mut spans = vec![
                      Span::styled(
                          format!("{:<10}", r.badge.as_str()),
@@ -11076,7 +11080,7 @@ index 372cd9e..d552522 100644
                      ),
                      Span::styled(
                          format!("{:<6}", format!("★{}", r.stars)),
-@@ -2185,6 +2490,12 @@ impl PluginManagerDialog {
+@@ -2185,6 +2494,12 @@ impl PluginManagerDialog {
                      ),
                      Span::styled(format!("{:<30}", r.slug), Style::default().fg(theme.text)),
                  ];
@@ -11089,7 +11093,7 @@ index 372cd9e..d552522 100644
                  spans.push(Span::styled(
                      format!("{:<14}", if r.suggestions { "✦ Suggestions" } else { "" }),
                      Style::default().fg(theme.accent),
-@@ -2229,10 +2540,17 @@ impl PluginManagerDialog {
+@@ -2229,10 +2544,17 @@ impl PluginManagerDialog {
                      theme.dimmed,
                  )
              } else {
@@ -11111,7 +11115,7 @@ index 372cd9e..d552522 100644
              }
          } else {
              let back = if self.embedded {
-@@ -2249,7 +2567,7 @@ impl PluginManagerDialog {
+@@ -2249,7 +2571,7 @@ impl PluginManagerDialog {
                  "r refresh",
              ];
              if let Some(row) = self.rows.get(self.selected) {
@@ -11120,7 +11124,7 @@ index 372cd9e..d552522 100644
                      hints.push("u update");
                  }
                  if row.needs_reapproval {
-@@ -2333,7 +2651,59 @@ mod popup_scroll_tests {
+@@ -2333,7 +2655,63 @@ mod popup_scroll_tests {
  #[cfg(test)]
  mod mouse_tests {
      use super::*;
@@ -11151,7 +11155,7 @@ index 372cd9e..d552522 100644
 +
 +    #[test]
 +    fn nix_catalog_details_show_the_registry_grant() {
-+        const HASH: &str = "sha256:0123456789abcdef";
++        let hash = format!("sha256:{}", "0123456789abcdef".repeat(4));
 +        let mut dialog = PluginManagerDialog::from_registry(
 +            Arc::new(PluginRegistry::from_test_plugins(Vec::new())),
 +            false,
@@ -11159,7 +11163,7 @@ index 372cd9e..d552522 100644
 +        for (nix_managed, granted) in [(true, false), (true, true), (false, false)] {
 +            dialog.open_popup(Popup::Details(Box::new(Details {
 +                view: PluginView {
-+                    nix_grant_hash: (nix_managed && !granted).then(|| HASH.to_owned()),
++                    nix_grant_hash: (nix_managed && !granted).then(|| hash.clone()),
 +                    nix_managed,
 +                    granted,
 +                    ..plugin_row("acme.widget")
@@ -11175,13 +11179,17 @@ index 372cd9e..d552522 100644
 +            });
 +            find(&buffer, "Plugin details");
 +            let body = text(&buffer);
-+            assert_eq!(body.contains(HASH), nix_managed && !granted);
++            assert_eq!(body.contains("pluginGrants."), nix_managed && !granted);
++            assert_eq!(
++                body.contains("Copy with `aoe plugin info acme.widget`"),
++                nix_managed && !granted,
++            );
 +        }
 +    }
  
      fn result(slug: &str) -> DiscoveryResult {
          DiscoveryResult {
-@@ -2343,18 +2713,396 @@ mod mouse_tests {
+@@ -2343,18 +2721,396 @@ mod mouse_tests {
              stars: 0,
              badge: DiscoveryBadge::Unvetted,
              featured: false,
@@ -11578,7 +11586,7 @@ index 372cd9e..d552522 100644
              let changelog = UpdateChangelog::unavailable("No changelog");
              let notice = "Unverified source: explicit reference may change.".to_owned();
              let preview = if expands_access {
-@@ -2410,8 +3158,8 @@ mod mouse_tests {
+@@ -2410,8 +3166,8 @@ mod mouse_tests {
      fn one_tick_observes_latest_terminal_log_after_sender_closed() {
          let _home = crate::session::test_support::isolate_app_dir();
          let mut dialog = PluginManagerDialog::new();
@@ -11589,7 +11597,7 @@ index 372cd9e..d552522 100644
          dialog.pending_plugin = Some("acme.latest".into());
          dialog.open_popup(Popup::Progress(Progress {
              title: "Updating acme.latest".into(),
-@@ -2454,6 +3202,205 @@ mod mouse_tests {
+@@ -2454,6 +3210,205 @@ mod mouse_tests {
          );
      }
  
@@ -11795,7 +11803,7 @@ index 372cd9e..d552522 100644
      #[test]
      #[serial_test::serial]
      fn discover_rows_mark_only_suggestions_plugins() {
-@@ -2471,6 +3418,35 @@ mod mouse_tests {
+@@ -2471,6 +3426,35 @@ mod mouse_tests {
          assert_ne!(marked, find(&buf, "owner/plain").1);
      }
  
@@ -11831,7 +11839,7 @@ index 372cd9e..d552522 100644
      #[test]
      #[serial_test::serial]
      fn rows_select_then_open_and_only_the_open_popup_s_hints_click() {
-@@ -2494,9 +3470,14 @@ mod mouse_tests {
+@@ -2494,9 +3478,14 @@ mod mouse_tests {
          );
          let (hint_x, hint_y) = find(&buf, "d re-search");
  
@@ -11848,7 +11856,7 @@ index 372cd9e..d552522 100644
          let buf = draw(100, 30, |f, theme| d.render(f, f.area(), theme));
          let (x, y) = find(&buf, "y uninstall");
          assert_eq!(
-@@ -2639,7 +3620,7 @@ mod daemon_update_tests {
+@@ -2639,7 +3628,7 @@ mod daemon_update_tests {
              },
          );
          let host = state.plugin_host.as_ref().unwrap();
