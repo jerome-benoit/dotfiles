@@ -50,7 +50,23 @@ let
   empty = configure { plugins = [ ]; };
   subset = configure { plugins = [ github ]; };
   unknown = configure { plugins = [ "does.not.exist" ]; };
-  ungranted = configure { enableWeb = true; };
+  grantedByDefault = configure { enableWeb = true; };
+  explicitlyGranted = configure {
+    enableWeb = true;
+    pluginGrants = lib.mapAttrs (_: plugin: plugin.treeHash) packages;
+  };
+  ungranted = configure {
+    enableWeb = true;
+    pluginGrants = { };
+  };
+  explicitSubset = configure {
+    plugins = [ github ];
+    pluginGrants.${github} = packages.${github}.treeHash;
+  };
+  unselectedGrant = configure {
+    plugins = [ github ];
+    pluginGrants.${kanban} = packages.${kanban}.treeHash;
+  };
   rust =
     inputs.agent-of-empires.checks.${pkgs.stdenv.hostPlatform.system}.aoe-test.overrideAttrs
       (previousAttrs: {
@@ -104,7 +120,12 @@ in
 assert empty.aoePluginCatalog == null && empty.aoePlugins == { };
 assert builtins.attrNames subset.aoePlugins == [ github ];
 assert !(builtins.tryEval (toString unknown.aoePluginCatalog)).success;
+assert !(builtins.tryEval (toString unselectedGrant.aoePluginCatalog)).success;
+assert grantedByDefault.aoePluginCatalog.drvPath == explicitlyGranted.aoePluginCatalog.drvPath;
+assert grantedByDefault.aoePluginCatalog.drvPath != ungranted.aoePluginCatalog.drvPath;
+assert subset.aoePluginCatalog.drvPath == explicitSubset.aoePluginCatalog.drvPath;
 assert package.aoeUnwrapped.drvPath == ungranted.aoeUnwrapped.drvPath;
+assert package.aoePluginCatalog.drvPath != grantedByDefault.aoePluginCatalog.drvPath;
 assert package.aoePluginCatalog.drvPath != ungranted.aoePluginCatalog.drvPath;
 assert empty.aoeUnwrapped.drvPath == subset.aoeUnwrapped.drvPath;
 assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;

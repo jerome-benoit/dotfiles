@@ -16,8 +16,13 @@ let
   availablePlugins = import ./aoe-plugins.nix { inherit pkgs; };
   pluginIds = if cfg.plugins == null then builtins.attrNames availablePlugins else cfg.plugins;
   unknownPlugins = lib.subtractLists (builtins.attrNames availablePlugins) pluginIds;
-  unselectedGrants = lib.subtractLists pluginIds (builtins.attrNames cfg.pluginGrants);
   selectedPlugins = lib.genAttrs pluginIds (id: availablePlugins.${id});
+  pluginGrants =
+    if cfg.pluginGrants == null then
+      lib.mapAttrs (_: plugin: plugin.treeHash) selectedPlugins
+    else
+      cfg.pluginGrants;
+  unselectedGrants = lib.subtractLists pluginIds (builtins.attrNames pluginGrants);
   pluginCatalog =
     if unknownPlugins != [ ] then
       throw "aoe: plugins unavailable on ${system}: ${lib.concatStringsSep ", " unknownPlugins}"
@@ -34,7 +39,7 @@ let
         ++ [
           {
             name = "grants.json";
-            path = pkgs.writeText "aoe-plugin-grants.json" (builtins.toJSON cfg.pluginGrants);
+            path = pkgs.writeText "aoe-plugin-grants.json" (builtins.toJSON pluginGrants);
           }
         ]
         ++ lib.optional (selectedPlugins ? "agent-of-empires.kanban") {
@@ -167,14 +172,16 @@ in
     };
 
     pluginGrants = lib.mkOption {
-      type = lib.types.attrsOf (lib.types.strMatching "sha256:[0-9a-f]{64}");
-      default = { };
+      type = lib.types.nullOr (lib.types.attrsOf (lib.types.strMatching "sha256:[0-9a-f]{64}"));
+      default = null;
       description = ''
-        Capability grants keyed by plugin ID and bound to its source tree hash.
-        Copy the declaration from the dashboard or `aoe plugin info <id>`.
+        Capability grants for the package-managed catalog. Null grants every
+        selected plugin its pinned source tree hash, including after pin updates.
+        An explicit map replaces those grants; use an empty map for none.
+        Copy explicit grants from the dashboard or `aoe plugin info <id>`.
         If a manual copy takes precedence, use the Nix pin's `treeHash`.
-        Apply Home Manager and restart the daemon. Review each new hash.
-        The hash covers source, not packaged executables or dependencies.
+        Apply Home Manager and restart the daemon. Grants cover source, not
+        packaged executables or dependencies, and do not apply to manual copies.
       '';
     };
 
@@ -242,7 +249,7 @@ in
     assertions = [
       {
         assertion =
-          (cfg.plugins == null || cfg.plugins == [ ]) && cfg.pluginGrants == { }
+          (cfg.plugins == null || cfg.plugins == [ ]) && (cfg.pluginGrants == null || cfg.pluginGrants == { })
           || (cfg.package != null && (cfg.package.aoePluginCatalog or null) == pluginCatalog);
         message = "aoe: explicit plugin selections and grants require the package-managed plugin catalog";
       }
