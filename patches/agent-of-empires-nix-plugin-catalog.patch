@@ -582,7 +582,7 @@ index 28efee1..0d65826 100644
 +        Ok(None) => match alias_claim {
              Ok(None) => false,
              Ok(Some(_)) => true,
-@@ -1417,22 +1459,140 @@
+@@ -1417,22 +1459,144 @@
  fn configured_for(instance: &Instance, replies: bool) -> bool {
 -    eligible(instance)
 -        // The registry decides whether any plugin can want this session, so the
@@ -673,8 +673,12 @@ index 28efee1..0d65826 100644
 +            _ => return None,
 +        };
 +        exact_native_reply_agent(instance, plugin_id)
-+    } else if instance.declared_agent().is_some() {
-+        crate::agents::get_agent(&instance.tool)
++    } else if let Some(declared) = instance.declared_agent() {
++        if instance.tool == "omp" && declared.plugin_id() == "agent-of-empires.omp" {
++            exact_native_reply_agent(instance, declared.plugin_id())
++        } else {
++            crate::agents::get_agent(&instance.tool)
++        }
 +    } else {
 +        crate::agents::execution_definition(&instance.tool, &instance.command)
 +    };
@@ -739,7 +743,7 @@ index 28efee1..0d65826 100644
  /// Return a fresh verified provider snapshot when available.
  pub fn snapshot(instance: &Instance) -> Option<AgentIntegrationSnapshot> {
      if !eligible(instance) {
-@@ -1510,6 +1670,18 @@
+@@ -1510,6 +1674,18 @@
 +// Nix supplies the AoE manifests, not the companion extensions.
 +fn nix_companion_optional(plugin: &super::LoadedPlugin, tool: &str) -> bool {
 +    plugin.nix_managed()
@@ -758,7 +762,7 @@ index 28efee1..0d65826 100644
      plugin.manifest.agent_integrations.iter().any(|entry| {
          entry.tool == tool
              && entry
-@@ -1530,14 +1702,10 @@
+@@ -1530,14 +1706,10 @@
      let registry = super::registry();
 -    let own_claim = provider(&registry, &instance.tool);
      let alias = crate::tmux::status_rules::detection_tool(
@@ -774,7 +778,7 @@ index 28efee1..0d65826 100644
      // Report each ambiguous name once, whichever branch consumes it.
      if let Err(error) = &own_claim {
          warn_ambiguous(&instance.tool, error);
-@@ -1618,7 +1786,9 @@
+@@ -1618,7 +1790,9 @@
              Some(ReportRead::Absent) => {
                  // A provider publishes just after its launch, so this gap is the
                  // normal state and not something to warn about.
@@ -785,7 +789,7 @@ index 28efee1..0d65826 100644
                      warn_unusable_report(
                          &instance.id,
                          tool,
-@@ -5010,3 +5180,67 @@
+@@ -5010,3 +5184,71 @@
 +    #[test]
 +    fn nix_catalog_companion_integrations_keep_pane_status() {
 +        let mut plugin = report_plugin();
@@ -846,6 +850,10 @@ index 28efee1..0d65826 100644
 +        instance.tool = "opencode".into();
 +        instance.command = "opencode --model provider/model".into();
 +        assert!(terminal_permission_response(&instance, true).is_some());
++        instance.command = "nono run --profile opencode-dev --allow-cwd -- opencode".into();
++        assert!(terminal_permission_response(&instance, true).is_some());
++        instance.command = "nono run -- different-program opencode".into();
++        assert!(terminal_permission_response(&instance, true).is_none());
 +        instance.command = "opencode; different-program".into();
 +        assert!(terminal_permission_response(&instance, true).is_none());
 +    }
@@ -12832,19 +12840,36 @@ index 80a6a52..0ae1ec2 100644
 diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.rs
 --- i/src/session/instance/accessors.rs
 +++ w/src/session/instance/accessors.rs
-@@ -552,33 +552,63 @@
+@@ -552,34 +552,80 @@
      pub(crate) fn launch_invokes_resolved_agent_directly(
          &self,
          agent: &crate::agents::AgentDef,
      ) -> bool {
-+        self.launch_invokes_program_directly(|program| program == agent.binary)
++        self.launch_matches_argv(|words| {
++            words.first().is_some_and(|program| program == agent.binary)
++                && !words.iter().any(|word| word == "--")
++        })
 +    }
 +
 +    pub(crate) fn launch_invokes_native_agent_directly(
 +        &self,
 +        agent: &crate::agents::AgentDef,
 +    ) -> bool {
-+        self.launch_invokes_program_directly(|program| {
++        self.launch_matches_argv(|words| {
++            let Some(program) = words.first() else {
++                return false;
++            };
++            if agent.binary == "opencode"
++                && program == "nono"
++                && words.get(1).is_some_and(|word| word == "run")
++            {
++                return words.iter().position(|word| word == "--").is_some_and(|index| {
++                    words.get(index + 1).is_some_and(|word| word == agent.binary)
++                });
++            }
++            if words.iter().any(|word| word == "--") {
++                return false;
++            }
 +            if program == agent.binary {
 +                return true;
 +            }
@@ -12868,7 +12893,7 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 +        })
 +    }
 +
-+    fn launch_invokes_program_directly(&self, matches: impl FnOnce(&str) -> bool) -> bool {
++    fn launch_matches_argv(&self, matches: impl FnOnce(&[String]) -> bool) -> bool {
          let contains_active_shell_syntax = Self::contains_active_shell_syntax;
          let raw_command = self.get_tool_command();
          let launch_extra_args = if self.command.is_empty() {
@@ -12894,11 +12919,12 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 -        words
 -            .first()
 -            .is_some_and(|executable| executable == agent.binary)
-+        words.first().is_some_and(|program| matches(program))
-             && !words.iter().any(|word| word == "--")
+-            && !words.iter().any(|word| word == "--")
++        matches(&words)
      }
  
      /// The basename of the program this launch actually runs, which is the
+     /// token a live process carries in argv.
 diff --git i/src/tui/home/input.rs w/src/tui/home/input.rs
 --- i/src/tui/home/input.rs
 +++ w/src/tui/home/input.rs

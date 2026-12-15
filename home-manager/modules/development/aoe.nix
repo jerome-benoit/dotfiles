@@ -32,6 +32,9 @@ let
   packagePluginEntries = lib.filter (lib.hasPrefix "plugins/") (builtins.attrNames packageEntries);
   grantsFile = packageEntries."grants.json" or null;
   packageGrants = if grantsFile == null then { } else builtins.fromJSON grantsFile.text;
+  explicitGrantIds = builtins.attrNames (if cfg.pluginGrants == null then { } else cfg.pluginGrants);
+  matchesRecipe =
+    actual: expected: actual.drvPath == expected.drvPath && toString actual == toString expected;
   pluginCatalog =
     if unknownPlugins != [ ] then
       throw "aoe: plugins unavailable on ${system}: ${lib.concatStringsSep ", " unknownPlugins}"
@@ -273,13 +276,11 @@ in
             # Reconstruct the recipes so evaluation checks the files activation will read.
             && (
               packageCatalog == null
-              || packageCatalog.drvPath == (pkgs.linkFarm packageCatalog.name packageEntries).drvPath
+              || matchesRecipe packageCatalog (pkgs.linkFarm packageCatalog.name packageEntries)
             )
             && (
               grantsFile == null
-              || (
-                grantsFile ? text && grantsFile.drvPath == (pkgs.writeText grantsFile.name grantsFile.text).drvPath
-              )
+              || (grantsFile ? text && matchesRecipe grantsFile (pkgs.writeText grantsFile.name grantsFile.text))
             )
             && (
               cfg.plugins == null
@@ -290,7 +291,14 @@ in
                 && lib.subtractLists pluginIds (builtins.attrNames packageGrants) == [ ]
               )
             )
-            && (cfg.pluginGrants == null || cfg.pluginGrants == packageGrants)
+            && (
+              cfg.pluginGrants == null
+              || (
+                cfg.pluginGrants == packageGrants
+                && lib.all (id: canonicalCatalogPath id && !lib.hasInfix "/" id) explicitGrantIds
+                && (packageEntries ? plugins || lib.all (id: packageEntries ? "plugins/${id}") explicitGrantIds)
+              )
+            )
           );
         message = "aoe: explicit plugin selections and grants must match the installed package's catalog";
       }
@@ -310,6 +318,14 @@ in
                 echo "aoe: the plugin catalog reported by AoE does not match the configured catalog" >&2
                 exit 1
               fi
+              ${lib.optionalString (packageEntries ? plugins && explicitGrantIds != [ ]) ''
+                for id in ${lib.escapeShellArgs explicitGrantIds}; do
+                  if [[ ! -d "''${catalog#catalog }/plugins/$id" ]]; then
+                    echo "aoe: grant for plugin absent from the installed catalog: $id" >&2
+                    exit 1
+                  fi
+                done
+              ''}
             )
           ''
         );

@@ -235,6 +235,11 @@ assert accepts {
 };
 assert
   !accepts {
+    package = withCatalog catalogWithUnselectedGrant;
+    pluginGrants.${kanban} = packages.${kanban}.treeHash;
+  };
+assert
+  !accepts {
     package = withCatalog aggregateCatalog;
     plugins = [ ];
     pluginGrants = githubGrant;
