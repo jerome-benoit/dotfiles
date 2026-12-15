@@ -1,0 +1,19 @@
+# base: JustVugg/colibri 3f367b9bd0b426db1856948c0df94219e1b1a0b7
+# prerequisites: none
+# intent: map the CUDA pointer attribute API used by cu_xb.cu to HIP.
+# upstream: https://github.com/JustVugg/colibri/pull/3241
+# issues: https://github.com/JustVugg/colibri/issues/3227
+# removal: when the selected source builds cu_xb.o with HIP without this patch.
+diff --git a/c/backend_gpu_compat.h b/c/backend_gpu_compat.h
+--- a/c/backend_gpu_compat.h
++++ b/c/backend_gpu_compat.h
+@@ -167,6 +167,9 @@
+ #define cudaHostRegister         hipHostRegister      /* the qwen36 tier's host pool */
+ #define cudaHostRegisterPortable hipHostRegisterPortable
+ #define cudaHostUnregister       hipHostUnregister
++#define cudaPointerAttributes    hipPointerAttribute_t
++#define cudaPointerGetAttributes hipPointerGetAttributes
++#define cudaMemoryTypeHost       hipMemoryTypeHost
+ #define cudaMemcpyDefault        hipMemcpyDefault
+ #define cudaMemcpyHostToHost     hipMemcpyHostToHost
+ #define cudaMemcpyDeviceToDevice hipMemcpyDeviceToDevice
