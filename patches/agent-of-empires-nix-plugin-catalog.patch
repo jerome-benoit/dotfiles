@@ -893,7 +893,7 @@ index 28efee1..0d65826 100644
          return Err(ReportFailure::rejected(
              "integration report exceeds size limit",
          ));
-@@ -5010,3 +5247,193 @@
+@@ -5010,3 +5247,211 @@
 +    #[test]
 +    fn nix_catalog_companion_integrations_keep_pane_status() {
 +        let mut plugin = report_plugin();
@@ -1017,6 +1017,24 @@ index 28efee1..0d65826 100644
 +        })).unwrap());
 +        assert!(terminal_permission_response(&instance, true).is_some());
 +        instance.launch_executable = Some(replacement);
++        assert!(terminal_permission_response(&instance, true).is_none());
++        let wrapper = directory.path().join("nono");
++        std::fs::write(&wrapper, []).unwrap();
++        let wrapper_command = shell_words::quote(&wrapper.to_string_lossy()).into_owned();
++        let target = directory.path().join("opencode");
++        let target_command = shell_words::quote(&target.to_string_lossy()).into_owned();
++        let host_execution = instance.active_execution.take();
++        instance.launch_executable = None;
++        for program in ["opencode", target_command.as_str()] {
++            instance.command = format!("{wrapper_command} run -- {program}");
++            assert!(terminal_permission_response(&instance, true).is_some());
++        }
++        instance.active_execution = host_execution;
++        instance.launch_executable = Some(target);
++        assert!(terminal_permission_response(&instance, true).is_none());
++        instance.launch_executable = Some(wrapper);
++        assert!(terminal_permission_response(&instance, true).is_some());
++        instance.command = format!("{wrapper_command} run -- other-tool opencode");
 +        assert!(terminal_permission_response(&instance, true).is_none());
 +    }
 +
@@ -13078,7 +13096,7 @@ index 80a6a52..0ae1ec2 100644
 diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.rs
 --- i/src/session/instance/accessors.rs
 +++ w/src/session/instance/accessors.rs
-@@ -552,34 +552,101 @@
+@@ -552,34 +552,106 @@
      pub(crate) fn launch_invokes_resolved_agent_directly(
          &self,
          agent: &crate::agents::AgentDef,
@@ -13097,11 +13115,16 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 +            let Some(program) = words.first() else {
 +                return false;
 +            };
-+            let nono = agent.binary == "opencode" && program == "nono";
++            let names_program = |word: &str, name: &str| {
++                let path = std::path::Path::new(word);
++                word == name
++                    || (path.is_absolute() && path.file_name().is_some_and(|part| part == name))
++            };
++            let nono = agent.binary == "opencode" && names_program(program, "nono");
 +            if nono {
 +                if !words.get(1).is_some_and(|word| word == "run")
 +                    || !words.iter().position(|word| word == "--").is_some_and(|index| {
-+                        words.get(index + 1).is_some_and(|word| word == agent.binary)
++                        words.get(index + 1).is_some_and(|word| names_program(word, agent.binary))
 +                    })
 +                {
 +                    return false;
@@ -13118,7 +13141,7 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 +                        && self.active_execution.is_none()
 +                        && !self.is_sandboxed()
 +                        && requested.is_absolute()
-+                        && requested.file_name().is_some_and(|name| name == launcher)
++                        && names_program(program, launcher)
 +                        && requested.is_file());
 +            };
 +            if self.is_sandboxed() || !recorded.is_absolute() {
@@ -13134,7 +13157,7 @@ diff --git i/src/session/instance/accessors.rs w/src/session/instance/accessors.
 +            });
 +            if requested.is_absolute() {
 +                return host_binding
-+                    && requested.file_name().is_some_and(|name| name == launcher)
++                    && names_program(program, launcher)
 +                    && same_executable(requested);
 +            }
 +            if program != launcher {
