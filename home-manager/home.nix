@@ -85,7 +85,7 @@ in
         plugins.github-copilot = "${inputs.hermes-labs-plugins}/github-copilot";
       };
       lazygit.enable = profileModules.development.lazygit;
-      msgraphCli.enable = profileModules.development.msgraphCli;
+      msgraph.enable = profileModules.development.msgraph;
       ollama = {
         enable = profileModules.development.ollama.enable;
         enableService = (isMorphee || isFaust) && profileModules.development.ollama.enableService;

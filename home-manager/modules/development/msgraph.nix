@@ -5,13 +5,13 @@
   ...
 }:
 let
-  cfg = config.modules.development.msgraphPowershell;
+  cfg = config.modules.development.msgraph;
   system = pkgs.stdenv.hostPlatform.system;
 
   # Module nupkgs bundle Microsoft.Graph.Core.dll, so no separate Core package
   # is needed. Calendar cmdlets live in Microsoft.Graph.Calendar, not Users.
   moduleSet = pkgs.stdenvNoCC.mkDerivation {
-    pname = "msgraph-powershell-modules";
+    pname = "microsoft-graph-powershell-modules";
     version = "2.42.0";
     srcs = [
       (pkgs.fetchurl {
@@ -47,7 +47,7 @@ let
   };
 in
 {
-  options.modules.development.msgraphPowershell = {
+  options.modules.development.msgraph = {
     enable = lib.mkEnableOption "Microsoft Graph PowerShell SDK";
 
     package = lib.mkOption {
@@ -66,6 +66,6 @@ in
     home.sessionVariables.PSModulePath = "\${PSModulePath}:${cfg.package}/share/powershell/Modules";
     warnings = lib.optional (
       system != "aarch64-darwin" && system != "x86_64-darwin"
-    ) "msgraphPowershell: untested on ${system}";
+    ) "msgraph: untested on ${system}";
   };
 }

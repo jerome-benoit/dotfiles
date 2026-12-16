@@ -50,7 +50,7 @@ let
         enableGateway = true;
       };
       lazygit = true;
-      msgraphCli = true;
+      msgraph = true;
       ollama = {
         enable = true;
         enableService = pkgs.stdenv.hostPlatform.isLinux;
@@ -134,7 +134,7 @@ let
         enableGateway = false;
       };
       lazygit = true;
-      msgraphCli = false;
+      msgraph = false;
       ollama = {
         enable = pkgs.stdenv.hostPlatform.isLinux;
         enableService = false;

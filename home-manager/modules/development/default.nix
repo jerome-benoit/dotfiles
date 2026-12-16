@@ -13,7 +13,7 @@
     ./herdr.nix
     ./hermes-agent.nix
     ./lazygit.nix
-    ./msgraph-cli.nix
+    ./msgraph.nix
     ./ollama.nix
     ./omp.nix
     ./opencode.nix
