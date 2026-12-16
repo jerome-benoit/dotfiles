@@ -11,8 +11,8 @@ let
   mkDesktopPackage =
     let
       desktop = inputs.opencode.packages.${system}.opencode-desktop or null;
-      # Workaround: the selected Cargo.lock advances Rune before the hash updater does.
-      # Remove when the upstream hashes cover the selected Rune revision.
+      # Workaround: the pinned Desktop hash table lacks the Rune revision in Cargo.lock.
+      # Remove when the selected source includes that revision's hash.
       desktopHashOverride =
         lib.optionalAttrs ((inputs.opencode.rev or null) == "1af00716a60164ac767e76af1b596639608b3dff")
           {
@@ -34,9 +34,9 @@ let
         (previousAttrs: {
           patches =
             (previousAttrs.patches or [ ])
-            # Workaround: adopted Nix CLI wrappers exec into the store, hiding their stage.
+            # Preserve adopted stages when the process executable resolves into the Nix store.
             ++ lib.optional pkgs.stdenv.hostPlatform.isLinux ../../../patches/opencode-nix-cli-stages.patch
-            # Keep CLI installation independent of the copied macOS bundle.
+            # Policy: Home Manager owns CLI installation on macOS.
             ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin ../../../patches/opencode-nix-managed-cli.patch;
           env =
             previousAttrs.env

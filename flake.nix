@@ -108,11 +108,12 @@
       systems = nixpkgs.lib.mapAttrsToList (_: sys: sys.arch) constants.systems;
       forAllSystems = nixpkgs.lib.genAttrs systems;
 
+      # Workaround: Debian Sources returns 404 for patches required by UnZip.
+      # Remove when the pinned Nixpkgs recipe can fetch and apply its patches.
       unzipOverlay =
         _: prev:
         let
-          # Workaround: Debian Sources drops superseded UnZip patches.
-          # The snapshot is a tarball; fetching it must not depend on UnZip.
+          # Extract the snapshot tarball without depending on UnZip.
           debian = (prev.fetchzip.override { withUnzip = false; }) {
             url = "https://snapshot.debian.org/archive/debian/20260810T202458Z/pool/main/u/unzip/unzip_6.0-31.debian.tar.xz";
             hash = "sha256-+cbTlv5BR5HPH3LbND5Dlr1hc7X/S0eC0vdVBZtQHN8=";
@@ -128,7 +129,7 @@
         _: pkgs: pkgs.appendOverlays [ unzipOverlay ]
       ) nixpkgs.legacyPackages;
 
-      # These flakes consume legacyPackages rather than the local package set.
+      # Inject the overlay into upstream recipes that read legacyPackages.
       withUnzipPkgs =
         input:
         let
@@ -180,8 +181,7 @@
         pi = withPackageOverlay inputs.pi "pi";
         qmd = withUnzipPkgs inputs.qmd;
         nix-openclaw-tools = inputs.nix-openclaw-tools // {
-          # The upstream flake imports nixpkgs directly. Reuse its recipes
-          # and toolchain with the patched package set.
+          # The upstream flake imports Nixpkgs directly. Reuse its recipes and toolchain.
           packages = nixpkgs.lib.mapAttrs (
             arch: packages:
             let
@@ -228,7 +228,7 @@
           config = {
             allowUnfree = true;
             nvidia.acceptLicense = true;
-            # Workaround: Darwin Nheko resolves to insecure olm-3.2.16.
+            # Exception: Darwin Nheko requires insecure olm-3.2.16.
             # Remove when that dependency leaves Nheko's closure or is no longer insecure.
             permittedInsecurePackages = nixpkgs.lib.optionals isDarwin [ "olm-3.2.16" ];
           };

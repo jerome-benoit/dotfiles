@@ -64,7 +64,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 | [`qmd-model-routing.patch`](qmd-model-routing.patch)                                             | **Partial** — [qmd #1172](https://github.com/tobi/qmd/issues/1172) and [PR #1178](https://github.com/tobi/qmd/pull/1178) (both open) cover role-based pull routing. [PR #1169](https://github.com/tobi/qmd/pull/1169) introduced HTTP(S) Decisions endpoints; explicit URI syntax remains local policy.                                                                                                                                                                                                                                                                                      | #1178 does not cover the HTTP(S) cache or GGUF reranking. Remove when pull routes models by role, reports the accepted Decisions syntax, isolates and atomically refreshes HTTP(S) models, and redacts signed URLs.                                                                                                          |
 | [`qmd-rerank-candidate-cache.patch`](qmd-rerank-candidate-cache.patch)                           | **Tracked** — [qmd #1171](https://github.com/tobi/qmd/issues/1171) and [PR #1175](https://github.com/tobi/qmd/pull/1175) (both open).                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Remove when warm and cold batch and choice calls preserve the same ordered candidates.                                                                                                                                                                                                                                       |
 
-## Inline workarounds
+## Inline workarounds and exceptions
 
 ### [`checks/consumers.nix`](../checks/consumers.nix)
 
@@ -72,7 +72,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 ### [`flake.nix`](../flake.nix)
 
-- **Debian Sources drops superseded UnZip patches.** Tracked — [nixpkgs PR #596146](https://github.com/NixOS/nixpkgs/pull/596146) (open). Home profiles, checks, and affected flake packages fetch the same patches from Debian Snapshot in the original order. Remove the overlay and package adapters when the pinned nixpkgs recipe can fetch and apply its patches without them.
+- **Debian Sources returns 404 for patches required by UnZip.** Tracked — [nixpkgs PR #596146](https://github.com/NixOS/nixpkgs/pull/596146) (open). Use a hash-pinned Debian Snapshot. Remove the overlay and adapters when the pinned Nixpkgs recipe can fetch and apply its patches.
 
 - **Crush tests hard-code /tmp instead of using the build's temporary directory.** Tracked — [crush #4242](https://github.com/charmbracelet/crush/issues/4242) (open), [crush PR #4267](https://github.com/charmbracelet/crush/pull/4267) (open), [crush PR #4268](https://github.com/charmbracelet/crush/pull/4268) (open). Remove when upstream isolates each test workspace under the configured temporary directory.
 - **Darwin Nheko resolves to insecure olm-3.2.16.** Local — [nheko #1786](https://github.com/Nheko-Reborn/nheko/issues/1786) (open), [nixpkgs PR #334638](https://github.com/NixOS/nixpkgs/pull/334638) (merged `eb9dbcd4`), [nixpkgs PR #338006](https://github.com/NixOS/nixpkgs/pull/338006) (merged `bccb6af5`). Remove when that dependency leaves Nheko's closure or is no longer insecure.
@@ -151,6 +151,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 ### [`home-manager/modules/development/opencode.nix`](../home-manager/modules/development/opencode.nix)
 
+- **The pinned Desktop hash table lacks the Rune revision in Cargo.lock.** The [upstream hash update](https://github.com/anomalyco/opencode/blob/43544e2c2832ea4a5ee4d492de52aa32f51de2e4/nix/hashes.json#L5) supplies the hash. Remove the override when the selected source includes it.
 - **An adopted Nix CLI wrapper can execute outside its stage.** See [`opencode-nix-cli-stages.patch`](opencode-nix-cli-stages.patch).
 - **The macOS installer links the CLI to a removable app bundle.** See [`opencode-nix-managed-cli.patch`](opencode-nix-managed-cli.patch).
 

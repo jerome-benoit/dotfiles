@@ -42,12 +42,17 @@ provenance and tracked issues; omit empty issue fields. Document a concrete
 replacement condition when applicable, not a circular condition for local policy.
 Proposals are not fixes in the pin, and partial coverage stays explicit.
 
-Use [Patch and Workaround Tracking](../../../patches/README.md) for all patches,
-inline workarounds, and confirmed upstream follow-ups without a local patch.
+Use [Patch and Workaround Tracking](../../../patches/README.md) for patches,
+inline workarounds, exceptions, and confirmed upstream follow-ups.
+Use `Workaround:` for a temporary deviation tied to a defect or missing
+capability, `Exception:` for a waived restriction, and `Policy:` for an
+intentional integration rule. Patch call sites state intent; patch headers and
+the register own provenance and removal conditions.
+
 At each input refresh:
 
 1. Reconcile the register against `git ls-files '*.patch'` and
-   `git grep -n -E '^[[:space:]]*#[[:space:]]*Workaround:'`.
+   `git grep -n -E '^[[:space:]]*#[[:space:]]*(Workaround|Exception):'`.
    Include new or removed exceptions and coalesce comments that point to a patch.
 2. Read every tracked issue, proposal, and discussion, including those for
    unchanged inputs. Check what each one covers and what remains unreported.
@@ -196,10 +201,9 @@ selected dependency derivation's filters, frozen lock, normalizers and
 `installPhase`. Read these phases from the evaluated derivation: the selected
 `node_modules_updater` changes only the expected hash. Calibrate against the
 previous known native pin at its exact source and Bun version before
-trusting new outputs. If calibration is performed afterwards, record it as
-retrospective without rewriting the initial execution history. Limit Bun network
-concurrency without changing dependency selection. Import only outputs whose
-NAR hash and fixed-output store path match the selected derivation.
+trusting new outputs. Limit Bun network concurrency without changing dependency
+selection. Import only outputs whose NAR hash and fixed-output store path match
+the selected derivation.
 
 Copy-free NAR calculation requires an exact format check against Nix and calibration
 against the previous per-target reference. Preserve output paths, symlinks and
@@ -219,10 +223,9 @@ Restart only the unfinished phase, with a bounded deadline.
 
 ### OpenCode Desktop stages
 
-The Rust sidecar fingerprints staged CLI content. Keep the stage patch and
-`OPENCODE_NIX_STORE_DIR` together until Linux cleanup preserves adopted stages
-whose wrappers execute the CLI from the store. Test bundled, adopted and
-unrelated stages separately from native startup and bundling.
+Test bundled, adopted, and unrelated stages separately from native startup and
+bundling. Cover both an exact adopted stage and a wrapper whose process
+executable resolves into the Nix store.
 
 ### Caveman source pin
 

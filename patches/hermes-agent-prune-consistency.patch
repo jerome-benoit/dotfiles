@@ -4,8 +4,8 @@
 # upstream: https://github.com/NousResearch/hermes-agent/pull/164679 supplies the whole-conversation filter and gateway committed-ID cleanup in this pin.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/165053 tracks failed transcript cleanup that is not retried.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/167631 tracks incomplete pruning reported as success.
-# removal: remove when all prune paths preserve conversations, bound fallback writer-mutex acquisition during discovery, and resume incomplete deletion and cleanup.
-# upstream: ef201619c4e5 flags incomplete passes; fee006b68b50 and afc98a79ac98 finish committed local batches. The pin still lacks durable transcript receipts and dashboard retry.
+# upstream: ef201619c4e5 reports incomplete passes; fee006b68b50 and afc98a79ac98 finish committed local batches.
+# removal: remove when all prune paths preserve conversations, bound writer-mutex acquisition during discovery, and resume deletion and transcript cleanup with durable receipts and dashboard retry.
 diff --git i/agent/agent_runtime_helpers.py w/agent/agent_runtime_helpers.py
 index bd2b1e2..656239c 100644
 --- i/agent/agent_runtime_helpers.py
