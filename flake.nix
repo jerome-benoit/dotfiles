@@ -177,6 +177,26 @@
         opencode = withUnzipPkgs inputs.opencode;
         openspec = withPackageOverlay inputs.openspec "openspec";
         pi = withPackageOverlay inputs.pi "pi";
+        qmd = withUnzipPkgs inputs.qmd;
+        nix-openclaw-tools = inputs.nix-openclaw-tools // {
+          # The upstream flake imports nixpkgs directly. Reuse its recipes
+          # and toolchain with the patched package set.
+          packages = nixpkgs.lib.mapAttrs (
+            arch: packages:
+            let
+              pkgs = unzipPkgs.${arch};
+              source = inputs.nix-openclaw-tools;
+            in
+            packages
+            // {
+              camsnap = pkgs.callPackage "${source}/nix/pkgs/camsnap.nix" { };
+              summarize = pkgs.callPackage "${source}/nix/pkgs/summarize.nix" {
+                pnpm = pkgs.pnpm_11;
+                nodejs = pkgs.nodejs_24;
+              };
+            }
+          ) inputs.nix-openclaw-tools.packages;
+        };
       };
 
       localOverlays = [
