@@ -45,21 +45,23 @@ let
     '';
   };
 
+  graphModules = [
+    "Microsoft.Graph.Authentication"
+    "Microsoft.Graph.Users"
+    "Microsoft.Graph.Calendar"
+  ];
   modulePath = "${cfg.package}/share/powershell/Modules";
-  pwsh = pkgs.runCommand "pwsh-with-msgraph" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
-    mkdir -p "$out/bin"
-    makeWrapper ${lib.getExe' pkgs.powershell "pwsh"} "$out/bin/pwsh" \
-      --suffix PSModulePath : "${modulePath}"
 
-    # Select the pinned SDK explicitly without changing PowerShell's search order.
-    cat > "$out/bin/Import-NixMicrosoftGraph.ps1" <<'POWERSHELL'
-    $ErrorActionPreference = 'Stop'
-    foreach ($module in 'Authentication', 'Users', 'Calendar') {
-        $name = "Microsoft.Graph.$module"
-        Import-Module "${modulePath}/$name/$name.psd1" -Global
-    }
-    POWERSHELL
-  '';
+  pwsh = pkgs.powershell.overrideAttrs (old: {
+    pname = "powershell-with-msgraph";
+    postInstall = (old.postInstall or "") + ''
+      # Use PowerShell's native module discovery and leave PSModulePath untouched.
+      for module in ${lib.escapeShellArgs graphModules}; do
+        ln -sT "${modulePath}/$module" "$out/share/powershell/Modules/$module"
+        printf 'Import-Module "%s/%s" -Global -ErrorAction Stop\n' "${modulePath}" "$module"
+      done > "$out/bin/Import-NixMicrosoftGraph.ps1"
+    '';
+  });
 in
 {
   options.modules.development.msgraph = {
@@ -74,9 +76,6 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    home.packages = [
-      pwsh
-      cfg.package
-    ];
+    home.packages = [ pwsh ];
   };
 }
