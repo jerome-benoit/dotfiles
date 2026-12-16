@@ -105,9 +105,8 @@
     let
       constants = import ./constants.nix;
       privateConfig = import ./secrets/default.nix;
-      forAllSystems = nixpkgs.lib.genAttrs (
-        nixpkgs.lib.mapAttrsToList (_: sys: sys.arch) constants.systems
-      );
+      systems = nixpkgs.lib.mapAttrsToList (_: sys: sys.arch) constants.systems;
+      forAllSystems = nixpkgs.lib.genAttrs systems;
 
       unzipOverlay =
         _: prev:
@@ -124,6 +123,61 @@
             fetchDebianPatch = { patch, ... }: "${debian}/patches/${patch}";
           };
         };
+
+      unzipPkgs = nixpkgs.lib.mapAttrs (
+        _: pkgs: pkgs.appendOverlays [ unzipOverlay ]
+      ) nixpkgs.legacyPackages;
+
+      # These flakes consume legacyPackages rather than the local package set.
+      withUnzipPkgs =
+        input:
+        let
+          reconfiguredInputs = input.inputs // {
+            nixpkgs = input.inputs.nixpkgs // {
+              legacyPackages = unzipPkgs;
+            };
+          };
+          outputs = (import "${input}/flake.nix").outputs (
+            reconfiguredInputs
+            // {
+              self =
+                input
+                // outputs
+                // {
+                  inputs = reconfiguredInputs;
+                  inherit outputs;
+                };
+            }
+          );
+        in
+        input // outputs;
+
+      withPackageOverlay =
+        input: name:
+        input
+        // {
+          packages = nixpkgs.lib.mapAttrs (
+            arch: packages:
+            if builtins.elem arch systems then
+              let
+                pkgs = unzipPkgs.${arch}.appendOverlays [ input.overlays.default ];
+              in
+              packages
+              // {
+                default = pkgs.${name};
+                ${name} = pkgs.${name};
+              }
+            else
+              packages
+          ) input.packages;
+        };
+
+      packageInputs = inputs // {
+        agent-of-empires = withUnzipPkgs inputs.agent-of-empires;
+        opencode = withUnzipPkgs inputs.opencode;
+        openspec = withPackageOverlay inputs.openspec "openspec";
+        pi = withPackageOverlay inputs.pi "pi";
+      };
 
       localOverlays = [
         unzipOverlay
@@ -168,8 +222,8 @@
         home-manager.lib.homeManagerConfiguration {
           pkgs = mkPkgs arch;
           extraSpecialArgs = {
+            inputs = packageInputs;
             inherit
-              inputs
               username
               profile
               constants
@@ -226,8 +280,9 @@
       checks = forAllSystems (
         arch:
         let
-          pkgs = nixpkgs.legacyPackages.${arch}.appendOverlays [ unzipOverlay ];
+          pkgs = unzipPkgs.${arch};
           baseChecks = import ./checks {
+            inputs = packageInputs;
             inherit
               home-manager
               nixpkgs

@@ -4,16 +4,15 @@
   nixpkgs,
   home-manager,
   sops-nix,
+  inputs,
 }:
 let
   development = import ./development.nix {
-    inherit home-manager pkgs;
-    inputs = self.inputs;
+    inherit home-manager pkgs inputs;
   };
 in
 (import ./aoe-plugins.nix {
-  inherit pkgs home-manager;
-  inputs = self.inputs;
+  inherit pkgs home-manager inputs;
 })
 // {
   caveman = import ./caveman.nix {
@@ -30,8 +29,7 @@ in
   };
   inherit development;
   consumers = import ./consumers.nix {
-    inherit pkgs home-manager;
-    inputs = self.inputs;
+    inherit pkgs home-manager inputs;
   };
   opencode-desktop = development.tests.opencode-desktop;
   email = import ./email.nix {
@@ -43,13 +41,16 @@ in
       ;
   };
   gpu = import ./gpu.nix {
-    inherit pkgs nixpkgs home-manager;
-    inputs = self.inputs;
+    inherit
+      pkgs
+      nixpkgs
+      home-manager
+      inputs
+      ;
   };
   hai-proxy-ghostty = import ./hai-proxy-ghostty.nix { inherit pkgs; };
   hermes-agent = import ./hermes-agent.nix {
-    inherit pkgs home-manager;
-    inputs = self.inputs;
+    inherit pkgs home-manager inputs;
   };
   secrets = import ./secrets.nix { inherit pkgs; };
   formatting = (import ./formatting.nix { inherit self pkgs; }).check;
