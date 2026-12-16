@@ -198,24 +198,21 @@ verification claims from an older source. Keep hash-only checks serial with
 Use a disk-backed `TMPDIR` for standalone calculations when `/tmp` is tmpfs;
 large dependency trees otherwise count against the memory limit. Replay the
 selected dependency derivation's filters, frozen lock, normalizers and
-`installPhase`. Read these phases from the evaluated derivation: the selected
-`node_modules_updater` changes only the expected hash. Calibrate against the
-previous known native pin at its exact source and Bun version before
-trusting new outputs. Limit Bun network concurrency without changing dependency
-selection. Import only outputs whose NAR hash and fixed-output store path match
-the selected derivation.
+`installPhase`. Read these phases from the evaluated CLI's `node_modules`
+derivation. Calibrate against the previous known native pin at its exact source
+and Bun version before trusting new outputs. Limit Bun network concurrency
+without changing dependency selection. Import only outputs whose NAR hash and
+fixed-output store path match the selected derivation.
 
 Copy-free NAR calculation requires an exact format check against Nix and calibration
 against the previous per-target reference. Preserve output paths, symlinks and
 executable bits; this byte proof does not establish fixed-output registration.
 
-Use `inputs.opencode` from this repository's evaluated flake so its
-`nixpkgs.follows` supplies the actual Bun toolchain. CLI `--override-input`
-does not override inputs loaded by `builtins.getFlake` inside `--expr`.
-Check the evaluated derivation's Bun input before calculating hashes.
-Use a fake output hash or an explicit rebuild to force fresh output:
-a successful build can otherwise reuse an existing fixed-output store path
-without checking the current recipe.
+Use `config.modules.development.opencode.opencodePackage.node_modules` from the
+evaluated Home Manager profile for the target system. The raw input's updater
+bypasses the local UnZip overlay. Use `node_modules.override { hash = lib.fakeHash; }`
+to force a fresh output without changing the recipe or Bun input. An existing
+fixed-output store path does not verify the current recipe.
 
 If a calculation is interrupted, inspect completed phases and retained outputs
 before retrying. Hash a completed dependency output directly instead of rebuilding it.

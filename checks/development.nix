@@ -229,7 +229,19 @@ let
         "$fixture/exact-stage/opencode-cli" "$TMPDIR"
         touch "$out"
       '';
-  overridden = desktop { desktopPackage = pkgs.hello; };
+  alternateChannelCli = opencodePackages.opencodePackage.overrideAttrs (previousAttrs: {
+    env = previousAttrs.env // {
+      OPENCODE_CHANNEL = "latest";
+    };
+  });
+  mismatchedDesktop =
+    (desktop {
+      opencodePackage = alternateChannelCli;
+    }).modules.development.opencode.desktopPackage;
+  overridden = desktop {
+    opencodePackage = alternateChannelCli;
+    desktopPackage = pkgs.hello;
+  };
   optedOut = desktop { desktopPackage = null; };
   disabled = desktop { enableDesktop = false; };
   scripts = pkgs.writeText "development-activation-fixtures.json" (
@@ -306,6 +318,7 @@ let
     }
   );
 in
+assert !(builtins.tryEval mismatchedDesktop).success;
 assert overridden.modules.development.opencode.desktopPackage == pkgs.hello;
 assert builtins.elem pkgs.hello overridden.home.packages;
 assert optedOut.modules.development.opencode.desktopPackage == null;
