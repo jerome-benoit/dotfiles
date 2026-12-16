@@ -45,21 +45,20 @@ let
     '';
   };
 
-  pwsh = pkgs.writeShellScriptBin "pwsh" ''
-    # PowerShell prepends missing default paths. Include them after Graph so a
-    # Gallery install in the user module directory does not shadow the pin.
-    dataHome="''${XDG_DATA_HOME:-$HOME/.local/share}"
-    modulePath="${cfg.package}/share/powershell/Modules:$dataHome/powershell/Modules:/usr/local/share/powershell/Modules:${pkgs.powershell}/share/powershell/Modules"
-    IFS=: read -r -a inherited <<< "''${PSModulePath-}"
-    for path in "''${inherited[@]}"; do
-      [[ -n "$path" ]] || continue
-      case ":$modulePath:" in
-        *":$path:"*) ;;
-        *) modulePath="$modulePath:$path" ;;
-      esac
-    done
-    export PSModulePath="$modulePath"
-    exec ${lib.getExe' pkgs.powershell "pwsh"} "$@"
+  modulePath = "${cfg.package}/share/powershell/Modules";
+  pwsh = pkgs.runCommand "pwsh-with-msgraph" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+    mkdir -p "$out/bin"
+    makeWrapper ${lib.getExe' pkgs.powershell "pwsh"} "$out/bin/pwsh" \
+      --suffix PSModulePath : "${modulePath}"
+
+    # Select the pinned SDK explicitly without changing PowerShell's search order.
+    cat > "$out/bin/Import-NixMicrosoftGraph.ps1" <<'POWERSHELL'
+    $ErrorActionPreference = 'Stop'
+    foreach ($module in 'Authentication', 'Users', 'Calendar') {
+        $name = "Microsoft.Graph.$module"
+        Import-Module "${modulePath}/$name/$name.psd1" -Global
+    }
+    POWERSHELL
   '';
 in
 {
