@@ -58,7 +58,7 @@ let
       # Use PowerShell's native module discovery and leave PSModulePath untouched.
       for module in ${lib.escapeShellArgs graphModules}; do
         ln -sT "${modulePath}/$module" "$out/share/powershell/Modules/$module"
-        printf 'Import-Module "%s/%s" -Global -ErrorAction Stop\n' "${modulePath}" "$module"
+        printf 'Import-Module "%s/Modules/%s" -Global -ErrorAction Stop\n' "$out/share/powershell" "$module"
       done > "$out/bin/Import-NixMicrosoftGraph.ps1"
     '';
   });
