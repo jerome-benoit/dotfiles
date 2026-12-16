@@ -6,7 +6,6 @@
 }:
 let
   cfg = config.modules.development.msgraph;
-  system = pkgs.stdenv.hostPlatform.system;
   version = "2.42.0";
 
   # Authentication bundles Microsoft.Graph.Core.dll; Users and Calendar depend
@@ -64,13 +63,5 @@ in
       cfg.package
     ];
     home.sessionVariables.PSModulePath = "\${PSModulePath}:${cfg.package}/share/powershell/Modules";
-    # pkgs.powershell ships aarch64-darwin, aarch64-linux and x86_64-linux.
-    warnings = lib.optional (
-      !(builtins.elem system [
-        "aarch64-darwin"
-        "aarch64-linux"
-        "x86_64-linux"
-      ])
-    ) "msgraph: untested on ${system}";
   };
 }
