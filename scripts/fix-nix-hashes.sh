@@ -6,11 +6,10 @@ OMP_PIN_REL=$PIN_DIR_REL/omp.json
 PRIME_PIN_REL=$PIN_DIR_REL/prime-agent.json
 CAVEMAN_PIN_REL=$PIN_DIR_REL/caveman.json
 AOE_PIN_REL=$PIN_DIR_REL/aoe-plugins.json
-CB365_PIN_REL=$PIN_DIR_REL/cb365.json
 FIX_WORKFLOW_REL=.github/workflows/fix-nix-hashes.yml
 CHECK_WORKFLOW_REL=.github/workflows/check.yml
 
-PIN_MANAGER_PATTERN='/^home-manager/modules/development/pins/(cb365|omp|prime-agent)\.json$/'
+PIN_MANAGER_PATTERN='/^home-manager/modules/development/pins/(omp|prime-agent)\.json$/'
 PIN_MANAGER_MATCH='"renovate"\s*:\s*"datasource=(?<datasource>\S+)\s+depName=(?<depName>\S+)(\s+versioning=(?<versioning>\S+))?"[^{]*\n\s*"version"\s*:\s*"(?<currentValue>[^"]+)"'
 VERSIONING_TEMPLATE='{{#if versioning}}{{{versioning}}}{{else}}semver{{/if}}'
 HASH_PATTERN='^sha256-[A-Za-z0-9+/=]+$'
@@ -34,7 +33,7 @@ render_url() {
 }
 
 validate_pin_files() {
-  local omp=$1 prime=$2 caveman=$3 cb365=$4
+  local omp=$1 prime=$2 caveman=$3
 
   jq -e --arg hash "$HASH_PATTERN" '
     type == "object"
@@ -94,22 +93,11 @@ validate_pin_files() {
     ])
     and ([.licenses.hashes[] | test($hash)] | all)
   ' "$caveman" >/dev/null || fail "invalid Caveman pin contract"
-
-  jq -e --arg hash "$HASH_PATTERN" '
-    type == "object"
-    and (keys == ["hashes", "renovate", "urlTemplate", "version"])
-    and (.renovate == "datasource=github-releases depName=nz365guy/cb365")
-    and (.version | type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$"))
-    and (.urlTemplate == "https://github.com/nz365guy/cb365/releases/download/v{version}/cb365_{version}_{platform}.tar.gz")
-    and (.hashes | keys == ["darwin_arm64", "linux_amd64", "linux_arm64"])
-    and ([.hashes[] | test($hash)] | all)
-  ' "$cb365" >/dev/null || fail "invalid cb365 pin contract"
 }
 
 validate_effective_contract() {
   local root=$1 effective=$2
   local omp=$root/$OMP_PIN_REL prime=$root/$PRIME_PIN_REL caveman=$root/$CAVEMAN_PIN_REL
-  local cb365=$root/$CB365_PIN_REL
   local version template key expected actual platform name
 
   version=$(jq -r .version "$omp")
@@ -125,19 +113,6 @@ validate_effective_contract() {
       '.omp.sources[$key].hash == $pin[0].hashes[$key]' "$effective" >/dev/null \
       || fail "OMP effective hash does not consume pin key $key"
   done < <(jq -r '.hashes | keys[]' "$omp")
-
-  version=$(jq -r .version "$cb365")
-  template=$(jq -r .urlTemplate "$cb365")
-  while IFS= read -r platform; do
-    expected=$(render_url "$template" "$version" "" "" "$platform")
-    actual=$(jq -r --arg platform "$platform" '.cb365.sources[$platform].url' "$effective")
-    [ "$actual" = "$expected" ] || fail "cb365 effective URL does not consume pin platform $platform"
-    jq -e --arg platform "$platform" --slurpfile pin "$cb365" \
-      '.cb365.sources[$platform].hash == $pin[0].hashes[$platform]' "$effective" >/dev/null \
-      || fail "cb365 effective hash does not consume pin platform $platform"
-  done < <(jq -r '.hashes | keys[]' "$cb365")
-  jq -e --slurpfile pin "$cb365" '.cb365.version == $pin[0].version' "$effective" >/dev/null \
-    || fail "cb365 effective version does not consume its pin"
 
   version=$(jq -r .version "$prime")
   template=$(jq -r .src.urlTemplate "$prime")
@@ -235,7 +210,7 @@ validate_workflows() {
   validate_action_ref "$fix_checkout" actions/checkout
   validate_action_ref "$fix_nix" nixbuild/nix-quick-install-action
 
-  expected_paths=$(printf '%s\n' "$OMP_PIN_REL" "$PRIME_PIN_REL" "$CB365_PIN_REL" flake.lock | LC_ALL=C sort)
+  expected_paths=$(printf '%s\n' "$OMP_PIN_REL" "$PRIME_PIN_REL" flake.lock | LC_ALL=C sort)
   actual=$(sorted_workflow_paths "$fix" '.on.pull_request.paths[]')
   if [ "$actual" != "$expected_paths" ]; then
     printf '%s\n' "Missing paths:" >&2
@@ -328,7 +303,6 @@ validate_renovate() {
   mkdir -p "$tmp/$PIN_DIR_REL"
   cp "$root/$OMP_PIN_REL" "$tmp/$OMP_PIN_REL"
   cp "$root/$PRIME_PIN_REL" "$tmp/$PRIME_PIN_REL"
-  cp "$root/$CB365_PIN_REL" "$tmp/$CB365_PIN_REL"
   cp "$config" "$tmp/renovate.json"
   logs=$tmp/renovate.log
   (
@@ -337,8 +311,7 @@ validate_renovate() {
   )
   jq -s -e \
     --arg ompVersion "$(jq -r .version "$root/$OMP_PIN_REL")" \
-    --arg primeVersion "$(jq -r .version "$root/$PRIME_PIN_REL")" \
-    --arg cb365Version "$(jq -r .version "$root/$CB365_PIN_REL")" '
+    --arg primeVersion "$(jq -r .version "$root/$PRIME_PIN_REL")" '
       [
         .[]
         | select(.msg == "Extracted dependencies")
@@ -355,13 +328,6 @@ validate_renovate() {
       ]
       | sort_by(.packageFile)
       == [
-        {
-          packageFile: "home-manager/modules/development/pins/cb365.json",
-          datasource: "github-releases",
-          depName: "nz365guy/cb365",
-          currentValue: $cb365Version,
-          versioning: "semver"
-        },
         {
           packageFile: "home-manager/modules/development/pins/omp.json",
           datasource: "github-releases",
@@ -388,8 +354,7 @@ validate_contract() {
   require_command renovate
   require_command renovate-config-validator
   require_command yq
-  validate_pin_files "$root/$OMP_PIN_REL" "$root/$PRIME_PIN_REL" "$root/$CAVEMAN_PIN_REL" \
-    "$root/$CB365_PIN_REL"
+  validate_pin_files "$root/$OMP_PIN_REL" "$root/$PRIME_PIN_REL" "$root/$CAVEMAN_PIN_REL"
   validate_effective_contract "$root" "$effective"
   validate_workflows "$root"
   validate_renovate "$root"
@@ -443,18 +408,6 @@ update_omp() {
     hash=$(nix store prefetch-file --json "$url" | jq -r .hash)
     [[ $hash == sha256-* ]] || fail "invalid OMP hash for $key: $hash"
     set_json "$pin" --arg key "$key" --arg hash "$hash" '.hashes[$key] = $hash'
-  done < <(jq -r '.hashes | keys[]' "$pin")
-}
-
-update_cb365() {
-  local pin=$1 version template platform url hash
-  version=$(jq -r .version "$pin")
-  template=$(jq -r .urlTemplate "$pin")
-  while IFS= read -r platform; do
-    url=$(render_url "$template" "$version" "" "" "$platform")
-    hash=$(nix store prefetch-file --json "$url" | jq -r .hash)
-    [[ $hash =~ $HASH_PATTERN ]] || fail "invalid cb365 hash for $platform: $hash"
-    set_json "$pin" --arg platform "$platform" --arg hash "$hash" '.hashes[$platform] = $hash'
   done < <(jq -r '.hashes | keys[]' "$pin")
 }
 
@@ -704,7 +657,7 @@ update_prime_agent() {
 
 update_contract() (
   base=$1
-  omp_changed=false prime_changed=false caveman_changed=false aoe_changed=false cb365_changed=false
+  omp_changed=false prime_changed=false caveman_changed=false aoe_changed=false
   candidates=() changed_pins=()
   root=$(git rev-parse --show-toplevel)
   cd "$root"
@@ -713,16 +666,13 @@ update_contract() (
     || fail "base ref does not resolve to a commit: $base"
   merge_base=$(git merge-base "$base" HEAD) \
     || fail "cannot determine merge base between $base and HEAD"
-  validate_pin_files "$OMP_PIN_REL" "$PRIME_PIN_REL" "$CAVEMAN_PIN_REL" "$CB365_PIN_REL"
+  validate_pin_files "$OMP_PIN_REL" "$PRIME_PIN_REL" "$CAVEMAN_PIN_REL"
 
   if path_changed_since "$merge_base" "$OMP_PIN_REL"; then
     omp_changed=true
   fi
   if path_changed_since "$merge_base" "$PRIME_PIN_REL"; then
     prime_changed=true
-  fi
-  if path_changed_since "$merge_base" "$CB365_PIN_REL"; then
-    cb365_changed=true
   fi
   if path_changed_since "$merge_base" flake.lock; then
     if [ "$(git show "$merge_base:flake.lock" | caveman_locked_source)" != \
@@ -737,8 +687,8 @@ update_contract() (
       aoe_changed=true
     fi
   fi
-  if ! $omp_changed && ! $prime_changed && ! $caveman_changed && ! $aoe_changed && ! $cb365_changed; then
-    echo "No OMP, Prime Agent, cb365, Caveman, or AoE dependency change since the merge base"
+  if ! $omp_changed && ! $prime_changed && ! $caveman_changed && ! $aoe_changed; then
+    echo "No OMP, Prime Agent, Caveman, or AoE dependency change since the merge base"
     return
   fi
 
@@ -748,11 +698,6 @@ update_contract() (
   cp "$OMP_PIN_REL" "$work/omp.json"
   cp "$PRIME_PIN_REL" "$work/prime-agent.json"
   cp "$CAVEMAN_PIN_REL" "$work/caveman.json"
-  cp "$CB365_PIN_REL" "$work/cb365.json"
-  if $cb365_changed; then
-    update_cb365 "$work/cb365.json"
-    candidates+=("$CB365_PIN_REL")
-  fi
   if $omp_changed; then
     update_omp "$work/omp.json"
     candidates+=("$OMP_PIN_REL")
@@ -772,8 +717,7 @@ update_contract() (
       --previous-aoe-rev "$previous_aoe_rev" --aoe-rev "$aoe_rev" --pins "$work/aoe-plugins.json"
     candidates+=("$AOE_PIN_REL")
   fi
-  validate_pin_files "$work/omp.json" "$work/prime-agent.json" "$work/caveman.json" \
-    "$work/cb365.json"
+  validate_pin_files "$work/omp.json" "$work/prime-agent.json" "$work/caveman.json"
 
   require_clean_tracked_tree
   for pin in "${candidates[@]}"; do
