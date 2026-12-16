@@ -151,7 +151,6 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 ### [`home-manager/modules/development/opencode.nix`](../home-manager/modules/development/opencode.nix)
 
-- **Existing Home Manager installs use the `latest` service and TUI state namespace.** Local — [opencode #70268](https://github.com/anomalyco/opencode/issues/70268). Keep the CLI channel and Desktop service filename aligned until upstream supports migrating that state.
 - **An adopted Nix CLI wrapper can execute outside its stage.** See [`opencode-nix-cli-stages.patch`](opencode-nix-cli-stages.patch).
 - **The macOS installer links the CLI to a removable app bundle.** See [`opencode-nix-managed-cli.patch`](opencode-nix-managed-cli.patch).
 

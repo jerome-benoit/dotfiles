@@ -8,18 +8,6 @@
 let
   cfg = config.modules.development.opencode;
   system = pkgs.stdenv.hostPlatform.system;
-  mkOpencodePackage =
-    package:
-    if package != null then
-      package.overrideAttrs (previousAttrs: {
-        # Preserve the service config and TUI state of existing Home Manager installs.
-        env = (previousAttrs.env or { }) // {
-          OPENCODE_CHANNEL = "latest";
-        };
-      })
-    else
-      null;
-
   mkDesktopPackage =
     let
       desktop = inputs.opencode.packages.${system}.opencode-desktop or null;
@@ -52,10 +40,6 @@ let
             ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin ../../../patches/opencode-nix-managed-cli.patch;
           env =
             previousAttrs.env
-            // {
-              # Match the CLI's retained Home Manager channel.
-              OPENCODE_RUNE_SERVICE_FILE = "service.json";
-            }
             // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
               OPENCODE_NIX_STORE_DIR = builtins.storeDir;
             }
@@ -88,19 +72,12 @@ in
       description = "Whether to enable OpenCode Desktop integration";
     };
 
-    opencodePackage =
-      (config.modules.core.lib.mkOptionalPackageOption {
-        default = inputs.opencode.packages.${system}.default or null;
-        defaultText = lib.literalExpression "inputs.opencode.packages.\${system}.default";
-        description = ''
-          OpenCode v2 TUI and CLI package using the upstream source build environment.
-          The selected package retains the Home Manager service and TUI state namespace.
-        '';
-        example = lib.literalExpression "inputs.opencode.packages.\${system}.default";
-      })
-      // {
-        apply = mkOpencodePackage;
-      };
+    opencodePackage = config.modules.core.lib.mkOptionalPackageOption {
+      default = inputs.opencode.packages.${system}.default or null;
+      defaultText = lib.literalExpression "inputs.opencode.packages.\${system}.default";
+      description = "OpenCode v2 TUI and CLI package";
+      example = lib.literalExpression "inputs.opencode.packages.\${system}.default";
+    };
 
     desktopPackage = config.modules.core.lib.mkOptionalPackageOption {
       default = null;
