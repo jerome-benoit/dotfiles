@@ -1,10 +1,10 @@
-# base: agent-of-empires/agent-of-empires 6e31c266ec35bed3bfb8fff7f624613306be3cdb (web directory)
+# base: agent-of-empires/agent-of-empires 4389a63fad7a489b5471c9b6b4d8a3d4a16f4747 (web directory)
 # prerequisites: no prior web patches; the running daemon needs agent-of-empires-nix-plugin-catalog.patch for catalog ownership and discovery badges.
 # intent: show Nix-managed plugin ownership and capability approval in the dashboard, and keep Marketplace discovery independent of the installed list.
-diff --git i/src/components/settings/PluginCard.tsx w/src/components/settings/PluginCard.tsx
-index 02458da..f6f5235 100644
---- i/src/components/settings/PluginCard.tsx
-+++ w/src/components/settings/PluginCard.tsx
+diff --git a/src/components/settings/PluginCard.tsx b/src/components/settings/PluginCard.tsx
+index 02458da..92bd2d3 100644
+--- a/src/components/settings/PluginCard.tsx
++++ b/src/components/settings/PluginCard.tsx
 @@ -1,6 +1,7 @@
 +import { useRef, useState } from "react";
  import type { PluginUpdateStatus, PluginView } from "../../lib/api";
@@ -135,10 +135,10 @@ index 02458da..f6f5235 100644
                  onClick={onUninstall}
                  data-testid={`plugin-uninstall-${plugin.id}`}
                >
-diff --git i/src/components/settings/PluginDetailModal.tsx w/src/components/settings/PluginDetailModal.tsx
+diff --git a/src/components/settings/PluginDetailModal.tsx b/src/components/settings/PluginDetailModal.tsx
 index ea0f889..96c75f7 100644
---- i/src/components/settings/PluginDetailModal.tsx
-+++ w/src/components/settings/PluginDetailModal.tsx
+--- a/src/components/settings/PluginDetailModal.tsx
++++ b/src/components/settings/PluginDetailModal.tsx
 @@ -22,11 +22,12 @@ interface Props {
    /** Known fields shown while fetching and for non-GitHub sources. */
    fallback?: Fallback;
@@ -161,10 +161,10 @@ index ea0f889..96c75f7 100644
        {installCommand && (
          <p className="text-meta text-text-secondary">
            Install in a terminal: <code>{installCommand}</code>
-diff --git i/src/components/settings/PluginJobProgressModal.tsx w/src/components/settings/PluginJobProgressModal.tsx
-index a3df934..c6cf690 100644
---- i/src/components/settings/PluginJobProgressModal.tsx
-+++ w/src/components/settings/PluginJobProgressModal.tsx
+diff --git a/src/components/settings/PluginJobProgressModal.tsx b/src/components/settings/PluginJobProgressModal.tsx
+index dbd8dc9..b36f445 100644
+--- a/src/components/settings/PluginJobProgressModal.tsx
++++ b/src/components/settings/PluginJobProgressModal.tsx
 @@ -7,12 +7,14 @@ import { PluginModal } from "./PluginModal";
  interface PluginJobProgressModalProps {
    jobId: string;
@@ -205,10 +205,10 @@ index a3df934..c6cf690 100644
  
    useEffect(() => {
      const el = logRef.current;
-diff --git i/src/components/settings/PluginMarketplace.test.tsx w/src/components/settings/PluginMarketplace.test.tsx
+diff --git a/src/components/settings/PluginMarketplace.test.tsx b/src/components/settings/PluginMarketplace.test.tsx
 index b918f00..252ff33 100644
---- i/src/components/settings/PluginMarketplace.test.tsx
-+++ w/src/components/settings/PluginMarketplace.test.tsx
+--- a/src/components/settings/PluginMarketplace.test.tsx
++++ b/src/components/settings/PluginMarketplace.test.tsx
 @@ -22,7 +22,7 @@ describe("PluginMarketplace", () => {
        discover,
        install: vi.fn(),
@@ -218,10 +218,10 @@ index b918f00..252ff33 100644
      const input = screen.getByTestId("plugins-discover-query");
      fireEvent.keyDown(input, init);
      expect(discover).not.toHaveBeenCalled();
-diff --git i/src/components/settings/PluginMarketplace.tsx w/src/components/settings/PluginMarketplace.tsx
+diff --git a/src/components/settings/PluginMarketplace.tsx b/src/components/settings/PluginMarketplace.tsx
 index 305d33b..40e153f 100644
---- i/src/components/settings/PluginMarketplace.tsx
-+++ w/src/components/settings/PluginMarketplace.tsx
+--- a/src/components/settings/PluginMarketplace.tsx
++++ b/src/components/settings/PluginMarketplace.tsx
 @@ -3,17 +3,16 @@ import { Sparkles } from "lucide-react";
  import { BUTTON_PRIMARY_SM, BUTTON_SECONDARY, CARD, INPUT } from "../../lib/surfaces";
  import { PanelMessage } from "../panelParts";
@@ -323,10 +323,10 @@ index 305d33b..40e153f 100644
                    </div>
                  </div>
                );
-diff --git i/src/components/settings/PluginsSettings.tsx w/src/components/settings/PluginsSettings.tsx
+diff --git a/src/components/settings/PluginsSettings.tsx b/src/components/settings/PluginsSettings.tsx
 index a98d373..7d3fda9 100644
---- i/src/components/settings/PluginsSettings.tsx
-+++ w/src/components/settings/PluginsSettings.tsx
+--- a/src/components/settings/PluginsSettings.tsx
++++ b/src/components/settings/PluginsSettings.tsx
 @@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
  
  import {
@@ -383,16 +383,6 @@ index a98d373..7d3fda9 100644
 -  const updates = usePluginUpdates(setError, setJob);
 -  const market = usePluginMarketplace(setJob, initialMarketplaceFilter === "suggestions");
 -  const { discover } = market;
--
--  useEffect(() => {
--    if (!initialMarketplaceFilter || readOnly) return;
--    const timer = setTimeout(() => {
--      void discover();
--    }, 0);
--    return () => clearTimeout(timer);
--    // Once on mount; the cleared timer makes a StrictMode remount fire it once.
--    // eslint-disable-next-line react-hooks/exhaustive-deps
--  }, []);
 +  const updates = usePluginUpdates(setActionError, setJob);
 +  const { syncPlugins } = updates;
 +  const market = usePluginMarketplace(setJob, initialMarketplaceFilter === "suggestions", tab === "marketplace");
@@ -403,6 +393,16 @@ index a98d373..7d3fda9 100644
 +  const reconciliation = useRef<{ pending: Promise<void> | null; queued: boolean }>({ pending: null, queued: false });
 +  const jobRefresh = useRef<Promise<number | undefined> | null>(null);
  
+-  useEffect(() => {
+-    if (!initialMarketplaceFilter || readOnly) return;
+-    const timer = setTimeout(() => {
+-      void discover();
+-    }, 0);
+-    return () => clearTimeout(timer);
+-    // Once on mount; the cleared timer makes a StrictMode remount fire it once.
+-    // eslint-disable-next-line react-hooks/exhaustive-deps
+-  }, []);
+-
 -  const reload = useCallback(async () => {
 -    const next = await fetchPlugins();
 -    if (next) {
@@ -538,6 +538,13 @@ index a98d373..7d3fda9 100644
      }
    };
  
+-  const onConfirmUninstall = async () => {
+-    if (!confirmUninstall) return;
+-    const plugin = confirmUninstall;
+-    setConfirmUninstall(null);
+-    const res = await startPluginUninstall(plugin.id);
+-    if (res.kind === "ok") setJob({ id: res.jobId, title: `Uninstalling ${plugin.name}` });
+-    else setError(res.message);
 +  const onPreviewUninstall = async ({ id, name }: PluginView) => {
 +    setUninstallBusy(true);
 +    setActionError(null);
@@ -548,16 +555,15 @@ index a98d373..7d3fda9 100644
 +    } finally {
 +      setUninstallBusy(false);
 +    }
-+  };
-+
-   const onConfirmUninstall = async () => {
-     if (!confirmUninstall) return;
--    const plugin = confirmUninstall;
+   };
+ 
+-  if (!data && !error) {
+-    return <PanelMessage className="px-1">Loading plugins…</PanelMessage>;
+-  }
++  const onConfirmUninstall = async () => {
++    if (!confirmUninstall) return;
 +    const { id, name, plan } = confirmUninstall;
-     setConfirmUninstall(null);
--    const res = await startPluginUninstall(plugin.id);
--    if (res.kind === "ok") setJob({ id: res.jobId, title: `Uninstalling ${plugin.name}` });
--    else setError(res.message);
++    setConfirmUninstall(null);
 +    setUninstallBusy(true);
 +    try {
 +      const res = await startPluginUninstall(id, plan);
@@ -566,12 +572,8 @@ index a98d373..7d3fda9 100644
 +    } finally {
 +      setUninstallBusy(false);
 +    }
-   };
++  };
  
--  if (!data && !error) {
--    return <PanelMessage className="px-1">Loading plugins…</PanelMessage>;
--  }
--
 +  const loading = !data && !loadError;
    const review = updates.review;
 +  const detailResult = detail?.marketplace ? market.results?.find((row) => row.slug === detail.source) : undefined;
@@ -606,7 +608,8 @@ index a98d373..7d3fda9 100644
 -          {error && (
 +          {loading && <PanelMessage className="px-1">Loading plugins…</PanelMessage>}
 +          {loadError && (
-+            <PanelMessage tone="error" className="px-1">
+             <PanelMessage tone="error" className="px-1">
+-              {error}
 +              {loadError}
 +            </PanelMessage>
 +          )}
@@ -616,8 +619,7 @@ index a98d373..7d3fda9 100644
 +            </PanelMessage>
 +          )}
 +          {actionError && (
-             <PanelMessage tone="error" className="px-1">
--              {error}
++            <PanelMessage tone="error" className="px-1">
 +              {actionError}
              </PanelMessage>
            )}
@@ -701,10 +703,10 @@ index a98d373..7d3fda9 100644
          />
        )}
      </div>
-diff --git i/src/components/settings/__tests__/PluginsSettings.test.tsx w/src/components/settings/__tests__/PluginsSettings.test.tsx
-index e28435f..082ffff 100644
---- i/src/components/settings/__tests__/PluginsSettings.test.tsx
-+++ w/src/components/settings/__tests__/PluginsSettings.test.tsx
+diff --git a/src/components/settings/__tests__/PluginsSettings.test.tsx b/src/components/settings/__tests__/PluginsSettings.test.tsx
+index 43f6ca0..be8cec7 100644
+--- a/src/components/settings/__tests__/PluginsSettings.test.tsx
++++ b/src/components/settings/__tests__/PluginsSettings.test.tsx
 @@ -1,12 +1,16 @@
  // @vitest-environment jsdom
  
@@ -975,7 +977,7 @@ index e28435f..082ffff 100644
    it("Check for updates surfaces a per-plugin error", async () => {
      outdated({ current: "", available: null, needs_update: false, error: "git not found" });
      renderWith();
-@@ -560,6 +702,81 @@ describe("marketplace", () => {
+@@ -577,6 +719,81 @@ describe("marketplace", () => {
      await waitFor(() => expect(screen.queryByTestId("plugin-install-consent-modal")).toBeNull());
      await screen.findByTestId("plugin-job-modal");
    });
@@ -1057,7 +1059,7 @@ index e28435f..082ffff 100644
    it("discloses plugin agent commands when they are the only install access", async () => {
      if (installConsent.kind !== "ok") throw new Error("expected an install consent fixture");
      api.previewPluginInstall.mockResolvedValue({
-@@ -647,33 +864,384 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -683,33 +900,384 @@ describe("marketplace suggestions badge and filter", () => {
      expect(api.discoverPlugins).toHaveBeenCalledTimes(1);
    });
  
@@ -1450,7 +1452,7 @@ index e28435f..082ffff 100644
    it("explains an empty filtered list", async () => {
      api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [WIDGET] });
      renderWith();
-@@ -685,27 +1253,314 @@ describe("marketplace suggestions badge and filter", () => {
+@@ -721,27 +1289,314 @@ describe("marketplace suggestions badge and filter", () => {
  });
  
  describe("uninstall and job progress", () => {
@@ -1770,10 +1772,10 @@ index e28435f..082ffff 100644
    });
  
    it("shows a failed job's error, bounded tail and actual Daemon-host log path", async () => {
-diff --git i/src/components/settings/pluginFlows.ts w/src/components/settings/pluginFlows.ts
+diff --git a/src/components/settings/pluginFlows.ts b/src/components/settings/pluginFlows.ts
 index 107502e..da11ae9 100644
---- i/src/components/settings/pluginFlows.ts
-+++ w/src/components/settings/pluginFlows.ts
+--- a/src/components/settings/pluginFlows.ts
++++ b/src/components/settings/pluginFlows.ts
 @@ -1,4 +1,4 @@
 -import { useRef, useState } from "react";
 +import { useCallback, useRef, useState } from "react";
@@ -2096,10 +2098,10 @@ index 107502e..da11ae9 100644
      install,
      approveInstall,
      closeConsent: () => setConsent(null),
-diff --git i/src/lib/api.test.ts w/src/lib/api.test.ts
-index 8b00309..6a7aca7 100644
---- i/src/lib/api.test.ts
-+++ w/src/lib/api.test.ts
+diff --git a/src/lib/api.test.ts b/src/lib/api.test.ts
+index bdc6d02..db0a2e7 100644
+--- a/src/lib/api.test.ts
++++ b/src/lib/api.test.ts
 @@ -62,6 +62,7 @@ const skill = {
    content: "",
  };
@@ -2108,7 +2110,7 @@ index 8b00309..6a7aca7 100644
  
  describe("project container override serialization", () => {
    it.each([true, false, undefined])("serializes %s without turning inherit into false", async (override) => {
-@@ -719,7 +720,11 @@ const requestCases: RequestCase[] = [
+@@ -746,7 +747,11 @@ const requestCases: RequestCase[] = [
        result: { kind: "ok", jobId: "j" },
      },
    ],
@@ -2121,7 +2123,7 @@ index 8b00309..6a7aca7 100644
    [
      "GET /api/plugins/jobs/j%2F1?tail=200",
      () => api.fetchPluginJob("j/1"),
-@@ -787,6 +792,34 @@ describe("request shapes", () => {
+@@ -814,6 +819,34 @@ describe("request shapes", () => {
    });
  });
  
@@ -2156,11 +2158,11 @@ index 8b00309..6a7aca7 100644
  describe("saveSessionMcpAccess", () => {
    const rows = (mcpAccess?: string) => runtimeJson({ sessions: [{ id: "s1", mcp_access: mcpAccess }] });
  
-diff --git i/src/lib/api.ts w/src/lib/api.ts
-index cc89852..da4c7b7 100644
---- i/src/lib/api.ts
-+++ w/src/lib/api.ts
-@@ -796,6 +796,11 @@ export interface PluginView {
+diff --git a/src/lib/api.ts b/src/lib/api.ts
+index 58fa7da..715a19f 100644
+--- a/src/lib/api.ts
++++ b/src/lib/api.ts
+@@ -814,6 +814,11 @@ export interface PluginView {
    icon_asset_url: string | null;
    enabled: boolean;
    builtin: boolean;
@@ -2172,7 +2174,7 @@ index cc89852..da4c7b7 100644
    /** Validation provenance: "builtin" | "featured" | "community" | "local" | "dev". */
    validation: string;
    source: string | null;
-@@ -879,14 +884,17 @@ export async function fetchPluginUpdates(): Promise<PluginUpdatesResult> {
+@@ -897,14 +902,17 @@ export async function fetchPluginUpdates(): Promise<PluginUpdatesResult> {
    }
  }
  
@@ -2193,7 +2195,7 @@ index cc89852..da4c7b7 100644
    /** The featured index marks the manifest as declaring `[suggestions]`. */
    suggestions: boolean;
    install_command: string;
-@@ -1137,9 +1145,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
+@@ -1156,9 +1164,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
   *  remote moved since the preview) surfaces as a failed job, which the UI
   *  recovers from by re-previewing. */
  export async function applyPluginUpdate(id: string, expectedFingerprint: string | null): Promise<PluginJobStartResult> {
@@ -2207,7 +2209,7 @@ index cc89852..da4c7b7 100644
  }
  
  /** Structured install disclosure (`POST /api/plugins/install/preview`),
-@@ -1189,28 +1198,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
+@@ -1208,28 +1217,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
   *  read_only / elevation_required is handled by the fetch interceptor). */
  export type PluginJobStartResult = { kind: "ok"; jobId: string } | { kind: "error"; message: string };
  
@@ -2280,11 +2282,11 @@ index cc89852..da4c7b7 100644
  }
  
  /** A lifecycle job's status, mirroring the Rust `PluginJobStatus` tag. */
-diff --git i/tests/coverage-matrix.json w/tests/coverage-matrix.json
-index e1fb41c..b970a73 100644
---- i/tests/coverage-matrix.json
-+++ w/tests/coverage-matrix.json
-@@ -54,6 +54,14 @@
+diff --git a/tests/coverage-matrix.json b/tests/coverage-matrix.json
+index 6bc0a47..1f94176 100644
+--- a/tests/coverage-matrix.json
++++ b/tests/coverage-matrix.json
+@@ -88,6 +88,14 @@
        ],
        "notes": "Marketplace install and installed-plugin update previews display agent declarations and escape hostile text before approval."
      },
@@ -2299,7 +2301,7 @@ index e1fb41c..b970a73 100644
      {
        "id": "trash.unfinished-recovery",
        "kind": "live-playwright",
-@@ -6956,7 +6964,7 @@
+@@ -7192,7 +7200,7 @@
        "id": "settings.plugins",
        "kind": "vitest",
        "risk": "high",
@@ -2308,10 +2310,10 @@ index e1fb41c..b970a73 100644
        "specs": [
          "src/components/settings/__tests__/PluginsSettings.test.tsx",
          "src/components/settings/__tests__/PluginIdentityIcon.test.tsx"
-diff --git i/tests/settings-dialog-escape.spec.ts w/tests/settings-dialog-escape.spec.ts
+diff --git a/tests/settings-dialog-escape.spec.ts b/tests/settings-dialog-escape.spec.ts
 index be35fe2..d152aad 100644
---- i/tests/settings-dialog-escape.spec.ts
-+++ w/tests/settings-dialog-escape.spec.ts
+--- a/tests/settings-dialog-escape.spec.ts
++++ b/tests/settings-dialog-escape.spec.ts
 @@ -18,6 +18,9 @@ const EXAMPLE = {
    needs_reapproval: false,
  };

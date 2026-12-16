@@ -346,10 +346,17 @@ pkgs.runCommandCC "check-development-integrations"
     cp ${opencodePackages.desktopPackage.src}/"$sidecar/cli.rs" "$sidecar/"
     chmod u+w "$sidecar/cli.rs"
     patch -p1 --fuzz=0 < ${../patches/opencode-nix-cli-stages.patch}
-    cp "$sidecar/cli/stages.rs" stages.rs
+    sed -n \
+      -e '/^fn current_arch(/,/^}/p' \
+      -e '/^pub(super) fn stage_name(/,/^}/p' \
+      -e '/^enum AdoptedKeep {/,/^\/\/\/ Spawns/{ /^\/\/\/ Spawns/!p; }' \
+      "$sidecar/cli.rs" > stages.rs
     cp ${./opencode-stages.rs} opencode-stages.rs
-    rustc --edition 2024 opencode-stages.rs -o "$TMPDIR/opencode-stages"
-    "$TMPDIR/opencode-stages" "$TMPDIR"
+    fixture="$TMPDIR/opencode-stage-fixture"
+    mkdir -p "$fixture/exact-stage"
+    OPENCODE_NIX_STORE_DIR="$fixture" rustc --edition 2024 opencode-stages.rs \
+      -o "$fixture/exact-stage/opencode-stages"
+    "$fixture/exact-stage/opencode-stages" "$TMPDIR"
     python3 - ${scripts} <<'PY'
     import json
     import os

@@ -8,9 +8,9 @@ Prime Agent source pins come from
 `home-manager/modules/development/pins/prime-agent.json`. Caveman CLI and
 installer follow the `caveman` input in `flake.lock`; Blocks, release assets
 and source dependency hashes use `pins/caveman.json`.
-The `opencode` input supplies the Desktop recipe and Electron pin. Desktop
-inherits its source, dependencies, and patches from the selected CLI package,
-which also supplies the bundled executable and staging identity.
+The `opencode` input supplies the CLI and Rust Desktop recipes. Desktop uses
+its own source and Cargo lock; the selected CLI package supplies its bundled
+executable.
 Agent of Empires patches follow the `agent-of-empires` input in `flake.lock`.
 Its `plugins/featured.toml` also controls the version and tree hash selected
 for each package-managed plugin. `scripts/refresh-aoe-plugins.py` compares the
@@ -33,7 +33,7 @@ Reassess each patch when its own source changes.
 
 Use `<package>-<purpose>.patch`, in lowercase with hyphens. Start with the
 name of the package being patched, not an executable or module alias
-(e.g. `agent-of-empires-cursor-executable.patch`).
+(e.g. `agent-of-empires-serve-url-safety.patch`).
 
 ## Patch Metadata
 
@@ -220,11 +220,10 @@ Restart only the unfinished phase, with a bounded deadline.
 
 ### OpenCode Desktop stages
 
-Retire the stage patch and `OPENCODE_NIX_CLI_IDENTITY` override together when the
-Rust sidecar isolates distinct CLI builds with the same version, architecture,
-and channel, and retains both bundled and adopted stages for the current
-architecture. Test same-version Nix rebuilds; channel isolation alone is not
-enough. Check native startup and bundling separately from stage identity.
+The Rust sidecar fingerprints staged CLI content. Keep the stage patch and
+`OPENCODE_NIX_STORE_DIR` together until Linux cleanup preserves adopted stages
+whose wrappers execute the CLI from the store. Test bundled, adopted and
+unrelated stages separately from native startup and bundling.
 
 ### Caveman source pin
 
@@ -602,10 +601,8 @@ if [ ! -s "$PATCH_TMP/filtered.patch" ]; then
 fi
 ```
 
-[OpenCode #68445](https://github.com/anomalyco/opencode/pull/68445) targets the
-former Electron service, not the Rust sidecar. When rebasing the local patch,
-preserve its stage naming and cleanup together. Set the build identity in the
-Desktop derivation so Rust embeds it at compile time.
+The OpenCode stage patch applies relative to the Desktop derivation's source
+root, not the repository root.
 
 If `filterdiff` is unavailable, remove only sections unrelated to the selected
 build, runtime and checks.

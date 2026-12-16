@@ -1,14 +1,14 @@
-# base: agent-of-empires/agent-of-empires 6e31c266ec35bed3bfb8fff7f624613306be3cdb
+# base: agent-of-empires/agent-of-empires 4389a63fad7a489b5471c9b6b4d8a3d4a16f4747
 # prerequisites: no prior patches.
 # intent: keep serve.url consistent: publish atomically (upstream truncates in place) and purge stale URLs before a new PID write (a hard kill leaves one behind).
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/6890 (closed unmerged atomic-write proposal; does not invalidate stale URLs)
 # issues: https://github.com/agent-of-empires/agent-of-empires/issues/6887, https://github.com/agent-of-empires/agent-of-empires/issues/6888
 # removal: remove when upstream publishes serve.url atomically and invalidates it on restart.
 diff --git a/src/cli/serve.rs b/src/cli/serve.rs
-index 32164dd..7b369f7 100644
+index 7b5d5e8..027ce09 100644
 --- a/src/cli/serve.rs
 +++ b/src/cli/serve.rs
-@@ -2004,6 +2004,8 @@ pub async fn run(profile: &str, mut args: ServeArgs, startup: Option<ServeStartu
+@@ -1907,6 +1907,8 @@ pub async fn run(profile: &str, mut args: ServeArgs, startup: Option<ServeStartu
      // Write PID file for non-daemon mode too (so --stop works either way)
      if let Ok(path) = pid_file_path() {
          let _lock = lock_serve_state()?;
@@ -18,7 +18,7 @@ index 32164dd..7b369f7 100644
          tracing::debug!(target: "serve.lifecycle", path = %path.display(), pid = std::process::id(), "wrote pid file");
      }
 diff --git a/src/server/startup.rs b/src/server/startup.rs
-index 2a7a931..85bcebe 100644
+index 1fb2bc8..e60ada2 100644
 --- a/src/server/startup.rs
 +++ b/src/server/startup.rs
 @@ -216,11 +216,7 @@ impl RemoteServeUrl {
@@ -58,7 +58,7 @@ index 2a7a931..85bcebe 100644
  /// Sleep until the retention sweep started at `swept_at` is due again, waking
  /// at least every [`SWEEP_RECHECK`](crate::session::trash::SWEEP_RECHECK) to
  /// re-read `interval`: a shortened window comes from the TUI or a hand edit as
-@@ -1097,7 +1110,7 @@ pub(crate) async fn start_server(
+@@ -1093,7 +1106,7 @@ pub(crate) async fn start_server(
                  contents.push_str(url);
                  contents.push('\n');
              }
