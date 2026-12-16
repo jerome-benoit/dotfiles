@@ -7,31 +7,33 @@
 let
   cfg = config.modules.development.msgraph;
   system = pkgs.stdenv.hostPlatform.system;
+  version = "2.42.0";
 
-  # Module nupkgs bundle Microsoft.Graph.Core.dll, so no separate Core package
-  # is needed. Calendar cmdlets live in Microsoft.Graph.Calendar, not Users.
+  # Authentication bundles Microsoft.Graph.Core.dll; Users and Calendar depend
+  # on it. Calendar cmdlets live in Microsoft.Graph.Calendar, not Users.
   moduleSet = pkgs.stdenvNoCC.mkDerivation {
     pname = "microsoft-graph-powershell-modules";
-    version = "2.42.0";
+    version = version;
     srcs = [
       (pkgs.fetchurl {
-        url = "https://www.powershellgallery.com/api/v2/package/Microsoft.Graph.Authentication";
+        url = "https://www.powershellgallery.com/api/v2/package/Microsoft.Graph.Authentication/${version}";
         hash = "sha256-Jbcw1CLJ/UHhBUPtUkeUoWpQGtR9MA37uOqGHDDzuAI=";
       })
       (pkgs.fetchurl {
-        url = "https://www.powershellgallery.com/api/v2/package/Microsoft.Graph.Users";
+        url = "https://www.powershellgallery.com/api/v2/package/Microsoft.Graph.Users/${version}";
         hash = "sha256-S1XGvB8rt4erhXClD3lbilzJ9Oxgr2S+gCXb0jI3mlk=";
       })
       (pkgs.fetchurl {
-        url = "https://www.powershellgallery.com/api/v2/package/Microsoft.Graph.Calendar";
+        url = "https://www.powershellgallery.com/api/v2/package/Microsoft.Graph.Calendar/${version}";
         hash = "sha256-spiUkpnZAOjGYpqGQPZOfmPNR1Q3eo1eQRQvuCFjgCA=";
       })
     ];
     nativeBuildInputs = [ pkgs.unzip ];
     dontUnpack = true;
+    dontBuild = true;
 
-    buildPhase = ''
-      runHook preBuild
+    installPhase = ''
+      runHook preInstall
       mkdir -p "$out/share/powershell/Modules"
       for src in $srcs; do
         dir=$(mktemp -d)
@@ -40,10 +42,8 @@ let
         cp -r "$dir" "$out/share/powershell/Modules/$(basename "$manifest" .psd1)"
         rm -rf "$dir"
       done
-      runHook postBuild
+      runHook postInstall
     '';
-
-    installPhase = "true";
   };
 in
 {
@@ -64,8 +64,13 @@ in
       cfg.package
     ];
     home.sessionVariables.PSModulePath = "\${PSModulePath}:${cfg.package}/share/powershell/Modules";
+    # pkgs.powershell ships aarch64-darwin, aarch64-linux and x86_64-linux.
     warnings = lib.optional (
-      system != "aarch64-darwin" && system != "x86_64-darwin"
+      !(builtins.elem system [
+        "aarch64-darwin"
+        "aarch64-linux"
+        "x86_64-linux"
+      ])
     ) "msgraph: untested on ${system}";
   };
 }
