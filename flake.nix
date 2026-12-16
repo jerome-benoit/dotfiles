@@ -174,6 +174,7 @@
 
       packageInputs = inputs // {
         agent-of-empires = withUnzipPkgs inputs.agent-of-empires;
+        hermes-agent = withUnzipPkgs inputs.hermes-agent;
         opencode = withUnzipPkgs inputs.opencode;
         openspec = withPackageOverlay inputs.openspec "openspec";
         pi = withPackageOverlay inputs.pi "pi";
@@ -251,7 +252,7 @@
               ;
           };
           modules = [
-            inputs.hermes-agent.homeManagerModules.default
+            packageInputs.hermes-agent.homeManagerModules.default
             inputs.sops-nix.homeManagerModules.sops
             ./home-manager/home.nix
           ];
