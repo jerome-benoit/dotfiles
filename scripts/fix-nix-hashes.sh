@@ -93,7 +93,6 @@ validate_pin_files() {
     ])
     and ([.licenses.hashes[] | test($hash)] | all)
   ' "$caveman" >/dev/null || fail "invalid Caveman pin contract"
-
 }
 
 validate_effective_contract() {
@@ -312,8 +311,7 @@ validate_renovate() {
   )
   jq -s -e \
     --arg ompVersion "$(jq -r .version "$root/$OMP_PIN_REL")" \
-    --arg primeVersion "$(jq -r .version "$root/$PRIME_PIN_REL")" \
-    '
+    --arg primeVersion "$(jq -r .version "$root/$PRIME_PIN_REL")" '
       [
         .[]
         | select(.msg == "Extracted dependencies")
