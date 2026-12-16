@@ -262,8 +262,6 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    home.packages = optionalPackages.packages;
-
     warnings = optionalPackages.warnings;
 
     assertions = [
@@ -305,67 +303,72 @@ in
       }
     ];
 
-    home.activation.aoeVerifyCatalog =
-      lib.mkIf (cfg.package != null && (cfg.plugins != null || cfg.pluginGrants != null))
-        (
-          lib.hm.dag.entryBefore [ "writeBoundary" ] ''
+    home = {
+      packages = optionalPackages.packages;
+      activation = {
+        aoeVerifyCatalog =
+          lib.mkIf (cfg.package != null && (cfg.plugins != null || cfg.pluginGrants != null))
             (
-              catalog=$(${lib.escapeShellArg (lib.getExe' cfg.package "aoe")} __nix-plugin-catalog) || {
-                echo "aoe: the installed executable cannot report its plugin catalog" >&2
-                exit 1
-              }
-              expected=${lib.escapeShellArg catalogProbe}
-              if [[ "$catalog" != "$expected" ]]; then
-                echo "aoe: the plugin catalog reported by AoE does not match the configured catalog" >&2
-                exit 1
-              fi
-              ${lib.optionalString (checkedPluginIds != [ ]) ''
-                for id in ${lib.escapeShellArgs checkedPluginIds}; do
-                  if [[ ! -d "''${catalog#catalog }/plugins/$id" ]]; then
-                    echo "aoe: selected or granted plugin is not a directory in the installed catalog: $id" >&2
+              lib.hm.dag.entryBefore [ "writeBoundary" ] ''
+                (
+                  catalog=$(${lib.escapeShellArg (lib.getExe' cfg.package "aoe")} __nix-plugin-catalog) || {
+                    echo "aoe: the installed executable cannot report its plugin catalog" >&2
+                    exit 1
+                  }
+                  expected=${lib.escapeShellArg catalogProbe}
+                  if [[ "$catalog" != "$expected" ]]; then
+                    echo "aoe: the plugin catalog reported by AoE does not match the configured catalog" >&2
                     exit 1
                   fi
-                done
+                  ${lib.optionalString (checkedPluginIds != [ ]) ''
+                    for id in ${lib.escapeShellArgs checkedPluginIds}; do
+                      if [[ ! -d "''${catalog#catalog }/plugins/$id" ]]; then
+                        echo "aoe: selected or granted plugin is not a directory in the installed catalog: $id" >&2
+                        exit 1
+                      fi
+                    done
+                  ''}
+                )
+              ''
+            );
+
+        aoeConfig = lib.mkIf (cfg.package != null && cfg.defaultTool != null) (
+          lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+            (
+              aoeHome=${lib.escapeShellArg config.home.homeDirectory}
+              # Activation may still inherit the previous session's XDG environment.
+              ${config.lib.shell.exportAll (
+                lib.optionalAttrs (config.home.sessionVariables ? XDG_CONFIG_HOME) {
+                  inherit (config.home.sessionVariables) XDG_CONFIG_HOME;
+                }
+              )}
+              # Without a declared export, match upstream's environment lookup.
+              if [[ "''${XDG_CONFIG_HOME-}" == /* ]]; then
+                aoeXdgBase=$XDG_CONFIG_HOME
+              else
+                aoeXdgBase="$aoeHome/.config"
+              fi
+              aoeConfigDir="$aoeXdgBase/agent-of-empires"
+              ${lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
+                # Resolve existing layouts during activation, without moving user data.
+                aoeLegacyDir="$aoeHome/.agent-of-empires"
+                if [[ ! -e "$aoeConfigDir" ]]; then
+                  if [[ -e "$aoeLegacyDir" || "''${XDG_CONFIG_HOME-}" != /* ]]; then
+                    aoeConfigDir=$aoeLegacyDir
+                  fi
+                fi
               ''}
+              aoeConfigFile="$aoeConfigDir/config.toml"
+              run mkdir -p -- "$aoeConfigDir"
+              if [[ ! -e "$aoeConfigFile" && ! -L "$aoeConfigFile" ]]; then
+                run ${lib.getExe pkgs.bash} -c 'cat > "$1"' -- "$aoeConfigFile" << 'EOF'
+            ${aoeConfig}
+            EOF
+              fi
             )
           ''
         );
-
-    home.activation.aoeConfig = lib.mkIf (cfg.package != null && cfg.defaultTool != null) (
-      lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-        (
-          aoeHome=${lib.escapeShellArg config.home.homeDirectory}
-          # Activation may still inherit the previous session's XDG environment.
-          ${config.lib.shell.exportAll (
-            lib.optionalAttrs (config.home.sessionVariables ? XDG_CONFIG_HOME) {
-              inherit (config.home.sessionVariables) XDG_CONFIG_HOME;
-            }
-          )}
-          # Without a declared export, match upstream's environment lookup.
-          if [[ "''${XDG_CONFIG_HOME-}" == /* ]]; then
-            aoeXdgBase=$XDG_CONFIG_HOME
-          else
-            aoeXdgBase="$aoeHome/.config"
-          fi
-          aoeConfigDir="$aoeXdgBase/agent-of-empires"
-          ${lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
-            # Resolve existing layouts during activation, without moving user data.
-            aoeLegacyDir="$aoeHome/.agent-of-empires"
-            if [[ ! -e "$aoeConfigDir" ]]; then
-              if [[ -e "$aoeLegacyDir" || "''${XDG_CONFIG_HOME-}" != /* ]]; then
-                aoeConfigDir=$aoeLegacyDir
-              fi
-            fi
-          ''}
-          aoeConfigFile="$aoeConfigDir/config.toml"
-          run mkdir -p -- "$aoeConfigDir"
-          if [[ ! -e "$aoeConfigFile" && ! -L "$aoeConfigFile" ]]; then
-            run ${lib.getExe pkgs.bash} -c 'cat > "$1"' -- "$aoeConfigFile" << 'EOF'
-        ${aoeConfig}
-        EOF
-          fi
-        )
-      ''
-    );
+      };
+    };
   };
 }
