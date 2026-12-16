@@ -193,10 +193,9 @@ verification claims from an older source. Keep hash-only checks serial with
 Use a disk-backed `TMPDIR` for standalone calculations when `/tmp` is tmpfs;
 large dependency trees otherwise count against the memory limit. Replay the
 selected dependency derivation's filters, frozen lock, normalizers and
-`installPhase`. The default package override skips descending into `node_modules`
-trees it has already copied recursively. The upstream `node_modules_updater`
-keeps its original copy command. Calibrate the procedure against
-the previous known native pin at its exact source and Bun version before
+`installPhase`. Read these phases from the evaluated derivation: the selected
+`node_modules_updater` changes only the expected hash. Calibrate against the
+previous known native pin at its exact source and Bun version before
 trusting new outputs. If calibration is performed afterwards, record it as
 retrospective without rewriting the initial execution history. Limit Bun network
 concurrency without changing dependency selection. Import only outputs whose

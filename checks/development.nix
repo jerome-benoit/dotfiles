@@ -170,6 +170,65 @@ let
       // settings;
     }).config;
   opencodePackages = (desktop { }).modules.development.opencode;
+  opencodeStages =
+    let
+      src = "${inputs.opencode}/packages/desktop";
+      libc =
+        lib.findFirst (package: package.name == "libc") null
+          (builtins.fromTOML (builtins.readFile "${src}/Cargo.lock")).package;
+      libcSrc = pkgs.fetchurl {
+        url = "https://static.crates.io/crates/libc/libc-${libc.version}.crate";
+        sha256 = libc.checksum;
+      };
+    in
+    pkgs.runCommandCC "check-opencode-stages"
+      {
+        nativeBuildInputs = [
+          pkgs.cargo
+          pkgs.patch
+          pkgs.rustc
+        ];
+      }
+      ''
+        sidecar=apps/desktop/src/workspace/servers/sidecar
+        mkdir -p "$sidecar" regression/src libc
+        cp ${src}/"$sidecar/cli.rs" "$sidecar/"
+        chmod u+w "$sidecar/cli.rs"
+        ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+          patch -p1 --fuzz=0 < ${../patches/opencode-nix-cli-stages.patch}
+        ''}
+
+        # Compile the actual cleanup code and its helpers without the rest of Desktop.
+        sed -n \
+          -e '/^fn current_arch(/,/^}/p' \
+          -e '/^pub(super) fn stage_name(/,/^}/p' \
+          -e '/^enum AdoptedKeep {/,/^\/\/\/ Spawns/{ /^\/\/\/ Spawns/!p; }' \
+          -e '/^pub(super) fn clean_stages(/,/^}/p' \
+          "$sidecar/cli.rs" > regression/src/stages.rs
+        cp ${src}/"$sidecar/staging.rs" regression/src/
+        sed -n '/^pub(super) fn is_alive(/,/^}/p' \
+          ${src}/"$sidecar/process.rs" > regression/src/process_alive.rs
+        cp ${./opencode-stages.rs} regression/src/main.rs
+
+        # libc is the only external dependency of these source files.
+        tar -xf ${libcSrc} -C libc --strip-components=1
+        cat > regression/Cargo.toml <<'TOML'
+        [package]
+        name = "opencode-stages"
+        version = "0.0.0"
+        edition = "2024"
+
+        [dependencies]
+        libc = { path = "../libc" }
+        TOML
+        export CARGO_HOME="$TMPDIR/cargo-home"
+        fixture="$TMPDIR/opencode-stage-fixture"
+        mkdir -p "$fixture/exact-stage"
+        OPENCODE_NIX_STORE_DIR="$fixture" cargo build --offline --manifest-path regression/Cargo.toml
+        cp regression/target/debug/opencode-stages "$fixture/exact-stage/opencode-cli"
+        "$fixture/exact-stage/opencode-cli" "$TMPDIR"
+        touch "$out"
+      '';
   overridden = desktop { desktopPackage = pkgs.hello; };
   optedOut = desktop { desktopPackage = null; };
   disabled = desktop { enableDesktop = false; };
@@ -290,13 +349,11 @@ assert
     && !(ollamaEnabled.launchd.agents ? ollama)
     && !(builtins.elem pkgs.hello ollamaEnabled.home.packages)
     && ollamaEnabled.home.file ? ".Brewfile";
-pkgs.runCommandCC "check-development-integrations"
+pkgs.runCommand "check-development-integrations"
   {
-    nativeBuildInputs = [
-      pkgs.patch
-      pkgs.python3
-      pkgs.rustc
-    ];
+    nativeBuildInputs = [ pkgs.python3 ];
+    buildInputs = [ opencodeStages ];
+    passthru.tests.opencode-stages = opencodeStages;
     passthru.tests.opencode-desktop =
       let
         cli = opencodePackages.opencodePackage;
@@ -341,22 +398,6 @@ pkgs.runCommandCC "check-development-integrations"
       '';
   }
   ''
-    sidecar=apps/desktop/src/workspace/servers/sidecar
-    mkdir -p "$sidecar"
-    cp ${opencodePackages.desktopPackage.src}/"$sidecar/cli.rs" "$sidecar/"
-    chmod u+w "$sidecar/cli.rs"
-    patch -p1 --fuzz=0 < ${../patches/opencode-nix-cli-stages.patch}
-    sed -n \
-      -e '/^fn current_arch(/,/^}/p' \
-      -e '/^pub(super) fn stage_name(/,/^}/p' \
-      -e '/^enum AdoptedKeep {/,/^\/\/\/ Spawns/{ /^\/\/\/ Spawns/!p; }' \
-      "$sidecar/cli.rs" > stages.rs
-    cp ${./opencode-stages.rs} opencode-stages.rs
-    fixture="$TMPDIR/opencode-stage-fixture"
-    mkdir -p "$fixture/exact-stage"
-    OPENCODE_NIX_STORE_DIR="$fixture" rustc --edition 2024 opencode-stages.rs \
-      -o "$fixture/exact-stage/opencode-stages"
-    "$fixture/exact-stage/opencode-stages" "$TMPDIR"
     python3 - ${scripts} <<'PY'
     import json
     import os

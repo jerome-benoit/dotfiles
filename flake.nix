@@ -109,7 +109,24 @@
         nixpkgs.lib.mapAttrsToList (_: sys: sys.arch) constants.systems
       );
 
+      unzipOverlay =
+        _: prev:
+        let
+          # Workaround: Debian Sources drops superseded UnZip patches.
+          # The snapshot is a tarball; fetching it must not depend on UnZip.
+          debian = (prev.fetchzip.override { withUnzip = false; }) {
+            url = "https://snapshot.debian.org/archive/debian/20260810T202458Z/pool/main/u/unzip/unzip_6.0-31.debian.tar.xz";
+            hash = "sha256-+cbTlv5BR5HPH3LbND5Dlr1hc7X/S0eC0vdVBZtQHN8=";
+          };
+        in
+        {
+          unzip = prev.unzip.override {
+            fetchDebianPatch = { patch, ... }: "${debian}/patches/${patch}";
+          };
+        };
+
       localOverlays = [
+        unzipOverlay
         (
           _: prev:
           nixpkgs.lib.optionalAttrs prev.stdenv.hostPlatform.isDarwin {
@@ -201,7 +218,7 @@
       formatter = forAllSystems (
         arch:
         let
-          pkgs = nixpkgs.legacyPackages.${arch};
+          pkgs = mkPkgs arch;
         in
         (import ./checks/formatting.nix { inherit self pkgs; }).formatter
       );
@@ -209,7 +226,7 @@
       checks = forAllSystems (
         arch:
         let
-          pkgs = nixpkgs.legacyPackages.${arch};
+          pkgs = nixpkgs.legacyPackages.${arch}.appendOverlays [ unzipOverlay ];
           baseChecks = import ./checks {
             inherit
               home-manager
