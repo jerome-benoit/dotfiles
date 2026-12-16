@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 9a8f5e4f4c97d445bf555fec11b80fecbc801f0b
+# base: NousResearch/hermes-agent ae47e762547e0035d13645e7b0b342e933ada200
 # prerequisites: none
 # intent: preserve keep-alive admission, credential attribution and cache timing across retries.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/159768 (introduced credential renewal)
@@ -502,7 +502,7 @@ index c257d5d..18cd3bf 100644
          kwargs = dict(run.api_kwargs)
          kwargs.pop("stream", None)
 diff --git i/agent/relay_llm.py w/agent/relay_llm.py
-index b5a321d..83308f0 100644
+index f6d9206..46696e5 100644
 --- i/agent/relay_llm.py
 +++ w/agent/relay_llm.py
 @@ -356,8 +356,10 @@ class ManagedLlmStream(Iterator[Any]):
@@ -588,10 +588,10 @@ index 43804cf..4cc6b54 100644
          with _bracket:
              if _model_request_active is not None:
 diff --git i/agent/turn_api_error.py w/agent/turn_api_error.py
-index be85648..1ce01a9 100644
+index 46b3093..93643d5 100644
 --- i/agent/turn_api_error.py
 +++ w/agent/turn_api_error.py
-@@ -151,6 +151,7 @@ def handle_api_error(
+@@ -156,6 +156,7 @@ def handle_api_error(
      _recovered, recovered_with_pool = recover_after_classification(
          agent, api_error, classified, _retry, status_code=status_code, error_context=error_context,
          messages=messages, api_messages=api_messages,
@@ -600,7 +600,7 @@ index be85648..1ce01a9 100644
      if _recovered:
          return _verdict("continue")
 diff --git i/agent/turn_recovery.py w/agent/turn_recovery.py
-index e1e8990..729928c 100644
+index 04be098..6aa03cb 100644
 --- i/agent/turn_recovery.py
 +++ w/agent/turn_recovery.py
 @@ -14,12 +14,13 @@ import locale
@@ -673,7 +673,7 @@ index e1e8990..729928c 100644
      if recovered_with_pool:
          return True, recovered_with_pool
  
-@@ -801,7 +812,9 @@ def recover_after_classification(
+@@ -800,7 +811,9 @@ def recover_after_classification(
              _vlines(agent, "🔕 OAuth subscription doesn't support the 1M-context beta — disabled for this session and retrying...")
              return True, recovered_with_pool
  
@@ -685,10 +685,10 @@ index e1e8990..729928c 100644
  
      if _recover_format_errors(agent, api_error, classified, _retry, messages, api_messages):
 diff --git i/agent/turn_retry_state.py w/agent/turn_retry_state.py
-index 74eed6c..6f265f0 100644
+index 0699b82..f90384f 100644
 --- i/agent/turn_retry_state.py
 +++ w/agent/turn_retry_state.py
-@@ -18,6 +18,7 @@ class TurnRetryState:
+@@ -37,6 +37,7 @@ class TurnRetryState:
      codex_auth_retry_attempted: bool = False
      anthropic_auth_retry_attempted: bool = False
      nous_auth_retry_attempted: bool = False

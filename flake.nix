@@ -105,11 +105,103 @@
     let
       constants = import ./constants.nix;
       privateConfig = import ./secrets/default.nix;
-      forAllSystems = nixpkgs.lib.genAttrs (
-        nixpkgs.lib.mapAttrsToList (_: sys: sys.arch) constants.systems
-      );
+      systems = nixpkgs.lib.mapAttrsToList (_: sys: sys.arch) constants.systems;
+      forAllSystems = nixpkgs.lib.genAttrs systems;
+
+      # Workaround: Debian Sources returns 404 for patches required by UnZip.
+      # Remove when the pinned Nixpkgs recipe can fetch and apply its patches.
+      unzipOverlay =
+        _: prev:
+        let
+          # Extract the snapshot tarball without depending on UnZip.
+          debian = (prev.fetchzip.override { withUnzip = false; }) {
+            url = "https://snapshot.debian.org/archive/debian/20260810T202458Z/pool/main/u/unzip/unzip_6.0-31.debian.tar.xz";
+            hash = "sha256-+cbTlv5BR5HPH3LbND5Dlr1hc7X/S0eC0vdVBZtQHN8=";
+          };
+        in
+        {
+          unzip = prev.unzip.override {
+            fetchDebianPatch = { patch, ... }: "${debian}/patches/${patch}";
+          };
+        };
+
+      unzipPkgs = nixpkgs.lib.mapAttrs (
+        _: pkgs: pkgs.appendOverlays [ unzipOverlay ]
+      ) nixpkgs.legacyPackages;
+
+      # Inject the overlay into upstream recipes that read legacyPackages.
+      withUnzipPkgs =
+        input:
+        let
+          reconfiguredInputs = input.inputs // {
+            nixpkgs = input.inputs.nixpkgs // {
+              legacyPackages = unzipPkgs;
+            };
+          };
+          outputs = (import "${input}/flake.nix").outputs (
+            reconfiguredInputs
+            // {
+              self =
+                input
+                // outputs
+                // {
+                  inputs = reconfiguredInputs;
+                  inherit outputs;
+                };
+            }
+          );
+        in
+        input // outputs;
+
+      withPackageOverlay =
+        input: name:
+        input
+        // {
+          packages = nixpkgs.lib.mapAttrs (
+            arch: packages:
+            if builtins.elem arch systems then
+              let
+                pkgs = unzipPkgs.${arch}.appendOverlays [ input.overlays.default ];
+              in
+              packages
+              // {
+                default = pkgs.${name};
+                ${name} = pkgs.${name};
+              }
+            else
+              packages
+          ) input.packages;
+        };
+
+      packageInputs = inputs // {
+        agent-of-empires = withUnzipPkgs inputs.agent-of-empires;
+        hermes-agent = withUnzipPkgs inputs.hermes-agent;
+        opencode = withUnzipPkgs inputs.opencode;
+        openspec = withPackageOverlay inputs.openspec "openspec";
+        pi = withPackageOverlay inputs.pi "pi";
+        qmd = withUnzipPkgs inputs.qmd;
+        nix-openclaw-tools = inputs.nix-openclaw-tools // {
+          # The upstream flake imports Nixpkgs directly. Reuse its recipes and toolchain.
+          packages = nixpkgs.lib.mapAttrs (
+            arch: packages:
+            let
+              pkgs = unzipPkgs.${arch};
+              source = inputs.nix-openclaw-tools;
+            in
+            packages
+            // {
+              camsnap = pkgs.callPackage "${source}/nix/pkgs/camsnap.nix" { };
+              summarize = pkgs.callPackage "${source}/nix/pkgs/summarize.nix" {
+                pnpm = pkgs.pnpm_11;
+                nodejs = pkgs.nodejs_24;
+              };
+            }
+          ) inputs.nix-openclaw-tools.packages;
+        };
+      };
 
       localOverlays = [
+        unzipOverlay
         (
           _: prev:
           nixpkgs.lib.optionalAttrs prev.stdenv.hostPlatform.isDarwin {
@@ -136,7 +228,7 @@
           config = {
             allowUnfree = true;
             nvidia.acceptLicense = true;
-            # Workaround: Darwin Nheko resolves to insecure olm-3.2.16.
+            # Exception: Darwin Nheko requires insecure olm-3.2.16.
             # Remove when that dependency leaves Nheko's closure or is no longer insecure.
             permittedInsecurePackages = nixpkgs.lib.optionals isDarwin [ "olm-3.2.16" ];
           };
@@ -151,8 +243,8 @@
         home-manager.lib.homeManagerConfiguration {
           pkgs = mkPkgs arch;
           extraSpecialArgs = {
+            inputs = packageInputs;
             inherit
-              inputs
               username
               profile
               constants
@@ -160,7 +252,7 @@
               ;
           };
           modules = [
-            inputs.hermes-agent.homeManagerModules.default
+            packageInputs.hermes-agent.homeManagerModules.default
             inputs.sops-nix.homeManagerModules.sops
             ./home-manager/home.nix
           ];
@@ -201,7 +293,7 @@
       formatter = forAllSystems (
         arch:
         let
-          pkgs = nixpkgs.legacyPackages.${arch};
+          pkgs = mkPkgs arch;
         in
         (import ./checks/formatting.nix { inherit self pkgs; }).formatter
       );
@@ -209,8 +301,9 @@
       checks = forAllSystems (
         arch:
         let
-          pkgs = nixpkgs.legacyPackages.${arch};
+          pkgs = unzipPkgs.${arch};
           baseChecks = import ./checks {
+            inputs = packageInputs;
             inherit
               home-manager
               nixpkgs

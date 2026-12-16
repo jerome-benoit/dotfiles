@@ -8,9 +8,9 @@ Prime Agent source pins come from
 `home-manager/modules/development/pins/prime-agent.json`. Caveman CLI and
 installer follow the `caveman` input in `flake.lock`; Blocks, release assets
 and source dependency hashes use `pins/caveman.json`.
-The `opencode` input supplies the Desktop recipe and Electron pin. Desktop
-inherits its source, dependencies, and patches from the selected CLI package,
-which also supplies the bundled executable and staging identity.
+The `opencode` input supplies the CLI and Rust Desktop recipes. Desktop uses
+its own source and Cargo lock; the selected CLI package supplies its bundled
+executable.
 Agent of Empires patches follow the `agent-of-empires` input in `flake.lock`.
 Its `plugins/featured.toml` also controls the version and tree hash selected
 for each package-managed plugin. `scripts/refresh-aoe-plugins.py` compares the
@@ -33,7 +33,7 @@ Reassess each patch when its own source changes.
 
 Use `<package>-<purpose>.patch`, in lowercase with hyphens. Start with the
 name of the package being patched, not an executable or module alias
-(e.g. `agent-of-empires-cursor-executable.patch`).
+(e.g. `agent-of-empires-serve-url-safety.patch`).
 
 ## Patch Metadata
 
@@ -42,12 +42,17 @@ provenance and tracked issues; omit empty issue fields. Document a concrete
 replacement condition when applicable, not a circular condition for local policy.
 Proposals are not fixes in the pin, and partial coverage stays explicit.
 
-Use [Patch and Workaround Tracking](../../../patches/README.md) for all patches,
-inline workarounds, and confirmed upstream follow-ups without a local patch.
+Use [Patch and Workaround Tracking](../../../patches/README.md) for patches,
+inline workarounds, exceptions, and confirmed upstream follow-ups.
+Use `Workaround:` for a temporary deviation tied to a defect or missing
+capability, `Exception:` for a waived restriction, and `Policy:` for an
+intentional integration rule. Patch call sites state intent; patch headers and
+the register own provenance and removal conditions.
+
 At each input refresh:
 
 1. Reconcile the register against `git ls-files '*.patch'` and
-   `git grep -n -E '^[[:space:]]*#[[:space:]]*Workaround:'`.
+   `git grep -n -E '^[[:space:]]*#[[:space:]]*(Workaround|Exception):'`.
    Include new or removed exceptions and coalesce comments that point to a patch.
 2. Read every tracked issue, proposal, and discussion, including those for
    unchanged inputs. Check what each one covers and what remains unreported.
@@ -182,9 +187,9 @@ gateway cases. A source-only import or a patched test copy is not a substitute.
 
 The OpenCode flake supplies the dependency hashes. Compare workspace manifests,
 root catalogs, lock entries, the recipe, normalizers and Bun after updating
-OpenCode or Nixpkgs. If these inputs drift, compare the measured hashes for all
-three targets with upstream. Record the source and toolchain used to measure them
-separately from the selected pins when reusing a verified result.
+OpenCode or Nixpkgs. If these inputs drift, compare the measured hashes for the
+local `x86_64-linux` and `aarch64-darwin` profiles with upstream. Record the source
+and toolchain separately from the selected pins when reusing a verified result.
 Record dependency-output hash checks separately from CLI builds and ARM-targeted
 `--cpu`/`--os` calculations separately from native builds. Do not carry forward
 verification claims from an older source. Keep hash-only checks serial with
@@ -193,26 +198,26 @@ verification claims from an older source. Keep hash-only checks serial with
 Use a disk-backed `TMPDIR` for standalone calculations when `/tmp` is tmpfs;
 large dependency trees otherwise count against the memory limit. Replay the
 selected dependency derivation's filters, frozen lock, normalizers and
-`installPhase`. The default package override skips descending into `node_modules`
-trees it has already copied recursively. The upstream `node_modules_updater`
-keeps its original copy command. Calibrate the procedure against
-the previous known native pin at its exact source and Bun version before
-trusting new outputs. If calibration is performed afterwards, record it as
-retrospective without rewriting the initial execution history. Limit Bun network
-concurrency without changing dependency selection. Import only outputs whose
-NAR hash and fixed-output store path match the selected derivation.
+`installPhase`. Read these phases from the evaluated CLI's `node_modules`
+derivation. Calibrate against the previous known native pin at its exact source
+and Bun version before trusting new outputs. Limit Bun network concurrency
+without changing dependency selection. Import only outputs whose NAR hash and
+fixed-output store path match the selected derivation.
 
 Copy-free NAR calculation requires an exact format check against Nix and calibration
 against the previous per-target reference. Preserve output paths, symlinks and
 executable bits; this byte proof does not establish fixed-output registration.
 
-Use `inputs.opencode` from this repository's evaluated flake so its
-`nixpkgs.follows` supplies the actual Bun toolchain. CLI `--override-input`
-does not override inputs loaded by `builtins.getFlake` inside `--expr`.
-Check the evaluated derivation's Bun input before calculating hashes.
-Use a fake output hash or an explicit rebuild to force fresh output:
-a successful build can otherwise reuse an existing fixed-output store path
-without checking the current recipe.
+For a local target, use
+`config.modules.development.opencode.opencodePackage.node_modules` from its
+evaluated Home Manager profile. The raw input's updater bypasses the local
+UnZip overlay. Use `node_modules.override { hash = lib.fakeHash; }` to force a
+fresh output without changing the recipe or Bun input. An existing fixed-output
+store path does not verify the current recipe.
+
+`aarch64-linux` has no Home Manager profile in this repository. Evaluate that
+target from the pinned upstream recipe with its matching toolchain when needed.
+Report it separately from checks of the local package.
 
 If a calculation is interrupted, inspect completed phases and retained outputs
 before retrying. Hash a completed dependency output directly instead of rebuilding it.
@@ -220,11 +225,9 @@ Restart only the unfinished phase, with a bounded deadline.
 
 ### OpenCode Desktop stages
 
-Retire the stage patch and `OPENCODE_NIX_CLI_IDENTITY` override together when the
-Rust sidecar isolates distinct CLI builds with the same version, architecture,
-and channel, and retains both bundled and adopted stages for the current
-architecture. Test same-version Nix rebuilds; channel isolation alone is not
-enough. Check native startup and bundling separately from stage identity.
+Test bundled, adopted, and unrelated stages separately from native startup and
+bundling. Cover both an exact adopted stage and a wrapper whose process
+executable resolves into the Nix store.
 
 ### Caveman source pin
 
@@ -602,10 +605,8 @@ if [ ! -s "$PATCH_TMP/filtered.patch" ]; then
 fi
 ```
 
-[OpenCode #68445](https://github.com/anomalyco/opencode/pull/68445) targets the
-former Electron service, not the Rust sidecar. When rebasing the local patch,
-preserve its stage naming and cleanup together. Set the build identity in the
-Desktop derivation so Rust embeds it at compile time.
+The OpenCode stage patch applies relative to the Desktop derivation's source
+root, not the repository root.
 
 If `filterdiff` is unavailable, remove only sections unrelated to the selected
 build, runtime and checks.

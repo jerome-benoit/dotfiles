@@ -1,10 +1,10 @@
-# base: anomalyco/opencode b083f86ea60060b0c450abfdef9dda78c3eb6fb7 (Rune Desktop)
+# base: anomalyco/opencode 1af00716a60164ac767e76af1b596639608b3dff (packages/desktop)
 # prerequisites: set OPENCODE_NIX_MANAGED_CLI at compile time for the Nix-managed macOS bundle.
 # intent: leave CLI installation to Home Manager instead of linking a copied Desktop resource onto PATH.
 # removal: remove when Desktop can opt out of CLI installation for package-managed bundles.
 --- a/apps/desktop/src/shell/menus/menubar.rs
 +++ b/apps/desktop/src/shell/menus/menubar.rs
-@@ -164,8 +164,10 @@ fn app(
+@@ -172,8 +172,10 @@ fn app(
      before_settings
          .into_iter()
          .map(|e| build_plugin_native_item(e, all_plugins))

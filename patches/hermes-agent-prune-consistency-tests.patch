@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 9a8f5e4f4c97d445bf555fec11b80fecbc801f0b
+# base: NousResearch/hermes-agent ae47e762547e0035d13645e7b0b342e933ada200
 # prerequisites: none (applied to the check source, not the wheel)
 # intent: verify prune and request-dump cleanup against the patched Python package.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/164679 partially addresses the runtime behavior.
@@ -283,7 +283,7 @@ index 28632a1..2508752 100644
      assert store.maintenance.import_sessions([
          _ghost("comp-parent", old, end_reason="compression"),
 diff --git i/tests/test_session_retention.py w/tests/test_session_retention.py
-index 0f88008..c716b84 100644
+index 0f88008..1b9bfb4 100644
 --- i/tests/test_session_retention.py
 +++ w/tests/test_session_retention.py
 @@ -6,11 +6,26 @@ a PATTERN: its own dumps were left behind and another session's could be matched
@@ -325,7 +325,7 @@ index 0f88008..c716b84 100644
      scans = []
      watching = [True]
  
-@@ -66,3 +82,277 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
+@@ -66,3 +82,273 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
      assert len(scans) == 1
      assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
          [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])
@@ -530,9 +530,7 @@ index 0f88008..c716b84 100644
 +        monkeypatch.setattr(type(store.maintenance), "prune_sessions", partial)
 +        monkeypatch.setattr(session_retention, "emit_session_deleted", fail_hook)
 +        with pytest.raises(KeyboardInterrupt) as raised:
-+            session_retention.prune_sessions_and_cleanup(
-+                store, tmp_path, media_root=str(tmp_path / "media"), sessions_dir=directory,
-+            )
++            session_retention.prune_with_cleanup(store, tmp_path, directory, media_root=str(tmp_path / "media"))
 +        assert raised.value is interrupt
 +        assert raised.value.committed_ids == (sid,)
 +        assert not transcript.exists()
@@ -576,9 +574,7 @@ index 0f88008..c716b84 100644
 +                        retention_days=90, sessions_dir=directory,
 +                    )
 +                else:
-+                    session_retention.prune_sessions_and_cleanup(
-+                        store, tmp_path, media_root=str(tmp_path / "media"), sessions_dir=directory,
-+                    )
++                    session_retention.prune_with_cleanup(store, tmp_path, directory, media_root=str(tmp_path / "media"))
 +        assert raised.value is second
 +        assert raised.value.committed_ids == (sid,)
 +        assert transcript.exists()

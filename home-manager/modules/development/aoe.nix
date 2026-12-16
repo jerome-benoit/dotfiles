@@ -65,8 +65,6 @@ let
       ../../../patches/agent-of-empires-nix-plugin-catalog-web.patch
     ];
   });
-  # Workaround: Nixpkgs installs Cursor as cursor-agent, not the generic agent.
-  # Remove when Nixpkgs exports an agent alias or upstream detects and launches cursor-agent.
   aoeUnwrapped =
     if baseAoePackage == null then
       null
@@ -75,16 +73,12 @@ let
         previousAttrs:
         {
           patches = (previousAttrs.patches or [ ]) ++ [
-            ../../../patches/agent-of-empires-cursor-executable.patch
-            # Workaround: upstream truncates serve.url in place and keeps stale URLs across restarts.
-            # Remove when upstream publishes serve.url atomically and invalidates it on restart.
+            # Publish serve.url atomically and invalidate stale URLs on restart.
             ../../../patches/agent-of-empires-serve-url-safety.patch
-            # Workaround: upstream cannot load a read-only package-managed plugin catalog.
-            # Remove when AoE preserves manual precedence and explicit capability approval for that catalog.
+            # Load the read-only Nix catalog without displacing manual installations.
             ../../../patches/agent-of-empires-nix-plugin-catalog.patch
           ];
           env = (previousAttrs.env or { }) // {
-            NIX_AOE_WHICH = "${pkgs.which}/bin/which";
             NIX_STORE_DIR = builtins.storeDir;
           };
           passthru =

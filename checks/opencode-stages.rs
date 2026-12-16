@@ -1,43 +1,119 @@
-mod stages;
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+};
 
-use stages::{clean_stages, current_arch, kept_stages, stage_name};
-use std::{env, fs, path::PathBuf};
+mod process {
+    use std::io;
 
-fn main() -> std::io::Result<()> {
+    include!("process_alive.rs");
+}
+
+#[allow(dead_code)]
+mod staging;
+
+mod stages {
+    #[cfg(target_os = "linux")]
+    use std::path::PathBuf;
+    use std::{fs, path::Path};
+
+    include!("stages.rs");
+}
+
+fn create_stage(root: &Path, name: &str) -> io::Result<PathBuf> {
+    let directory = root.join(name);
+    fs::create_dir(&directory)?;
+    let binary = directory.join("opencode-cli");
+    fs::write(&binary, name)?;
+    Ok(binary)
+}
+
+fn main() -> io::Result<()> {
     let scratch = PathBuf::from(env::args_os().nth(1).expect("scratch directory"));
-    let arch = current_arch();
-    let other_arch = if arch == "arm64" { "x64" } else { "arm64" };
-    let bundled_version = "2.5.1+b083f86";
-    let adopted_version = "2.5.0";
-    let current = stage_name(bundled_version, arch, Some("first-opencode"));
-    let rebuilt = stage_name(bundled_version, arch, Some("second-opencode"));
-    let adopted = stage_name(adopted_version, arch, Some("second-opencode"));
-    let stale = stage_name("2.4.0", arch, Some("first-opencode"));
-    let other = stage_name(bundled_version, other_arch, Some("first-opencode"));
-    let near_match = stage_name("2.5.1+b083f860", arch, Some("first-opencode"));
-    let legacy = stage_name(bundled_version, arch, None);
+    let cli_root = scratch.join("opencode-cli-stages");
+    fs::create_dir(&cli_root)?;
+    let version = "2.5.1+1af0071";
+    let stage = stages::stage_name(version);
+    let older = format!("{stage}-6b5b6769d9c0");
+    let newer = format!("{stage}-19451e261aab");
+    let pid = std::process::id();
 
-    assert_ne!(current, rebuilt, "same-version builds must stage separately");
-    assert_ne!(current, other, "architectures must stage separately");
+    let current_name = format!("{}-f0a64de5c3b2", stages::stage_name("2.5.2"));
+    let current = create_stage(&cli_root, &current_name)?;
+    for name in [&stage, &older, &newer] {
+        create_stage(&cli_root, name)?;
+    }
+    let other_arch = if cfg!(target_arch = "aarch64") {
+        "x64"
+    } else {
+        "arm64"
+    };
+    let (version_name, _) = stage.rsplit_once('-').expect("stage architecture");
+    let unrelated = [
+        format!("{}-6b5b6769d9c0", stages::stage_name("2.5.1+1af00710")),
+        format!("{stage}0-6b5b6769d9c0"),
+        format!("{version_name}-{other_arch}-6b5b6769d9c0"),
+    ];
+    for name in &unrelated {
+        create_stage(&cli_root, name)?;
+    }
+    let foreign = cli_root.join("foreign-file");
+    fs::write(&foreign, "user-owned file")?;
+    // PID 0 is not a running peer.
+    let expired = [
+        ".stage-tmp-0-0",
+        ".stage-tmp-0-0.lock",
+        ".stage-tmp-0-1.lock",
+    ];
+    for name in expired {
+        fs::write(cli_root.join(name), "expired")?;
+    }
 
-    for (index, running) in [None, Some(bundled_version), Some(adopted_version)].into_iter().enumerate() {
-        let root = scratch.join(format!("opencode-stage-fixture-{index}"));
-        fs::create_dir(&root)?;
-        for stage in [&current, &rebuilt, &adopted, &stale, &other, &near_match, &legacy] {
-            let directory = root.join(stage);
-            fs::create_dir(&directory)?;
-            fs::write(directory.join("opencode-cli"), stage)?;
-        }
-        fs::write(root.join("foreign-file"), "user-owned file")?;
-        clean_stages(&root.join(&current).join("opencode-cli"), &kept_stages(bundled_version, running));
-        for stage in [&current, &rebuilt, &legacy] {
-            assert_eq!(fs::read_to_string(root.join(stage).join("opencode-cli"))?, *stage);
-        }
-        assert_eq!(root.join(&adopted).exists(), running == Some(adopted_version));
-        for stage in [&stale, &other, &near_match] {
-            assert!(!root.join(stage).exists(), "unrelated stage survived: {stage}");
-        }
-        assert_eq!(fs::read_to_string(root.join("foreign-file"))?, "user-owned file");
+    // The executable lives in the mock Nix store, outside cli_root, like a wrapper's exec target.
+    stages::clean_stages(&current, Some(version), pid, true);
+    for name in [&stage, &older, &newer] {
+        assert_eq!(
+            fs::read_to_string(cli_root.join(name).join("opencode-cli"))?,
+            *name,
+            "changed adopted stage {name}",
+        );
+    }
+    for name in unrelated.iter().map(String::as_str).chain(expired) {
+        assert!(
+            !cli_root.join(name).exists(),
+            "retained expired entry {name}"
+        );
+    }
+    assert_eq!(fs::read_to_string(&current)?, current_name);
+    assert_eq!(fs::read_to_string(&foreign)?, "user-owned file");
+
+    // Without adoption, the same version hint must not protect the old stages.
+    stages::clean_stages(&current, Some(version), pid, false);
+    for name in [&stage, &older, &newer] {
+        assert!(
+            !cli_root.join(name).exists(),
+            "retained unadopted stage {name}"
+        );
+    }
+    assert_eq!(fs::read_to_string(&current)?, current_name);
+    assert_eq!(fs::read_to_string(&foreign)?, "user-owned file");
+
+    // If Linux sees an exact stage, use it rather than the version fallback.
+    #[cfg(target_os = "linux")]
+    {
+        let staged_root = scratch.join("opencode-stage-fixture");
+        let current = create_stage(&staged_root, &current_name)?;
+        create_stage(&staged_root, &older)?;
+        stages::clean_stages(&current, Some(version), pid, true);
+        assert!(
+            staged_root.join("exact-stage/opencode-cli").is_file(),
+            "removed adopted executable"
+        );
+        assert!(
+            !staged_root.join(&older).exists(),
+            "used version fallback despite an exact stage"
+        );
+        assert_eq!(fs::read_to_string(&current)?, current_name);
     }
     Ok(())
 }

@@ -189,7 +189,8 @@ let
             plugin_resync_invalidates_affected_editors_and_rebinds_unrelated_fields \
             update_check_uses_refreshed_embedded_registry discovery_uses_refreshed_embedded_registry \
             telemetry::plugins::tests server::plugin_status::tests \
-            nix_cursor_registry_detects_and_launches_cursor_agent \
+            cursor_detected_via_cursor_agent_fallback_on_clean_path \
+            cursor_resolves_fallback_binary_when_only_cursor_agent_is_on_path \
             --test-threads=1
           cargoWithProfile test --locked --package agent-of-empires --test integration -- \
             plugin_install::sweep_notifies_then_respects_a_dismissal --exact
