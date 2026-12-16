@@ -187,9 +187,9 @@ gateway cases. A source-only import or a patched test copy is not a substitute.
 
 The OpenCode flake supplies the dependency hashes. Compare workspace manifests,
 root catalogs, lock entries, the recipe, normalizers and Bun after updating
-OpenCode or Nixpkgs. If these inputs drift, compare the measured hashes for all
-three targets with upstream. Record the source and toolchain used to measure them
-separately from the selected pins when reusing a verified result.
+OpenCode or Nixpkgs. If these inputs drift, compare the measured hashes for the
+local `x86_64-linux` and `aarch64-darwin` profiles with upstream. Record the source
+and toolchain separately from the selected pins when reusing a verified result.
 Record dependency-output hash checks separately from CLI builds and ARM-targeted
 `--cpu`/`--os` calculations separately from native builds. Do not carry forward
 verification claims from an older source. Keep hash-only checks serial with
@@ -208,11 +208,16 @@ Copy-free NAR calculation requires an exact format check against Nix and calibra
 against the previous per-target reference. Preserve output paths, symlinks and
 executable bits; this byte proof does not establish fixed-output registration.
 
-Use `config.modules.development.opencode.opencodePackage.node_modules` from the
-evaluated Home Manager profile for the target system. The raw input's updater
-bypasses the local UnZip overlay. Use `node_modules.override { hash = lib.fakeHash; }`
-to force a fresh output without changing the recipe or Bun input. An existing
-fixed-output store path does not verify the current recipe.
+For a local target, use
+`config.modules.development.opencode.opencodePackage.node_modules` from its
+evaluated Home Manager profile. The raw input's updater bypasses the local
+UnZip overlay. Use `node_modules.override { hash = lib.fakeHash; }` to force a
+fresh output without changing the recipe or Bun input. An existing fixed-output
+store path does not verify the current recipe.
+
+`aarch64-linux` has no Home Manager profile in this repository. Evaluate that
+target from the pinned upstream recipe with its matching toolchain when needed.
+Report it separately from checks of the local package.
 
 If a calculation is interrupted, inspect completed phases and retained outputs
 before retrying. Hash a completed dependency output directly instead of rebuilding it.

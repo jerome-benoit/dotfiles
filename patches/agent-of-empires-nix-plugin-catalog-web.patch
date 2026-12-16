@@ -686,7 +686,7 @@ index a98d373..7d3fda9 100644
              <p className="mb-4 text-[13px] md:text-body leading-normal text-text-secondary">
 -              This removes the plugin's files, config entry, and lockfile entry from the host. You can reinstall it
 -              later from the marketplace.
-+              Disable the plugin instead if you want to stop it without changing the installation.
++              Unmodified companion extension files are also removed. Disable the plugin to stop it without uninstalling it.
              </p>
              <div className="flex justify-end gap-2">
                <button
@@ -1745,7 +1745,7 @@ index 43f6ca0..be8cec7 100644
 +    expect(dialog.getByText(/keeps the plugin settings and enabled state/)).toBeTruthy();
 +    expect(dialog.getByText(/Nix-managed copy takes over/)).toBeTruthy();
 +    expect(dialog.getByText(/only if enabled and granted access in the Nix catalog/)).toBeTruthy();
-+    expect(dialog.getByText(/Disable the plugin instead/)).toBeTruthy();
++    expect(dialog.getByText(/Unmodified companion extension files are also removed/)).toBeTruthy();
 +    expect(dialog.queryByText(/config entry/)).toBeNull();
 +  });
 +
