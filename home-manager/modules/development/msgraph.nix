@@ -12,7 +12,7 @@ let
   # on it. Calendar cmdlets live in Microsoft.Graph.Calendar, not Users.
   moduleSet = pkgs.stdenvNoCC.mkDerivation {
     pname = "microsoft-graph-powershell-modules";
-    version = version;
+    inherit version;
     srcs = [
       (pkgs.fetchurl {
         url = "https://www.powershellgallery.com/api/v2/package/Microsoft.Graph.Authentication/${version}";
@@ -44,6 +44,23 @@ let
       runHook postInstall
     '';
   };
+
+  pwsh = pkgs.writeShellScriptBin "pwsh" ''
+    # PowerShell prepends missing default paths. Include them after Graph so a
+    # Gallery install in the user module directory does not shadow the pin.
+    dataHome="''${XDG_DATA_HOME:-$HOME/.local/share}"
+    modulePath="${cfg.package}/share/powershell/Modules:$dataHome/powershell/Modules:/usr/local/share/powershell/Modules:${pkgs.powershell}/share/powershell/Modules"
+    IFS=: read -r -a inherited <<< "''${PSModulePath-}"
+    for path in "''${inherited[@]}"; do
+      [[ -n "$path" ]] || continue
+      case ":$modulePath:" in
+        *":$path:"*) ;;
+        *) modulePath="$modulePath:$path" ;;
+      esac
+    done
+    export PSModulePath="$modulePath"
+    exec ${lib.getExe' pkgs.powershell "pwsh"} "$@"
+  '';
 in
 {
   options.modules.development.msgraph = {
@@ -53,15 +70,14 @@ in
       type = lib.types.package;
       default = moduleSet;
       defaultText = lib.literalExpression "built-in module set";
-      description = "Derivation containing the Microsoft.Graph PowerShell modules.";
+      description = "Package providing the Microsoft Graph modules under share/powershell/Modules.";
     };
   };
 
   config = lib.mkIf cfg.enable {
     home.packages = [
-      pkgs.powershell
+      pwsh
       cfg.package
     ];
-    home.sessionVariables.PSModulePath = "\${PSModulePath}:${cfg.package}/share/powershell/Modules";
   };
 }
