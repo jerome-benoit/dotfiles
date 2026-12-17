@@ -359,8 +359,54 @@ let
   };
   sentAliasConfiguration = sentFolderConfiguration.extendModules {
     modules = [
-      { accounts.email.accounts.primary.himalaya.settings.mailbox.alias.sent = "Archive/Envoyés"; }
+      {
+        accounts.email.accounts.primary.himalaya.settings.mailbox.alias = {
+          SENT = "Archive/Envoyés";
+          saved = "Archive/Saved";
+        };
+      }
     ];
+  };
+  canonicalSentAliasConfiguration = sentAliasConfiguration.extendModules {
+    modules = [
+      { accounts.email.accounts.primary.himalaya.settings.mailbox.alias.sent = "Canonical Sent"; }
+    ];
+  };
+  withSentCopySettings =
+    settings:
+    sentFolderConfiguration.extendModules {
+      modules = [ { accounts.email.accounts.primary.himalaya.settings = settings; } ];
+    };
+  preferredStorageConfigs =
+    lib.mapAttrs (backend: settings: withSentCopySettings { ${backend} = settings; })
+      {
+        maildir.root = "/home/email-test/Maildir";
+        mbox.root = "/home/email-test/Mbox";
+        pimdir.root = "/home/email-test/Pimdir";
+        jmap.server = "https://jmap.example.invalid/.well-known/jmap";
+        gmail.auth.token.command = [ "false" ];
+        msgraph.auth.token.command = [ "false" ];
+      };
+  stockM2dirConfiguration = withSentCopySettings { m2dir.root = "/home/email-test/M2dir"; };
+  enabledM2dirConfiguration = stockM2dirConfiguration.extendModules {
+    modules = [
+      {
+        programs.himalaya.package = lib.mkDefault (pkgs.himalaya.override { buildFeatures = [ "m2dir" ]; });
+      }
+    ];
+  };
+  standardStorageConfiguration = sentFolderConfiguration.extendModules {
+    modules = [
+      {
+        accounts.email.accounts.primary = {
+          maildir.path = "unused-maildir";
+          jmap.sessionUrl = "https://jmap.example.invalid/.well-known/jmap";
+        };
+      }
+    ];
+  };
+  overriddenPackageConfiguration = configuration.extendModules {
+    modules = [ { programs.himalaya.package = lib.mkDefault null; } ];
   };
   disabledSentCopyConfiguration = sentAliasConfiguration.extendModules {
     modules = [
@@ -649,6 +695,7 @@ assert builtins.all (
   && specs.work.accounts.email.accounts.work.primary
 ) localEmailContracts;
 assert !(disabledApprovedConfiguration.config.xdg.configFile ? "ortie/config.toml");
+assert overriddenPackageConfiguration.config.programs.himalaya.package == null;
 pkgs.runCommandLocal "check-email-accounts"
   {
     __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
@@ -675,16 +722,23 @@ pkgs.runCommandLocal "check-email-accounts"
     explicitMaildirConfig =
       explicitMaildirConfiguration.config.xdg.configFile."himalaya/config.toml".source;
     sentCopyConfigs = builtins.toJSON (
-      lib.mapAttrs (_: c: c.config.xdg.configFile."himalaya/config.toml".source) {
-        maildir = sentCopyMaildirConfiguration;
-        jmap = sentCopyJmapConfiguration;
-        folder = sentFolderConfiguration;
-        alias = sentAliasConfiguration;
-        disabled = disabledSentCopyConfiguration;
-        globalAlias = globalSentAliasConfiguration;
-        emptyAlias = emptySentAliasConfiguration;
-        globalCopy = globalSentCopyConfiguration;
-      }
+      lib.mapAttrs (_: c: c.config.xdg.configFile."himalaya/config.toml".source) (
+        {
+          maildir = sentCopyMaildirConfiguration;
+          jmap = sentCopyJmapConfiguration;
+          folder = sentFolderConfiguration;
+          alias = sentAliasConfiguration;
+          canonicalAlias = canonicalSentAliasConfiguration;
+          disabled = disabledSentCopyConfiguration;
+          globalAlias = globalSentAliasConfiguration;
+          emptyAlias = emptySentAliasConfiguration;
+          globalCopy = globalSentCopyConfiguration;
+          standardStorage = standardStorageConfiguration;
+          stockM2dir = stockM2dirConfiguration;
+          enabledM2dir = enabledM2dirConfiguration;
+        }
+        // lib.mapAttrs' (backend: lib.nameValuePair "preferred-${backend}") preferredStorageConfigs
+      )
     );
     nativeBuildInputs = [
       cfg.programs.himalaya.package
@@ -842,11 +896,17 @@ pkgs.runCommandLocal "check-email-accounts"
 
     configs = {name: load(path) for name, path in json.loads(sys.argv[2]).items()}
     accounts = {name: cfg["accounts"]["primary"] for name, cfg in configs.items()}
-    for name, folder in [("folder", "Sent Items"), ("alias", "Archive/Envoyés")]:
-        assert accounts[name]["mailbox"]["alias"]["sent"] == folder
+    for name, folder in [
+        ("folder", "Sent Items"),
+        ("alias", "Archive/Envoyés"),
+        ("canonicalAlias", "Canonical Sent"),
+    ]:
+        aliases = accounts[name]["mailbox"]["alias"]
+        assert {k: v for k, v in aliases.items() if k.lower() == "sent"} == {"sent": folder}
         assert save_copy(accounts[name]) == "sent"
+    assert accounts["alias"]["mailbox"]["alias"]["saved"] == "Archive/Saved"
     assert save_copy(accounts["disabled"]) is False
-    assert configs["globalAlias"]["mailbox"]["alias"]["SENT"] == "Sent Items"
+    assert configs["globalAlias"]["mailbox"]["alias"] == {"sent": "Sent Items"}
     assert save_copy(accounts["globalAlias"]) == "sent"
     assert save_copy(accounts["emptyAlias"]) is None
     assert save_copy(configs["globalCopy"]) is False
@@ -854,6 +914,14 @@ pkgs.runCommandLocal "check-email-accounts"
     assert set(accounts["jmap"]) >= {"jmap", "smtp"}
     assert "maildir" not in accounts["jmap"]
     assert save_copy(accounts["jmap"]) is None
+    for backend in ("maildir", "mbox", "pimdir", "jmap", "gmail", "msgraph"):
+        account = accounts[f"preferred-{backend}"]
+        assert {"imap", "smtp", backend} <= set(account)
+        assert save_copy(account) is None, backend
+    assert not ({"maildir", "jmap"} & set(accounts["standardStorage"]))
+    assert save_copy(accounts["standardStorage"]) == "sent"
+    assert save_copy(accounts["stockM2dir"]) == "sent"
+    assert save_copy(accounts["enabledM2dir"]) is None
 
     deliveries = []
 
