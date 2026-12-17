@@ -1,0 +1,21 @@
+# base: pimalaya/himalaya v2.2.1
+# prerequisites: none
+# intent: skip the configured sent copy when SMTP is selected without storage.
+# removal: remove when upstream skips configured copies on SMTP-only routes without discarding explicit --save.
+diff --git a/src/shared/client.rs b/src/shared/client.rs
+--- a/src/shared/client.rs
++++ b/src/shared/client.rs
+@@ -125,7 +125,12 @@ impl EmailClient {
+             return Err(account_config.no_backend_error(name, backend, &supported));
+         }
+ 
+-        let account = Account::from(config).merge(Account::from(account_config));
++        let mut account = Account::from(config).merge(Account::from(account_config));
++        // An SMTP-only route cannot store a copy. Explicit --save is still
++        // resolved by the command and is not affected by this default.
++        if storage.is_none() {
++            account.save_copy = None;
++        }
+ 
+         Ok((
+             account,

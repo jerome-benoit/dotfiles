@@ -1,12 +1,16 @@
 {
   config,
   lib,
+  pkgs,
   ...
 }:
 
 let
   cfg = config.modules.programs.himalaya;
   email = config.modules.core.email;
+  globalSettings = config.programs.himalaya.settings;
+  sentAliases = lib.filterAttrs (key: _: lib.toLower key == "sent");
+  globalSentAliases = sentAliases (globalSettings.mailbox.alias or { });
 in
 {
   options.modules.programs.himalaya = {
@@ -26,7 +30,16 @@ in
       let
         account = config.accounts.email.accounts.${name};
         enabled = account.enable && account.himalaya.enable;
-        sent = account.folders.sent;
+        accountAliases =
+          lib.optionalAttrs (account.folders.sent != null) { sent = account.folders.sent; }
+          // (account.himalaya.settings.mailbox.alias or { });
+        localSentAliases = sentAliases accountAliases;
+        effectiveSentAliases = if localSentAliases == { } then globalSentAliases else localSentAliases;
+        hasSentAlias =
+          effectiveSentAliases != { }
+          && lib.all (alias: builtins.isString alias && alias != "") (
+            builtins.attrValues effectiveSentAliases
+          );
       in
       {
         himalaya = {
@@ -36,19 +49,14 @@ in
               email = account.address;
               display-name = lib.mkIf (account.realName != null) account.realName;
             }
-            ++
-              lib.optional (enabled && account.smtp != null && (account.imap != null || account.maildir != null))
-                {
-                  # Gmail and Microsoft Graph already file sent mail.
-                  message.send.save-copy = lib.mkDefault (
-                    if sent != null then
-                      sent
-                    else if account.imap != null then
-                      true
-                    else
-                      "Sent"
-                  );
-                }
+            ++ lib.optional (enabled && account.smtp != null && account.imap != null) {
+              # Home Manager renders IMAP instead of JMAP or Maildir when IMAP is set.
+              # Maildir stays opt-in because it requires a preexisting mailbox.
+              # Resolve "sent" at runtime so explicit alias overrides stay effective.
+              message.send.save-copy = lib.mkIf (
+                hasSentAlias && (globalSettings.message.send.save-copy or null) == null
+              ) (lib.mkOptionDefault "sent");
+            }
             ++ lib.optional (enabled && account.passwordCommand != null) (
               # Workaround: Home Manager joins credential argv without shell quoting.
               # Remove when its Himalaya renderer preserves command arguments.
@@ -104,6 +112,17 @@ in
 
     programs.himalaya = {
       enable = true;
+      # Workaround: Himalaya 2.2.1 attempts a configured copy after SMTP-only delivery.
+      package = lib.mkDefault (
+        assert lib.assertMsg (
+          pkgs.himalaya.version == "2.2.1"
+        ) "Review himalaya-smtp-only-save-copy.patch for this Himalaya version.";
+        pkgs.himalaya.overrideAttrs (previousAttrs: {
+          patches = (previousAttrs.patches or [ ]) ++ [
+            ../../../patches/himalaya-smtp-only-save-copy.patch
+          ];
+        })
+      );
       settings = {
         downloads-dir = lib.mkDefault config.xdg.userDirs.download;
         envelope.list = {
