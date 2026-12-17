@@ -10052,10 +10052,10 @@ index d7ea238..5846d8e 100644
      use super::*;
  
 +    #[test]
-+    #[ignore = "requires the default Nix plugin catalog"]
++    #[ignore = "requires a Nix plugin catalog containing OMP and OpenCode"]
 +    #[serial_test::serial(hook_base)]
-+    fn default_catalog_preserves_omp_cli_and_native_replies() {
-+        let catalog = std::env::var_os("AOE_TEST_DEFAULT_CATALOG").expect("default AoE catalog");
++    fn catalog_preserves_omp_cli_and_native_replies() {
++        let catalog = std::env::var_os("AOE_TEST_CATALOG").expect("AoE plugin catalog");
 +        let home = tempfile::tempdir().unwrap();
 +        let _app = crate::session::test_support::isolate_app_dir_at(home.path());
 +        let registry = crate::plugin::registry::PluginRegistry::load_from(
@@ -10104,7 +10104,7 @@ index d7ea238..5846d8e 100644
 +        for (tool, command) in [("omp", "omp -- 'hi'"), ("omp", "env FOO=1 omp 'a'"),
 +            ("opencode", "opencode2"), ("opencode", "nono run -- opencode2")] {
 +            let mut instance = crate::session::Instance::new(
-+                "default-catalog-test", home.path().to_str().unwrap(),
++                "catalog-test", home.path().to_str().unwrap(),
 +            );
 +            instance.tool = tool.into();
 +            instance.command = command.into();

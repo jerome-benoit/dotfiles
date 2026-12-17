@@ -13,7 +13,6 @@ let
       modules = [
         ../home-manager/modules/core/lib.nix
         ../home-manager/modules/development/aoe.nix
-        ../home-manager/modules/development/omp.nix
         {
           home = {
             username = "aoe-check";
@@ -28,12 +27,6 @@ let
       ];
     }).config;
   configure = settings: (configFor settings).modules.development.aoe.package;
-  ompExtensionPath = ".omp/agent/extensions/agent-of-empires-omp";
-  defaultConfig = configFor { };
-  omp = defaultConfig.modules.development.omp.package;
-  ompBundle = defaultConfig.home.file.${ompExtensionPath}.source;
-  ompExtension = "${ompBundle}/index.ts";
-  ompCompanion = "${ompBundle}/companion.ts";
   accepts = settings: (builtins.tryEval (configFor settings).home.activationPackage.drvPath).success;
   acceptsOptOut =
     package:
@@ -66,6 +59,13 @@ let
   subset = configure { plugins = [ github ]; };
   unknown = configure { plugins = [ "does.not.exist" ]; };
   grantedByDefault = configure { enableWeb = true; };
+  ompId = "agent-of-empires.omp";
+  withOmp = configure {
+    plugins = [
+      ompId
+      "agent-of-empires.opencode"
+    ];
+  };
   explicitlyGranted = configure {
     enableWeb = true;
     pluginGrants = lib.mapAttrs (_: plugin: plugin.treeHash) packages;
@@ -89,26 +89,6 @@ let
         aoePluginCatalog = catalog;
       };
     });
-  catalogWithOpaqueGrants = pkgs.linkFarm "aoe-catalog-with-opaque-grants" (
-    grantedByDefault.aoePluginCatalog.entries
-    // {
-      "grants.json" = pkgs.runCommand "aoe-opaque-grants.json" { } ''
-        cp ${grantedByDefault.aoePluginCatalog.entries."grants.json"} "$out"
-      '';
-    }
-  );
-  catalogWithRewrittenOmpGrant = pkgs.linkFarm "aoe-catalog-with-rewritten-omp-grant" (
-    grantedByDefault.aoePluginCatalog.entries
-    // {
-      "grants.json" = pkgs.writeTextFile {
-        name = "aoe-plugin-grants.json";
-        inherit (grantedByDefault.aoePluginCatalog.entries."grants.json") text;
-        checkPhase = ''
-          printf '%s' '{}' > "$target"
-        '';
-      };
-    }
-  );
   githubGrant = {
     ${github} = packages.${github}.treeHash;
   };
@@ -186,7 +166,7 @@ let
         __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
         checkPhase = ''
           runHook preCheck
-          AOE_TEST_DEFAULT_CATALOG=${grantedByDefault.aoePluginCatalog} \
+          AOE_TEST_CATALOG=${withOmp.aoePluginCatalog} \
             PATH=${
               lib.makeBinPath [
                 pkgs.which
@@ -194,7 +174,7 @@ let
               ]
             }:$PATH \
             cargoWithProfile test --locked --package agent-of-empires --lib \
-              default_catalog_preserves_omp_cli_and_native_replies -- --ignored
+              catalog_preserves_omp_cli_and_native_replies -- --ignored
           cargoWithProfile test --locked --package agent-of-empires --package aoe-daemon-client --lib -- \
             nix_catalog_ plugin::discover::tests ownership_change_ plugin_settings_merge_tests \
             managed_worker_ managed_plugin_refusal plugin_failures_use_fixed_headers \
@@ -241,16 +221,12 @@ let
   });
 in
 assert empty.aoePluginCatalog == null && empty.aoePlugins == { };
-assert !(builtins.hasAttr ompExtensionPath (configFor { plugins = [ ]; }).home.file);
-assert !(builtins.hasAttr ompExtensionPath (configFor { pluginGrants = { }; }).home.file);
+assert !(grantedByDefault.aoePluginCatalog.entries ? "plugins/${ompId}");
 assert
-  !(builtins.hasAttr ompExtensionPath
-    (configFor { package = withCatalog catalogWithOpaqueGrants; }).home.file
-  );
+  !((builtins.fromJSON grantedByDefault.aoePluginCatalog.entries."grants.json".text) ? ${ompId});
 assert
-  !(builtins.hasAttr ompExtensionPath
-    (configFor { package = withCatalog catalogWithRewrittenOmpGrant; }).home.file
-  );
+  (builtins.fromJSON withOmp.aoePluginCatalog.entries."grants.json".text).${ompId}
+  == withOmp.aoePlugins.${ompId}.treeHash;
 assert builtins.attrNames subset.aoePlugins == [ github ];
 assert !(builtins.tryEval (toString unknown.aoePluginCatalog)).success;
 assert !(builtins.tryEval (toString unselectedGrant.aoePluginCatalog)).success;
@@ -704,126 +680,6 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                     if hook is not None and hook.exists():
                         shutil.rmtree(hook)
         PY
-        touch "$out"
-      '';
-  aoe-omp-extension =
-    pkgs.runCommand "check-aoe-omp-extension" { nativeBuildInputs = [ pkgs.coreutils ]; }
-      ''
-        export HOME="$TMPDIR/home"
-        export XDG_CONFIG_HOME="$HOME/.config"
-        export XDG_DATA_HOME="$HOME/.local/share"
-        export XDG_CACHE_HOME="$HOME/.cache"
-        export XDG_STATE_HOME="$HOME/.local/state"
-        export AOE_INSTANCE_ID=omp-check
-        export AOE_SESSION_SOURCE=39bb6788-8e44-4df2-8ebf-dcb2552dc476
-        export AOE_INTEGRATION_DIR="$TMPDIR/integration/omp-check"
-        extension="$HOME/.omp/agent/extensions/agent-of-empires-omp"
-        staged="$TMPDIR/host/agent-of-empires-omp"
-        mkdir -p "$staged" "$(dirname "$extension")"
-        cp ${ompExtension} "$staged/index.ts"
-        cp ${ompCompanion} "$staged/companion.ts"
-        cp -R "$staged" "$extension"
-        rm -r "$staged"
-        export AOE_TEST_EXTENSION="$extension/index.ts"
-        cat > capture.ts <<'TS'
-        import assert from "node:assert/strict";
-        import { readFile } from "node:fs/promises";
-        import { join } from "node:path";
-        import { createAgentSession, SessionManager } from "@oh-my-pi/pi-coding-agent";
-        import { importExtensionModule } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
-        import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
-
-        export default function (pi) {
-          pi.on("session_start", async (_event, ctx) => {
-            const dir = process.env.AOE_INTEGRATION_DIR;
-            const launch = process.env.AOE_SESSION_SOURCE;
-            const snapshotPath = join(dir, "integration-agent-of-empires.omp.json");
-            const sessionPath = join(dir, `session_id.''${launch}`);
-            try {
-              if (process.env.AOE_TEST_MANUAL_COMPANION === "1") {
-                assert.equal(await Bun.file(snapshotPath).exists(), false);
-                assert.equal(await Bun.file(sessionPath).exists(), false);
-                console.log("OMP_SINGLE_COMPANION_OK");
-                return;
-              }
-
-              const sessionId = ctx.sessionManager.getSessionId();
-              const originalSnapshot = await readFile(snapshotPath, "utf8");
-              const snapshot = JSON.parse(originalSnapshot);
-              assert.equal(await readFile(sessionPath, "utf8"), sessionId);
-              assert.equal(snapshot.provider_session_id, sessionId);
-              assert.equal(snapshot.launch_id, launch);
-              assert.equal(snapshot.writer_pid, process.pid);
-
-              // Rebind the prepared factory to a real OMP child session without making a model request.
-              const prepared = await importExtensionModule(process.env.AOE_TEST_EXTENSION, ctx.cwd);
-              assert.equal(prepared.error, null);
-              const { session: child } = await createAgentSession({
-                cwd: ctx.cwd,
-                model: ctx.model,
-                sessionManager: SessionManager.inMemory(ctx.cwd),
-                parentTaskPrefix: "aoe-check",
-                parentAgentId: ctx.agent.id,
-                taskDepth: 1,
-                preloadedPreparedExtensions: [prepared],
-                enableMCP: false,
-                enableLsp: false,
-                skipPythonPreflight: true,
-              });
-              const assertParentSidecars = async () => {
-                assert.equal(await readFile(sessionPath, "utf8"), sessionId);
-                assert.equal(await readFile(snapshotPath, "utf8"), originalSnapshot);
-              };
-              try {
-                assert.equal(child.extensionRunner.createContext().agent.kind, "sub");
-                assert.notEqual(child.sessionManager.getSessionId(), sessionId);
-                const errors = [];
-                await initializeExtensions(child, {
-                  reportSendError: (_action, error) => errors.push(error),
-                  reportRuntimeError: error => errors.push(error),
-                });
-                assert.deepEqual(errors, []);
-                await assertParentSidecars();
-              } finally {
-                await child.dispose();
-              }
-              await assertParentSidecars();
-              console.log("OMP_CAPTURE_AND_CHILD_OK");
-            } finally {
-              ctx.shutdown();
-            }
-          });
-        }
-        TS
-        run_omp() {
-          timeout 20 ${lib.getExe omp} --model openai/gpt-5.2 --mode rpc \
-            --extension "$PWD/capture.ts" </dev/null >capture.log 2>&1 || { cat capture.log; exit 1; }
-        }
-        run_omp
-        grep -Fx OMP_CAPTURE_AND_CHILD_OK capture.log || { cat capture.log; exit 1; }
-
-        registry="$HOME/.omp/plugins"
-        manual="$registry/node_modules/@agent-of-empires/omp-integration"
-        mkdir -p "$manual"
-        cat > "$manual/index.ts" <<'TS'
-        export default function (pi) {
-          pi.on("session_start", () => console.log("OMP_MANUAL_OK"));
-        }
-        TS
-        for version in 0.7.0 0.6.0; do
-          printf '{"dependencies":{"@agent-of-empires/omp-integration":"%s"}}\n' "$version" > "$registry/package.json"
-          printf '{"name":"@agent-of-empires/omp-integration","version":"%s","omp":{"extensions":["./index.ts"]}}\n' "$version" > "$manual/package.json"
-          export AOE_INTEGRATION_DIR="$TMPDIR/integration/manual-$version"
-          AOE_TEST_MANUAL_COMPANION=1 run_omp
-          grep -Fx OMP_MANUAL_OK capture.log || { cat capture.log; exit 1; }
-          grep -Fx OMP_SINGLE_COMPANION_OK capture.log || { cat capture.log; exit 1; }
-          if [ "$version" = 0.6.0 ]; then
-            grep -F 'Install version 0.7.0 or later with an OMP extension entry, or remove the manual plugin' capture.log \
-              || { cat capture.log; exit 1; }
-          else
-            if grep -F 'cannot provide launch identity' capture.log; then exit 1; fi
-          fi
-        done
         touch "$out"
       '';
   aoe-plugins-rust = rust;
