@@ -14,7 +14,12 @@ let
   baseAoePackage =
     if cfg.enableWeb then aoePackages.aoe-with-web or null else aoePackages.default or null;
   availablePlugins = import ./aoe-plugins.nix { inherit pkgs; };
-  pluginIds = if cfg.plugins == null then builtins.attrNames availablePlugins else cfg.plugins;
+  pluginIds =
+    if cfg.plugins == null then
+      # The OMP manifest needs a separately installed extension for automatic capture.
+      builtins.attrNames (removeAttrs availablePlugins [ "agent-of-empires.omp" ])
+    else
+      cfg.plugins;
   unknownPlugins = lib.subtractLists (builtins.attrNames availablePlugins) pluginIds;
   selectedPlugins = lib.genAttrs pluginIds (id: availablePlugins.${id});
   pluginGrants =
@@ -165,17 +170,20 @@ in
       ];
       description = ''
         External plugin IDs delivered by the default AoE package. Null selects
-        all featured plugins supported on this platform. An empty list selects none.
+        the featured plugins supported on this platform, except `agent-of-empires.omp`.
+        An empty list selects none.
         AoE cannot update or uninstall a package-managed copy. Its settings and
         enabled state remain editable. Existing manual installations with the
         same ID take precedence; removing them preserves settings and the enabled
         state if the package-managed copy takes over. To install a manual copy
         of a package-managed plugin, first deselect its ID, remove any grant
         for it, and switch the daemon to the new generation.
-        Delivery does not install companion agent extensions. After applying the
-        generation, use its binary to run `aoe serve --restart` if the daemon
-        is running, or `aoe serve` otherwise. A TUI left open can relaunch the
-        old binary.
+        The default catalog allows launching OMP but does not capture its
+        session ID. Select `agent-of-empires.omp` and install the matching OMP
+        extension to enable automatic session ID capture.
+        Home Manager does not install companion extensions.
+        Use the new binary to run `aoe serve --restart` for a running daemon,
+        or `aoe serve` otherwise. An open TUI can relaunch the old binary.
         Reminders requires Apple Silicon, macOS 14 or later, and permission to
         access Reminders.
       '';

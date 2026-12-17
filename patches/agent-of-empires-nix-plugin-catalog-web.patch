@@ -1,4 +1,4 @@
-# base: agent-of-empires/agent-of-empires 4389a63fad7a489b5471c9b6b4d8a3d4a16f4747 (web directory)
+# base: agent-of-empires/agent-of-empires 2718a9bb3247b8bfd44943a7c0f1f98ddaca8c07 (web directory)
 # prerequisites: no prior web patches; the running daemon needs agent-of-empires-nix-plugin-catalog.patch for catalog ownership and discovery badges.
 # intent: show Nix-managed plugin ownership and capability approval in the dashboard, and keep Marketplace discovery independent of the installed list.
 diff --git a/src/components/settings/PluginCard.tsx b/src/components/settings/PluginCard.tsx
@@ -324,7 +324,7 @@ index 305d33b..40e153f 100644
                  </div>
                );
 diff --git a/src/components/settings/PluginsSettings.tsx b/src/components/settings/PluginsSettings.tsx
-index a98d373..7d3fda9 100644
+index a98d373..04dabcb 100644
 --- a/src/components/settings/PluginsSettings.tsx
 +++ b/src/components/settings/PluginsSettings.tsx
 @@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
@@ -704,7 +704,7 @@ index a98d373..7d3fda9 100644
        )}
      </div>
 diff --git a/src/components/settings/__tests__/PluginsSettings.test.tsx b/src/components/settings/__tests__/PluginsSettings.test.tsx
-index 43f6ca0..be8cec7 100644
+index 43f6ca0..d418cf8 100644
 --- a/src/components/settings/__tests__/PluginsSettings.test.tsx
 +++ b/src/components/settings/__tests__/PluginsSettings.test.tsx
 @@ -1,12 +1,16 @@
@@ -2099,7 +2099,7 @@ index 107502e..da11ae9 100644
      approveInstall,
      closeConsent: () => setConsent(null),
 diff --git a/src/lib/api.test.ts b/src/lib/api.test.ts
-index bdc6d02..db0a2e7 100644
+index bb3e542..7bfbc5f 100644
 --- a/src/lib/api.test.ts
 +++ b/src/lib/api.test.ts
 @@ -62,6 +62,7 @@ const skill = {
@@ -2110,7 +2110,7 @@ index bdc6d02..db0a2e7 100644
  
  describe("project container override serialization", () => {
    it.each([true, false, undefined])("serializes %s without turning inherit into false", async (override) => {
-@@ -746,7 +747,11 @@ const requestCases: RequestCase[] = [
+@@ -756,7 +757,11 @@ const requestCases: RequestCase[] = [
        result: { kind: "ok", jobId: "j" },
      },
    ],
@@ -2123,7 +2123,7 @@ index bdc6d02..db0a2e7 100644
    [
      "GET /api/plugins/jobs/j%2F1?tail=200",
      () => api.fetchPluginJob("j/1"),
-@@ -814,6 +819,34 @@ describe("request shapes", () => {
+@@ -824,6 +829,34 @@ describe("request shapes", () => {
    });
  });
  
@@ -2159,7 +2159,7 @@ index bdc6d02..db0a2e7 100644
    const rows = (mcpAccess?: string) => runtimeJson({ sessions: [{ id: "s1", mcp_access: mcpAccess }] });
  
 diff --git a/src/lib/api.ts b/src/lib/api.ts
-index 58fa7da..715a19f 100644
+index 75fe45a..adcae6a 100644
 --- a/src/lib/api.ts
 +++ b/src/lib/api.ts
 @@ -814,6 +814,11 @@ export interface PluginView {
@@ -2195,7 +2195,7 @@ index 58fa7da..715a19f 100644
    /** The featured index marks the manifest as declaring `[suggestions]`. */
    suggestions: boolean;
    install_command: string;
-@@ -1156,9 +1164,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
+@@ -1157,9 +1165,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
   *  remote moved since the preview) surfaces as a failed job, which the UI
   *  recovers from by re-previewing. */
  export async function applyPluginUpdate(id: string, expectedFingerprint: string | null): Promise<PluginJobStartResult> {
@@ -2209,7 +2209,7 @@ index 58fa7da..715a19f 100644
  }
  
  /** Structured install disclosure (`POST /api/plugins/install/preview`),
-@@ -1208,28 +1217,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
+@@ -1209,28 +1218,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
   *  read_only / elevation_required is handled by the fetch interceptor). */
  export type PluginJobStartResult = { kind: "ok"; jobId: string } | { kind: "error"; message: string };
  
@@ -2283,7 +2283,7 @@ index 58fa7da..715a19f 100644
  
  /** A lifecycle job's status, mirroring the Rust `PluginJobStatus` tag. */
 diff --git a/tests/coverage-matrix.json b/tests/coverage-matrix.json
-index 6bc0a47..1f94176 100644
+index 4645029..9f14eb4 100644
 --- a/tests/coverage-matrix.json
 +++ b/tests/coverage-matrix.json
 @@ -88,6 +88,14 @@
@@ -2301,7 +2301,7 @@ index 6bc0a47..1f94176 100644
      {
        "id": "trash.unfinished-recovery",
        "kind": "live-playwright",
-@@ -7192,7 +7200,7 @@
+@@ -7248,7 +7256,7 @@
        "id": "settings.plugins",
        "kind": "vitest",
        "risk": "high",

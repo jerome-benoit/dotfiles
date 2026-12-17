@@ -52,13 +52,20 @@ let
       lib.mapAttrs (_: plugin: {
         inherit (plugin) version treeHash;
         source = "gh:agent-of-empires/${plugin.pname}";
-      }) package.aoePlugins
+      }) (package.aoePlugins // { ${ompId} = withOmp.aoePlugins.${ompId}; })
     )
   );
   empty = configure { plugins = [ ]; };
   subset = configure { plugins = [ github ]; };
   unknown = configure { plugins = [ "does.not.exist" ]; };
   grantedByDefault = configure { enableWeb = true; };
+  ompId = "agent-of-empires.omp";
+  withOmp = configure {
+    plugins = [
+      ompId
+      "agent-of-empires.opencode"
+    ];
+  };
   explicitlyGranted = configure {
     enableWeb = true;
     pluginGrants = lib.mapAttrs (_: plugin: plugin.treeHash) packages;
@@ -159,7 +166,8 @@ let
         __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
         checkPhase = ''
           runHook preCheck
-          AOE_TEST_DEFAULT_CATALOG=${grantedByDefault.aoePluginCatalog} \
+          AOE_TEST_CATALOG=${withOmp.aoePluginCatalog} \
+            AOE_TEST_DEFAULT_CATALOG=${grantedByDefault.aoePluginCatalog} \
             PATH=${
               lib.makeBinPath [
                 pkgs.which
@@ -167,7 +175,7 @@ let
               ]
             }:$PATH \
             cargoWithProfile test --locked --package agent-of-empires --lib \
-              default_catalog_preserves_omp_cli_and_native_replies -- --ignored
+              omp_catalog_ -- --ignored
           cargoWithProfile test --locked --package agent-of-empires --package aoe-daemon-client --lib -- \
             nix_catalog_ plugin::discover::tests ownership_change_ plugin_settings_merge_tests \
             managed_worker_ managed_plugin_refusal plugin_failures_use_fixed_headers \
@@ -189,8 +197,8 @@ let
             plugin_resync_invalidates_affected_editors_and_rebinds_unrelated_fields \
             update_check_uses_refreshed_embedded_registry discovery_uses_refreshed_embedded_registry \
             telemetry::plugins::tests server::plugin_status::tests \
-            cursor_detected_via_cursor_agent_fallback_on_clean_path \
-            cursor_resolves_fallback_binary_when_only_cursor_agent_is_on_path \
+            archive_persist_waits_for_an_in_flight_send \
+            provider_call_endpoint_serves_only_active_declared_calls \
             --test-threads=1
           cargoWithProfile test --locked --package agent-of-empires --test integration -- \
             plugin_install::sweep_notifies_then_respects_a_dismissal --exact
@@ -203,13 +211,22 @@ let
       runHook preBuild
       npm run test:unit -- \
         src/components/settings/PluginMarketplace.test.tsx \
-        src/components/settings/__tests__/{PluginsSettings,PluginJobProgressModal}.test.tsx
+        src/components/settings/__tests__/{PluginsSettings,PluginJobProgressModal}.test.tsx \
+        src/components/plugin/__tests__/PluginPageView.test.tsx \
+        src/lib/__tests__/pluginBridge.test.ts \
+        src/lib/api.test.ts
       runHook postBuild
     '';
     installPhase = ''touch "$out"'';
   });
 in
 assert empty.aoePluginCatalog == null && empty.aoePlugins == { };
+assert !(grantedByDefault.aoePluginCatalog.entries ? "plugins/${ompId}");
+assert
+  !((builtins.fromJSON grantedByDefault.aoePluginCatalog.entries."grants.json".text) ? ${ompId});
+assert
+  (builtins.fromJSON withOmp.aoePluginCatalog.entries."grants.json".text).${ompId}
+  == withOmp.aoePlugins.${ompId}.treeHash;
 assert builtins.attrNames subset.aoePlugins == [ github ];
 assert !(builtins.tryEval (toString unknown.aoePluginCatalog)).success;
 assert !(builtins.tryEval (toString unselectedGrant.aoePluginCatalog)).success;
@@ -350,6 +367,17 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         if platform != "darwin":
             featured.pop("agent-of-empires.reminders")
         assert expected.keys() == featured.keys(), (expected.keys(), featured.keys())
+        for plugin, metadata in expected.items():
+            versions = featured[plugin]["versions"]
+            latest = max(versions, key=version_key)
+            assert metadata == {
+                "version": latest,
+                "treeHash": versions[latest],
+                "source": featured[plugin]["source"],
+            }, (plugin, metadata)
+
+        # OMP is attested above but only delivered when explicitly selected.
+        del expected["${ompId}"]
         approved = {"${freebuf}", "${kanban}"}
 
         def aoe(*args):
@@ -363,14 +391,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         assert (Path(binary).parents[1] / "libexec/aoe-freebuf-tmux").samefile(binary)
         assert aoe("outdated").stdout.strip() == "No plugins can be updated through AoE."
         for plugin, metadata in expected.items():
-            versions = featured[plugin]["versions"]
-            latest = max(versions, key=version_key)
-            assert metadata == {
-                "version": latest,
-                "treeHash": versions[latest],
-                "source": featured[plugin]["source"],
-            }, (plugin, metadata)
-            assert managed[plugin].split()[:3] == [plugin, latest, "featured"], managed[plugin]
+            assert managed[plugin].split()[:3] == [plugin, metadata["version"], "featured"], managed[plugin]
             state = "enabled" if plugin in approved else "needs approval"
             assert managed[plugin].endswith(state), managed[plugin]
             root = catalog / "plugins" / plugin
