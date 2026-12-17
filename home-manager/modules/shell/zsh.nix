@@ -106,7 +106,6 @@ in
         WORKSPACE = "$HOME/tmp";
         EDITOR = "vi";
         VISUAL = "vi";
-        CARGO_BUILD_BUILD_DIR = "{cargo-cache-home}/build/{workspace-path-hash}";
       };
       shellAliases = {
         hm = lib.mkDefault "_hm_switch";
