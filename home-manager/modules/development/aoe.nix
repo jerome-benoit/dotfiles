@@ -33,9 +33,11 @@ let
   grantsFile = packageEntries."grants.json" or null;
   packageGrants = if grantsFile == null then { } else builtins.fromJSON grantsFile.text;
   ompId = "agent-of-empires.omp";
-  ompPlugin = availablePlugins.${ompId};
+  ompPlugin = availablePlugins.${ompId} or null;
   installOmpExtension =
-    (packageEntries."plugins/${ompId}" or null) == ompPlugin
+    ompPlugin != null
+    && (packageEntries."plugins/${ompId}" or null) == ompPlugin
+    && grantsFile ? text
     && (packageGrants.${ompId} or null) == ompPlugin.treeHash;
   explicitGrantIds = builtins.attrNames (if cfg.pluginGrants == null then { } else cfg.pluginGrants);
   checkedPluginIds = lib.unique (lib.optionals (cfg.plugins != null) pluginIds ++ explicitGrantIds);
@@ -178,7 +180,8 @@ in
         of a package-managed plugin, first deselect its ID, remove any grant
         for it, and switch the daemon to the new generation.
         The granted OMP plugin supplies its matching extension to the default
-        host OMP profile. Other companion extensions are not installed.
+        host OMP profile. An enabled OMP companion package takes precedence.
+        Other companion extensions are not installed.
         Use the new binary to run `aoe serve --restart` for a running daemon,
         or `aoe serve` otherwise. An open TUI can relaunch the old binary.
         Reminders requires Apple Silicon, macOS 14 or later, and permission to
@@ -305,7 +308,20 @@ in
     home = {
       packages = optionalPackages.packages;
       file.".omp/agent/extensions/agent-of-empires-omp.ts" = lib.mkIf installOmpExtension {
-        source = "${ompPlugin}/omp-extension/index.ts";
+        text = ''
+          import { importExtensionModule } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
+          import { getEnabledPlugins } from "@oh-my-pi/pi-coding-agent/extensibility/plugins/loader";
+
+          export default async function (pi) {
+            const cwd = process.cwd();
+            const plugins = await getEnabledPlugins(cwd);
+            if (plugins.some(plugin => plugin.name === "@agent-of-empires/omp-integration")) return;
+
+            const { factory, error } = await importExtensionModule("${ompPlugin}/omp-extension/index.ts", cwd);
+            if (!factory) throw new Error(error ?? "AoE OMP companion has no extension factory");
+            return factory(pi);
+          }
+        '';
       };
       activation = {
         aoeVerifyCatalog =

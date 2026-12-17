@@ -87,6 +87,14 @@ let
         aoePluginCatalog = catalog;
       };
     });
+  catalogWithOpaqueGrants = pkgs.linkFarm "aoe-catalog-with-opaque-grants" (
+    grantedByDefault.aoePluginCatalog.entries
+    // {
+      "grants.json" = pkgs.runCommand "aoe-opaque-grants.json" { } ''
+        cp ${grantedByDefault.aoePluginCatalog.entries."grants.json"} "$out"
+      '';
+    }
+  );
   githubGrant = {
     ${github} = packages.${github}.treeHash;
   };
@@ -221,6 +229,10 @@ in
 assert empty.aoePluginCatalog == null && empty.aoePlugins == { };
 assert !(builtins.hasAttr ompExtensionPath (configFor { plugins = [ ]; }).home.file);
 assert !(builtins.hasAttr ompExtensionPath (configFor { pluginGrants = { }; }).home.file);
+assert
+  !(builtins.hasAttr ompExtensionPath
+    (configFor { package = withCatalog catalogWithOpaqueGrants; }).home.file
+  );
 assert builtins.attrNames subset.aoePlugins == [ github ];
 assert !(builtins.tryEval (toString unknown.aoePluginCatalog)).success;
 assert !(builtins.tryEval (toString unselectedGrant.aoePluginCatalog)).success;
@@ -698,6 +710,14 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
             const dir = process.env.AOE_INTEGRATION_DIR;
             const launch = process.env.AOE_SESSION_SOURCE;
             try {
+              if (process.env.AOE_TEST_MANUAL_COMPANION === "1") {
+                await Bun.sleep(200);
+                if (await Bun.file(join(dir, "integration-agent-of-empires.omp.json")).exists()) {
+                  throw new Error("Nix and manual OMP companions both loaded");
+                }
+                console.log("OMP_SINGLE_COMPANION_OK");
+                return;
+              }
               for (let attempt = 0; attempt < 40; attempt++) {
                 const session = await readFile(join(dir, `session_id.''${launch}`), "utf8").catch(() => "");
                 const snapshot = await readFile(join(dir, "integration-agent-of-empires.omp.json"), "utf8")
@@ -715,9 +735,29 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
           });
         }
         TS
-        timeout 20 ${lib.getExe omp} --model openai/gpt-5.2 --mode rpc \
-          --extension "$PWD/capture.ts" </dev/null >capture.log 2>&1 || cat capture.log
+        run_omp() {
+          timeout 20 ${lib.getExe omp} --model openai/gpt-5.2 --mode rpc \
+            --extension "$PWD/capture.ts" </dev/null >capture.log 2>&1 || { cat capture.log; exit 1; }
+        }
+        run_omp
         grep -Fx OMP_CAPTURE_OK capture.log || { cat capture.log; exit 1; }
+
+        registry="$HOME/.omp/plugins"
+        manual="$registry/node_modules/@agent-of-empires/omp-integration"
+        mkdir -p "$manual"
+        printf '%s\n' '{"dependencies":{"@agent-of-empires/omp-integration":"0.7.0"}}' > "$registry/package.json"
+        cat > "$manual/package.json" <<'JSON'
+        {"name":"@agent-of-empires/omp-integration","version":"0.7.0","omp":{"extensions":["./index.ts"]}}
+        JSON
+        cat > "$manual/index.ts" <<'TS'
+        export default function (pi) {
+          pi.on("session_start", () => console.log("OMP_MANUAL_OK"));
+        }
+        TS
+        export AOE_INTEGRATION_DIR="$TMPDIR/integration/manual"
+        AOE_TEST_MANUAL_COMPANION=1 run_omp
+        grep -Fx OMP_MANUAL_OK capture.log || { cat capture.log; exit 1; }
+        grep -Fx OMP_SINGLE_COMPANION_OK capture.log || { cat capture.log; exit 1; }
         touch "$out"
       '';
   aoe-plugins-rust = rust;
