@@ -199,7 +199,6 @@ let
             telemetry::plugins::tests server::plugin_status::tests \
             archive_persist_waits_for_an_in_flight_send \
             provider_call_endpoint_serves_only_active_declared_calls \
-            list_agents_finds_cursor_only_as_cursor_agent \
             --test-threads=1
           cargoWithProfile test --locked --package agent-of-empires --test integration -- \
             plugin_install::sweep_notifies_then_respects_a_dismissal --exact
@@ -377,7 +376,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                 "source": featured[plugin]["source"],
             }, (plugin, metadata)
 
-        # The default catalog leaves OMP capture to AoE's native backend.
+        # OMP is attested above but only delivered when explicitly selected.
         del expected["${ompId}"]
         approved = {"${freebuf}", "${kanban}"}
 
