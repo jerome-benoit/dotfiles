@@ -388,13 +388,31 @@ let
         msgraph.auth.token.command = [ "false" ];
       };
   stockM2dirConfiguration = withSentCopySettings { m2dir.root = "/home/email-test/M2dir"; };
-  enabledM2dirConfiguration = stockM2dirConfiguration.extendModules {
+  withHimalayaPackage =
+    package:
+    sentFolderConfiguration.extendModules {
+      modules = [ { programs.himalaya.package = lib.mkDefault package; } ];
+    };
+  stockPackageConfiguration = withHimalayaPackage pkgs.himalaya;
+  pathPackageConfiguration = withHimalayaPackage "${pkgs.himalaya}";
+  explicitStockCopyConfiguration = stockPackageConfiguration.extendModules {
     modules = [
-      {
-        programs.himalaya.package = lib.mkDefault (pkgs.himalaya.override { buildFeatures = [ "m2dir" ]; });
-      }
+      { accounts.email.accounts.primary.himalaya.settings.message.send.save-copy = "Explicit Sent"; }
     ];
   };
+  withHimalayaOverlay =
+    base: override:
+    base.extendModules {
+      modules = [ { nixpkgs.overlays = [ (_: prev: { himalaya = override prev; }) ]; } ];
+    };
+  replacementPackageConfiguration = withHimalayaPackage pkgs.hello;
+  replacementOverlayConfiguration = withHimalayaOverlay sentFolderConfiguration (prev: prev.hello);
+  m2dirCargoOverrides = [
+    { cargoBuildFeatures = [ "m2dir" ]; }
+    { cargoBuildFlags = [ "--features=m2dir" ]; }
+  ];
+  primarySaveCopy =
+    c: c.config.accounts.email.accounts.primary.himalaya.settings.message.send.save-copy or null;
   standardStorageConfiguration = sentFolderConfiguration.extendModules {
     modules = [
       {
@@ -405,9 +423,7 @@ let
       }
     ];
   };
-  overriddenPackageConfiguration = configuration.extendModules {
-    modules = [ { programs.himalaya.package = lib.mkDefault null; } ];
-  };
+  overriddenPackageConfiguration = withHimalayaPackage null;
   disabledSentCopyConfiguration = sentAliasConfiguration.extendModules {
     modules = [
       { accounts.email.accounts.primary.himalaya.settings.message.send.save-copy = lib.mkDefault false; }
@@ -695,7 +711,31 @@ assert builtins.all (
   && specs.work.accounts.email.accounts.work.primary
 ) localEmailContracts;
 assert !(disabledApprovedConfiguration.config.xdg.configFile ? "ortie/config.toml");
+assert primarySaveCopy sentFolderConfiguration == "sent";
+assert primarySaveCopy stockM2dirConfiguration == "sent";
+assert primarySaveCopy disabledSentCopyConfiguration == false;
+assert primarySaveCopy globalSentCopyConfiguration == null;
 assert overriddenPackageConfiguration.config.programs.himalaya.package == null;
+assert primarySaveCopy overriddenPackageConfiguration == null;
+assert stockPackageConfiguration.config.programs.himalaya.package.drvPath == pkgs.himalaya.drvPath;
+assert primarySaveCopy stockPackageConfiguration == null;
+assert pathPackageConfiguration.config.programs.himalaya.package == "${pkgs.himalaya}";
+assert primarySaveCopy pathPackageConfiguration == null;
+assert primarySaveCopy explicitStockCopyConfiguration == "Explicit Sent";
+assert
+  replacementPackageConfiguration.config.programs.himalaya.package.drvPath == pkgs.hello.drvPath;
+assert primarySaveCopy replacementPackageConfiguration == null;
+assert
+  replacementOverlayConfiguration.config.programs.himalaya.package.drvPath == pkgs.hello.drvPath;
+assert primarySaveCopy replacementOverlayConfiguration == null;
+assert lib.all (
+  cargoArgs:
+  let
+    override = prev: prev.himalaya.overrideAttrs (_: cargoArgs);
+    c = withHimalayaOverlay stockM2dirConfiguration override;
+  in
+  c.config.programs.himalaya.package.drvPath == (override pkgs).drvPath && primarySaveCopy c == null
+) m2dirCargoOverrides;
 pkgs.runCommandLocal "check-email-accounts"
   {
     __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
@@ -735,7 +775,6 @@ pkgs.runCommandLocal "check-email-accounts"
           globalCopy = globalSentCopyConfiguration;
           standardStorage = standardStorageConfiguration;
           stockM2dir = stockM2dirConfiguration;
-          enabledM2dir = enabledM2dirConfiguration;
         }
         // lib.mapAttrs' (backend: lib.nameValuePair "preferred-${backend}") preferredStorageConfigs
       )
@@ -921,7 +960,6 @@ pkgs.runCommandLocal "check-email-accounts"
     assert not ({"maildir", "jmap"} & set(accounts["standardStorage"]))
     assert save_copy(accounts["standardStorage"]) == "sent"
     assert save_copy(accounts["stockM2dir"]) == "sent"
-    assert save_copy(accounts["enabledM2dir"]) is None
 
     deliveries = []
 

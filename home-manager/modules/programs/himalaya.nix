@@ -11,6 +11,24 @@ let
   inherit (config.programs.himalaya) package;
   globalSettings = config.programs.himalaya.settings;
 
+  # Compare recipes, not names or passthru attributes: an overlay can replace
+  # the source, patches, or effective Cargo flags without changing the version.
+  stockPackage = pkgs.callPackage (pkgs.path + "/pkgs/by-name/hi/himalaya/package.nix") { };
+  matchesPackage =
+    actual: expected:
+    lib.isDerivation actual
+    && actual.drvPath == expected.drvPath
+    && toString actual == toString expected;
+  usesStockRecipe = matchesPackage pkgs.himalaya stockPackage;
+  supportsPatch = stockPackage.version == "2.2.1";
+  managedPackage = stockPackage.overrideAttrs (previousAttrs: {
+    patches = (previousAttrs.patches or [ ]) ++ [
+      ../../../patches/himalaya-smtp-only-save-copy.patch
+    ];
+  });
+  usesManagedPackage =
+    package != null && usesStockRecipe && supportsPatch && matchesPackage package managedPackage;
+
   # Normalize explicit aliases before Home Manager overlays them on folders.sent.
   # Prefer explicit lowercase sent, then the first variant in attribute name order.
   normalizeSentAlias =
@@ -31,12 +49,6 @@ let
         };
       };
 
-  # Of the storage features tested here, only m2dir is not a Cargo default.
-  hasFeature =
-    feature:
-    builtins.elem feature (package.buildFeatures or [ ])
-    || (!(package.buildNoDefaultFeatures or false) && feature != "m2dir");
-
   addSentCopyDefault =
     account: settings:
     let
@@ -47,30 +59,27 @@ let
           else
             globalSettings.mailbox.alias.sent or null
         );
-      # Home Manager renders IMAP in preference to standard JMAP and Maildir
-      # fields, but freeform settings can add storage Himalaya selects first.
-      hasPreferredStorage =
-        builtins.any (backend: hasFeature backend && (settings.${backend} or null) != null)
-          [
-            "maildir"
-            "m2dir"
-            "mbox"
-            "pimdir"
-            "jmap"
-            "gmail"
-            "msgraph"
-          ];
+      # Home Manager prefers IMAP to standard JMAP and Maildir fields. Freeform
+      # settings can select other storage; the managed build enables these
+      # backends by default, but not m2dir.
+      hasPreferredStorage = builtins.any (backend: (settings.${backend} or null) != null) [
+        "maildir"
+        "mbox"
+        "pimdir"
+        "jmap"
+        "gmail"
+        "msgraph"
+      ];
     in
     if
       account.imap != null
       && account.smtp != null
-      && hasFeature "imap"
-      && hasFeature "smtp"
       && !hasPreferredStorage
       && builtins.isString sentAlias
       && sentAlias != ""
       && !(settings ? message.send.save-copy)
       && (globalSettings.message.send.save-copy or null) == null
+      && usesManagedPackage
     then
       lib.recursiveUpdate settings { message.send.save-copy = "sent"; }
     else
@@ -187,14 +196,12 @@ in
       enable = true;
       # Workaround: Himalaya 2.2.1 attempts a configured copy after SMTP-only delivery.
       package = lib.mkOverride 1490 (
-        assert lib.assertMsg (
-          pkgs.himalaya.version == "2.2.1"
-        ) "Review himalaya-smtp-only-save-copy.patch for this Himalaya version.";
-        pkgs.himalaya.overrideAttrs (previousAttrs: {
-          patches = (previousAttrs.patches or [ ]) ++ [
-            ../../../patches/himalaya-smtp-only-save-copy.patch
-          ];
-        })
+        if usesStockRecipe then
+          assert lib.assertMsg supportsPatch
+            "Review himalaya-smtp-only-save-copy.patch and Cargo defaults for this Himalaya version.";
+          managedPackage
+        else
+          pkgs.himalaya
       );
       settings = {
         downloads-dir = lib.mkDefault config.xdg.userDirs.download;
