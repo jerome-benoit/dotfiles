@@ -52,7 +52,7 @@ let
       lib.mapAttrs (_: plugin: {
         inherit (plugin) version treeHash;
         source = "gh:agent-of-empires/${plugin.pname}";
-      }) package.aoePlugins
+      }) (package.aoePlugins // { ${ompId} = withOmp.aoePlugins.${ompId}; })
     )
   );
   empty = configure { plugins = [ ]; };
@@ -367,6 +367,17 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         if platform != "darwin":
             featured.pop("agent-of-empires.reminders")
         assert expected.keys() == featured.keys(), (expected.keys(), featured.keys())
+        for plugin, metadata in expected.items():
+            versions = featured[plugin]["versions"]
+            latest = max(versions, key=version_key)
+            assert metadata == {
+                "version": latest,
+                "treeHash": versions[latest],
+                "source": featured[plugin]["source"],
+            }, (plugin, metadata)
+
+        # The default catalog leaves OMP capture to AoE's native backend.
+        del expected["${ompId}"]
         approved = {"${freebuf}", "${kanban}"}
 
         def aoe(*args):
@@ -380,14 +391,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         assert (Path(binary).parents[1] / "libexec/aoe-freebuf-tmux").samefile(binary)
         assert aoe("outdated").stdout.strip() == "No plugins can be updated through AoE."
         for plugin, metadata in expected.items():
-            versions = featured[plugin]["versions"]
-            latest = max(versions, key=version_key)
-            assert metadata == {
-                "version": latest,
-                "treeHash": versions[latest],
-                "source": featured[plugin]["source"],
-            }, (plugin, metadata)
-            assert managed[plugin].split()[:3] == [plugin, latest, "featured"], managed[plugin]
+            assert managed[plugin].split()[:3] == [plugin, metadata["version"], "featured"], managed[plugin]
             state = "enabled" if plugin in approved else "needs approval"
             assert managed[plugin].endswith(state), managed[plugin]
             root = catalog / "plugins" / plugin

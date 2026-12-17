@@ -392,7 +392,18 @@ pkgs.runCommand "check-hermes-agent"
     sys.path.append(sys.argv.pop(1))
     sys.path.insert(0, sys.argv.pop(1))
     import pytest
-    raise SystemExit(pytest.main(sys.argv[1:]))
+
+    class InstalledTestFixtures:
+        @pytest.fixture(autouse=True)
+        def scratch_prune_spawns(self, monkeypatch):
+            # Keep detached cleanup out of installed tests, as upstream conftest does.
+            import hermes_constants_scratch_detach
+            spawned = []
+            monkeypatch.setattr(hermes_constants_scratch_detach, "spawn_prune",
+                                lambda scratch, **_who_collects: spawned.append(scratch))
+            return spawned
+
+    raise SystemExit(pytest.main(sys.argv[1:], plugins=[InstalledTestFixtures()]))
     """
     with tempfile.TemporaryDirectory(prefix="hermes-installed-delta-") as temporary:
         root = Path(temporary)
