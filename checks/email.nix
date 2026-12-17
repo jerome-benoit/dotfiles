@@ -690,6 +690,7 @@ pkgs.runCommandLocal "check-email-accounts"
     assert primary["imap"]["starttls"] is False
     assert primary["smtp"]["server"] == "smtps://smtp.example.invalid:465"
     assert primary["smtp"]["starttls"] is False
+    assert primary["message"]["send"]["save-copy"] is True
 
     assert secondary["default"] is False
     assert secondary["imap"]["server"] == "imap://starttls.example.invalid:143"
@@ -700,6 +701,7 @@ pkgs.runCommandLocal "check-email-accounts"
         "/home/email-test/.config/sops-nix/secrets/email-secondary-password",
     ]
     assert "smtp" not in secondary
+    assert "save-copy" not in secondary.get("message", {}).get("send", {})
 
     work = config["accounts"]["work"]
     assert work["default"] is False
@@ -728,6 +730,7 @@ pkgs.runCommandLocal "check-email-accounts"
     assert "imap" not in work
     assert "smtp" not in work
     assert "maildir" not in work
+    assert "save-copy" not in work.get("message", {}).get("send", {})
     gmail = config["accounts"]["gmail"]
     assert gmail["email"] == "email-test-gmail@example.invalid"
     assert gmail["email"] != primary["email"]
@@ -736,6 +739,7 @@ pkgs.runCommandLocal "check-email-accounts"
     assert gmail["gmail"]["user-id"] == "me"
     assert gmail["gmail"]["auth"]["token"]["command"] == ["ortie", "token", "show", "-a", "gmail"]
     assert not any(backend in gmail for backend in ("imap", "smtp", "maildir"))
+    assert "save-copy" not in gmail.get("message", {}).get("send", {})
     with open(sys.argv[4], "rb") as handle:
         work_config = tomllib.load(handle)
     assert {name for name, account in work_config["accounts"].items() if account.get("default")} == {"work"}
@@ -763,6 +767,11 @@ pkgs.runCommandLocal "check-email-accounts"
         ))
         account = next(a for a in report["accounts"] if a["name"] == "primary")
         assert set(account["backends"]) == expected, account
+        with open(path, "rb") as handle:
+            settings = tomllib.load(handle)["accounts"]["primary"]
+        assert settings.get("message", {}).get("send", {}).get("save-copy") == (
+            "Sent" if "maildir" in expected else None
+        )
         print("SMTP_STORAGE_OK:", ",".join(sorted(expected)))
     PY
     python ${./email-credentials.py} "$credentialConfig" 'synthetic space $HOME;literal'

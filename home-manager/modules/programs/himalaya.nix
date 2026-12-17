@@ -26,6 +26,7 @@ in
       let
         account = config.accounts.email.accounts.${name};
         enabled = account.enable && account.himalaya.enable;
+        sent = account.folders.sent;
       in
       {
         himalaya = {
@@ -35,6 +36,19 @@ in
               email = account.address;
               display-name = lib.mkIf (account.realName != null) account.realName;
             }
+            ++
+              lib.optional (enabled && account.smtp != null && (account.imap != null || account.maildir != null))
+                {
+                  # Gmail and Microsoft Graph already file sent mail.
+                  message.send.save-copy = lib.mkDefault (
+                    if sent != null then
+                      sent
+                    else if account.imap != null then
+                      true
+                    else
+                      "Sent"
+                  );
+                }
             ++ lib.optional (enabled && account.passwordCommand != null) (
               # Workaround: Home Manager joins credential argv without shell quoting.
               # Remove when its Himalaya renderer preserves command arguments.
