@@ -322,6 +322,11 @@ pkgs.runCommand "check-hermes-agent"
             "test_dead_cwd_runs_in_fallback_and_reports_it_once",
             "test_terminal_tool_recovers_a_dead_session_cwd_with_a_model_notice",
         ],
+        "tui_gateway/test_served_profile_child_env.py": [
+            "test_model_driving_children_carry_the_served_profiles_provider_key",
+            "test_a_dashboard_chat_for_another_profile_starts_with_none_of_the_launch_profiles_residue",
+            "test_a_scope_stamped_for_another_profile_names_the_home_and_its_scrub_policy",
+        ],
         "agent/test_redact_secret_sources_lifecycle.py": [
             "test_removed_routed_source_releases_mask",
             "test_startup_publish_leaves_the_redact_secrets_bridge_in_charge",
@@ -369,6 +374,10 @@ pkgs.runCommand "check-hermes-agent"
         "persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py": [
             "test_ghost_sweep_keeps_the_reset_ancestor_of_a_kept_compression_segment",
             "test_ghost_sweep_keeps_a_compression_parent_whose_continuation_the_conversation_rule_kept",
+        ],
+        "persistence_sqlite/core/test_holder_lock_bounds.py": [
+            "test_checkpoint_is_skipped_instead_of_waiting_on_a_held_writer_mutex",
+            "test_read_degraded_to_the_writer_connection_refuses_contention",
         ],
     }
     if sys.platform == "linux":

@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent ae47e762547e0035d13645e7b0b342e933ada200
+# base: NousResearch/hermes-agent 92e64d35744ceffeb228e0d65848ff5297c2030a
 # prerequisites: hermes-agent-prune-consistency.patch (Python service)
 # intent: publish the generated TypeScript and OpenRPC contract for the carried prune fix.
 # upstream: none (generated from the carried prune fix).
