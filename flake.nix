@@ -116,7 +116,7 @@
             {
               pname,
               version,
-              debianRevision,
+              debianRevision ? null,
               patch,
               name ? patch,
               hash,
