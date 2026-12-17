@@ -339,6 +339,107 @@ let
   explicitMaildirConfiguration = smtpOnlyConfiguration.extendModules {
     modules = [ { accounts.email.accounts.primary.maildir = lib.mkDefault { path = "explicit"; }; } ];
   };
+  sentCopyMaildirConfiguration = explicitMaildirConfiguration.extendModules {
+    modules = [
+      { accounts.email.accounts.primary.himalaya.settings.message.send.save-copy = "Stored"; }
+    ];
+  };
+  sentCopyJmapConfiguration = smtpOnlyConfiguration.extendModules {
+    modules = [
+      {
+        accounts.email.accounts.primary = {
+          folders.sent = lib.mkForce "Sent Items";
+          jmap.sessionUrl = "https://jmap.example.invalid/.well-known/jmap";
+        };
+      }
+    ];
+  };
+  sentFolderConfiguration = configuration.extendModules {
+    modules = [ { accounts.email.accounts.primary.folders.sent = lib.mkForce "Sent Items"; } ];
+  };
+  sentAliasConfiguration = sentFolderConfiguration.extendModules {
+    modules = [
+      {
+        accounts.email.accounts.primary.himalaya.settings.mailbox.alias = {
+          SENT = "Archive/Envoyés";
+          saved = "Archive/Saved";
+        };
+      }
+    ];
+  };
+  canonicalSentAliasConfiguration = sentAliasConfiguration.extendModules {
+    modules = [
+      { accounts.email.accounts.primary.himalaya.settings.mailbox.alias.sent = "Canonical Sent"; }
+    ];
+  };
+  withSentCopySettings =
+    settings:
+    sentFolderConfiguration.extendModules {
+      modules = [ { accounts.email.accounts.primary.himalaya.settings = settings; } ];
+    };
+  preferredStorageConfigs =
+    lib.mapAttrs (backend: settings: withSentCopySettings { ${backend} = settings; })
+      {
+        maildir.root = "/home/email-test/Maildir";
+        mbox.root = "/home/email-test/Mbox";
+        pimdir.root = "/home/email-test/Pimdir";
+        jmap.server = "https://jmap.example.invalid/.well-known/jmap";
+        gmail.auth.token.command = [ "false" ];
+        msgraph.auth.token.command = [ "false" ];
+      };
+  stockM2dirConfiguration = withSentCopySettings { m2dir.root = "/home/email-test/M2dir"; };
+  withHimalayaPackage =
+    package:
+    sentFolderConfiguration.extendModules {
+      modules = [ { programs.himalaya.package = lib.mkDefault package; } ];
+    };
+  stockPackageConfiguration = withHimalayaPackage pkgs.himalaya;
+  pathPackageConfiguration = withHimalayaPackage "${pkgs.himalaya}";
+  explicitStockCopyConfiguration = stockPackageConfiguration.extendModules {
+    modules = [
+      { accounts.email.accounts.primary.himalaya.settings.message.send.save-copy = "Explicit Sent"; }
+    ];
+  };
+  withHimalayaOverlay =
+    base: override:
+    base.extendModules {
+      modules = [ { nixpkgs.overlays = [ (_: prev: { himalaya = override prev; }) ]; } ];
+    };
+  replacementPackageConfiguration = withHimalayaPackage pkgs.hello;
+  replacementOverlayConfiguration = withHimalayaOverlay sentFolderConfiguration (prev: prev.hello);
+  m2dirCargoOverrides = [
+    { cargoBuildFeatures = [ "m2dir" ]; }
+    { cargoBuildFlags = [ "--features=m2dir" ]; }
+  ];
+  primarySaveCopy =
+    c: c.config.accounts.email.accounts.primary.himalaya.settings.message.send.save-copy or null;
+  standardStorageConfiguration = sentFolderConfiguration.extendModules {
+    modules = [
+      {
+        accounts.email.accounts.primary = {
+          maildir.path = "unused-maildir";
+          jmap.sessionUrl = "https://jmap.example.invalid/.well-known/jmap";
+        };
+      }
+    ];
+  };
+  overriddenPackageConfiguration = withHimalayaPackage null;
+  disabledSentCopyConfiguration = sentAliasConfiguration.extendModules {
+    modules = [
+      { accounts.email.accounts.primary.himalaya.settings.message.send.save-copy = lib.mkDefault false; }
+    ];
+  };
+  globalSentAliasConfiguration = configuration.extendModules {
+    modules = [ { programs.himalaya.settings.mailbox.alias.SENT = "Sent Items"; } ];
+  };
+  emptySentAliasConfiguration = globalSentAliasConfiguration.extendModules {
+    modules = [
+      { accounts.email.accounts.primary.himalaya.settings.mailbox.alias.sent = ""; }
+    ];
+  };
+  globalSentCopyConfiguration = sentFolderConfiguration.extendModules {
+    modules = [ { programs.himalaya.settings.message.send.save-copy = false; } ];
+  };
   withGraphDefinition =
     definition:
     configuration.extendModules {
@@ -610,8 +711,34 @@ assert builtins.all (
   && specs.work.accounts.email.accounts.work.primary
 ) localEmailContracts;
 assert !(disabledApprovedConfiguration.config.xdg.configFile ? "ortie/config.toml");
+assert primarySaveCopy sentFolderConfiguration == "sent";
+assert primarySaveCopy stockM2dirConfiguration == "sent";
+assert primarySaveCopy disabledSentCopyConfiguration == false;
+assert primarySaveCopy globalSentCopyConfiguration == null;
+assert overriddenPackageConfiguration.config.programs.himalaya.package == null;
+assert primarySaveCopy overriddenPackageConfiguration == null;
+assert stockPackageConfiguration.config.programs.himalaya.package.drvPath == pkgs.himalaya.drvPath;
+assert primarySaveCopy stockPackageConfiguration == null;
+assert pathPackageConfiguration.config.programs.himalaya.package == "${pkgs.himalaya}";
+assert primarySaveCopy pathPackageConfiguration == null;
+assert primarySaveCopy explicitStockCopyConfiguration == "Explicit Sent";
+assert
+  replacementPackageConfiguration.config.programs.himalaya.package.drvPath == pkgs.hello.drvPath;
+assert primarySaveCopy replacementPackageConfiguration == null;
+assert
+  replacementOverlayConfiguration.config.programs.himalaya.package.drvPath == pkgs.hello.drvPath;
+assert primarySaveCopy replacementOverlayConfiguration == null;
+assert lib.all (
+  cargoArgs:
+  let
+    override = prev: prev.himalaya.overrideAttrs (_: cargoArgs);
+    c = withHimalayaOverlay stockM2dirConfiguration override;
+  in
+  c.config.programs.himalaya.package.drvPath == (override pkgs).drvPath && primarySaveCopy c == null
+) m2dirCargoOverrides;
 pkgs.runCommandLocal "check-email-accounts"
   {
+    __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
     inherit himalayaConfig;
     brokerConfigs = map (
       c: c.config.xdg.configFile."ortie/config.toml".source
@@ -634,8 +761,26 @@ pkgs.runCommandLocal "check-email-accounts"
     smtpOnlyConfig = smtpOnlyConfiguration.config.xdg.configFile."himalaya/config.toml".source;
     explicitMaildirConfig =
       explicitMaildirConfiguration.config.xdg.configFile."himalaya/config.toml".source;
+    sentCopyConfigs = builtins.toJSON (
+      lib.mapAttrs (_: c: c.config.xdg.configFile."himalaya/config.toml".source) (
+        {
+          maildir = sentCopyMaildirConfiguration;
+          jmap = sentCopyJmapConfiguration;
+          folder = sentFolderConfiguration;
+          alias = sentAliasConfiguration;
+          canonicalAlias = canonicalSentAliasConfiguration;
+          disabled = disabledSentCopyConfiguration;
+          globalAlias = globalSentAliasConfiguration;
+          emptyAlias = emptySentAliasConfiguration;
+          globalCopy = globalSentCopyConfiguration;
+          standardStorage = standardStorageConfiguration;
+          stockM2dir = stockM2dirConfiguration;
+        }
+        // lib.mapAttrs' (backend: lib.nameValuePair "preferred-${backend}") preferredStorageConfigs
+      )
+    );
     nativeBuildInputs = [
-      pkgs.himalaya
+      cfg.programs.himalaya.package
       pkgs.ortie
       pkgs.python3
     ];
@@ -690,6 +835,7 @@ pkgs.runCommandLocal "check-email-accounts"
     assert primary["imap"]["starttls"] is False
     assert primary["smtp"]["server"] == "smtps://smtp.example.invalid:465"
     assert primary["smtp"]["starttls"] is False
+    assert "save-copy" not in primary.get("message", {}).get("send", {})
 
     assert secondary["default"] is False
     assert secondary["imap"]["server"] == "imap://starttls.example.invalid:143"
@@ -700,6 +846,7 @@ pkgs.runCommandLocal "check-email-accounts"
         "/home/email-test/.config/sops-nix/secrets/email-secondary-password",
     ]
     assert "smtp" not in secondary
+    assert "save-copy" not in secondary.get("message", {}).get("send", {})
 
     work = config["accounts"]["work"]
     assert work["default"] is False
@@ -728,6 +875,7 @@ pkgs.runCommandLocal "check-email-accounts"
     assert "imap" not in work
     assert "smtp" not in work
     assert "maildir" not in work
+    assert "save-copy" not in work.get("message", {}).get("send", {})
     gmail = config["accounts"]["gmail"]
     assert gmail["email"] == "email-test-gmail@example.invalid"
     assert gmail["email"] != primary["email"]
@@ -736,6 +884,7 @@ pkgs.runCommandLocal "check-email-accounts"
     assert gmail["gmail"]["user-id"] == "me"
     assert gmail["gmail"]["auth"]["token"]["command"] == ["ortie", "token", "show", "-a", "gmail"]
     assert not any(backend in gmail for backend in ("imap", "smtp", "maildir"))
+    assert "save-copy" not in gmail.get("message", {}).get("send", {})
     with open(sys.argv[4], "rb") as handle:
         work_config = tomllib.load(handle)
     assert {name for name, account in work_config["accounts"].items() if account.get("default")} == {"work"}
@@ -763,7 +912,136 @@ pkgs.runCommandLocal "check-email-accounts"
         ))
         account = next(a for a in report["accounts"] if a["name"] == "primary")
         assert set(account["backends"]) == expected, account
+        with open(path, "rb") as handle:
+            settings = tomllib.load(handle)["accounts"]["primary"]
+        assert "save-copy" not in settings.get("message", {}).get("send", {})
         print("SMTP_STORAGE_OK:", ",".join(sorted(expected)))
+    PY
+    python - "$explicitMaildirConfig" "$sentCopyConfigs" <<'PY'
+    import json
+    import socketserver
+    import subprocess
+    import sys
+    import tempfile
+    import threading
+    import tomllib
+    from pathlib import Path
+
+    def load(path):
+        return tomllib.loads(Path(path).read_text())
+
+    def save_copy(account):
+        return account.get("message", {}).get("send", {}).get("save-copy")
+
+    configs = {name: load(path) for name, path in json.loads(sys.argv[2]).items()}
+    accounts = {name: cfg["accounts"]["primary"] for name, cfg in configs.items()}
+    for name, folder in [
+        ("folder", "Sent Items"),
+        ("alias", "Archive/Envoyés"),
+        ("canonicalAlias", "Canonical Sent"),
+    ]:
+        aliases = accounts[name]["mailbox"]["alias"]
+        assert {k: v for k, v in aliases.items() if k.lower() == "sent"} == {"sent": folder}
+        assert save_copy(accounts[name]) == "sent"
+    assert accounts["alias"]["mailbox"]["alias"]["saved"] == "Archive/Saved"
+    assert save_copy(accounts["disabled"]) is False
+    assert configs["globalAlias"]["mailbox"]["alias"] == {"sent": "Sent Items"}
+    assert save_copy(accounts["globalAlias"]) == "sent"
+    assert save_copy(accounts["emptyAlias"]) is None
+    assert save_copy(configs["globalCopy"]) is False
+    assert save_copy(accounts["globalCopy"]) is None
+    assert set(accounts["jmap"]) >= {"jmap", "smtp"}
+    assert "maildir" not in accounts["jmap"]
+    assert save_copy(accounts["jmap"]) is None
+    for backend in ("maildir", "mbox", "pimdir", "jmap", "gmail", "msgraph"):
+        account = accounts[f"preferred-{backend}"]
+        assert {"imap", "smtp", backend} <= set(account)
+        assert save_copy(account) is None, backend
+    assert not ({"maildir", "jmap"} & set(accounts["standardStorage"]))
+    assert save_copy(accounts["standardStorage"]) == "sent"
+    assert save_copy(accounts["stockM2dir"]) == "sent"
+
+    deliveries = []
+
+    class SmtpSink(socketserver.StreamRequestHandler):
+        def handle(self):
+            self.connection.settimeout(5)
+            self.wfile.write(b"220 localhost synthetic SMTP\r\n")
+            while line := self.rfile.readline():
+                command = line.split()[0].upper()
+                if command in (b"EHLO", b"HELO", b"MAIL", b"RCPT"):
+                    self.wfile.write(b"250 OK\r\n")
+                elif command == b"DATA":
+                    self.wfile.write(b"354 End with a dot\r\n")
+                    message = []
+                    while (line := self.rfile.readline()) not in (b".\r\n", b""):
+                        message.append(line)
+                    if not line:
+                        return
+                    deliveries.append(b"".join(message))
+                    self.wfile.write(b"250 Delivered\r\n")
+                elif command == b"QUIT":
+                    self.wfile.write(b"221 Bye\r\n")
+                    return
+                else:
+                    self.wfile.write(b"500 Unsupported\r\n")
+
+    with socketserver.TCPServer(("127.0.0.1", 0), SmtpSink) as server, tempfile.TemporaryDirectory() as directory:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        root = Path(directory) / "mail"
+        config_path = Path(directory) / "himalaya.toml"
+
+        def send(account, subject, *args, succeeds=True):
+            copy = save_copy(account)
+            header = "" if copy is None else f"message.send.save-copy = {json.dumps(copy)}\n"
+            port = server.server_address[1]
+            config_path.write_text(
+                "[accounts.primary]\ndefault = true\nemail = 'sender@example.invalid'\n"
+                f"{header}maildir.root = {json.dumps(str(root))}\n"
+                f"smtp.server = 'smtp://127.0.0.1:{port}'\n"
+            )
+            result = subprocess.run(
+                ["himalaya", "-c", str(config_path), "message", "send", *args],
+                input=f"From: sender@example.invalid\r\nTo: receiver@example.invalid\r\n"
+                      f"Subject: {subject}\r\n\r\nSynthetic mail.\r\n",
+                text=True, capture_output=True, timeout=10,
+            )
+            if succeeds:
+                assert result.returncode == 0, (result.stdout, result.stderr)
+            else:
+                assert result.returncode != 0, (result.stdout, result.stderr)
+                assert "No storage backend is configured" in result.stdout + result.stderr, result
+            assert f"Subject: {subject}\r\n".encode() in deliveries[-1], deliveries
+
+        def maildir(path):
+            for folder in ("cur", "new", "tmp"):
+                (path / folder).mkdir(parents=True)
+
+        def subjects(path):
+            return [
+                next(line for line in message.read_text().splitlines() if line.startswith("Subject: "))
+                for subdir in ("cur", "new") for message in (path / subdir).iterdir()
+            ]
+
+        try:
+            maildir(root)
+            send(load(sys.argv[1])["accounts"]["primary"], "Missing Sent is safe")
+            assert set(p.name for p in root.iterdir()) == {"cur", "new", "tmp"}
+            maildir(root / "Stored")
+            maildir(root / "Manual")
+            copy = accounts["maildir"]
+            send(copy, "Configured copy")
+            send(copy, "Copy skipped", "--no-save")
+            send(copy, "CLI destination", "--save", "Manual")
+            send(copy, "Impossible explicit copy", "--backend", "smtp", "--save", "Manual", succeeds=False)
+            assert subjects(root / "Stored") == ["Subject: Configured copy"]
+            assert subjects(root / "Manual") == ["Subject: CLI destination"]
+            send(copy, "Forced SMTP", "--backend", "smtp")
+        finally:
+            server.shutdown()
+            thread.join()
+    print("SMTP_COPY_OK: only configured and explicitly requested copies stored")
     PY
     python ${./email-credentials.py} "$credentialConfig" 'synthetic space $HOME;literal'
     python ${./email-credentials.py} "$overrideCredentialConfig" 'override space $HOME;literal'

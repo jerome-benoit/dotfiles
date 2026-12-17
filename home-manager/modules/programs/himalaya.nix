@@ -1,16 +1,120 @@
 {
   config,
   lib,
+  pkgs,
   ...
 }:
 
 let
   cfg = config.modules.programs.himalaya;
   email = config.modules.core.email;
+  inherit (config.programs.himalaya) package;
+  globalSettings = config.programs.himalaya.settings;
+
+  # Compare recipes, not names or passthru attributes: an overlay can replace
+  # the source, patches, or effective Cargo flags without changing the version.
+  stockPackage = pkgs.callPackage (pkgs.path + "/pkgs/by-name/hi/himalaya/package.nix") { };
+  matchesPackage =
+    actual: expected:
+    lib.isDerivation actual
+    && actual.drvPath == expected.drvPath
+    && toString actual == toString expected;
+  usesStockRecipe = matchesPackage pkgs.himalaya stockPackage;
+  supportsPatch = stockPackage.version == "2.2.1";
+  managedPackage = stockPackage.overrideAttrs (previousAttrs: {
+    patches = (previousAttrs.patches or [ ]) ++ [
+      ../../../patches/himalaya-smtp-only-save-copy.patch
+    ];
+  });
+  usesManagedPackage =
+    package != null && usesStockRecipe && supportsPatch && matchesPackage package managedPackage;
+
+  # Normalize explicit aliases before Home Manager overlays them on folders.sent.
+  # Prefer explicit lowercase sent, then the first variant in attribute name order.
+  normalizeSentAlias =
+    settings:
+    let
+      aliases = settings.mailbox.alias or { };
+      keys = builtins.filter (key: lib.toLower key == "sent") (builtins.attrNames aliases);
+    in
+    if keys == [ ] || keys == [ "sent" ] then
+      settings
+    else
+      settings
+      // {
+        mailbox = settings.mailbox // {
+          alias = builtins.removeAttrs aliases keys // {
+            sent = aliases.sent or aliases.${builtins.head keys};
+          };
+        };
+      };
+
+  addSentCopyDefault =
+    account: settings:
+    let
+      sentAlias =
+        settings.mailbox.alias.sent or (
+          if account.folders.sent != null then
+            account.folders.sent
+          else
+            globalSettings.mailbox.alias.sent or null
+        );
+      # Home Manager prefers IMAP to standard JMAP and Maildir fields. Freeform
+      # settings can select other storage; the managed build enables these
+      # backends by default, but not m2dir.
+      hasPreferredStorage = builtins.any (backend: (settings.${backend} or null) != null) [
+        "maildir"
+        "mbox"
+        "pimdir"
+        "jmap"
+        "gmail"
+        "msgraph"
+      ];
+    in
+    if
+      account.imap != null
+      && account.smtp != null
+      && !hasPreferredStorage
+      && builtins.isString sentAlias
+      && sentAlias != ""
+      && !(settings ? message.send.save-copy)
+      && (globalSettings.message.send.save-copy or null) == null
+      && usesManagedPackage
+    then
+      lib.recursiveUpdate settings { message.send.save-copy = "sent"; }
+    else
+      settings;
 in
 {
-  options.modules.programs.himalaya = {
-    enable = lib.mkEnableOption "Himalaya configuration";
+  options = {
+    modules.programs.himalaya.enable = lib.mkEnableOption "Himalaya configuration";
+    programs.himalaya.settings = lib.mkOption {
+      apply = settings: if cfg.enable then normalizeSentAlias settings else settings;
+    };
+    accounts.email.accounts = lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule (
+          { name, config, ... }:
+          {
+            options.himalaya.settings = lib.mkOption {
+              # Read the merged input, not this option's applied value.
+              apply =
+                settings:
+                if cfg.enable && config.enable && config.himalaya.enable then
+                  let
+                    normalized = normalizeSentAlias settings;
+                  in
+                  if builtins.elem name email.selectedAccounts then
+                    addSentCopyDefault config normalized
+                  else
+                    normalized
+                else
+                  settings;
+            };
+          }
+        )
+      );
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -90,6 +194,15 @@ in
 
     programs.himalaya = {
       enable = true;
+      # Workaround: Himalaya 2.2.1 attempts a configured copy after SMTP-only delivery.
+      package = lib.mkOverride 1490 (
+        if usesStockRecipe then
+          assert lib.assertMsg supportsPatch
+            "Review himalaya-smtp-only-save-copy.patch and Cargo defaults for this Himalaya version.";
+          managedPackage
+        else
+          pkgs.himalaya
+      );
       settings = {
         downloads-dir = lib.mkDefault config.xdg.userDirs.download;
         envelope.list = {
