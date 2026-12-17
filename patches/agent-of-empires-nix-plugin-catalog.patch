@@ -1,6 +1,8 @@
 # base: agent-of-empires/agent-of-empires 2718a9bb3247b8bfd44943a7c0f1f98ddaca8c07
 # prerequisites: apply agent-of-empires-serve-url-safety.patch first.
 # intent: load read-only Nix-managed plugins and their pinned capability grants without overriding manual installations.
+# upstream: https://github.com/agent-of-empires/agent-of-empires/issues/7264
+# removal: drop the OMP executable check when upstream resolves explicit commands before their arguments.
 diff --git a/aoe-daemon-client/src/error.rs b/aoe-daemon-client/src/error.rs
 index 5ce4050..b362963 100644
 --- a/aoe-daemon-client/src/error.rs
@@ -10003,7 +10005,7 @@ index d7ea238..5846d8e 100644
      };
      // The bundled agent is not a registered tool, so the substring match below would
      // turn its name into the agent that owns its alias. Name it exactly first.
-@@ -444,17 +444,35 @@ fn resolve_host_creation(
+@@ -444,17 +444,34 @@ fn resolve_host_creation(
      };
      let explicit_tool = !body.tool.trim().is_empty() || options.command.is_some();
      if let Some(command) = options.command.as_deref() {
@@ -10022,9 +10024,8 @@ index d7ea238..5846d8e 100644
 +            )
 +            .is_some_and(|agent| agent.allows_session_command_override())
          };
-+        let explicit_nix_omp =
-+            crate::session::Instance::is_omp_launch_command(command) && nix_omp_available();
-+        body.tool = if explicit_nix_omp {
++        let explicit_omp = crate::session::Instance::is_omp_launch_command(command);
++        body.tool = if explicit_omp {
 +            "omp".to_owned()
 +        } else {
 +            match normalize_tool(command) {
@@ -10039,7 +10040,7 @@ index d7ea238..5846d8e 100644
 +        let nix_native_default = body.tool == "omp"
 +            && !config.session.agent_command_override.get(&body.tool)
 +                .is_some_and(|command| !command.trim().is_empty())
-+            && (explicit_nix_omp || nix_omp_available());
++            && nix_omp_available();
          if command.trim().contains(' ')
              && body.command_override.is_empty()
 -            && config.session.resolve_tool_command(&body.tool).is_empty()
@@ -10047,14 +10048,41 @@ index d7ea238..5846d8e 100644
          {
              body.command_override = command.to_owned();
          }
-@@ -688,6 +706,69 @@ fn resolve_host_creation(
+@@ -688,6 +705,96 @@ fn resolve_host_creation(
  mod tests {
      use super::*;
  
 +    #[test]
++    #[ignore = "requires the default Nix plugin catalog"]
++    #[serial_test::serial(hook_base)]
++    fn omp_catalog_default_resolves_by_executable() {
++        let catalog = std::env::var_os("AOE_TEST_DEFAULT_CATALOG").expect("default AoE catalog");
++        let home = tempfile::tempdir().unwrap();
++        let _app = crate::session::test_support::isolate_app_dir_at(home.path());
++        let registry = crate::plugin::registry::PluginRegistry::load_from(
++            &crate::session::config::Config::default(),
++            Ok(home.path().join("plugins")),
++            Some(std::path::Path::new(&catalog)),
++            crate::plugin::featured::FeaturedIndex::load(),
++        );
++        assert!(registry.get("agent-of-empires.omp").is_none());
++        let _registry = crate::plugin::install_owned_test_registry(registry);
++        let command = "omp --model anthropic/claude-sonnet-4-6";
++        let body: CreateSessionBody = serde_json::from_value(serde_json::json!({
++            "path": home.path(), "tool": "", "view": "terminal", "scratch": true
++        })).unwrap();
++        let (body, _) = resolve_host_creation(body, crate::daemon::CliCreationOptions {
++            command: Some(command.into()),
++            ..Default::default()
++        }, None, None, "default").unwrap();
++        assert_eq!(body.tool, "omp");
++        assert_eq!(body.command_override, command);
++    }
++
++    #[test]
 +    #[ignore = "requires a Nix plugin catalog containing OMP and OpenCode"]
 +    #[serial_test::serial(hook_base)]
-+    fn catalog_preserves_omp_cli_and_native_replies() {
++    fn omp_catalog_opt_in_preserves_cli_and_native_replies() {
 +        let catalog = std::env::var_os("AOE_TEST_CATALOG").expect("AoE plugin catalog");
 +        let home = tempfile::tempdir().unwrap();
 +        let _app = crate::session::test_support::isolate_app_dir_at(home.path());
@@ -10090,14 +10118,14 @@ index d7ea238..5846d8e 100644
 +        assert!(matches!(permission_reply(&omp), PermissionReply::CompanionAbsent));
 +        omp.command = "env FOO=1 other omp".into();
 +        assert!(matches!(permission_reply(&omp), PermissionReply::Unavailable));
-+        for command in ["omp --model sonnet", "omp -- 'pi'", "env FOO=1 omp 'pi'"] {
++        for command in ["omp --model anthropic/claude-sonnet-4-6", "omp -- 'pi'", "env FOO=1 omp 'pi'"] {
 +            let body: CreateSessionBody = serde_json::from_value(serde_json::json!({
 +                "path": home.path(), "tool": "", "view": "terminal", "scratch": true
 +            })).unwrap();
 +            let (body, _) = resolve_host_creation(body, crate::daemon::CliCreationOptions {
 +                command: Some(command.into()),
 +                ..Default::default()
-+            }, None, "default").unwrap();
++            }, None, None, "default").unwrap();
 +            assert_eq!(body.tool, "omp");
 +            assert_eq!(body.command_override, command);
 +        }

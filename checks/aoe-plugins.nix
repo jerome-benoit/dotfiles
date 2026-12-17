@@ -167,6 +167,7 @@ let
         checkPhase = ''
           runHook preCheck
           AOE_TEST_CATALOG=${withOmp.aoePluginCatalog} \
+            AOE_TEST_DEFAULT_CATALOG=${grantedByDefault.aoePluginCatalog} \
             PATH=${
               lib.makeBinPath [
                 pkgs.which
@@ -174,7 +175,7 @@ let
               ]
             }:$PATH \
             cargoWithProfile test --locked --package agent-of-empires --lib \
-              catalog_preserves_omp_cli_and_native_replies -- --ignored
+              omp_catalog_ -- --ignored
           cargoWithProfile test --locked --package agent-of-empires --package aoe-daemon-client --lib -- \
             nix_catalog_ plugin::discover::tests ownership_change_ plugin_settings_merge_tests \
             managed_worker_ managed_plugin_refusal plugin_failures_use_fixed_headers \
