@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 92e64d35744ceffeb228e0d65848ff5297c2030a
+# base: NousResearch/hermes-agent 8da18dacdb479943254a637e8597a75c5e1ac27b
 # prerequisites: none
 # intent: preserve whole conversations, report committed batches across interruption, and resume incomplete pruning and transcript cleanup.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/164679 supplies the whole-conversation filter and gateway committed-ID cleanup in this pin.

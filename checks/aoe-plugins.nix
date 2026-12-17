@@ -189,6 +189,8 @@ let
             plugin_resync_invalidates_affected_editors_and_rebinds_unrelated_fields \
             update_check_uses_refreshed_embedded_registry discovery_uses_refreshed_embedded_registry \
             telemetry::plugins::tests server::plugin_status::tests \
+            archive_persist_waits_for_an_in_flight_send \
+            provider_call_endpoint_serves_only_active_declared_calls \
             list_agents_finds_cursor_only_as_cursor_agent \
             --test-threads=1
           cargoWithProfile test --locked --package agent-of-empires --test integration -- \
@@ -203,6 +205,8 @@ let
       npm run test:unit -- \
         src/components/settings/PluginMarketplace.test.tsx \
         src/components/settings/__tests__/{PluginsSettings,PluginJobProgressModal}.test.tsx \
+        src/components/plugin/__tests__/PluginPageView.test.tsx \
+        src/lib/__tests__/pluginBridge.test.ts \
         src/lib/api.test.ts
       runHook postBuild
     '';

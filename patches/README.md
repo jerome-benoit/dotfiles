@@ -151,7 +151,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 ### [`home-manager/modules/development/opencode.nix`](../home-manager/modules/development/opencode.nix)
 
-- **The pinned Desktop hash table lacks the Rune revision in Cargo.lock.** [OpenCode #71891](https://github.com/anomalyco/opencode/pull/71891) selects Rune `3988e624`. Remove the override when the selected source includes that revision's hash.
+- **The pinned Desktop hash table lacks the Rune revision in Cargo.lock.** [OpenCode #71899](https://github.com/anomalyco/opencode/pull/71899) selects Rune `c0afcc3f`. Remove the override when the selected source includes that revision's hash.
 - **An adopted Nix CLI wrapper can execute outside its stage.** See [`opencode-nix-cli-stages.patch`](opencode-nix-cli-stages.patch).
 - **The macOS installer links the CLI to a removable app bundle.** See [`opencode-nix-managed-cli.patch`](opencode-nix-managed-cli.patch).
 

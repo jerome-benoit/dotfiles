@@ -1,4 +1,4 @@
-# base: agent-of-empires/agent-of-empires ad2c074071c2f85c446c9049e3a387c9e479b09d
+# base: agent-of-empires/agent-of-empires 2718a9bb3247b8bfd44943a7c0f1f98ddaca8c07
 # prerequisites: apply agent-of-empires-serve-url-safety.patch first.
 # intent: load read-only Nix-managed plugins and their pinned capability grants without overriding manual installations.
 diff --git a/aoe-daemon-client/src/error.rs b/aoe-daemon-client/src/error.rs
@@ -10118,7 +10118,7 @@ index d7ea238..5846d8e 100644
      #[serial_test::serial]
      fn plugin_owned_override_follows_the_configured_command() {
 diff --git a/src/server/api/sessions/tests.rs b/src/server/api/sessions/tests.rs
-index d9545b2..ae4b88f 100644
+index c1d7cbb..70b091e 100644
 --- a/src/server/api/sessions/tests.rs
 +++ b/src/server/api/sessions/tests.rs
 @@ -9335,6 +9335,7 @@ struct PluginStatusFeed {
@@ -10610,7 +10610,7 @@ index 971247a..632339d 100644
          format!("{provider_id}/{criterion}")
      } else {
 diff --git a/src/tmux/mod.rs b/src/tmux/mod.rs
-index e3964ab..2cd468e 100644
+index 1aa6912..7d0a57a 100644
 --- a/src/tmux/mod.rs
 +++ b/src/tmux/mod.rs
 @@ -74,12 +74,12 @@ pub mod test_support {
@@ -10890,7 +10890,7 @@ index e3964ab..2cd468e 100644
  /// Like [`tmux_command`], but pins `LC_MESSAGES=C` so tmux's connection-failure
  /// messages on stderr stay stable English for callers that match them. tmux's
  /// `client.c` prints `error connecting to <socket> (strerror(errno))` for a
-@@ -5241,6 +5422,129 @@ pub(crate) mod tests {
+@@ -5239,6 +5420,129 @@ pub(crate) mod tests {
          );
      }
  
@@ -11021,7 +11021,7 @@ index e3964ab..2cd468e 100644
      fn socket_from_config_name_accepts_bare_names_only() {
          let named = |n: &str| Some(TmuxSocket::Name(n.to_string()));
 diff --git a/src/tui/app.rs b/src/tui/app.rs
-index 419a6a5..37d54df 100644
+index 387aa33..4011ef0 100644
 --- a/src/tui/app.rs
 +++ b/src/tui/app.rs
 @@ -759,7 +759,15 @@ impl App {
@@ -13518,7 +13518,7 @@ index be47e23..d93e470 100644
  
      /// The basename of the program this launch actually runs, which is the
 diff --git a/src/tui/home/input.rs b/src/tui/home/input.rs
-index c80dc23..ee39949 100644
+index 8013f5d..9f41325 100644
 --- a/src/tui/home/input.rs
 +++ b/src/tui/home/input.rs
 @@ -3391,8 +3391,8 @@ impl HomeView {
@@ -13532,7 +13532,7 @@ index c80dc23..ee39949 100644
                              }
                              PermissionResponseTarget::Declared { session_id, agent } => {
                                  self.execute_declared_permission_response(
-@@ -8139,15 +8139,22 @@ impl HomeView {
+@@ -8145,15 +8145,22 @@ impl HomeView {
              });
              return;
          }
@@ -13559,7 +13559,7 @@ index c80dc23..ee39949 100644
              if let Some(prompt) = snapshot.prompt.clone() {
                  match prompt {
                      aoe_plugin_api::agent_integration::AgentIntegrationPrompt::Approval {
-@@ -8182,7 +8189,6 @@ impl HomeView {
+@@ -8188,7 +8195,6 @@ impl HomeView {
                  }
                  return;
              }
@@ -13567,7 +13567,7 @@ index c80dc23..ee39949 100644
              self.info_dialog = Some(InfoDialog::new(
                  "Integration Unavailable",
                  "The approved provider report has no active prompt. No response was sent.",
-@@ -8190,7 +8196,7 @@ impl HomeView {
+@@ -8196,7 +8202,7 @@ impl HomeView {
              return;
          }
  
@@ -13576,7 +13576,7 @@ index c80dc23..ee39949 100644
              if let Some(dialog) = agent
                  .with_definition(|definition| {
                      definition.permission_response.map(|response| {
-@@ -8211,21 +8217,18 @@ impl HomeView {
+@@ -8217,21 +8223,18 @@ impl HomeView {
                  return;
              }
          }
@@ -13604,7 +13604,7 @@ index c80dc23..ee39949 100644
              &title,
              response.allow_always,
 diff --git a/src/tui/home/mod.rs b/src/tui/home/mod.rs
-index e20ff15..a7fdb40 100644
+index d265c04..6715750 100644
 --- a/src/tui/home/mod.rs
 +++ b/src/tui/home/mod.rs
 @@ -118,7 +118,10 @@ pub(super) struct SessionDeleteDialog {
@@ -13620,10 +13620,10 @@ index e20ff15..a7fdb40 100644
          session_id: String,
          agent: crate::plugin::agent_integration::DeclaredAgent,
 diff --git a/src/tui/home/send.rs b/src/tui/home/send.rs
-index 790767a..7c9f1eb 100644
+index b5f5f80..09a0dc6 100644
 --- a/src/tui/home/send.rs
 +++ b/src/tui/home/send.rs
-@@ -314,10 +314,11 @@ impl HomeView {
+@@ -340,10 +340,11 @@ impl HomeView {
      /// `execute_send_message` performs: this action only makes sense
      /// against an already-live pane showing a prompt, so there is nothing
      /// to revive.
@@ -13636,12 +13636,12 @@ index 790767a..7c9f1eb 100644
      ) {
          if !self.session_feed.native_interaction_available() {
              self.info_dialog = Some(InfoDialog::new(
-@@ -333,15 +334,43 @@ impl HomeView {
+@@ -359,15 +360,43 @@ impl HomeView {
          let Some(inst) = self.get_instance(session_id) else {
              return;
          };
 +        let locked = if target.is_some() {
-+            match inst.lock_for_input_with_row() {
++            match inst.lock_for_input_with_row(None) {
 +                Ok(locked) => Some(locked),
 +                Err(error) => {
 +                    self.info_dialog = Some(InfoDialog::new("Respond Failed", &error.to_string()));
@@ -13685,17 +13685,17 @@ index 790767a..7c9f1eb 100644
              return;
          };
          let Some(tokens) = permission_response_tokens(&response, choice) else {
-@@ -357,12 +386,16 @@ impl HomeView {
+@@ -383,12 +412,16 @@ impl HomeView {
                  return;
              }
          };
--        let _input_lock = match inst.lock_for_input() {
+-        let _input_lock = match inst.lock_for_input(None) {
 -            Ok(lock) => lock,
 -            Err(error) => {
 -                self.info_dialog = Some(InfoDialog::new("Respond Failed", &error.to_string()));
 -                return;
 +        let _input_lock = if locked.is_none() {
-+            match inst.lock_for_input() {
++            match inst.lock_for_input(None) {
 +                Ok(lock) => Some(lock),
 +                Err(error) => {
 +                    self.info_dialog = Some(InfoDialog::new("Respond Failed", &error.to_string()));
@@ -13707,7 +13707,7 @@ index 790767a..7c9f1eb 100644
          };
          if let Err(e) = tmux_session.send_key_tokens(tokens) {
              self.info_dialog = Some(InfoDialog::new(
-@@ -397,7 +430,10 @@ impl HomeView {
+@@ -423,7 +456,10 @@ impl HomeView {
              return;
          };
          if inst.is_structured()
@@ -13720,10 +13720,10 @@ index 790767a..7c9f1eb 100644
                  .declared_agent()
                  .is_some_and(|current| current.same_identity(agent))
 diff --git a/src/tui/home/tests/live_send_mode.rs b/src/tui/home/tests/live_send_mode.rs
-index 10a1c82..a13e19a 100644
+index aa12d0a..ea531bd 100644
 --- a/src/tui/home/tests/live_send_mode.rs
 +++ b/src/tui/home/tests/live_send_mode.rs
-@@ -98,7 +98,7 @@ fn degraded_snapshot_closes_live_send_without_disconnecting_sidebar() {
+@@ -143,7 +143,7 @@ fn degraded_snapshot_closes_live_send_without_disconnecting_sidebar() {
      assert!(env.view.live_send.is_none());
      assert!(!env.view.session_feed.native_interaction_available());
      env.view
@@ -13750,25 +13750,27 @@ index 11cc248..88ab02e 100644
          &mut self,
          stores: CaptureStorage<'_>,
 diff --git a/src/session/instance/ready.rs b/src/session/instance/ready.rs
-index ba39ed3..0b22b08 100644
+index 6e1ec56..cd37a6b 100644
 --- a/src/session/instance/ready.rs
 +++ b/src/session/instance/ready.rs
-@@ -284,6 +284,12 @@ impl Instance {
-     /// hold the returned guard until the send lands. `ensure_pane_ready` takes the same lock, so
-     /// call this after it.
-     pub(crate) fn lock_for_input(&self) -> Result<crate::session::storage::StorageFlock> {
-+        self.lock_for_input_with_row().map(|(lock, _)| lock)
+@@ -287,6 +287,14 @@ impl Instance {
+         &self,
+         expected_generation: Option<u64>,
+     ) -> Result<crate::session::storage::StorageFlock> {
++        self.lock_for_input_with_row(expected_generation)
++            .map(|(lock, _)| lock)
 +    }
 +
 +    pub(crate) fn lock_for_input_with_row(
 +        &self,
++        expected_generation: Option<u64>,
 +    ) -> Result<(crate::session::storage::StorageFlock, Self)> {
          let storage = crate::session::storage::Storage::new(
              &self.effective_profile(),
              self.resolve_file_watch(),
-@@ -297,7 +303,7 @@ impl Instance {
-             row.unproven_native_birth_generation.is_none(),
-             LaunchIndeterminateCause::OwnershipUnproven
+@@ -304,7 +312,7 @@ impl Instance {
+             expected_generation.is_none_or(|generation| generation == row.lifecycle_generation),
+             crate::session::LifecycleReservationError::Superseded
          );
 -        Ok(lock)
 +        Ok((lock, row))
