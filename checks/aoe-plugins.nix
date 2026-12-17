@@ -13,6 +13,7 @@ let
       modules = [
         ../home-manager/modules/core/lib.nix
         ../home-manager/modules/development/aoe.nix
+        ../home-manager/modules/development/omp.nix
         {
           home = {
             username = "aoe-check";
@@ -27,6 +28,10 @@ let
       ];
     }).config;
   configure = settings: (configFor settings).modules.development.aoe.package;
+  ompExtensionPath = ".omp/agent/extensions/agent-of-empires-omp.ts";
+  defaultConfig = configFor { };
+  omp = defaultConfig.modules.development.omp.package;
+  ompExtension = defaultConfig.home.file.${ompExtensionPath}.source;
   accepts = settings: (builtins.tryEval (configFor settings).home.activationPackage.drvPath).success;
   acceptsOptOut =
     package:
@@ -214,6 +219,8 @@ let
   });
 in
 assert empty.aoePluginCatalog == null && empty.aoePlugins == { };
+assert !(builtins.hasAttr ompExtensionPath (configFor { plugins = [ ]; }).home.file);
+assert !(builtins.hasAttr ompExtensionPath (configFor { pluginGrants = { }; }).home.file);
 assert builtins.attrNames subset.aoePlugins == [ github ];
 assert !(builtins.tryEval (toString unknown.aoePluginCatalog)).success;
 assert !(builtins.tryEval (toString unselectedGrant.aoePluginCatalog)).success;
@@ -667,6 +674,50 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                     if hook is not None and hook.exists():
                         shutil.rmtree(hook)
         PY
+        touch "$out"
+      '';
+  aoe-omp-extension =
+    pkgs.runCommand "check-aoe-omp-extension" { nativeBuildInputs = [ pkgs.coreutils ]; }
+      ''
+        export HOME="$TMPDIR/home"
+        export XDG_CONFIG_HOME="$HOME/.config"
+        export XDG_DATA_HOME="$HOME/.local/share"
+        export XDG_CACHE_HOME="$HOME/.cache"
+        export XDG_STATE_HOME="$HOME/.local/state"
+        export AOE_INSTANCE_ID=omp-check
+        export AOE_SESSION_SOURCE=39bb6788-8e44-4df2-8ebf-dcb2552dc476
+        export AOE_INTEGRATION_DIR="$TMPDIR/integration/omp-check"
+        mkdir -p "$HOME/$(dirname ${ompExtensionPath})"
+        ln -s ${ompExtension} "$HOME/${ompExtensionPath}"
+        cat > capture.ts <<'TS'
+        import { readFile } from "node:fs/promises";
+        import { join } from "node:path";
+
+        export default function (pi) {
+          pi.on("session_start", async (_event, ctx) => {
+            const dir = process.env.AOE_INTEGRATION_DIR;
+            const launch = process.env.AOE_SESSION_SOURCE;
+            try {
+              for (let attempt = 0; attempt < 40; attempt++) {
+                const session = await readFile(join(dir, `session_id.''${launch}`), "utf8").catch(() => "");
+                const snapshot = await readFile(join(dir, "integration-agent-of-empires.omp.json"), "utf8")
+                  .then(JSON.parse).catch(() => null);
+                if (session.trim() && snapshot?.provider_session_id === session.trim()
+                    && snapshot.launch_id === launch && snapshot.writer_pid === process.pid) {
+                  console.log("OMP_CAPTURE_OK");
+                  return;
+                }
+                await Bun.sleep(50);
+              }
+            } finally {
+              ctx.shutdown();
+            }
+          });
+        }
+        TS
+        timeout 20 ${lib.getExe omp} --model openai/gpt-5.2 --mode rpc \
+          --extension "$PWD/capture.ts" </dev/null >capture.log 2>&1 || cat capture.log
+        grep -Fx OMP_CAPTURE_OK capture.log || { cat capture.log; exit 1; }
         touch "$out"
       '';
   aoe-plugins-rust = rust;

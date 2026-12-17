@@ -32,6 +32,11 @@ let
   packagePluginEntries = lib.filter (lib.hasPrefix "plugins/") (builtins.attrNames packageEntries);
   grantsFile = packageEntries."grants.json" or null;
   packageGrants = if grantsFile == null then { } else builtins.fromJSON grantsFile.text;
+  ompId = "agent-of-empires.omp";
+  ompPlugin = availablePlugins.${ompId};
+  installOmpExtension =
+    (packageEntries."plugins/${ompId}" or null) == ompPlugin
+    && (packageGrants.${ompId} or null) == ompPlugin.treeHash;
   explicitGrantIds = builtins.attrNames (if cfg.pluginGrants == null then { } else cfg.pluginGrants);
   checkedPluginIds = lib.unique (lib.optionals (cfg.plugins != null) pluginIds ++ explicitGrantIds);
   matchesRecipe =
@@ -172,10 +177,10 @@ in
         state if the package-managed copy takes over. To install a manual copy
         of a package-managed plugin, first deselect its ID, remove any grant
         for it, and switch the daemon to the new generation.
-        Delivery does not install companion agent extensions. After applying the
-        generation, use its binary to run `aoe serve --restart` if the daemon
-        is running, or `aoe serve` otherwise. A TUI left open can relaunch the
-        old binary.
+        The granted OMP plugin supplies its matching extension to the default
+        host OMP profile. Other companion extensions are not installed.
+        Use the new binary to run `aoe serve --restart` for a running daemon,
+        or `aoe serve` otherwise. An open TUI can relaunch the old binary.
         Reminders requires Apple Silicon, macOS 14 or later, and permission to
         access Reminders.
       '';
@@ -299,6 +304,9 @@ in
 
     home = {
       packages = optionalPackages.packages;
+      file.".omp/agent/extensions/agent-of-empires-omp.ts" = lib.mkIf installOmpExtension {
+        source = "${ompPlugin}/omp-extension/index.ts";
+      };
       activation = {
         aoeVerifyCatalog =
           lib.mkIf (cfg.package != null && (cfg.plugins != null || cfg.pluginGrants != null))

@@ -518,23 +518,23 @@ index 6f8cc88..fb88af2 100644
  from pathlib import Path
  
 -__all__ = ["ProfileScope", "canonical_home_key"]
-+__all__ = ["ProfileScope", "bounded_cleanup_io", "canonical_home_key", "cleanup_io_is_bounded"]
++__all__ = ["ProfileScope", "canonical_home_key", "post_commit_maintenance_is_skipped", "skip_post_commit_maintenance"]
 +
-+_bounded_cleanup = ContextVar("bounded_cleanup_io", default=False)
++_skip_post_commit_maintenance = ContextVar("skip_post_commit_maintenance", default=False)
 +
 +
 +@contextmanager
-+def bounded_cleanup_io():
++def skip_post_commit_maintenance():
 +    """Keep prune cleanup from running unrelated post-commit maintenance."""
-+    token = _bounded_cleanup.set(True)
++    token = _skip_post_commit_maintenance.set(True)
 +    try:
 +        yield
 +    finally:
-+        _bounded_cleanup.reset(token)
++        _skip_post_commit_maintenance.reset(token)
 +
 +
-+def cleanup_io_is_bounded() -> bool:
-+    return _bounded_cleanup.get()
++def post_commit_maintenance_is_skipped() -> bool:
++    return _skip_post_commit_maintenance.get()
  
  
  def _canonical_dir(path: Path) -> Path:
@@ -613,7 +613,7 @@ index 3039ef6..7c8c493 100644
  from typing import Any, Callable, Generator, Literal, Optional, Protocol, TypeVar, overload
  
  from hermes_constants import mkdir_under_hermes_home
-+from persistence.core.context import cleanup_io_is_bounded
++from persistence.core.context import post_commit_maintenance_is_skipped
  from persistence.core.io_guard import check_storage_io
  from persistence.sqlite._state.common import escape_like as _escape_like, stat_db_file_identity as _stat_db_file_identity
  from persistence.sqlite._state.holders import read_only_db_uri
@@ -691,7 +691,7 @@ index 3039ef6..7c8c493 100644
 -                if self._write_count % self._FTS_MERGE_EVERY_N_WRITES == 0:
 -                    _try_incremental_merge_fts(self)
 +                # Cleanup owns a bounded write; don't reacquire its mutex for unrelated maintenance.
-+                if not cleanup_io_is_bounded():
++                if not post_commit_maintenance_is_skipped():
 +                    if self._write_count % self._CHECKPOINT_EVERY_N_WRITES == 0:
 +                        self._try_wal_checkpoint()
 +                    if self._write_count % self._FTS_MERGE_EVERY_N_WRITES == 0:
@@ -1056,7 +1056,7 @@ index 42a53bc..78a8a4d 100644
  from hermes_startup_watchdog import report_startup_progress
  from persistence.core.admin import AdminUnsupported, StoreAdmin
  from persistence.core.artifacts import SessionArtifacts
-+from persistence.core.context import bounded_cleanup_io
++from persistence.core.context import skip_post_commit_maintenance
 +from persistence.core.errors import StoreContention
  from persistence.core.identity import SessionId
 -from persistence.housekeeping.maintenance import AUTO_PRUNE_STALE_OPEN_SOURCES, PruneCriteria
@@ -1138,7 +1138,7 @@ index 42a53bc..78a8a4d 100644
 -    except Exception as exc:
 -        exc.__dict__["committed_ids"] = ids
 -        raise
-+@bounded_cleanup_io()
++@skip_post_commit_maintenance()
 +def _finish_prune_cleanup(store, store_home, *, resume_pending=False) -> bool:
 +    """Collect media, then drain transcripts without holding the writer during unlinks."""
 +    with store.maintenance.guard_prune_transcripts() as acquired:
