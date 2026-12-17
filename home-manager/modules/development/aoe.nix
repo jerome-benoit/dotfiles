@@ -37,12 +37,23 @@ let
   installOmpExtension =
     ompPlugin != null
     && (packageEntries."plugins/${ompId}" or null) == ompPlugin
-    && grantsFile ? text
-    && (packageGrants.${ompId} or null) == ompPlugin.treeHash;
+    && catalogMatchesRecipe
+    && grantsMatchRecipe
+    && (builtins.tryEval (packageGrants.${ompId} or null)).value == ompPlugin.treeHash;
   explicitGrantIds = builtins.attrNames (if cfg.pluginGrants == null then { } else cfg.pluginGrants);
   checkedPluginIds = lib.unique (lib.optionals (cfg.plugins != null) pluginIds ++ explicitGrantIds);
   matchesRecipe =
     actual: expected: actual.drvPath == expected.drvPath && toString actual == toString expected;
+  catalogMatchesRecipe =
+    packageCatalog == null
+    || matchesRecipe packageCatalog (pkgs.linkFarm packageCatalog.name packageEntries);
+  grantsMatchRecipe =
+    grantsFile == null
+    || (
+      grantsFile ? text
+      && builtins.isString grantsFile.text
+      && matchesRecipe grantsFile (pkgs.writeText grantsFile.name grantsFile.text)
+    );
   pluginCatalog =
     if unknownPlugins != [ ] then
       throw "aoe: plugins unavailable on ${system}: ${lib.concatStringsSep ", " unknownPlugins}"
@@ -180,8 +191,8 @@ in
         of a package-managed plugin, first deselect its ID, remove any grant
         for it, and switch the daemon to the new generation.
         The granted OMP plugin supplies its matching extension to the default
-        host OMP profile. An enabled OMP companion package takes precedence.
-        Other companion extensions are not installed.
+        OMP profile. An enabled OMP companion package must support sidecar
+        capture. Other companion extensions are not installed.
         Use the new binary to run `aoe serve --restart` for a running daemon,
         or `aoe serve` otherwise. An open TUI can relaunch the old binary.
         Reminders requires Apple Silicon, macOS 14 or later, and permission to
@@ -275,14 +286,8 @@ in
             && packageEntries != null
             && lib.all canonicalCatalogPath (builtins.attrNames packageEntries)
             # Reconstruct the recipes so evaluation checks the files activation will read.
-            && (
-              packageCatalog == null
-              || matchesRecipe packageCatalog (pkgs.linkFarm packageCatalog.name packageEntries)
-            )
-            && (
-              grantsFile == null
-              || (grantsFile ? text && matchesRecipe grantsFile (pkgs.writeText grantsFile.name grantsFile.text))
-            )
+            && catalogMatchesRecipe
+            && grantsMatchRecipe
             && (
               cfg.plugins == null
               || (
@@ -307,20 +312,10 @@ in
 
     home = {
       packages = optionalPackages.packages;
-      file.".omp/agent/extensions/agent-of-empires-omp.ts" = lib.mkIf installOmpExtension {
-        text = ''
-          import { importExtensionModule } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
-          import { getEnabledPlugins } from "@oh-my-pi/pi-coding-agent/extensibility/plugins/loader";
-
-          export default async function (pi) {
-            const cwd = process.cwd();
-            const plugins = await getEnabledPlugins(cwd);
-            if (plugins.some(plugin => plugin.name === "@agent-of-empires/omp-integration")) return;
-
-            const { factory, error } = await importExtensionModule("${ompPlugin}/omp-extension/index.ts", cwd);
-            if (!factory) throw new Error(error ?? "AoE OMP companion has no extension factory");
-            return factory(pi);
-          }
+      file.".omp/agent/extensions/agent-of-empires-omp" = lib.mkIf installOmpExtension {
+        source = pkgs.runCommand "aoe-omp-extension" { } ''
+          install -Dm644 ${./aoe-omp-extension.ts} "$out/index.ts"
+          install -Dm644 ${ompPlugin}/omp-extension/index.ts "$out/companion.ts"
         '';
       };
       activation = {
