@@ -110,20 +110,29 @@
 
       # Workaround: Debian Sources returns 404 for patches required by UnZip.
       # Remove when the pinned Nixpkgs recipe can fetch and apply its patches.
-      unzipOverlay =
-        _: prev:
-        let
-          # Extract the snapshot tarball without depending on UnZip.
-          debian = (prev.fetchzip.override { withUnzip = false; }) {
-            url = "https://snapshot.debian.org/archive/debian/20260810T202458Z/pool/main/u/unzip/unzip_6.0-31.debian.tar.xz";
-            hash = "sha256-+cbTlv5BR5HPH3LbND5Dlr1hc7X/S0eC0vdVBZtQHN8=";
-          };
-        in
-        {
-          unzip = prev.unzip.override {
-            fetchDebianPatch = { patch, ... }: "${debian}/patches/${patch}";
-          };
+      unzipOverlay = _: prev: {
+        unzip = prev.unzip.override {
+          fetchDebianPatch =
+            {
+              pname,
+              version,
+              debianRevision,
+              patch,
+              name ? patch,
+              hash,
+              ...
+            }@args:
+            if pname == "unzip" && version == "6.0" && debianRevision == "31" then
+              # Keep the normalized fixed-output patch paths so downstream substitutes still match.
+              prev.fetchpatch {
+                inherit name hash;
+                url = "https://snapshot.debian.org/archive/debian/20260810T202458Z/pool/main/u/unzip/unzip_6.0-31.debian.tar.xz";
+                decode = "${prev.gnutar}/bin/tar -xO --use-compress-program=${prev.xz}/bin/xz -f - ${prev.lib.escapeShellArg "debian/patches/${patch}"}";
+              }
+            else
+              prev.fetchDebianPatch args;
         };
+      };
 
       unzipPkgs = nixpkgs.lib.mapAttrs (
         _: pkgs: pkgs.appendOverlays [ unzipOverlay ]

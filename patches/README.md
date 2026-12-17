@@ -73,7 +73,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 ### [`flake.nix`](../flake.nix)
 
-- **Debian Sources returns 404 for patches required by UnZip.** Tracked — [nixpkgs PR #596146](https://github.com/NixOS/nixpkgs/pull/596146) (open). Use a hash-pinned Debian Snapshot. Remove the overlay and adapters when the pinned Nixpkgs recipe can fetch and apply its patches.
+- **Debian Sources returns 404 for UnZip 6.0-31 patches.** Tracked — [nixpkgs PR #596146](https://github.com/NixOS/nixpkgs/pull/596146) (open). Fetch the patches from Debian Snapshot without changing their normalized hashes or store paths. Remove the overlay and adapters when the pinned Nixpkgs recipe can fetch and apply its patches.
 
 - **Crush tests hard-code /tmp instead of using the build's temporary directory.** Tracked — [crush #4242](https://github.com/charmbracelet/crush/issues/4242) (open), [crush PR #4267](https://github.com/charmbracelet/crush/pull/4267) (open), [crush PR #4268](https://github.com/charmbracelet/crush/pull/4268) (open). Remove when upstream isolates each test workspace under the configured temporary directory.
 - **Darwin Nheko resolves to insecure olm-3.2.16.** Local — [nheko #1786](https://github.com/Nheko-Reborn/nheko/issues/1786) (open), [nixpkgs PR #334638](https://github.com/NixOS/nixpkgs/pull/334638) (merged `eb9dbcd4`), [nixpkgs PR #338006](https://github.com/NixOS/nixpkgs/pull/338006) (merged `bccb6af5`). Remove when that dependency leaves Nheko's closure or is no longer insecure.
