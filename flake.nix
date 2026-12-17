@@ -127,7 +127,7 @@
               prev.fetchpatch {
                 inherit name hash;
                 url = "https://snapshot.debian.org/archive/debian/20260810T202458Z/pool/main/u/unzip/unzip_6.0-31.debian.tar.xz";
-                decode = "${prev.gnutar}/bin/tar -xO --use-compress-program=${prev.xz}/bin/xz -f - ${prev.lib.escapeShellArg "debian/patches/${patch}"}";
+                decode = "tar -xOJ -f - ${prev.lib.escapeShellArg "debian/patches/${patch}"}";
               }
             else
               prev.fetchDebianPatch args;
