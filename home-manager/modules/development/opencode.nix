@@ -43,7 +43,7 @@ let
           nativeBuildInputs =
             (previousAttrs.nativeBuildInputs or [ ])
             # Workaround: upstream nix/desktop.nix only adds cctools.libtool on Darwin,
-            # but libghostty-vt's libsystem_override.sh invokes xcrun nmedit (anomalyco/opencode#73166).
+            # but libghostty-vt's libsystem_override.sh invokes xcrun nmedit.
             # Remove when upstream provides nmedit in opencode-desktop's Darwin nativeBuildInputs.
             ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin (
               pkgs.runCommandLocal "cctools-nmedit" { } ''

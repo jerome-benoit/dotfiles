@@ -16,6 +16,7 @@ _FREEBUF = _PREFIX + "aoe-freebuf"
 _CRON = _PREFIX + "cron"
 _DESKS = _PREFIX + "desks"
 _REMINDERS = _PREFIX + "reminders"
+_PYTHON_PACKAGING_FILES = ("pyproject.toml", "requirements.txt", "uv.lock", "setup.py", "setup.cfg")
 _PYTHON = ("github", "linear")
 _MANIFEST_ONLY = {"grok", "omp", "opencode"}
 _NPM_ROOTS = {"@types/node", "typescript"}
@@ -220,7 +221,7 @@ def _check_desks_layout(source):
         "desk_terminal/__main__.py",
     ):
         _require(_is_regular_source_file(source / entry), f"Nix Desks package requires a regular source file: {entry}")
-    for file in ("pyproject.toml", "requirements.txt", "uv.lock", "setup.py", "setup.cfg"):
+    for file in _PYTHON_PACKAGING_FILES:
         path = source / file
         _require(not path.exists() and not path.is_symlink(), f"Desks added Python packaging file {file}; review Nix packaging")
 
@@ -438,7 +439,7 @@ def _reminders_contract(source):
     # launcher, and dependency declarations unchanged.
     files = [source / "scripts/write_worker_launcher.py"]
     files.extend(path for path in (source / "src").rglob("*") if not path.is_dir() or path.is_symlink())
-    for file in ("pyproject.toml", "requirements.txt", "uv.lock", "setup.py", "setup.cfg"):
+    for file in _PYTHON_PACKAGING_FILES:
         path = source / file
         if path.exists() or path.is_symlink():
             files.append(path)

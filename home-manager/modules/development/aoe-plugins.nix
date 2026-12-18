@@ -78,6 +78,11 @@ let
         --add-flag "$out/${launcher}"
     '';
 
+  gitGhPath = lib.makeBinPath [
+    pkgs.gitMinimal
+    pkgs.gh
+  ];
+
   pythonWorker =
     name: extraWheels:
     let
@@ -92,10 +97,7 @@ let
           inherit name;
           launcher = ".aoe-build/venv/bin/aoe-${name}-worker";
           hasWheels = true;
-          toolPath = lib.makeBinPath [
-            pkgs.gitMinimal
-            pkgs.gh
-          ];
+          toolPath = gitGhPath;
         };
     };
 
@@ -151,22 +153,11 @@ let
         makeWrapper ${python}/bin/python3 "$out/.aoe-build/bin/desks-worker" \
           --set PYTHONPATH "$out" \
           --set PYTHONDONTWRITEBYTECODE 1 \
-          --prefix PATH : "${
-            lib.makeBinPath [
-              pkgs.gitMinimal
-              pkgs.gh
-            ]
-          }" \
+          --prefix PATH : "${gitGhPath}" \
           --add-flags "-P -s -m desks"
         makeWrapper ${python}/bin/python3 "$out/.aoe-build/bin/desk-terminal" \
           --set PYTHONPATH "$out" \
           --set PYTHONDONTWRITEBYTECODE 1 \
-          --prefix PATH : "${
-            lib.makeBinPath [
-              pkgs.gitMinimal
-              pkgs.gh
-            ]
-          }" \
           --add-flags "-P -s -m desk_terminal"
       '';
     };

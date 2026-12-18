@@ -441,6 +441,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                 await setting("jobs", [])
             elif name == "desks":
                 await setting("desk_build", None)
+                await setting("desk_review", None)
             elif name == "reminders":
                 # Startup checks run before suggestion discovery. Empty lists
                 # and disabled sources avoid accessing macOS Reminders.
@@ -502,6 +503,41 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         if platform == "darwin":
             root = catalog / "plugins/agent-of-empires.reminders"
             assert "remindctl" in probe([root / ".aoe-build/bin/remindctl", "--help"], root)
+
+        desks_root = catalog / "plugins/agent-of-empires.desks"
+        desks_manifest = tomllib.loads((desks_root / "aoe-plugin.toml").read_text())
+        desks_command = desks_manifest["agent_integrations"][0]["command"]
+        sq = chr(39)
+        escaped_catalog = (
+            str(catalog)
+            .replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("$", "\\$")
+            .replace("`", "\\`")
+            .replace(sq, sq + "\\" + sq + sq)
+        )
+        desks_rewritten = desks_command.replace("for d in ", f'for d in "{escaped_catalog}" ', 1)
+        for label, argv in (
+            ("desk-terminal wrapper", [str(desks_root / ".aoe-build/bin/desk-terminal")]),
+            ("desk-terminal catalog integration", ["/bin/sh", "-c", desks_rewritten]),
+        ):
+            with tempfile.TemporaryDirectory() as home:
+                env = probe_env(home)
+                if label.endswith("integration"):
+                    env["PATH"] = "/bin"
+                completed = subprocess.run(
+                    argv,
+                    cwd=home,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                combined = completed.stdout + completed.stderr
+                assert completed.returncode == 1, (label, completed.returncode, combined)
+                assert "needs a terminal" in combined, (label, combined)
+                assert "not installed" not in combined, (label, combined)
 
         class UnixConnection(http.client.HTTPConnection):
             def __init__(self, path):

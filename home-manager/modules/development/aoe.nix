@@ -16,7 +16,7 @@ let
   availablePlugins = import ./aoe-plugins.nix { inherit pkgs; };
   pluginIds =
     if cfg.plugins == null then
-      # The OMP manifest needs a separately installed extension for automatic capture.
+      # Automatic OMP session capture needs the bundled companion extension installed outside Home Manager.
       builtins.attrNames (removeAttrs availablePlugins [ "agent-of-empires.omp" ])
     else
       cfg.plugins;
@@ -179,9 +179,10 @@ in
         of a package-managed plugin, first deselect its ID, remove any grant
         for it, and switch the daemon to the new generation.
         The default catalog allows launching OMP but does not capture its
-        session ID. Select `agent-of-empires.omp` and install the matching OMP
-        extension to enable automatic session ID capture.
-        Home Manager does not install companion extensions.
+        session ID. Select `agent-of-empires.omp` and accept AoE's companion
+        extension offer on the first OMP session (or install it manually) to
+        enable automatic session ID capture. Home Manager does not install
+        companion extensions.
         Use the new binary to run `aoe serve --restart` for a running daemon,
         or `aoe serve` otherwise. An open TUI can relaunch the old binary.
         Reminders requires Apple Silicon, macOS 14 or later, and permission to

@@ -6743,10 +6743,10 @@ index 149223a..d473ac9 100644
          let env = node_env_for(Path::new("/opt/aoe/node/bin/node"));
 diff --git a/src/plugin/nix_catalog.rs b/src/plugin/nix_catalog.rs
 new file mode 100644
-index 0000000..2acf40c
+index 0000000..3ebbce6
 --- /dev/null
 +++ b/src/plugin/nix_catalog.rs
-@@ -0,0 +1,910 @@
+@@ -0,0 +1,982 @@
 +//! Discovery and validation of the package-relative immutable Nix plugin catalog.
 +
 +use std::collections::BTreeMap;
@@ -7154,7 +7154,8 @@ index 0000000..2acf40c
 +    featured: &FeaturedIndex,
 +    grants: &BTreeMap<String, String>,
 +) -> Result<(LoadedPlugin, String)> {
-+    let (manifest, text, tree_hash) = validate_plugin(dir, id, featured)?;
++    let (mut manifest, text, tree_hash) = validate_plugin(dir, id, featured)?;
++    rewrite_catalog_integration_commands(&mut manifest, dir, id);
 +    let plugin = LoadedPlugin {
 +        manifest,
 +        enabled: config.plugins.get(id).is_none_or(|plugin| plugin.enabled),
@@ -7166,6 +7167,33 @@ index 0000000..2acf40c
 +        granted: grants.get(id) == Some(&tree_hash),
 +    };
 +    Ok((plugin, tree_hash))
++}
++
++/// Prepend the Nix catalog root to plugin integration commands that search
++/// AoE's mutable plugin directories for `plugins/<id>/...`, keeping the
++/// on-disk `aoe-plugin.toml` bytes untouched for `tree_hash` attestation.
++fn rewrite_catalog_integration_commands(manifest: &mut PluginManifest, dir: &Path, id: &str) {
++    let Some(catalog_root) = dir.parent().and_then(Path::parent).and_then(Path::to_str) else {
++        return;
++    };
++    let plugin_marker = format!("plugins/{id}/");
++    let escaped = catalog_root
++        .replace('\\', "\\\\")
++        .replace('"', "\\\"")
++        .replace('$', "\\$")
++        .replace('`', "\\`")
++        .replace('\'', "'\\''");
++    let replacement = format!(r#"for d in "{escaped}" "#);
++    for entry in &mut manifest.agent_integrations {
++        let Some(command) = entry.command.as_mut() else {
++            continue;
++        };
++        if command.contains(r#"for d in "$XDG_CONFIG_HOME/agent-of-empires""#)
++            && command.contains(&plugin_marker)
++        {
++            *command = command.replacen("for d in ", &replacement, 1);
++        }
++    }
 +}
 +
 +fn validate_plugin(
@@ -7656,6 +7684,50 @@ index 0000000..2acf40c
 +        super::super::install::remove_owned_tree(&leaf).unwrap();
 +        assert!(std::fs::symlink_metadata(&leaf).is_err());
 +    }
++    #[test]
++    fn nix_catalog_integration_command_resolves_catalog_dir() {
++        let tmp = tempfile::tempdir().unwrap();
++        let catalog = tmp.path().join("aoe-plugin-catalog");
++        let plugin_dir = catalog.join("plugins").join("agent-of-empires.desks");
++        let bin = plugin_dir.join(".aoe-build/bin/desk-terminal");
++        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
++        std::fs::write(&bin, "#!/bin/sh\necho CATALOG_DESKS_OK\n").unwrap();
++        #[cfg(unix)]
++        {
++            use std::os::unix::fs::PermissionsExt;
++            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
++        }
++        let mut manifest = PluginManifest::from_toml_str(
++            r#"
++id = "agent-of-empires.desks"
++name = "Desks"
++version = "0.3.3"
++api_version = 43
++capabilities = ["session.integration"]
++
++[[agent_integrations]]
++tool = "desks"
++display_name = "Desks"
++provider_versions = [">=0.1.0"]
++command = "sh -c 'for d in \"$XDG_CONFIG_HOME/agent-of-empires\" \"$HOME/.config/agent-of-empires\" \"$HOME/.agent-of-empires\"; do p=$d/plugins/agent-of-empires.desks/.aoe-build/bin/desk-terminal; [ -x \"$p\" ] && exec \"$p\"; done; echo The Desks plugin is not installed; exit 1'"
++"#,
++        )
++        .unwrap();
++        rewrite_catalog_integration_commands(&mut manifest, &plugin_dir, "agent-of-empires.desks");
++        let cmd = manifest.agent_integrations[0].command.as_deref().unwrap();
++        assert!(cmd.contains(catalog.to_str().unwrap()), "rewritten command: {cmd}");
++        let empty_home = tmp.path().join("empty-home");
++        std::fs::create_dir_all(&empty_home).unwrap();
++        let out = std::process::Command::new("/bin/sh")
++            .args(["-c", cmd])
++            .env("HOME", &empty_home)
++            .env("XDG_CONFIG_HOME", &empty_home)
++            .output()
++            .unwrap();
++        assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
++        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "CATALOG_DESKS_OK");
++    }
++
 +}
 diff --git a/src/plugin/provider_call.rs b/src/plugin/provider_call.rs
 index 87f77c9..bf65773 100644
