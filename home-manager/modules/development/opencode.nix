@@ -22,6 +22,17 @@ let
       throw "OpenCode Desktop: set modules.development.opencode.desktopPackage to match the selected CLI, or disable enableDesktop. The generated package requires the upstream CLI channel."
     else
       (desktop.override { opencode = cfg.opencodePackage; }).overrideAttrs (previousAttrs: {
+        nativeBuildInputs =
+          (previousAttrs.nativeBuildInputs or [ ])
+          # Workaround: upstream nix/desktop.nix only adds cctools.libtool on Darwin,
+          # but libghostty-vt's libsystem_override.sh invokes `xcrun nmedit` (opencode#73166).
+          # Remove when upstream provides nmedit in opencode-desktop's Darwin nativeBuildInputs.
+          ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin (
+            pkgs.runCommandLocal "cctools-nmedit" { } ''
+              mkdir -p "$out/bin"
+              ln -s ${lib.getExe' pkgs.cctools "nmedit"} "$out/bin/nmedit"
+            ''
+          );
         patches =
           (previousAttrs.patches or [ ])
           # Preserve adopted stages when the process executable resolves into the Nix store.
