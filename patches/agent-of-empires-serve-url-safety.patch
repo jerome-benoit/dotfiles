@@ -1,14 +1,14 @@
-# base: agent-of-empires/agent-of-empires 2718a9bb3247b8bfd44943a7c0f1f98ddaca8c07
+# base: agent-of-empires/agent-of-empires 827bdef0c1c27a7780391c680c98719f06af9fd2
 # prerequisites: no prior patches.
 # intent: keep serve.url consistent: publish atomically (upstream truncates in place) and purge stale URLs before a new PID write (a hard kill leaves one behind).
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/6890 (closed unmerged atomic-write proposal; does not invalidate stale URLs)
 # issues: https://github.com/agent-of-empires/agent-of-empires/issues/6887, https://github.com/agent-of-empires/agent-of-empires/issues/6888
 # removal: remove when upstream publishes serve.url atomically and invalidates it on restart.
 diff --git a/src/cli/serve.rs b/src/cli/serve.rs
-index 5b1a714..414c103 100644
+index b17627b..599be52 100644
 --- a/src/cli/serve.rs
 +++ b/src/cli/serve.rs
-@@ -1921,6 +1921,8 @@ pub async fn run(profile: &str, mut args: ServeArgs, startup: Option<ServeStartu
+@@ -1412,6 +1412,8 @@ pub async fn run(profile: &str, mut args: ServeArgs, startup: Option<ServeStartu
      // Write PID file for non-daemon mode too (so --stop works either way)
      if let Ok(path) = pid_file_path() {
          let _lock = lock_serve_state()?;
@@ -18,7 +18,7 @@ index 5b1a714..414c103 100644
          tracing::debug!(target: "serve.lifecycle", path = %path.display(), pid = std::process::id(), "wrote pid file");
      }
 diff --git a/src/server/startup.rs b/src/server/startup.rs
-index 55baffe..0abaef6 100644
+index 99a5c80..283f067 100644
 --- a/src/server/startup.rs
 +++ b/src/server/startup.rs
 @@ -216,11 +216,7 @@ impl RemoteServeUrl {

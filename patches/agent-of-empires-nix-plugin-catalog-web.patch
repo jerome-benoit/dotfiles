@@ -1,4 +1,4 @@
-# base: agent-of-empires/agent-of-empires 2718a9bb3247b8bfd44943a7c0f1f98ddaca8c07 (web directory)
+# base: agent-of-empires/agent-of-empires 827bdef0c1c27a7780391c680c98719f06af9fd2 (web directory)
 # prerequisites: no prior web patches; the running daemon needs agent-of-empires-nix-plugin-catalog.patch for catalog ownership and discovery badges.
 # intent: show Nix-managed plugin ownership and capability approval in the dashboard, and keep Marketplace discovery independent of the installed list.
 diff --git a/src/components/settings/PluginCard.tsx b/src/components/settings/PluginCard.tsx
@@ -205,19 +205,6 @@ index dbd8dc9..b36f445 100644
  
    useEffect(() => {
      const el = logRef.current;
-diff --git a/src/components/settings/PluginMarketplace.test.tsx b/src/components/settings/PluginMarketplace.test.tsx
-index b918f00..252ff33 100644
---- a/src/components/settings/PluginMarketplace.test.tsx
-+++ b/src/components/settings/PluginMarketplace.test.tsx
-@@ -22,7 +22,7 @@ describe("PluginMarketplace", () => {
-       discover,
-       install: vi.fn(),
-     } as unknown as PluginMarketplaceState;
--    render(<PluginMarketplace market={market} installedSources={new Set()} onOpenDetail={vi.fn()} />);
-+    render(<PluginMarketplace market={market} onOpenDetail={vi.fn()} />);
-     const input = screen.getByTestId("plugins-discover-query");
-     fireEvent.keyDown(input, init);
-     expect(discover).not.toHaveBeenCalled();
 diff --git a/src/components/settings/PluginMarketplace.tsx b/src/components/settings/PluginMarketplace.tsx
 index 305d33b..40e153f 100644
 --- a/src/components/settings/PluginMarketplace.tsx
@@ -704,15 +691,16 @@ index a98d373..04dabcb 100644
        )}
      </div>
 diff --git a/src/components/settings/__tests__/PluginsSettings.test.tsx b/src/components/settings/__tests__/PluginsSettings.test.tsx
-index 43f6ca0..d418cf8 100644
+index 0437cd3..c4ee9f4 100644
 --- a/src/components/settings/__tests__/PluginsSettings.test.tsx
 +++ b/src/components/settings/__tests__/PluginsSettings.test.tsx
 @@ -1,12 +1,16 @@
  // @vitest-environment jsdom
  
  import { beforeEach, describe, expect, it, vi } from "vitest";
+-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 +import { StrictMode } from "react";
- import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
++import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
  
  import type {
 +  DiscoverResult,
@@ -739,17 +727,22 @@ index 43f6ca0..d418cf8 100644
  vi.mock("../../../lib/toastBus", () => ({ reportInfo }));
  
  import { PluginsSettings } from "../PluginsSettings";
-@@ -72,6 +79,9 @@ const EXAMPLE: PluginView = {
+@@ -72,7 +79,13 @@ const EXAMPLE: PluginView = {
    ],
  };
  
+-const list = (plugins: PluginView[] = [STATUS, EXAMPLE]): PluginListResponse => ({ plugins, load_errors: [] });
 +const UNINSTALL_PLAN = { nix_fallback: false, fallback_available: false, epoch: "boot" };
 +const NIX_UNINSTALL_PLAN = { ...UNINSTALL_PLAN, nix_fallback: true, fallback_available: true };
 +
- const list = (plugins: PluginView[] = [STATUS, EXAMPLE], load_errors: string[] = []): PluginListResponse => ({
-   plugins,
-   load_errors,
-@@ -111,7 +121,7 @@ const details = (over: Record<string, unknown> = {}) =>
++const list = (plugins: PluginView[] = [STATUS, EXAMPLE], load_errors: string[] = []): PluginListResponse => ({
++  plugins,
++  load_errors,
++});
+ 
+ const jobResult = (state: "succeeded", tail: string): PluginJobResult =>
+   ({
+@@ -108,7 +121,7 @@ const details = (over: Record<string, unknown> = {}) =>
      detail: { source: "gh:acme/widget", manifest: manifest(), manifest_error: null, release_tags: [], ...over },
    });
  
@@ -758,18 +751,20 @@ index 43f6ca0..d418cf8 100644
    slug: "gh:acme/widget",
    html_url: "https://github.com/acme/widget",
    description: "A widget plugin.",
-@@ -119,8 +129,9 @@ const WIDGET = {
+@@ -116,11 +129,20 @@ const WIDGET = {
    badge: "unvetted",
    suggestions: false,
    install_command: "aoe plugin install gh:acme/widget",
 +  source_avatar_url: "https://github.com/acme.png?size=64",
- };
--const TRACKER = {
++};
 +const TRACKER: PluginDiscoveryResult = {
-   ...WIDGET,
-   slug: "gh:acme/tracker",
-   description: "A tracker plugin.",
-@@ -131,6 +142,7 @@ const TRACKER = {
++  ...WIDGET,
++  slug: "gh:acme/tracker",
++  description: "A tracker plugin.",
++  suggestions: true,
++  install_command: "aoe plugin install gh:acme/tracker",
+ };
+ 
  beforeEach(() => {
    Object.values(api).forEach((fn) => fn.mockReset());
    reportInfo.mockReset();
@@ -777,7 +772,7 @@ index 43f6ca0..d418cf8 100644
    api.fetchPlugins.mockResolvedValue(list());
    api.fetchPluginUpdates.mockResolvedValue({ kind: "ok", updates: [] });
    api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [WIDGET] });
-@@ -140,12 +152,19 @@ beforeEach(() => {
+@@ -130,12 +152,19 @@ beforeEach(() => {
    });
    api.applyPluginUpdate.mockResolvedValue({ kind: "ok", jobId: "job1" });
    api.startPluginInstall.mockResolvedValue({ kind: "ok", jobId: "job1" });
@@ -794,10 +789,10 @@ index 43f6ca0..d418cf8 100644
 +  return toggle;
 +}
 +
- function renderWith(plugins?: PluginView[], loadErrors?: string[]) {
-   if (plugins || loadErrors) api.fetchPlugins.mockResolvedValue(list(plugins, loadErrors));
+ function renderWith(plugins?: PluginView[]) {
+   if (plugins) api.fetchPlugins.mockResolvedValue(list(plugins));
    return render(<PluginsSettings />);
-@@ -167,6 +186,56 @@ describe("installed plugins", () => {
+@@ -149,6 +178,56 @@ describe("installed plugins", () => {
      expect(screen.getByText(/not granted/)).toBeTruthy();
    });
  
@@ -851,12 +846,12 @@ index 43f6ca0..d418cf8 100644
 +    });
 +  });
 +
-   it("styles the dev validation badge as a warning", async () => {
-     renderWith([{ ...EXAMPLE, id: "agent-of-empires.claude", validation: "dev", source: "/src/claude" }]);
-     const badge = await screen.findByTestId("plugin-validation-agent-of-empires.claude");
-@@ -236,6 +305,30 @@ describe("installed plugins", () => {
-     fireEvent.click(await screen.findByLabelText("Enable Agent Status Detection"));
-     expect(await screen.findByText("Dashboard is read-only.")).toBeTruthy();
+   it("disabling the Web dashboard plugin asks first; only Turn off sends the request", async () => {
+     const web = { ...STATUS, id: "aoe.web", name: "Web Dashboard" };
+     renderWith([web]);
+@@ -183,6 +262,30 @@ describe("installed plugins", () => {
+     await waitFor(() => expect(toggle.checked).toBe(true));
+     expect(api.setPluginEnabled).toHaveBeenLastCalledWith("aoe.web", true);
    });
 +
 +  it("keeps update check and toggle failures until their respective retries", async () => {
@@ -885,7 +880,7 @@ index 43f6ca0..d418cf8 100644
  });
  
  describe("detail modal", () => {
-@@ -315,21 +408,26 @@ describe("detail modal", () => {
+@@ -202,21 +305,26 @@ describe("detail modal", () => {
  });
  
  describe("updates", () => {
@@ -926,9 +921,9 @@ index 43f6ca0..d418cf8 100644
    const consentPreview = (over: Record<string, unknown> = {}): PluginUpdatePreviewResult =>
      ({
        kind: "ok",
-@@ -379,6 +477,50 @@ describe("updates", () => {
-     expect(screen.getByTestId("plugin-example.plugin").textContent).toContain("abc1234 → def5678");
-   });
+@@ -258,6 +366,50 @@ describe("updates", () => {
+     await click("plugin-update-example.plugin");
+   }
  
 +  it("ownership change closes a reviewed update and clears its badge", async () => {
 +    const refresh = Promise.withResolvers<{ kind: "ok"; data: PluginListResponse }>();
@@ -974,10 +969,10 @@ index 43f6ca0..d418cf8 100644
 +    expect(screen.queryByTestId(`plugin-update-${EXAMPLE.id}`)).toBeNull();
 +  });
 +
-   it("Check for updates surfaces a per-plugin error", async () => {
-     outdated({ current: "", available: null, needs_update: false, error: "git not found" });
-     renderWith();
-@@ -577,6 +719,81 @@ describe("marketplace", () => {
+   it("a consent-required update discloses the new access and changelog, then applies pinned to its fingerprint", async () => {
+     await openReview(consentPreview());
+     await waitFor(() => expect(api.previewPluginUpdate).toHaveBeenCalledWith("example.plugin"));
+@@ -390,6 +542,81 @@ describe("marketplace", () => {
      await waitFor(() => expect(screen.queryByTestId("plugin-install-consent-modal")).toBeNull());
      await screen.findByTestId("plugin-job-modal");
    });
@@ -1059,24 +1054,25 @@ index 43f6ca0..d418cf8 100644
    it("discloses plugin agent commands when they are the only install access", async () => {
      if (installConsent.kind !== "ok") throw new Error("expected an install consent fixture");
      api.previewPluginInstall.mockResolvedValue({
-@@ -683,33 +900,384 @@ describe("marketplace suggestions badge and filter", () => {
-     expect(api.discoverPlugins).toHaveBeenCalledTimes(1);
+@@ -418,27 +645,680 @@ describe("marketplace", () => {
    });
+ });
  
--  it("drops the install clause from the tooltip of an installed plugin", async () => {
++describe("marketplace suggestions badge and filter", () => {
++  const chip = (slug: string) => screen.queryByTestId(`plugins-suggestions-chip-${slug}`);
++
 +  it("does not offer an install action or command for an installed discovery result", async () => {
-     api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [{ ...TRACKER, badge: "installed" }] });
-     renderWith();
-     await click("plugins-tab-marketplace");
-     await click("plugins-discover");
--    await screen.findByTestId("plugins-discover-result-gh:acme/tracker");
++    api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [{ ...TRACKER, badge: "installed" }] });
++    renderWith();
++    await click("plugins-tab-marketplace");
++    await click("plugins-discover");
 +    const row = await screen.findByTestId("plugins-discover-result-gh:acme/tracker");
 +    expect(within(row).getByText("Installed.")).toBeTruthy();
 +    expect(within(row).queryByRole("button", { name: "Install" })).toBeNull();
 +    expect(within(row).queryByText(TRACKER.install_command)).toBeNull();
-     expect(chip("gh:acme/tracker")?.getAttribute("title")).toBe(
-       "This plugin can suggest Sessions. Turn it on in Settings › Suggestions.",
-     );
++    expect(chip("gh:acme/tracker")?.getAttribute("title")).toBe(
++      "This plugin can suggest Sessions. Turn it on in Settings › Suggestions.",
++    );
 +    await click("plugins-discover-open-gh:acme/tracker");
 +    const detail = await screen.findByTestId("plugin-detail-modal");
 +    expect(within(detail).queryByText(TRACKER.install_command)).toBeNull();
@@ -1128,31 +1124,8 @@ index 43f6ca0..d418cf8 100644
 +    const detail = within(await screen.findByTestId("plugin-detail-modal"));
 +    expect(detail.getByText(conflict)).toBeTruthy();
 +    expect(detail.queryByText(TRACKER.install_command)).toBeNull();
-   });
- 
-   it("a later search wins over a slower deep-link search", async () => {
--    let resolveFirst!: (v: unknown) => void;
-+    const initialSearch = Promise.withResolvers<DiscoverResult>();
-     api.discoverPlugins
--      .mockImplementationOnce(() => new Promise((r) => (resolveFirst = r)))
-+      .mockReturnValueOnce(initialSearch.promise)
-       .mockResolvedValueOnce({ kind: "ok", results: [TRACKER] });
-     render(<PluginsSettings initialMarketplaceFilter="suggestions" />);
-     await waitFor(() => expect(api.discoverPlugins).toHaveBeenCalledTimes(1));
--    fireEvent.keyDown(await screen.findByTestId("plugins-discover-query"), { key: "Enter" });
-+    const query = await screen.findByTestId("plugins-discover-query");
-+    fireEvent.change(query, { target: { value: "tracker" } });
-+    fireEvent.keyDown(query, { key: "Enter" });
-     await screen.findByTestId("plugins-discover-result-gh:acme/tracker");
--    await act(async () => {
--      resolveFirst({ kind: "ok", results: [WIDGET] });
--    });
-+    await act(async () => initialSearch.resolve({ kind: "ok", results: [{ ...WIDGET, suggestions: true }] }));
-+    expect(api.discoverPlugins.mock.calls).toEqual([[""], ["tracker"]]);
-     expect(screen.queryByTestId("plugins-discover-result-gh:acme/widget")).toBeNull();
-     expect(screen.getByTestId("plugins-discover-result-gh:acme/tracker")).toBeTruthy();
-   });
- 
++  });
++
 +  it("does not replace a query submitted before deferred Suggestions discovery", async () => {
 +    api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [TRACKER] });
 +    render(<PluginsSettings initialMarketplaceFilter="suggestions" />);
@@ -1449,12 +1422,8 @@ index 43f6ca0..d418cf8 100644
 +    expect(row.getByText("Installed.")).toBeTruthy();
 +  });
 +
-   it("explains an empty filtered list", async () => {
-     api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [WIDGET] });
-     renderWith();
-@@ -721,27 +1289,314 @@ describe("marketplace suggestions badge and filter", () => {
- });
- 
++});
++
  describe("uninstall and job progress", () => {
 +  const manualOverride = { ...EXAMPLE, nix_fallback: true };
 +  const nixFallback = { ...EXAMPLE, source: null, nix_managed: true, validation: "featured" } satisfies PluginView;
@@ -1770,8 +1739,7 @@ index 43f6ca0..d418cf8 100644
 +    expect(await screen.findByTestId("plugin-uninstall-confirm")).toBeTruthy();
 +    expect(screen.queryByText("Plugin is no longer installed.")).toBeNull();
    });
- 
-   it("shows a failed job's error, bounded tail and actual Daemon-host log path", async () => {
+ });
 diff --git a/src/components/settings/pluginFlows.ts b/src/components/settings/pluginFlows.ts
 index 107502e..da11ae9 100644
 --- a/src/components/settings/pluginFlows.ts
@@ -2099,10 +2067,10 @@ index 107502e..da11ae9 100644
      approveInstall,
      closeConsent: () => setConsent(null),
 diff --git a/src/lib/api.test.ts b/src/lib/api.test.ts
-index bb3e542..7bfbc5f 100644
+index 9d286b6..5170d4d 100644
 --- a/src/lib/api.test.ts
 +++ b/src/lib/api.test.ts
-@@ -62,6 +62,7 @@ const skill = {
+@@ -61,6 +61,7 @@ const skill = {
    content: "",
  };
  const preview = { kind: "consent_required", dismissed: false, consent: { id: "p" } };
@@ -2110,7 +2078,7 @@ index bb3e542..7bfbc5f 100644
  
  describe("project container override serialization", () => {
    it.each([true, false, undefined])("serializes %s without turning inherit into false", async (override) => {
-@@ -756,7 +757,11 @@ const requestCases: RequestCase[] = [
+@@ -788,7 +789,11 @@ const requestCases: RequestCase[] = [
        result: { kind: "ok", jobId: "j" },
      },
    ],
@@ -2123,7 +2091,7 @@ index bb3e542..7bfbc5f 100644
    [
      "GET /api/plugins/jobs/j%2F1?tail=200",
      () => api.fetchPluginJob("j/1"),
-@@ -824,6 +829,34 @@ describe("request shapes", () => {
+@@ -856,6 +861,34 @@ describe("request shapes", () => {
    });
  });
  
@@ -2159,7 +2127,7 @@ index bb3e542..7bfbc5f 100644
    const rows = (mcpAccess?: string) => runtimeJson({ sessions: [{ id: "s1", mcp_access: mcpAccess }] });
  
 diff --git a/src/lib/api.ts b/src/lib/api.ts
-index 75fe45a..adcae6a 100644
+index aae9a4e..a9e0cad 100644
 --- a/src/lib/api.ts
 +++ b/src/lib/api.ts
 @@ -814,6 +814,11 @@ export interface PluginView {
@@ -2195,7 +2163,7 @@ index 75fe45a..adcae6a 100644
    /** The featured index marks the manifest as declaring `[suggestions]`. */
    suggestions: boolean;
    install_command: string;
-@@ -1157,9 +1165,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
+@@ -1160,9 +1168,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
   *  remote moved since the preview) surfaces as a failed job, which the UI
   *  recovers from by re-previewing. */
  export async function applyPluginUpdate(id: string, expectedFingerprint: string | null): Promise<PluginJobStartResult> {
@@ -2209,7 +2177,7 @@ index 75fe45a..adcae6a 100644
  }
  
  /** Structured install disclosure (`POST /api/plugins/install/preview`),
-@@ -1209,28 +1218,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
+@@ -1212,28 +1221,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
   *  read_only / elevation_required is handled by the fetch interceptor). */
  export type PluginJobStartResult = { kind: "ok"; jobId: string } | { kind: "error"; message: string };
  
@@ -2283,7 +2251,7 @@ index 75fe45a..adcae6a 100644
  
  /** A lifecycle job's status, mirroring the Rust `PluginJobStatus` tag. */
 diff --git a/tests/coverage-matrix.json b/tests/coverage-matrix.json
-index 4645029..9f14eb4 100644
+index 01d0c09..d327484 100644
 --- a/tests/coverage-matrix.json
 +++ b/tests/coverage-matrix.json
 @@ -88,6 +88,14 @@
@@ -2301,17 +2269,16 @@ index 4645029..9f14eb4 100644
      {
        "id": "trash.unfinished-recovery",
        "kind": "live-playwright",
-@@ -7248,7 +7256,7 @@
-       "id": "settings.plugins",
+@@ -6921,6 +6929,7 @@
        "kind": "vitest",
        "risk": "high",
--      "description": "Plugin cards show validation, including a warning-styled dev badge. Failed jobs retain their bounded tail and display the actual full-log path on the Daemon host.",
-+      "description": "Plugin cards show validation, including a warning-styled dev badge. A Suggestions deep link shows Marketplace results while installed plugins are still loading. Failed jobs retain their bounded tail and display the actual full-log path on the Daemon host. Job refreshes cannot revert a confirmed toggle; a fresh list reconciles the job and toggle results.",
-       "specs": [
-         "src/components/settings/__tests__/PluginsSettings.test.tsx",
-         "src/components/settings/__tests__/PluginIdentityIcon.test.tsx"
+       "specs": ["src/components/settings/__tests__/PluginsSettings.test.tsx"],
++      "notes": "A Suggestions deep link shows Marketplace results while installed plugins are still loading. Job refreshes cannot revert a confirmed toggle; a fresh list reconciles the job and toggle results.",
+       "components": [
+         "web/src/components/settings/PluginsSettings.tsx",
+         "web/src/components/settings/PluginDetailModal.tsx",
 diff --git a/tests/settings-dialog-escape.spec.ts b/tests/settings-dialog-escape.spec.ts
-index be35fe2..d152aad 100644
+index ab804be..11b1517 100644
 --- a/tests/settings-dialog-escape.spec.ts
 +++ b/tests/settings-dialog-escape.spec.ts
 @@ -18,6 +18,9 @@ const EXAMPLE = {
@@ -2331,10 +2298,10 @@ index be35fe2..d152aad 100644
 +  await page.route(`**${UNINSTALL_PATH}`, (route) =>
 +    route.request().method() === "GET" ? route.fulfill({ json: UNINSTALL_PLAN }) : route.fallback(),
 +  );
-   await page.route("**/api/plugins/details?*", (route) =>
-     route.fulfill({
-       json: {
-@@ -62,7 +68,7 @@ test("Escape dismisses uninstall without uninstalling or leaving Settings", asyn
+   await page.goto("/settings/plugins");
+   await expect(page.getByTestId("plugin-example.plugin")).toBeVisible();
+ });
+@@ -42,7 +48,7 @@ test("Escape dismisses uninstall without uninstalling or leaving Settings", asyn
    await expect(dialog).toBeHidden();
    await expect(page).toHaveURL(/\/settings\/plugins$/);
    await expect(page.getByTestId("plugin-example.plugin")).toBeVisible();
@@ -2343,7 +2310,7 @@ index be35fe2..d152aad 100644
  
    await page.keyboard.press("Escape");
    await expect(page).toHaveURL(/\/$/);
-@@ -127,12 +133,12 @@ test("Escape closes the palette before the underlying uninstall confirmation", a
+@@ -61,13 +67,56 @@ test("Escape closes the palette before the underlying uninstall confirmation", a
    await expect(palette).toBeHidden();
    await expect(uninstall).toBeVisible();
    await expect(page).toHaveURL(/\/settings\/plugins$/);
@@ -2358,13 +2325,7 @@ index be35fe2..d152aad 100644
  
    await page.keyboard.press("Escape");
    await expect(page).toHaveURL(/\/$/);
-@@ -163,7 +169,50 @@ test("About above uninstall keeps Tab focus inside and first Escape closes only
-   await expect(about).toBeHidden();
-   await expect(uninstall).toBeVisible();
-   await expect(page).toHaveURL(/\/settings\/plugins$/);
--  expect(await publishedRequests(page, "/api/plugins/example.plugin/uninstall", "POST")).toEqual([]);
-+  expect(await publishedRequests(page, UNINSTALL_PATH, "PUT")).toEqual([]);
-+});
+ });
 +
 +test("a stale uninstall plan starts no job and requires fresh confirmation", async ({ page }) => {
 +  let plan = { ...UNINSTALL_PLAN, nix_fallback: true, fallback_available: true };
@@ -2407,41 +2368,4 @@ index be35fe2..d152aad 100644
 +  await expect(dialog.getByText(/Nix-managed copy is unavailable/)).toBeVisible();
 +  await expect(dialog.getByText(/Nix-managed copy takes over/)).toBeHidden();
 +  expect(await publishedRequests(page, UNINSTALL_PATH, "PUT")).toHaveLength(1);
- });
- 
- for (const terminal of ["succeeded", "failed", "gone"] as const) {
-@@ -173,8 +222,8 @@ for (const terminal of ["succeeded", "failed", "gone"] as const) {
-     page.on("request", (request) => {
-       if (request.method() === "GET" && new URL(request.url()).pathname === "/api/plugins") pluginReloads++;
-     });
--    await page.route("**/api/plugins/example.plugin/uninstall", (route) =>
--      route.fulfill({ json: { job_id: "example-job" } }),
-+    await page.route(`**${UNINSTALL_PATH}`, (route) =>
-+      route.request().method() === "PUT" ? route.fulfill({ status: 202, json: { job_id: "example-job" } }) : route.fallback(),
-     );
-     await page.route("**/api/plugins/jobs/example-job?*", (route) =>
-       state === "gone"
-@@ -215,6 +264,7 @@ for (const terminal of ["succeeded", "failed", "gone"] as const) {
- 
-     state = terminal;
-     await expect(page.getByTestId("plugin-job-close")).toBeEnabled();
-+    await expect.poll(() => pluginReloads).toBe(1);
-     if (terminal === "succeeded") {
-       await page.keyboard.press("ControlOrMeta+k");
-       const palette = page.getByRole("dialog", { name: "Command palette", exact: true });
-@@ -223,13 +273,12 @@ for (const terminal of ["succeeded", "failed", "gone"] as const) {
-       await page.keyboard.press("Escape");
-       await expect(palette).toBeHidden();
-       await expect(job).toBeVisible();
--      expect(pluginReloads).toBe(0);
-     }
-     await page.keyboard.press("Escape");
-     await expect(job).toBeHidden();
-     await expect(page).toHaveURL(/\/settings\/plugins$/);
--    await expect.poll(() => pluginReloads).toBe(1);
--    expect(await publishedRequests(page, "/api/plugins/example.plugin/uninstall", "POST")).toHaveLength(1);
-+    expect(pluginReloads).toBe(1);
-+    expect(await publishedRequests(page, UNINSTALL_PATH, "PUT")).toHaveLength(1);
-     await page.keyboard.press("Escape");
-     await expect(page).toHaveURL(/\/$/);
-   });
++});

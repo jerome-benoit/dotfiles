@@ -1,12 +1,12 @@
-# base: NousResearch/hermes-agent 8da18dacdb479943254a637e8597a75c5e1ac27b
+# base: NousResearch/hermes-agent df9014d778a53498d6caa23b635a5ae5a13f25b9
 # prerequisites: none (applied to the check source, not the wheel)
 # intent: exercise keep-alive admission, credential attribution and per-attempt timing.
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794 https://github.com/NousResearch/hermes-agent/issues/164087 https://github.com/NousResearch/hermes-agent/issues/164088 https://github.com/NousResearch/hermes-agent/issues/164089 https://github.com/NousResearch/hermes-agent/issues/164090
 # removal: keep these regressions active when retiring the runtime patch; remove the test patch only with equivalent upstream tests and updated check selectors.
-diff --git i/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py w/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py
+diff --git a/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py b/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py
 index e012f77..ac4b1ae 100644
---- i/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py
-+++ w/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py
+--- a/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py
++++ b/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py
 @@ -13,6 +13,7 @@
  Timers never start: ``_fire`` runs the armed callback inline, so no test sleeps.
  """
@@ -54,10 +54,10 @@ index e012f77..ac4b1ae 100644
      assert maybe_upgrade_cache_tier(agent, now=t0 + 240 + 301)  # the first pause past five minutes
      assert _markers(agent) == {"1h"}
      assert _respond(agent, _request("1h"), at=t0 + 600) is None
-diff --git i/tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py w/tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py
+diff --git a/tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py b/tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py
 index d3e0e2d..653a2c2 100644
---- i/tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py
-+++ w/tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py
+--- a/tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py
++++ b/tests/agent/prompt_cache_lifecycle/test_budget_and_caps.py
 @@ -13,6 +13,7 @@ Timers never start: the tests fire the armed callback inline, and the mid-flight
  on a barrier, so nothing sleeps."""
  
@@ -92,10 +92,10 @@ index d3e0e2d..653a2c2 100644
      for key, value in over.items():
          setattr(agent, key, value)
      return agent
-diff --git i/tests/agent/prompt_cache_lifecycle/test_review_round_two.py w/tests/agent/prompt_cache_lifecycle/test_review_round_two.py
+diff --git a/tests/agent/prompt_cache_lifecycle/test_review_round_two.py b/tests/agent/prompt_cache_lifecycle/test_review_round_two.py
 index e2d02c1..2f4df1e 100644
---- i/tests/agent/prompt_cache_lifecycle/test_review_round_two.py
-+++ w/tests/agent/prompt_cache_lifecycle/test_review_round_two.py
+--- a/tests/agent/prompt_cache_lifecycle/test_review_round_two.py
++++ b/tests/agent/prompt_cache_lifecycle/test_review_round_two.py
 @@ -119,14 +119,14 @@ def test_a_late_miss_after_its_run_ended_with_no_successor_still_decides_step_tw
      assert _respond(agent) is None
      warmer._miss_streak = (1, 1)  # an earlier real miss was retried
@@ -115,10 +115,10 @@ index e2d02c1..2f4df1e 100644
      warmer._refresh(run)
      assert warmer._run is None and warmer._spent is not None
      assert warmer.edge_decision(now=warmer._spent.due_at).compact == "due"
-diff --git i/tests/agent/prompt_cache_lifecycle/test_warmer.py w/tests/agent/prompt_cache_lifecycle/test_warmer.py
+diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer.py b/tests/agent/prompt_cache_lifecycle/test_warmer.py
 index f7b5ed2..9941206 100644
---- i/tests/agent/prompt_cache_lifecycle/test_warmer.py
-+++ w/tests/agent/prompt_cache_lifecycle/test_warmer.py
+--- a/tests/agent/prompt_cache_lifecycle/test_warmer.py
++++ b/tests/agent/prompt_cache_lifecycle/test_warmer.py
 @@ -7,6 +7,7 @@ import json
  import logging
  import threading
@@ -162,10 +162,10 @@ index f7b5ed2..9941206 100644
  
  
  def _request():
-diff --git i/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py w/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
+diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py b/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
 index f70d20c..bfe1caa 100644
---- i/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
-+++ w/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
+--- a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
++++ b/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
 @@ -11,6 +11,7 @@ import json
  import os
  import time

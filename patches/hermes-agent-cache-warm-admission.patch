@@ -1,13 +1,13 @@
-# base: NousResearch/hermes-agent 8da18dacdb479943254a637e8597a75c5e1ac27b
+# base: NousResearch/hermes-agent df9014d778a53498d6caa23b635a5ae5a13f25b9
 # prerequisites: none
 # intent: preserve keep-alive admission, credential attribution and cache timing across retries.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/159768 (introduced credential renewal)
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794 (admission); https://github.com/NousResearch/hermes-agent/issues/164087 (401 attribution); https://github.com/NousResearch/hermes-agent/issues/164088 (.env adoption); https://github.com/NousResearch/hermes-agent/issues/164089 (retry timing); https://github.com/NousResearch/hermes-agent/issues/164090 (Nous bearer recovery).
 # removal: remove when upstream preserves retry admission and budgets, adopts .env credentials atomically, attributes 401s before pool recovery, and uses per-attempt cache timing.
-diff --git i/agent/client_lifecycle.py w/agent/client_lifecycle.py
+diff --git a/agent/client_lifecycle.py b/agent/client_lifecycle.py
 index 444a6dc..a17735c 100644
---- i/agent/client_lifecycle.py
-+++ w/agent/client_lifecycle.py
+--- a/agent/client_lifecycle.py
++++ b/agent/client_lifecycle.py
 @@ -799,6 +799,16 @@ class ClientLifecycleMixin:
          if self.api_mode == "anthropic_messages":
              self._try_refresh_anthropic_client_credentials()
@@ -120,10 +120,10 @@ index 444a6dc..a17735c 100644
  
      def _reapply_route_client_config(self, *, route_changed: bool) -> None:
          """Recompute route-derived client kwargs (TLS material, default headers) for ``self.base_url``.
-diff --git i/agent/credential_auth_recovery.py w/agent/credential_auth_recovery.py
+diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.py
 index 285e1d8..153500a 100644
---- i/agent/credential_auth_recovery.py
-+++ w/agent/credential_auth_recovery.py
+--- a/agent/credential_auth_recovery.py
++++ b/agent/credential_auth_recovery.py
 @@ -30,6 +30,7 @@ _MAX_AUTH_REFRESH_ATTEMPTS = 2
  # Immediate retries with a peer-rotated key per Nous 401 episode; past it, the bounded backoff.
  _MAX_FAST_ADOPTIONS = 2
@@ -199,10 +199,10 @@ index 285e1d8..153500a 100644
          return _refresh_after_401(agent, retry, status_code)
  
  
-diff --git i/agent/prompt_cache_lifecycle/warmer.py w/agent/prompt_cache_lifecycle/warmer.py
-index c257d5d..18cd3bf 100644
---- i/agent/prompt_cache_lifecycle/warmer.py
-+++ w/agent/prompt_cache_lifecycle/warmer.py
+diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecycle/warmer.py
+index 63c2662..4bfefa4 100644
+--- a/agent/prompt_cache_lifecycle/warmer.py
++++ b/agent/prompt_cache_lifecycle/warmer.py
 @@ -465,10 +465,15 @@ class PromptCacheWarmer:
              return cache_window(self.agent), self.last_sent_at
  
@@ -501,10 +501,10 @@ index c257d5d..18cd3bf 100644
              client = with_options(max_retries=0, timeout=WARM_REQUEST_TIMEOUT_S)
          kwargs = dict(run.api_kwargs)
          kwargs.pop("stream", None)
-diff --git i/agent/relay_llm.py w/agent/relay_llm.py
+diff --git a/agent/relay_llm.py b/agent/relay_llm.py
 index f6d9206..46696e5 100644
---- i/agent/relay_llm.py
-+++ w/agent/relay_llm.py
+--- a/agent/relay_llm.py
++++ b/agent/relay_llm.py
 @@ -356,8 +356,10 @@ class ManagedLlmStream(Iterator[Any]):
          """Relay's provider callback: run the factory and yield JSON-encoded chunks."""
          run_callback = attempt.run_callback
@@ -532,10 +532,10 @@ index f6d9206..46696e5 100644
              self._callback_error = exc
              raise
          finally:
-diff --git i/agent/turn_api_call.py w/agent/turn_api_call.py
+diff --git a/agent/turn_api_call.py b/agent/turn_api_call.py
 index 43804cf..4cc6b54 100644
---- i/agent/turn_api_call.py
-+++ w/agent/turn_api_call.py
+--- a/agent/turn_api_call.py
++++ b/agent/turn_api_call.py
 @@ -93,6 +93,16 @@ def perform_api_call(
          thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
  
@@ -587,11 +587,11 @@ index 43804cf..4cc6b54 100644
      finally:
          with _bracket:
              if _model_request_active is not None:
-diff --git i/agent/turn_api_error.py w/agent/turn_api_error.py
-index 46b3093..93643d5 100644
---- i/agent/turn_api_error.py
-+++ w/agent/turn_api_error.py
-@@ -156,6 +156,7 @@ def handle_api_error(
+diff --git a/agent/turn_api_error.py b/agent/turn_api_error.py
+index 5b8be2d..5efd5b2 100644
+--- a/agent/turn_api_error.py
++++ b/agent/turn_api_error.py
+@@ -157,6 +157,7 @@ def handle_api_error(
      _recovered, recovered_with_pool = recover_after_classification(
          agent, api_error, classified, _retry, status_code=status_code, error_context=error_context,
          messages=messages, api_messages=api_messages,
@@ -599,10 +599,10 @@ index 46b3093..93643d5 100644
      )
      if _recovered:
          return _verdict("continue")
-diff --git i/agent/turn_recovery.py w/agent/turn_recovery.py
-index 04be098..6aa03cb 100644
---- i/agent/turn_recovery.py
-+++ w/agent/turn_recovery.py
+diff --git a/agent/turn_recovery.py b/agent/turn_recovery.py
+index f68e955..34a8b06 100644
+--- a/agent/turn_recovery.py
++++ b/agent/turn_recovery.py
 @@ -14,12 +14,13 @@ import locale
  import math
  import re
@@ -618,7 +618,7 @@ index 04be098..6aa03cb 100644
  from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
  from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
  from agent.native_compaction import is_native_compaction_rejection, native_compaction_enabled
-@@ -409,11 +410,12 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
+@@ -410,11 +411,12 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
  
  
  def _refresh_credentials_after_401(
@@ -633,7 +633,7 @@ index 04be098..6aa03cb 100644
      for kind, text in outcome.notes:
          _AUTH_REFRESH_NOTES[kind](agent, api_error, text)
      return outcome.refreshed
-@@ -693,13 +695,14 @@ def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bo
+@@ -694,13 +696,14 @@ def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bo
  def recover_after_classification(
      agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *,
      status_code: Optional[int], error_context: Any, messages: list[dict[str, Any]],
@@ -651,7 +651,7 @@ index 04be098..6aa03cb 100644
      format-recovery strips.
      Returns ``(retry_now, recovered_with_pool)``; the latter feeds the Nous rate-limit guard."""
      from agent.conversation_loop import _is_nous_inference_route
-@@ -732,10 +735,18 @@ def recover_after_classification(
+@@ -733,10 +736,18 @@ def recover_after_classification(
              _vlines(agent, "🔐 Nous paid access verified — refreshed runtime credentials and retrying request...")
              return True, False
  
@@ -673,7 +673,7 @@ index 04be098..6aa03cb 100644
      if recovered_with_pool:
          return True, recovered_with_pool
  
-@@ -800,7 +811,9 @@ def recover_after_classification(
+@@ -801,7 +812,9 @@ def recover_after_classification(
              _vlines(agent, "🔕 OAuth subscription doesn't support the 1M-context beta — disabled for this session and retrying...")
              return True, recovered_with_pool
  
@@ -684,10 +684,10 @@ index 04be098..6aa03cb 100644
          return True, recovered_with_pool
  
      if _recover_format_errors(agent, api_error, classified, _retry, messages, api_messages):
-diff --git i/agent/turn_retry_state.py w/agent/turn_retry_state.py
+diff --git a/agent/turn_retry_state.py b/agent/turn_retry_state.py
 index 0699b82..f90384f 100644
---- i/agent/turn_retry_state.py
-+++ w/agent/turn_retry_state.py
+--- a/agent/turn_retry_state.py
++++ b/agent/turn_retry_state.py
 @@ -37,6 +37,7 @@ class TurnRetryState:
      codex_auth_retry_attempted: bool = False
      anthropic_auth_retry_attempted: bool = False

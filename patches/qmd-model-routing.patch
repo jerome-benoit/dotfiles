@@ -1,52 +1,209 @@
-# base: tobi/qmd 335195b753096a232a6a0171ec9c1e11f0d51719
+# base: tobi/qmd b870549e13eb6545ee06dd682f8d4faf7af9ca62
 # prerequisites: qmd-rerank-candidate-cache.patch
 # intent: route models by role, atomically publish HTTP model generations per URL, retry unused-generation cleanup, and redact signed URLs.
 # upstream: https://github.com/tobi/qmd/pull/1169 introduced HTTP(S) Decisions endpoints.
 # upstream: https://github.com/tobi/qmd/issues/1172 tracks HTTP GGUF pulls routed as remote embeddings.
 # removal: remove when upstream routes by role, atomically refreshes isolated and validated HTTP downloads, removes unused generations when cleanup succeeds and retries failures on subsequent downloads, avoids stale inference scores, and redacts signed URLs.
-diff --git a/src/jev.ts b/src/jev.ts
---- a/src/jev.ts
-+++ b/src/jev.ts
-@@ -25,7 +25,8 @@
+diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
+index abe4cf3..c99c6a2 100644
+--- a/src/cli/qmd.ts
++++ b/src/cli/qmd.ts
+@@ -1,4 +1,4 @@
+-import { isBun, openDatabase } from "../db.js";
++import { isBun, isBusyError, openDatabase } from "../db.js";
+ import type { Database, SQLiteValue } from "../db.js";
+ import fastGlob from "fast-glob";
+ import { createCommandProcessor } from "../processors.js";
+@@ -128,7 +128,8 @@ import { parseMetadataFilter, parseMetadataMatch, type MetadataFilter, type Meta
+ import { hasVectorIndex, storedEmbedding } from "../vec-layout.js";
+ import { RemoteEmbedder, isRemoteEmbedModel } from "../remote-embed.js";
+ import { JevReranker, isJevModel } from "../jev.js";
+-import { disposeDefaultLlamaCpp, getDefaultLlamaCpp, setDefaultLlamaCpp, LlamaCpp, withLLMSession, pullModels, DEFAULT_MODEL_CACHE_DIR, resolveEmbedModel, resolveGenerateModel, resolveRerankModel, resolveModels, inspectGgufFile, isDarwinMetalMitigationActive } from "../llm.js";
++import { disposeDefaultLlamaCpp, getDefaultLlamaCpp, setDefaultLlamaCpp, LlamaCpp, withLLMSession, pullModels, DEFAULT_MODEL_CACHE_DIR, resolveEmbedModel, resolveGenerateModel, resolveRerankModel, resolveModels, inspectGgufFile, isDarwinMetalMitigationActive, displayModelUri } from "../llm.js";
++import { inspectHttpModel } from "../http-model-cache.js";
+ import {
+   formatSearchResults,
+   formatDocuments,
+@@ -714,12 +715,16 @@ async function showStatus(): Promise<void> {
+     // hf:org/repo/file.gguf → https://huggingface.co/org/repo
+     const hfLink = (uri: string) => {
+       const match = uri.match(/^hf:([^/]+\/[^/]+)\//);
+-      return match ? `https://huggingface.co/${match[1]}` : uri;
++      return match ? `https://huggingface.co/${match[1]}` : displayModelUri(uri);
+     };
+     const activeModels = resolveModelsForCli();
+     console.log(`\n${c.bold}Models${c.reset}`);
+     console.log(`  Embedding:   ${isRemoteEmbedModel(activeModels.embed) ? "configured remote (not probed; no local download)" : hfLink(activeModels.embed)}`);
+-    console.log(`  Reranking:   ${isJevModel(activeModels.rerank) ? "configured remote TypeSafe (not probed; no local download)" : hfLink(activeModels.rerank)}`);
++    const rerank = activeModels.rerank;
++    const rerankLabel = isJevModel(rerank)
++      ? `configured remote ${rerank.startsWith("typesafe:") ? "TypeSafe" : "decision model"} (not probed; no local download)`
++      : hfLink(rerank);
++    console.log(`  Reranking:   ${rerankLabel}`);
+     console.log(`  Generation:  ${hfLink(activeModels.generate)}`);
+   }
+ 
+@@ -859,7 +864,7 @@ function printGatedItems(gated: GatedItems): void {
+   if (gated.models.length > 0) {
+     console.log(`${c.yellow}Custom models:${c.reset}`);
+     for (const item of gated.models) {
+-      console.log(`  ${c.bold}${item.slot}${c.reset}: ${item.uri}`);
++      console.log(`  ${c.bold}${item.slot}${c.reset}: ${displayModelUri(item.uri)}`);
+     }
+   }
+ }
+@@ -2453,7 +2458,7 @@ function resolveAndValidateConfiguredModels(config: CollectionConfig): { embed:
+   if (isRemoteEmbedModel(models.embed)) new RemoteEmbedder(models.embed, current.embedOptions);
+   else if (current.embedOptions !== undefined) throw new Error("embedOptions requires a remote embedding URI");
+   if (isJevModel(models.rerank)) new JevReranker(models.rerank, current.rerankOptions);
+-  else if (current.rerankOptions !== undefined) throw new Error("rerankOptions requires a remote rerank model (typesafe:model or http[s]://endpoint#model)");
++  else if (current.rerankOptions !== undefined) throw new Error("rerankOptions requires typesafe:model or decisions+http[s]://endpoint#model");
+   return models;
+ }
+ 
+@@ -4150,6 +4155,7 @@ function cosineDistance(a: ArrayLike<number>, b: ArrayLike<number>): number {
+ type CachedModelInspection = {
+   path: string | null;
+   invalid: string[];
++  busy?: boolean;
  };
  
- export function isJevModel(uri: string): boolean {
--  return uri.startsWith("typesafe:") || /^https?:/i.test(uri);
-+  // Plain HTTP(S) model URLs can contain ordinary download fragments.
-+  return uri.startsWith("typesafe:") || /^decisions\+https?:/i.test(uri);
+ function formatModelDiagnosticPath(path: string): string {
+@@ -4177,10 +4183,25 @@ function findCachedModelInspection(model: string): CachedModelInspection {
+     return { path: null, invalid };
+   }
+ 
+-  const inspection = inspectGgufFile(model);
+-  if (inspection.valid) return { path: model, invalid };
+-  if (inspection.exists) invalid.push(`${formatModelDiagnosticPath(model)}: ${inspection.details}`);
+-  return { path: null, invalid };
++  const inspect = (path: string, issue?: string) => {
++    if (issue) {
++      invalid.push(issue);
++      return { path: null, invalid };
++    }
++    const inspection = inspectGgufFile(path);
++    if (inspection.valid) return { path, invalid };
++    if (inspection.exists) invalid.push(`${formatModelDiagnosticPath(path)}: ${inspection.details}`);
++    return { path: null, invalid };
++  };
++  if (/^https?:\/\//i.test(model)) {
++    try {
++      return inspectHttpModel(DEFAULT_MODEL_CACHE_DIR, model, inspect) ?? { path: null, invalid };
++    } catch (error) {
++      if (!isBusyError(error)) throw error;
++      return { path: null, invalid, busy: true };
++    }
++  }
++  return inspect(model);
  }
  
- /** Alias for readability when handling external http[s] decision-model rerank URIs. */
-@@ -44,7 +45,7 @@
+ type EnvOverride = {
+@@ -4206,9 +4227,9 @@ function collectEnvironmentOverrides(activeModels: { embed: string; generate: st
+     if (!raw) return;
+     const configured = configModels[key];
+     const consequence = configured && configured !== raw
+-      ? `set but ignored because index models.${key} is configured as ${configured}`
+-      : `sets the active ${key} model to ${active}; changes embedding/search semantics and may require \`qmd pull\` plus \`qmd embed\``;
+-    overrides.push({ name, value: (key === "embed" && isRemoteEmbedModel(raw)) || (key === "rerank" && /^https?:/i.test(raw)) ? "<remote URI>" : envValueForDisplay(raw), consequence });
++      ? `set but ignored because index models.${key} is configured as ${displayModelUri(configured)}`
++      : `sets the active ${key} model to ${displayModelUri(active)}; changes embedding/search semantics and may require \`qmd pull\` plus \`qmd embed\``;
++    overrides.push({ name, value: (key === "embed" && isRemoteEmbedModel(raw)) || (key === "rerank" && /^https?:/i.test(raw)) ? "<remote URI>" : envValueForDisplay(displayModelUri(raw)), consequence });
+   };
  
- export function parseDecisionModelUri(uri: string): ParsedDecisionModel {
-   if (typeof uri !== "string") {
--    throw new Error("Invalid TypeSafe rerank model (expected typesafe:model or http[s]://endpoint#model)");
-+    throw new Error("Invalid remote rerank URI (expected typesafe:model or decisions+http[s]://endpoint#model)");
-   }
-   if (uri.startsWith("typesafe:")) {
-     const modelId = uri.slice(9);
-@@ -53,6 +54,7 @@
+   add("INDEX_PATH", "overrides the SQLite index path; QMD reads/writes a different database");
+@@ -4287,12 +4308,12 @@ function checkModelDefaults(activeModels: { embed: string; generate: string; rer
+   for (const check of checks) {
+     const envValue = check.envValue?.trim();
+     if (envValue && check.active === envValue) {
+-      notes.push(`${check.role}: env ${check.envName}=${check.active} (default ${check.defaultModel}; might be ok)`);
++      notes.push(`${check.role}: env ${check.envName}=${displayModelUri(check.active)} (default ${check.defaultModel}; might be ok)`);
+     } else if (check.configured && check.configured !== check.defaultModel) {
+-      notes.push(`${check.role}: index ${check.configured} (default ${check.defaultModel}; might be ok)`);
++      notes.push(`${check.role}: index ${displayModelUri(check.configured)} (default ${check.defaultModel}; might be ok)`);
+     } else if (envValue && check.active !== envValue) {
+-      const display = (check.key === "embed" && isRemoteEmbedModel(envValue)) || (check.key === "rerank" && /^https?:/i.test(envValue)) ? "<remote URI>" : envValue;
+-      notes.push(`${check.role}: ${check.envName} is set to ${display} but index config uses ${check.active}`);
++      const display = (check.key === "embed" && isRemoteEmbedModel(envValue)) || (check.key === "rerank" && /^https?:/i.test(envValue)) ? "<remote URI>" : displayModelUri(envValue);
++      notes.push(`${check.role}: ${check.envName} is set to ${display} but index config uses ${displayModelUri(check.active)}`);
      }
-     return Object.freeze({ endpoint: JEV_ENDPOINT, modelId, isTypeSafe: true });
    }
-+  uri = uri.replace(/^decisions\+(?=https?:)/i, "");
-   try {
-     if (!/^https?:\/\//i.test(uri) || uri.length > 4096 || /[\s\x00-\x1f\x7f-\x9f\\]/.test(uri) || /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i.test(uri)) {
-       throw new Error();
-@@ -70,7 +72,7 @@
-       : `${rawHref}/decisions`;
-     return Object.freeze({ endpoint, modelId, isTypeSafe: false });
-   } catch {
--    throw new Error("Invalid remote rerank URI (expected typesafe:model or http[s]://endpoint#model without credentials or query)");
-+    throw new Error("Invalid remote rerank URI (expected typesafe:model or decisions+http[s]://endpoint#model without credentials or query)");
+ 
+@@ -4329,18 +4350,21 @@ function checkModelCache(activeModels: { embed: string; generate: string; rerank
+   const missing: string[] = [];
+   const cached: string[] = [];
+   const invalid: string[] = [];
++  const busy: string[] = [];
+   for (const [model, roles] of unique) {
+-    const label = `${roles.join("+")}: ${model}`;
++    const label = `${roles.join("+")}: ${displayModelUri(model)}`;
+     const inspection = findCachedModelInspection(model);
+     invalid.push(...inspection.invalid.map(detail => `${label} (${detail})`));
+-    if (inspection.path) {
++    if (inspection.busy) {
++      busy.push(label);
++    } else if (inspection.path) {
+       cached.push(label);
+     } else {
+       missing.push(label);
+     }
+   }
+ 
+-  if (missing.length === 0 && invalid.length === 0) {
++  if (missing.length === 0 && invalid.length === 0 && busy.length === 0) {
+     doctorCheck("model cache", true, `${cached.length} active ${cached.length === 1 ? "model is" : "models are"} downloaded and valid GGUF`);
+     return;
+   }
+@@ -4348,13 +4372,14 @@ function checkModelCache(activeModels: { embed: string; generate: string; rerank
+   const parts: string[] = [];
+   if (invalid.length > 0) parts.push(`invalid ${invalid.length}: ${invalid.join("; ")}`);
+   if (missing.length > 0) parts.push(`missing ${missing.length}/${unique.size}: ${missing.join("; ")}`);
++  if (busy.length > 0) parts.push(`cache busy: ${busy.join("; ")}`);
+   const next = invalid.length > 0
+     ? "Next: run `qmd pull --refresh` (or remove the bad cached file)"
+-    : "Next: run `qmd pull`";
++    : missing.length > 0 ? "Next: run `qmd pull`" : "Next: rerun `qmd doctor` after the model refresh finishes";
+   doctorCheck("model cache", false, `${parts.join("; ")}. ${next}`);
+   if (invalid.length > 0) {
+     nextSteps.push("Run `qmd pull --refresh` to replace invalid cached model files, or delete the listed file and rerun `qmd pull`.");
+-  } else {
++  } else if (missing.length > 0) {
+     nextSteps.push("Run `qmd pull` to download missing embedding/generation/reranking models before `qmd embed` or `qmd query`.");
    }
  }
- 
+@@ -5111,15 +5136,10 @@ if (isMain) {
+       await resolveLocalConfigTrust();
+       const refresh = cli.values.refresh === undefined ? false : Boolean(cli.values.refresh);
+       const activeModels = resolveModelsForRuntime();
+-      const models = [
+-        activeModels.embed,
+-        activeModels.generate,
+-        activeModels.rerank,
+-      ];
+       if (isRemoteEmbedModel(activeModels.embed)) console.log("Embedding: configured remote; no local download (not probed)");
+       if (isJevModel(activeModels.rerank)) console.log(activeModels.rerank.startsWith("typesafe:") ? "Reranking: configured remote TypeSafe; no local download (not probed)" : "Reranking: configured remote decision model; no local download (not probed)");
+       console.log(`${c.bold}Pulling models${c.reset}`);
+-      const results = await pullModels(models, {
++      const results = await pullModels(activeModels, {
+         refresh,
+         cacheDir: DEFAULT_MODEL_CACHE_DIR,
+         cli: Boolean(cli.values.progress),
+@@ -5127,7 +5147,9 @@ if (isMain) {
+       for (const result of results) {
+         const size = formatBytes(result.sizeBytes);
+         const note = result.refreshed ? "refreshed" : "cached/checked";
+-        console.log(`- ${result.model} -> ${result.path} (${size}, ${note})`);
++        const label = displayModelUri(result.model);
++        const location = /^https?:\/\//i.test(result.model) ? "" : ` -> ${result.path}`;
++        console.log(`- ${label}${location} (${size}, ${note})`);
+       }
+       break;
+     }
 diff --git a/src/db.ts b/src/db.ts
+index 86b5b2f..5f24458 100644
 --- a/src/db.ts
 +++ b/src/db.ts
-@@ -115,13 +115,13 @@
+@@ -115,13 +115,13 @@ function enableWal(db: Database, budgetMs: number): void {
   * restores the upstream fail-fast behaviour). See
   * https://bun.sh/docs/api/sqlite#busy-timeout.
   */
@@ -63,10 +220,333 @@ diff --git a/src/db.ts b/src/db.ts
    return db;
  }
  
+diff --git a/src/http-model-cache.ts b/src/http-model-cache.ts
+new file mode 100644
+index 0000000..603d814
+--- /dev/null
++++ b/src/http-model-cache.ts
+@@ -0,0 +1,189 @@
++import { createHash } from "node:crypto";
++import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
++import { basename, join } from "node:path";
++import { setTimeout as delay } from "node:timers/promises";
++import { isBusyError, openDatabase, type Database } from "./db.js";
++
++type Generation = { directory: string; entrypoint: string; files: string[]; fileSizes?: number[]; sizeBytes: number };
++type Artifact = { path: string; sizeBytes: number; refreshed: boolean };
++type Download = (dir: string, reportBytes: (bytes: number) => void, signal: AbortSignal) =>
++  Promise<{ entrypoint: string; files: string[] }>;
++const SCHEMA = "CREATE TABLE IF NOT EXISTS current_model (id INTEGER PRIMARY KEY CHECK(id=1), manifest TEXT NOT NULL)";
++const LOCK_IDLE_MS = 120_000;
++const STALLED = "HTTP model transfer stalled: no download progress for 120 seconds";
++
++function removeUnusedGeneration(path: string) {
++  try { rmSync(path, { recursive: true, force: true }); }
++  catch { console.warn(`Could not remove unused HTTP model generation ${basename(path)}; will retry on the next download.`); }
++}
++
++function pruneUnusedGenerations(root: string, current?: string) {
++  let names: string[];
++  try { names = readdirSync(root); }
++  catch {
++    console.warn("Could not list unused HTTP model generations; will retry on the next download.");
++    return;
++  }
++  for (const name of names) {
++    if (name.startsWith("model-") && name !== current) removeUnusedGeneration(join(root, name));
++  }
++}
++
++function cacheRoot(cacheDir: string, model: string) {
++  return join(cacheDir, "http-v2", createHash("sha256").update(model).digest("hex"));
++}
++
++function openCatalog(root: string) {
++  // In rollback-journal mode, COMMIT drains readers of the old generation before it can be removed.
++  return openDatabase(join(root, "cache.sqlite"), { wal: false, busyTimeoutMs: 0 });
++}
++
++function closeDatabase(db: Database) {
++  try {
++    // Bun may defer closing a database with live prepared statements.
++    if (db.inTransaction) db.exec("ROLLBACK");
++  } finally {
++    db.close();
++  }
++}
++
++async function waitForLock<T>(op: () => T, poll = 25, transferProgress?: () => number | undefined): Promise<T> {
++  let observed = transferProgress?.();
++  let deadline = Date.now() + LOCK_IDLE_MS;
++  for (;;) {
++    try { return op(); }
++    catch (error) {
++      if (!isBusyError(error)) throw error;
++      const current = transferProgress?.();
++      const now = Date.now();
++      if (current !== observed) {
++        observed = current;
++        deadline = now + LOCK_IDLE_MS;
++      }
++      if (now >= deadline) {
++        if (transferProgress) throw new Error(STALLED);
++        throw error;
++      }
++      await delay(poll);
++    }
++  }
++}
++
++function readGeneration(db: Database): Generation | undefined {
++  const row = db.prepare("SELECT manifest FROM current_model WHERE id=1").get<{ manifest: string }>();
++  return row && JSON.parse(row.manifest);
++}
++
++function generationStatus(root: string, generation: Generation): "missing" | "invalid" | "valid" {
++  let valid = true;
++  for (const [index, file] of generation.files.entries()) {
++    const stat = statSync(join(root, generation.directory, file), { throwIfNoEntry: false });
++    if (!stat) return "missing";
++    if (!stat.isFile() || stat.size !== generation.fileSizes?.[index]) valid = false;
++  }
++  return valid ? "valid" : "invalid";
++}
++
++const INVALID_SHARDS = "Cached HTTP model shard sizes do not match the manifest";
++
++export function inspectHttpModel<T>(cacheDir: string, model: string, inspect: (path: string, issue?: string) => T): T | undefined {
++  const root = cacheRoot(cacheDir, model);
++  if (!existsSync(join(root, "cache.sqlite"))) return undefined;
++  const db = openCatalog(root);
++  try {
++    db.exec("PRAGMA busy_timeout = 250");
++    db.exec("BEGIN");
++    // The catalog can exist just before its first writer creates the table.
++    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='current_model'").get()) return undefined;
++    const generation = readGeneration(db);
++    if (!generation) return undefined;
++    const status = generationStatus(root, generation);
++    if (status === "missing") return undefined;
++    return inspect(join(root, generation.directory, generation.entrypoint), status === "invalid" ? INVALID_SHARDS : undefined);
++  } finally { closeDatabase(db); }
++}
++
++async function publishIfNeeded(root: string, db: Database, refresh: boolean, download: Download): Promise<boolean> {
++  // This lock spans the transfer and is released on process exit. The catalog
++  // stays writable until a complete generation is ready to publish.
++  const transfer = openDatabase(join(root, "download.sqlite"), { wal: false, busyTimeoutMs: 0 });
++  const progressPath = join(root, "download.progress");
++  try {
++    await waitForLock(() => transfer.exec("BEGIN IMMEDIATE"), 100,
++      () => statSync(progressPath, { throwIfNoEntry: false })?.mtimeMs);
++    const previous = await waitForLock(() => readGeneration(db));
++    if (!refresh && previous && generationStatus(root, previous) !== "missing") return false;
++
++    // With no other transfer owner, non-current directories are abandoned or drained.
++    pruneUnusedGenerations(root, previous?.directory);
++    const staging = mkdtempSync(join(root, "model-"));
++    try {
++      writeFileSync(progressPath, "0");
++      const owner = new AbortController();
++      const arm = () => setTimeout(() => owner.abort(new Error(STALLED)), LOCK_IDLE_MS);
++      let watchdog = arm();
++      let downloadedBytes = 0;
++      let nextWrite = Date.now() + 1_000;
++      let artifact: Awaited<ReturnType<Download>>;
++      try {
++        artifact = await download(staging, bytes => {
++          if (owner.signal.aborted || bytes <= downloadedBytes) return;
++          downloadedBytes = bytes;
++          clearTimeout(watchdog);
++          watchdog = arm();
++          const now = Date.now();
++          if (now < nextWrite) return;
++          writeFileSync(progressPath, String(bytes));
++          nextWrite = now + 1_000;
++        }, owner.signal);
++        owner.signal.throwIfAborted();
++      } finally { clearTimeout(watchdog); }
++      const { entrypoint, files } = artifact;
++      const fileSizes = files.map(file => statSync(join(staging, file)).size);
++      const sizeBytes = fileSizes.reduce((total, size) => total + size, 0);
++      const generation: Generation = { directory: basename(staging), entrypoint, files, fileSizes, sizeBytes };
++      await waitForLock(() => db.exec("BEGIN IMMEDIATE"));
++      db.prepare("INSERT INTO current_model VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET manifest=excluded.manifest")
++        .run(JSON.stringify(generation));
++      await waitForLock(() => db.exec("COMMIT"));
++    } catch (error) {
++      if (db.inTransaction) db.exec("ROLLBACK");
++      removeUnusedGeneration(staging);
++      throw error;
++    }
++    // COMMIT drained the readers of the old generation before it became removable.
++    if (previous) removeUnusedGeneration(join(root, previous.directory));
++    return !!previous;
++  } finally { closeDatabase(transfer); }
++}
++
++/** Select and use one complete generation while holding its SQLite read transaction. */
++export async function useHttpModel<T>(
++  cacheDir: string, model: string, refresh: boolean,
++  download: Download,
++  use: (artifact: Artifact) => Promise<T> | T,
++): Promise<T> {
++  const root = cacheRoot(cacheDir, model);
++  mkdirSync(root, { recursive: true });
++  const db = openCatalog(root);
++  let refreshed = false;
++  try {
++    await waitForLock(() => {
++      if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='current_model'").get()) db.exec(SCHEMA);
++    });
++    for (;;) {
++      db.exec("BEGIN");
++      const cached = await waitForLock(() => readGeneration(db));
++      if (!refresh && cached) {
++        const status = generationStatus(root, cached);
++        if (status === "invalid") throw new Error(`${INVALID_SHARDS}. Run qmd pull --refresh to replace it.`);
++        if (status === "valid") {
++          return await use({ path: join(root, cached.directory, cached.entrypoint), sizeBytes: cached.sizeBytes, refreshed });
++        }
++      }
++      db.exec("ROLLBACK");
++      refreshed = await publishIfNeeded(root, db, refresh, download);
++      refresh = false;
++    }
++  } finally { closeDatabase(db); }
++}
+diff --git a/src/http-model-download.ts b/src/http-model-download.ts
+new file mode 100644
+index 0000000..1748299
+--- /dev/null
++++ b/src/http-model-download.ts
+@@ -0,0 +1,81 @@
++import { channel } from "node:diagnostics_channel";
++import { parentPort, Worker, workerData, type MessagePort } from "node:worker_threads";
++
++type Request = { kind: "qmd-http-download"; model: string; staging: string; cli: boolean };
++type Artifact = { entrypoint: string; files: string[] };
++type Reply =
++  | { kind: "progress"; bytes: number }
++  | { kind: "complete"; artifact: Artifact }
++  | { kind: "failed"; status?: number };
++
++async function runDownload(port: MessagePort, { model, staging, cli }: Request): Promise<void> {
++  const send = (reply: Reply) => port.postMessage(reply);
++  // The SDK's display counter can plateau while a part of unknown size is still arriving.
++  const bodyBytes = channel("ipull:fetch:body-bytes");
++  let received = 0;
++  const onBytes = (size: unknown) => {
++    if (typeof size !== "number") return;
++    received += size;
++    send({ kind: "progress", bytes: received });
++  };
++  bodyBytes.subscribe(onBytes);
++  try {
++    const { createModelDownloader } = await import("node-llama-cpp");
++    const downloader = await createModelDownloader({
++      modelUri: model, dirPath: staging, showCliProgress: cli, skipExisting: false,
++    });
++    const entrypoint = await downloader.download();
++    send({ kind: "complete", artifact: { entrypoint, files: downloader.filesInfo.map(file => file.filePath) } });
++  } catch (error) {
++    // SDK errors can include the signed URL; forward only an HTTP status.
++    const code = error && typeof error === "object" && "statusCode" in error ? error.statusCode : undefined;
++    const status = typeof code === "number" && Number.isInteger(code) && code >= 100 && code <= 599 ? code : undefined;
++    send({ kind: "failed", status });
++  } finally {
++    bodyBytes.unsubscribe(onBytes);
++    port.close();
++  }
++}
++
++const request = workerData as Request | null;
++if (parentPort && request?.kind === "qmd-http-download") void runDownload(parentPort, request);
++
++export async function downloadHttpModel(
++  model: string, staging: string, cli: boolean, label: string,
++  reportBytes: (bytes: number) => void, signal: AbortSignal,
++): Promise<Artifact> {
++  signal.throwIfAborted();
++  // SDK initialization has no cancellation handle. Join the worker before
++  // the cache can delete staging or grant the transfer lock to another owner.
++  const data: Request = { kind: "qmd-http-download", model, staging, cli };
++  const worker = new Worker(new URL(import.meta.url), { workerData: data, stdout: true, stderr: true });
++  if (cli) worker.stdout.pipe(process.stderr, { end: false });
++  else worker.stdout.resume();
++  worker.stderr.resume();
++
++  const failure = (status?: number) => new Error(`Could not download model ${label}${status === undefined ? "" : ` (HTTP ${status})`}`);
++  let onAbort!: () => void;
++  let artifact: Artifact;
++  try {
++    artifact = await new Promise<Artifact>((resolve, reject) => {
++      onAbort = () => reject(signal.reason);
++      signal.addEventListener("abort", onAbort, { once: true });
++      worker.once("error", () => reject(failure()));
++      worker.once("exit", () => reject(failure()));
++      worker.on("message", (reply: Reply) => {
++        if (signal.aborted) return;
++        if (reply.kind === "complete") resolve(reply.artifact);
++        else if (reply.kind === "failed") reject(failure(reply.status));
++        else {
++          try { reportBytes(reply.bytes); }
++          catch (error) { reject(error); }
++        }
++      });
++    });
++  } finally {
++    signal.removeEventListener("abort", onAbort);
++    await worker.terminate();
++  }
++  signal.throwIfAborted();
++  return artifact;
++}
+diff --git a/src/jev.ts b/src/jev.ts
+index a3815e6..55e4f01 100644
+--- a/src/jev.ts
++++ b/src/jev.ts
+@@ -25,7 +25,8 @@ export type JevRerankOptions = {
+ };
+ 
+ export function isJevModel(uri: string): boolean {
+-  return uri.startsWith("typesafe:") || /^https?:/i.test(uri);
++  // Plain HTTP(S) model URLs can contain ordinary download fragments.
++  return uri.startsWith("typesafe:") || /^decisions\+https?:/i.test(uri);
+ }
+ 
+ /** Alias for readability when handling external http[s] decision-model rerank URIs. */
+@@ -44,7 +45,7 @@ export type ParsedDecisionModel = Readonly<{
+ 
+ export function parseDecisionModelUri(uri: string): ParsedDecisionModel {
+   if (typeof uri !== "string") {
+-    throw new Error("Invalid TypeSafe rerank model (expected typesafe:model or http[s]://endpoint#model)");
++    throw new Error("Invalid remote rerank URI (expected typesafe:model or decisions+http[s]://endpoint#model)");
+   }
+   if (uri.startsWith("typesafe:")) {
+     const modelId = uri.slice(9);
+@@ -53,6 +54,7 @@ export function parseDecisionModelUri(uri: string): ParsedDecisionModel {
+     }
+     return Object.freeze({ endpoint: JEV_ENDPOINT, modelId, isTypeSafe: true });
+   }
++  uri = uri.replace(/^decisions\+(?=https?:)/i, "");
+   try {
+     if (!/^https?:\/\//i.test(uri) || uri.length > 4096 || /[\s\x00-\x1f\x7f-\x9f\\]/.test(uri) || /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i.test(uri)) {
+       throw new Error();
+@@ -70,7 +72,7 @@ export function parseDecisionModelUri(uri: string): ParsedDecisionModel {
+       : `${rawHref}/decisions`;
+     return Object.freeze({ endpoint, modelId, isTypeSafe: false });
+   } catch {
+-    throw new Error("Invalid remote rerank URI (expected typesafe:model or http[s]://endpoint#model without credentials or query)");
++    throw new Error("Invalid remote rerank URI (expected typesafe:model or decisions+http[s]://endpoint#model without credentials or query)");
+   }
+ }
+ 
 diff --git a/src/llm.ts b/src/llm.ts
+index 65c39e2..6f6dbec 100644
 --- a/src/llm.ts
 +++ b/src/llm.ts
-@@ -10,6 +10,7 @@
+@@ -10,6 +10,7 @@ import type {
    LlamaEmbeddingContext,
    Token as LlamaToken,
  } from "node-llama-cpp";
@@ -74,7 +554,7 @@ diff --git a/src/llm.ts b/src/llm.ts
  
  type StdoutChunk = string | Uint8Array;
  type WriteCallback = (err?: Error | null) => void;
-@@ -27,16 +28,19 @@
+@@ -27,16 +28,19 @@ type NodeLlamaCppModule = {
    LlamaLogLevel: { error: unknown };
  };
  
@@ -100,7 +580,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    failedGpuInitModes.clear();
    noGpuAccelerationWarningShown = false;
    cpuForcedPrebuiltFallbackWarningShown = false;
-@@ -75,9 +79,12 @@
+@@ -75,9 +79,12 @@ export async function withNativeStdoutRedirectedToStderr<T>(fn: () => Promise<T>
  }
  
  import { homedir } from "os";
@@ -115,7 +595,7 @@ diff --git a/src/llm.ts b/src/llm.ts
  import { RemoteEmbedder, isRemoteEmbedModel, type RemoteEmbedOptions } from "./remote-embed.js";
  import { JevReranker, isJevModel, type JevRerankOptions } from "./jev.js";
  
-@@ -531,8 +538,222 @@
+@@ -531,8 +538,222 @@ function resolveModelFileArgs(cacheDir: string, cli = false): { directory: strin
    return { directory: cacheDir, cli };
  }
  
@@ -339,7 +819,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    options: { refresh?: boolean; cacheDir?: string; cli?: boolean } = {}
  ): Promise<PullResult[]> {
    const cacheDir = options.cacheDir || MODEL_CACHE_DIR;
-@@ -541,14 +762,30 @@
+@@ -541,14 +762,30 @@ export async function pullModels(
    }
  
    const results: PullResult[] = [];
@@ -375,7 +855,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        continue;
      }
      let refreshed = false;
-@@ -1053,7 +1290,7 @@
+@@ -1053,7 +1290,7 @@ export class LlamaCpp implements LLM {
    private readonly _ciMode = !!process.env.CI;
    private llama: Llama | null = null;
    private embedModel: LlamaModel | null = null;
@@ -384,7 +864,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    private embedContexts: LlamaEmbeddingContext[] = [];
    private generateModel: LlamaModel | null = null;
    private rerankModel: LlamaModel | null = null;
-@@ -1112,7 +1349,7 @@
+@@ -1112,7 +1349,7 @@ export class LlamaCpp implements LLM {
      if (isJevModel(this.rerankModelUri)) {
        this.jevReranker = new JevReranker(this.rerankModelUri, config.rerankOptions);
      } else if (config.rerankOptions !== undefined) {
@@ -393,7 +873,7 @@ diff --git a/src/llm.ts b/src/llm.ts
      }
      this.modelCacheDir = config.modelCacheDir || MODEL_CACHE_DIR;
      this.expandContextSize = resolveExpandContextSize(config.expandContextSize);
-@@ -1268,7 +1505,7 @@
+@@ -1268,7 +1505,7 @@ export class LlamaCpp implements LLM {
        if (this.embedModel) {
          await this.embedModel.dispose();
          this.embedModel = null;
@@ -402,7 +882,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        }
        if (this.generateModel) {
          await this.generateModel.dispose();
-@@ -1452,6 +1689,13 @@
+@@ -1452,6 +1689,13 @@ export class LlamaCpp implements LLM {
      return modelPath;
    }
  
@@ -416,7 +896,7 @@ diff --git a/src/llm.ts b/src/llm.ts
    /**
     * Load embedding model (lazy)
     */
-@@ -1465,10 +1709,16 @@
+@@ -1465,10 +1709,16 @@ export class LlamaCpp implements LLM {
  
      this.embedModelLoadPromise = (async () => {
        const llama = await this.ensureLlama();
@@ -436,7 +916,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        // Model loading counts as activity - ping to keep alive
        this.touchActivity();
        return model;
-@@ -1544,15 +1794,11 @@
+@@ -1544,15 +1794,11 @@ export class LlamaCpp implements LLM {
        // figure was measured for nomic-embed; Qwen3-Embedding-0.6B is ~1190 MB
        // and opening 8 of those exhausted VRAM so the reranker could not load (#799).
        let perContextMB = BASELINE_EMBED_CONTEXT_MB;
@@ -457,7 +937,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        }
        const n = await this.computeParallelism(perContextMB, EMBED_POOL_RERANK_RESERVE_MB);
        const threads = await this.threadsPerContext(n);
-@@ -1599,8 +1845,7 @@
+@@ -1599,8 +1845,7 @@ export class LlamaCpp implements LLM {
  
        this.generateModelLoadPromise = (async () => {
          const llama = await this.ensureLlama();
@@ -467,7 +947,7 @@ diff --git a/src/llm.ts b/src/llm.ts
          this.generateModel = model;
          return model;
        })();
-@@ -1631,8 +1876,7 @@
+@@ -1631,8 +1876,7 @@ export class LlamaCpp implements LLM {
  
      this.rerankModelLoadPromise = (async () => {
        const llama = await this.ensureLlama();
@@ -477,7 +957,7 @@ diff --git a/src/llm.ts b/src/llm.ts
        this.rerankModel = model;
        // Model loading counts as activity - ping to keep alive
        this.touchActivity();
-@@ -2319,7 +2563,7 @@
+@@ -2319,7 +2563,7 @@ export class LlamaCpp implements LLM {
      if (this.embedModel) {
        await disposeWithTimeout("embedding model", () => this.embedModel!.dispose());
        this.embedModel = null;
@@ -487,9 +967,10 @@ diff --git a/src/llm.ts b/src/llm.ts
      if (this.generateModel) {
        await disposeWithTimeout("generation model", () => this.generateModel!.dispose());
 diff --git a/src/store.ts b/src/store.ts
+index 5b3f8ff..c60b190 100644
 --- a/src/store.ts
 +++ b/src/store.ts
-@@ -5931,8 +5931,10 @@
+@@ -5946,8 +5946,10 @@ export async function expandQuery(query: string, model: string = DEFAULT_QUERY_M
    // feeding caller intent to the expansion model contaminates sub-queries
    // with intent meta-language (see LlamaCpp.expandQuery), and keying the
    // cache by intent multiplied the poisoned entries per (query, intent) pair.
@@ -502,7 +983,7 @@ diff --git a/src/store.ts b/src/store.ts
    if (cached) {
      try {
        const parsed = JSON.parse(cached) as unknown;
-@@ -5949,7 +5951,6 @@
+@@ -5964,7 +5966,6 @@ export async function expandQuery(query: string, model: string = DEFAULT_QUERY_M
      }
    }
  
@@ -510,7 +991,7 @@ diff --git a/src/store.ts b/src/store.ts
    // Note: LlamaCpp uses hardcoded model, model parameter is ignored
    const results = await llm.expandQuery(query);
  
-@@ -5959,7 +5960,7 @@
+@@ -5974,7 +5975,7 @@ export async function expandQuery(query: string, model: string = DEFAULT_QUERY_M
      .filter(r => r.text !== query)
      .map(r => ({ type: r.type, query: r.text })));
  
@@ -519,7 +1000,7 @@ diff --git a/src/store.ts b/src/store.ts
      setCachedResult(db, cacheKey, JSON.stringify(expanded));
    }
  
-@@ -6005,6 +6006,7 @@
+@@ -6020,6 +6021,7 @@ export async function rerank(query: string, documents: { file: string; text: str
      return result.results.map(({ file, score }) => ({ file, score }));
    }
  
@@ -527,7 +1008,7 @@ diff --git a/src/store.ts b/src/store.ts
    const cachedResults: Map<string, number> = new Map();
    const uncachedDocsByChunk: Map<string, RerankDocument> = new Map();
  
-@@ -6014,14 +6016,16 @@
+@@ -6029,14 +6031,16 @@ export async function rerank(query: string, documents: { file: string; text: str
    // File path is excluded from the new cache key because the reranker score
    // depends on the chunk content, not where it came from.
    for (const doc of documents) {
@@ -551,7 +1032,7 @@ diff --git a/src/store.ts b/src/store.ts
    }
  
    // Rerank uncached documents using LlamaCpp
-@@ -6032,16 +6036,20 @@
+@@ -6047,16 +6051,20 @@ export async function rerank(query: string, documents: { file: string; text: str
  
      // Complete scores arrive before any writes. Index, not file, identifies a
      // chunk: two different chunks can have the same file name.
@@ -576,395 +1057,47 @@ diff --git a/src/store.ts b/src/store.ts
    }
  
    // Return all results sorted by score, including a fully cached call.
-diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
---- a/src/cli/qmd.ts
-+++ b/src/cli/qmd.ts
-@@ -1,4 +1,4 @@
--import { isBun, openDatabase } from "../db.js";
-+import { isBun, isBusyError, openDatabase } from "../db.js";
- import type { Database, SQLiteValue } from "../db.js";
- import fastGlob from "fast-glob";
- import { createCommandProcessor } from "../processors.js";
-@@ -128,7 +128,8 @@
- import { hasVectorIndex, storedEmbedding } from "../vec-layout.js";
- import { RemoteEmbedder, isRemoteEmbedModel } from "../remote-embed.js";
- import { JevReranker, isJevModel } from "../jev.js";
--import { disposeDefaultLlamaCpp, getDefaultLlamaCpp, setDefaultLlamaCpp, LlamaCpp, withLLMSession, pullModels, DEFAULT_MODEL_CACHE_DIR, resolveEmbedModel, resolveGenerateModel, resolveRerankModel, resolveModels, inspectGgufFile, isDarwinMetalMitigationActive } from "../llm.js";
-+import { disposeDefaultLlamaCpp, getDefaultLlamaCpp, setDefaultLlamaCpp, LlamaCpp, withLLMSession, pullModels, DEFAULT_MODEL_CACHE_DIR, resolveEmbedModel, resolveGenerateModel, resolveRerankModel, resolveModels, inspectGgufFile, isDarwinMetalMitigationActive, displayModelUri } from "../llm.js";
-+import { inspectHttpModel } from "../http-model-cache.js";
- import {
-   formatSearchResults,
-   formatDocuments,
-@@ -714,12 +715,16 @@
-     // hf:org/repo/file.gguf → https://huggingface.co/org/repo
-     const hfLink = (uri: string) => {
-       const match = uri.match(/^hf:([^/]+\/[^/]+)\//);
--      return match ? `https://huggingface.co/${match[1]}` : uri;
-+      return match ? `https://huggingface.co/${match[1]}` : displayModelUri(uri);
-     };
-     const activeModels = resolveModelsForCli();
-     console.log(`\n${c.bold}Models${c.reset}`);
-     console.log(`  Embedding:   ${isRemoteEmbedModel(activeModels.embed) ? "configured remote (not probed; no local download)" : hfLink(activeModels.embed)}`);
--    console.log(`  Reranking:   ${isJevModel(activeModels.rerank) ? "configured remote TypeSafe (not probed; no local download)" : hfLink(activeModels.rerank)}`);
-+    const rerank = activeModels.rerank;
-+    const rerankLabel = isJevModel(rerank)
-+      ? `configured remote ${rerank.startsWith("typesafe:") ? "TypeSafe" : "decision model"} (not probed; no local download)`
-+      : hfLink(rerank);
-+    console.log(`  Reranking:   ${rerankLabel}`);
-     console.log(`  Generation:  ${hfLink(activeModels.generate)}`);
-   }
- 
-@@ -859,7 +864,7 @@
-   if (gated.models.length > 0) {
-     console.log(`${c.yellow}Custom models:${c.reset}`);
-     for (const item of gated.models) {
--      console.log(`  ${c.bold}${item.slot}${c.reset}: ${item.uri}`);
-+      console.log(`  ${c.bold}${item.slot}${c.reset}: ${displayModelUri(item.uri)}`);
-     }
-   }
- }
-@@ -2453,7 +2458,7 @@
-   if (isRemoteEmbedModel(models.embed)) new RemoteEmbedder(models.embed, current.embedOptions);
-   else if (current.embedOptions !== undefined) throw new Error("embedOptions requires a remote embedding URI");
-   if (isJevModel(models.rerank)) new JevReranker(models.rerank, current.rerankOptions);
--  else if (current.rerankOptions !== undefined) throw new Error("rerankOptions requires a remote rerank model (typesafe:model or http[s]://endpoint#model)");
-+  else if (current.rerankOptions !== undefined) throw new Error("rerankOptions requires typesafe:model or decisions+http[s]://endpoint#model");
-   return models;
- }
- 
-@@ -4150,6 +4155,7 @@
- type CachedModelInspection = {
-   path: string | null;
-   invalid: string[];
-+  busy?: boolean;
- };
- 
- function formatModelDiagnosticPath(path: string): string {
-@@ -4177,10 +4183,25 @@
-     return { path: null, invalid };
-   }
- 
--  const inspection = inspectGgufFile(model);
--  if (inspection.valid) return { path: model, invalid };
--  if (inspection.exists) invalid.push(`${formatModelDiagnosticPath(model)}: ${inspection.details}`);
--  return { path: null, invalid };
-+  const inspect = (path: string, issue?: string) => {
-+    if (issue) {
-+      invalid.push(issue);
-+      return { path: null, invalid };
+diff --git a/test/local-config-trust-cli.test.ts b/test/local-config-trust-cli.test.ts
+index 8be980d..04fa40b 100644
+--- a/test/local-config-trust-cli.test.ts
++++ b/test/local-config-trust-cli.test.ts
+@@ -166,6 +166,34 @@ describe("qmd update with a checked-in custom model URI", () => {
+     expect(result.stdout).not.toContain("Custom models");
+     expect(result.stdout).toContain("Indexed: 1 new");
+   }, 120_000);
++
++  test("redacts signed rerank URLs without changing which URI is trusted", async () => {
++    const url = "https://example.invalid/rerank.gguf";
++    const configure = (signature: string) => writeLocalConfig([
++      "collections:",
++      "  docs:",
++      "    path: ./docs",
++      '    pattern: "**/*.md"',
++      "models:",
++      `  rerank: "${url}?sig=${signature}"`,
++      "",
++    ].join("\n"));
++    configure("synthetic-v1");
++
++    for (const command of ["update", "trust"]) {
++      const result = await runQmd([command], { QMD_TRUST_LOCAL_CONFIG: "0" });
++      expect(result.exitCode, result.stderr).toBe(0);
++      expect(result.stdout).toContain(`rerank: ${url}`);
++      expect(result.stdout + result.stderr).not.toContain("synthetic-v1");
 +    }
-+    const inspection = inspectGgufFile(path);
-+    if (inspection.valid) return { path, invalid };
-+    if (inspection.exists) invalid.push(`${formatModelDiagnosticPath(path)}: ${inspection.details}`);
-+    return { path: null, invalid };
-+  };
-+  if (/^https?:\/\//i.test(model)) {
-+    try {
-+      return inspectHttpModel(DEFAULT_MODEL_CACHE_DIR, model, inspect) ?? { path: null, invalid };
-+    } catch (error) {
-+      if (!isBusyError(error)) throw error;
-+      return { path: null, invalid, busy: true };
-+    }
-+  }
-+  return inspect(model);
- }
++
++    configure("synthetic-v2");
++    const changed = await runQmd(["update"], { QMD_TRUST_LOCAL_CONFIG: "0" });
++    expect(changed.exitCode, changed.stderr).toBe(0);
++    expect(changed.stdout).toContain("Custom models");
++    expect(changed.stdout).toContain(`rerank: ${url}`);
++    expect(changed.stdout + changed.stderr).not.toContain("synthetic-v2");
++  }, 120_000);
+ });
  
- type EnvOverride = {
-@@ -4206,9 +4227,9 @@
-     if (!raw) return;
-     const configured = configModels[key];
-     const consequence = configured && configured !== raw
--      ? `set but ignored because index models.${key} is configured as ${configured}`
--      : `sets the active ${key} model to ${active}; changes embedding/search semantics and may require \`qmd pull\` plus \`qmd embed\``;
--    overrides.push({ name, value: (key === "embed" && isRemoteEmbedModel(raw)) || (key === "rerank" && /^https?:/i.test(raw)) ? "<remote URI>" : envValueForDisplay(raw), consequence });
-+      ? `set but ignored because index models.${key} is configured as ${displayModelUri(configured)}`
-+      : `sets the active ${key} model to ${displayModelUri(active)}; changes embedding/search semantics and may require \`qmd pull\` plus \`qmd embed\``;
-+    overrides.push({ name, value: (key === "embed" && isRemoteEmbedModel(raw)) || (key === "rerank" && /^https?:/i.test(raw)) ? "<remote URI>" : envValueForDisplay(displayModelUri(raw)), consequence });
-   };
- 
-   add("INDEX_PATH", "overrides the SQLite index path; QMD reads/writes a different database");
-@@ -4287,12 +4308,12 @@
-   for (const check of checks) {
-     const envValue = check.envValue?.trim();
-     if (envValue && check.active === envValue) {
--      notes.push(`${check.role}: env ${check.envName}=${check.active} (default ${check.defaultModel}; might be ok)`);
-+      notes.push(`${check.role}: env ${check.envName}=${displayModelUri(check.active)} (default ${check.defaultModel}; might be ok)`);
-     } else if (check.configured && check.configured !== check.defaultModel) {
--      notes.push(`${check.role}: index ${check.configured} (default ${check.defaultModel}; might be ok)`);
-+      notes.push(`${check.role}: index ${displayModelUri(check.configured)} (default ${check.defaultModel}; might be ok)`);
-     } else if (envValue && check.active !== envValue) {
--      const display = (check.key === "embed" && isRemoteEmbedModel(envValue)) || (check.key === "rerank" && /^https?:/i.test(envValue)) ? "<remote URI>" : envValue;
--      notes.push(`${check.role}: ${check.envName} is set to ${display} but index config uses ${check.active}`);
-+      const display = (check.key === "embed" && isRemoteEmbedModel(envValue)) || (check.key === "rerank" && /^https?:/i.test(envValue)) ? "<remote URI>" : displayModelUri(envValue);
-+      notes.push(`${check.role}: ${check.envName} is set to ${display} but index config uses ${displayModelUri(check.active)}`);
-     }
-   }
- 
-@@ -4329,18 +4350,21 @@
-   const missing: string[] = [];
-   const cached: string[] = [];
-   const invalid: string[] = [];
-+  const busy: string[] = [];
-   for (const [model, roles] of unique) {
--    const label = `${roles.join("+")}: ${model}`;
-+    const label = `${roles.join("+")}: ${displayModelUri(model)}`;
-     const inspection = findCachedModelInspection(model);
-     invalid.push(...inspection.invalid.map(detail => `${label} (${detail})`));
--    if (inspection.path) {
-+    if (inspection.busy) {
-+      busy.push(label);
-+    } else if (inspection.path) {
-       cached.push(label);
-     } else {
-       missing.push(label);
-     }
-   }
- 
--  if (missing.length === 0 && invalid.length === 0) {
-+  if (missing.length === 0 && invalid.length === 0 && busy.length === 0) {
-     doctorCheck("model cache", true, `${cached.length} active ${cached.length === 1 ? "model is" : "models are"} downloaded and valid GGUF`);
-     return;
-   }
-@@ -4348,13 +4372,14 @@
-   const parts: string[] = [];
-   if (invalid.length > 0) parts.push(`invalid ${invalid.length}: ${invalid.join("; ")}`);
-   if (missing.length > 0) parts.push(`missing ${missing.length}/${unique.size}: ${missing.join("; ")}`);
-+  if (busy.length > 0) parts.push(`cache busy: ${busy.join("; ")}`);
-   const next = invalid.length > 0
-     ? "Next: run `qmd pull --refresh` (or remove the bad cached file)"
--    : "Next: run `qmd pull`";
-+    : missing.length > 0 ? "Next: run `qmd pull`" : "Next: rerun `qmd doctor` after the model refresh finishes";
-   doctorCheck("model cache", false, `${parts.join("; ")}. ${next}`);
-   if (invalid.length > 0) {
-     nextSteps.push("Run `qmd pull --refresh` to replace invalid cached model files, or delete the listed file and rerun `qmd pull`.");
--  } else {
-+  } else if (missing.length > 0) {
-     nextSteps.push("Run `qmd pull` to download missing embedding/generation/reranking models before `qmd embed` or `qmd query`.");
-   }
- }
-@@ -5111,15 +5136,10 @@
-       await resolveLocalConfigTrust();
-       const refresh = cli.values.refresh === undefined ? false : Boolean(cli.values.refresh);
-       const activeModels = resolveModelsForRuntime();
--      const models = [
--        activeModels.embed,
--        activeModels.generate,
--        activeModels.rerank,
--      ];
-       if (isRemoteEmbedModel(activeModels.embed)) console.log("Embedding: configured remote; no local download (not probed)");
-       if (isJevModel(activeModels.rerank)) console.log(activeModels.rerank.startsWith("typesafe:") ? "Reranking: configured remote TypeSafe; no local download (not probed)" : "Reranking: configured remote decision model; no local download (not probed)");
-       console.log(`${c.bold}Pulling models${c.reset}`);
--      const results = await pullModels(models, {
-+      const results = await pullModels(activeModels, {
-         refresh,
-         cacheDir: DEFAULT_MODEL_CACHE_DIR,
-         cli: Boolean(cli.values.progress),
-@@ -5127,7 +5147,9 @@
-       for (const result of results) {
-         const size = formatBytes(result.sizeBytes);
-         const note = result.refreshed ? "refreshed" : "cached/checked";
--        console.log(`- ${result.model} -> ${result.path} (${size}, ${note})`);
-+        const label = displayModelUri(result.model);
-+        const location = /^https?:\/\//i.test(result.model) ? "" : ` -> ${result.path}`;
-+        console.log(`- ${label}${location} (${size}, ${note})`);
-       }
-       break;
-     }
-diff --git a/src/http-model-cache.ts b/src/http-model-cache.ts
-new file mode 100644
---- /dev/null
-+++ b/src/http-model-cache.ts
-@@ -0,0 +1,189 @@
-+import { createHash } from "node:crypto";
-+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-+import { basename, join } from "node:path";
-+import { setTimeout as delay } from "node:timers/promises";
-+import { isBusyError, openDatabase, type Database } from "./db.js";
-+
-+type Generation = { directory: string; entrypoint: string; files: string[]; fileSizes?: number[]; sizeBytes: number };
-+type Artifact = { path: string; sizeBytes: number; refreshed: boolean };
-+type Download = (dir: string, reportBytes: (bytes: number) => void, signal: AbortSignal) =>
-+  Promise<{ entrypoint: string; files: string[] }>;
-+const SCHEMA = "CREATE TABLE IF NOT EXISTS current_model (id INTEGER PRIMARY KEY CHECK(id=1), manifest TEXT NOT NULL)";
-+const LOCK_IDLE_MS = 120_000;
-+const STALLED = "HTTP model transfer stalled: no download progress for 120 seconds";
-+
-+function removeUnusedGeneration(path: string) {
-+  try { rmSync(path, { recursive: true, force: true }); }
-+  catch { console.warn(`Could not remove unused HTTP model generation ${basename(path)}; will retry on the next download.`); }
-+}
-+
-+function pruneUnusedGenerations(root: string, current?: string) {
-+  let names: string[];
-+  try { names = readdirSync(root); }
-+  catch {
-+    console.warn("Could not list unused HTTP model generations; will retry on the next download.");
-+    return;
-+  }
-+  for (const name of names) {
-+    if (name.startsWith("model-") && name !== current) removeUnusedGeneration(join(root, name));
-+  }
-+}
-+
-+function cacheRoot(cacheDir: string, model: string) {
-+  return join(cacheDir, "http-v2", createHash("sha256").update(model).digest("hex"));
-+}
-+
-+function openCatalog(root: string) {
-+  // In rollback-journal mode, COMMIT drains readers of the old generation before it can be removed.
-+  return openDatabase(join(root, "cache.sqlite"), { wal: false, busyTimeoutMs: 0 });
-+}
-+
-+function closeDatabase(db: Database) {
-+  try {
-+    // Bun may defer closing a database with live prepared statements.
-+    if (db.inTransaction) db.exec("ROLLBACK");
-+  } finally {
-+    db.close();
-+  }
-+}
-+
-+async function waitForLock<T>(op: () => T, poll = 25, transferProgress?: () => number | undefined): Promise<T> {
-+  let observed = transferProgress?.();
-+  let deadline = Date.now() + LOCK_IDLE_MS;
-+  for (;;) {
-+    try { return op(); }
-+    catch (error) {
-+      if (!isBusyError(error)) throw error;
-+      const current = transferProgress?.();
-+      const now = Date.now();
-+      if (current !== observed) {
-+        observed = current;
-+        deadline = now + LOCK_IDLE_MS;
-+      }
-+      if (now >= deadline) {
-+        if (transferProgress) throw new Error(STALLED);
-+        throw error;
-+      }
-+      await delay(poll);
-+    }
-+  }
-+}
-+
-+function readGeneration(db: Database): Generation | undefined {
-+  const row = db.prepare("SELECT manifest FROM current_model WHERE id=1").get<{ manifest: string }>();
-+  return row && JSON.parse(row.manifest);
-+}
-+
-+function generationStatus(root: string, generation: Generation): "missing" | "invalid" | "valid" {
-+  let valid = true;
-+  for (const [index, file] of generation.files.entries()) {
-+    const stat = statSync(join(root, generation.directory, file), { throwIfNoEntry: false });
-+    if (!stat) return "missing";
-+    if (!stat.isFile() || stat.size !== generation.fileSizes?.[index]) valid = false;
-+  }
-+  return valid ? "valid" : "invalid";
-+}
-+
-+const INVALID_SHARDS = "Cached HTTP model shard sizes do not match the manifest";
-+
-+export function inspectHttpModel<T>(cacheDir: string, model: string, inspect: (path: string, issue?: string) => T): T | undefined {
-+  const root = cacheRoot(cacheDir, model);
-+  if (!existsSync(join(root, "cache.sqlite"))) return undefined;
-+  const db = openCatalog(root);
-+  try {
-+    db.exec("PRAGMA busy_timeout = 250");
-+    db.exec("BEGIN");
-+    // The catalog can exist just before its first writer creates the table.
-+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='current_model'").get()) return undefined;
-+    const generation = readGeneration(db);
-+    if (!generation) return undefined;
-+    const status = generationStatus(root, generation);
-+    if (status === "missing") return undefined;
-+    return inspect(join(root, generation.directory, generation.entrypoint), status === "invalid" ? INVALID_SHARDS : undefined);
-+  } finally { closeDatabase(db); }
-+}
-+
-+async function publishIfNeeded(root: string, db: Database, refresh: boolean, download: Download): Promise<boolean> {
-+  // This lock spans the transfer and is released on process exit. The catalog
-+  // stays writable until a complete generation is ready to publish.
-+  const transfer = openDatabase(join(root, "download.sqlite"), { wal: false, busyTimeoutMs: 0 });
-+  const progressPath = join(root, "download.progress");
-+  try {
-+    await waitForLock(() => transfer.exec("BEGIN IMMEDIATE"), 100,
-+      () => statSync(progressPath, { throwIfNoEntry: false })?.mtimeMs);
-+    const previous = await waitForLock(() => readGeneration(db));
-+    if (!refresh && previous && generationStatus(root, previous) !== "missing") return false;
-+
-+    // With no other transfer owner, non-current directories are abandoned or drained.
-+    pruneUnusedGenerations(root, previous?.directory);
-+    const staging = mkdtempSync(join(root, "model-"));
-+    try {
-+      writeFileSync(progressPath, "0");
-+      const owner = new AbortController();
-+      const arm = () => setTimeout(() => owner.abort(new Error(STALLED)), LOCK_IDLE_MS);
-+      let watchdog = arm();
-+      let downloadedBytes = 0;
-+      let nextWrite = Date.now() + 1_000;
-+      let artifact: Awaited<ReturnType<Download>>;
-+      try {
-+        artifact = await download(staging, bytes => {
-+          if (owner.signal.aborted || bytes <= downloadedBytes) return;
-+          downloadedBytes = bytes;
-+          clearTimeout(watchdog);
-+          watchdog = arm();
-+          const now = Date.now();
-+          if (now < nextWrite) return;
-+          writeFileSync(progressPath, String(bytes));
-+          nextWrite = now + 1_000;
-+        }, owner.signal);
-+        owner.signal.throwIfAborted();
-+      } finally { clearTimeout(watchdog); }
-+      const { entrypoint, files } = artifact;
-+      const fileSizes = files.map(file => statSync(join(staging, file)).size);
-+      const sizeBytes = fileSizes.reduce((total, size) => total + size, 0);
-+      const generation: Generation = { directory: basename(staging), entrypoint, files, fileSizes, sizeBytes };
-+      await waitForLock(() => db.exec("BEGIN IMMEDIATE"));
-+      db.prepare("INSERT INTO current_model VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET manifest=excluded.manifest")
-+        .run(JSON.stringify(generation));
-+      await waitForLock(() => db.exec("COMMIT"));
-+    } catch (error) {
-+      if (db.inTransaction) db.exec("ROLLBACK");
-+      removeUnusedGeneration(staging);
-+      throw error;
-+    }
-+    // COMMIT drained the readers of the old generation before it became removable.
-+    if (previous) removeUnusedGeneration(join(root, previous.directory));
-+    return !!previous;
-+  } finally { closeDatabase(transfer); }
-+}
-+
-+/** Select and use one complete generation while holding its SQLite read transaction. */
-+export async function useHttpModel<T>(
-+  cacheDir: string, model: string, refresh: boolean,
-+  download: Download,
-+  use: (artifact: Artifact) => Promise<T> | T,
-+): Promise<T> {
-+  const root = cacheRoot(cacheDir, model);
-+  mkdirSync(root, { recursive: true });
-+  const db = openCatalog(root);
-+  let refreshed = false;
-+  try {
-+    await waitForLock(() => {
-+      if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='current_model'").get()) db.exec(SCHEMA);
-+    });
-+    for (;;) {
-+      db.exec("BEGIN");
-+      const cached = await waitForLock(() => readGeneration(db));
-+      if (!refresh && cached) {
-+        const status = generationStatus(root, cached);
-+        if (status === "invalid") throw new Error(`${INVALID_SHARDS}. Run qmd pull --refresh to replace it.`);
-+        if (status === "valid") {
-+          return await use({ path: join(root, cached.directory, cached.entrypoint), sizeBytes: cached.sizeBytes, refreshed });
-+        }
-+      }
-+      db.exec("ROLLBACK");
-+      refreshed = await publishIfNeeded(root, db, refresh, download);
-+      refresh = false;
-+    }
-+  } finally { closeDatabase(db); }
-+}
+ describe("qmd update with only in-project paths", () => {
 diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
+index 32a35d8..b2bde18 100644
 --- a/test/remote-embed-cli.test.ts
 +++ b/test/remote-embed-cli.test.ts
 @@ -1,13 +1,22 @@
@@ -993,12 +1126,10 @@ diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
  const project = fileURLToPath(new URL("..", import.meta.url));
  const script = join(project, "src", "cli", "qmd.ts");
  const args = "Bun" in globalThis ? [script] : [join(project, "node_modules", "tsx", "dist", "cli.mjs"), script];
-@@ -85,6 +94,359 @@
-     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-     rmSync(root, { recursive: true, force: true });
+@@ -87,6 +96,359 @@ test("CLI update/embed/typed vector query uses explicit loopback embeddings; sta
    }
-+});
-+
+ });
+ 
 +function tinyGguf(rank = 1, metadataKeys: string[] = [], architecture: string | null = "llama", shard?: number): Buffer {
 +  const entries: Buffer[] = [];
 +  function add(key: string, type: number, value: Buffer) {
@@ -1350,130 +1481,8 @@ diff --git a/test/remote-embed-cli.test.ts b/test/remote-embed-cli.test.ts
 +    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 +    rmSync(root, { recursive: true, force: true });
 +  }
- });
- 
++});
++
  test("native fetch aborts a held HTTP request when its session is cancelled", async () => {
-diff --git a/test/local-config-trust-cli.test.ts b/test/local-config-trust-cli.test.ts
---- a/test/local-config-trust-cli.test.ts
-+++ b/test/local-config-trust-cli.test.ts
-@@ -166,6 +166,34 @@
-     expect(result.stdout).not.toContain("Custom models");
-     expect(result.stdout).toContain("Indexed: 1 new");
-   }, 120_000);
-+
-+  test("redacts signed rerank URLs without changing which URI is trusted", async () => {
-+    const url = "https://example.invalid/rerank.gguf";
-+    const configure = (signature: string) => writeLocalConfig([
-+      "collections:",
-+      "  docs:",
-+      "    path: ./docs",
-+      '    pattern: "**/*.md"',
-+      "models:",
-+      `  rerank: "${url}?sig=${signature}"`,
-+      "",
-+    ].join("\n"));
-+    configure("synthetic-v1");
-+
-+    for (const command of ["update", "trust"]) {
-+      const result = await runQmd([command], { QMD_TRUST_LOCAL_CONFIG: "0" });
-+      expect(result.exitCode, result.stderr).toBe(0);
-+      expect(result.stdout).toContain(`rerank: ${url}`);
-+      expect(result.stdout + result.stderr).not.toContain("synthetic-v1");
-+    }
-+
-+    configure("synthetic-v2");
-+    const changed = await runQmd(["update"], { QMD_TRUST_LOCAL_CONFIG: "0" });
-+    expect(changed.exitCode, changed.stderr).toBe(0);
-+    expect(changed.stdout).toContain("Custom models");
-+    expect(changed.stdout).toContain(`rerank: ${url}`);
-+    expect(changed.stdout + changed.stderr).not.toContain("synthetic-v2");
-+  }, 120_000);
- });
- 
- describe("qmd update with only in-project paths", () => {
-diff --git a/src/http-model-download.ts b/src/http-model-download.ts
-new file mode 100644
---- /dev/null
-+++ b/src/http-model-download.ts
-@@ -0,0 +1,81 @@
-+import { channel } from "node:diagnostics_channel";
-+import { parentPort, Worker, workerData, type MessagePort } from "node:worker_threads";
-+
-+type Request = { kind: "qmd-http-download"; model: string; staging: string; cli: boolean };
-+type Artifact = { entrypoint: string; files: string[] };
-+type Reply =
-+  | { kind: "progress"; bytes: number }
-+  | { kind: "complete"; artifact: Artifact }
-+  | { kind: "failed"; status?: number };
-+
-+async function runDownload(port: MessagePort, { model, staging, cli }: Request): Promise<void> {
-+  const send = (reply: Reply) => port.postMessage(reply);
-+  // The SDK's display counter can plateau while a part of unknown size is still arriving.
-+  const bodyBytes = channel("ipull:fetch:body-bytes");
-+  let received = 0;
-+  const onBytes = (size: unknown) => {
-+    if (typeof size !== "number") return;
-+    received += size;
-+    send({ kind: "progress", bytes: received });
-+  };
-+  bodyBytes.subscribe(onBytes);
-+  try {
-+    const { createModelDownloader } = await import("node-llama-cpp");
-+    const downloader = await createModelDownloader({
-+      modelUri: model, dirPath: staging, showCliProgress: cli, skipExisting: false,
-+    });
-+    const entrypoint = await downloader.download();
-+    send({ kind: "complete", artifact: { entrypoint, files: downloader.filesInfo.map(file => file.filePath) } });
-+  } catch (error) {
-+    // SDK errors can include the signed URL; forward only an HTTP status.
-+    const code = error && typeof error === "object" && "statusCode" in error ? error.statusCode : undefined;
-+    const status = typeof code === "number" && Number.isInteger(code) && code >= 100 && code <= 599 ? code : undefined;
-+    send({ kind: "failed", status });
-+  } finally {
-+    bodyBytes.unsubscribe(onBytes);
-+    port.close();
-+  }
-+}
-+
-+const request = workerData as Request | null;
-+if (parentPort && request?.kind === "qmd-http-download") void runDownload(parentPort, request);
-+
-+export async function downloadHttpModel(
-+  model: string, staging: string, cli: boolean, label: string,
-+  reportBytes: (bytes: number) => void, signal: AbortSignal,
-+): Promise<Artifact> {
-+  signal.throwIfAborted();
-+  // SDK initialization has no cancellation handle. Join the worker before
-+  // the cache can delete staging or grant the transfer lock to another owner.
-+  const data: Request = { kind: "qmd-http-download", model, staging, cli };
-+  const worker = new Worker(new URL(import.meta.url), { workerData: data, stdout: true, stderr: true });
-+  if (cli) worker.stdout.pipe(process.stderr, { end: false });
-+  else worker.stdout.resume();
-+  worker.stderr.resume();
-+
-+  const failure = (status?: number) => new Error(`Could not download model ${label}${status === undefined ? "" : ` (HTTP ${status})`}`);
-+  let onAbort!: () => void;
-+  let artifact: Artifact;
-+  try {
-+    artifact = await new Promise<Artifact>((resolve, reject) => {
-+      onAbort = () => reject(signal.reason);
-+      signal.addEventListener("abort", onAbort, { once: true });
-+      worker.once("error", () => reject(failure()));
-+      worker.once("exit", () => reject(failure()));
-+      worker.on("message", (reply: Reply) => {
-+        if (signal.aborted) return;
-+        if (reply.kind === "complete") resolve(reply.artifact);
-+        else if (reply.kind === "failed") reject(failure(reply.status));
-+        else {
-+          try { reportBytes(reply.bytes); }
-+          catch (error) { reject(error); }
-+        }
-+      });
-+    });
-+  } finally {
-+    signal.removeEventListener("abort", onAbort);
-+    await worker.terminate();
-+  }
-+  signal.throwIfAborted();
-+  return artifact;
-+}
+   let received!: () => void;
+   const started = new Promise<void>(resolve => { received = resolve; });

@@ -1,12 +1,13 @@
-# base: tobi/qmd 335195b753096a232a6a0171ec9c1e11f0d51719
+# base: tobi/qmd b870549e13eb6545ee06dd682f8d4faf7af9ca62
 # prerequisites: none
 # intent: preserve the ordered candidates for batch and choice without per-document cache reuse or deduplication.
 # upstream: https://github.com/tobi/qmd/issues/1171
 # removal: remove when upstream compares the same ordered candidates on cold and warm batch and choice calls.
 diff --git a/src/jev.ts b/src/jev.ts
+index d0e9e2c..a3815e6 100644
 --- a/src/jev.ts
 +++ b/src/jev.ts
-@@ -193,6 +193,10 @@
+@@ -193,6 +193,10 @@ export class JevReranker {
      this.modelName = `${prefix}:${createHash("sha256").update(identity).digest("hex")}`;
    }
  
@@ -18,9 +19,10 @@ diff --git a/src/jev.ts b/src/jev.ts
      const state = doc.title
        ? { query, document_title: doc.title, document: doc.text }
 diff --git a/src/llm.ts b/src/llm.ts
+index e515806..65c39e2 100644
 --- a/src/llm.ts
 +++ b/src/llm.ts
-@@ -1146,6 +1146,10 @@
+@@ -1146,6 +1146,10 @@ export class LlamaCpp implements LLM {
      return this.jevReranker?.modelName ?? this.rerankModelUri;
    }
  
@@ -32,9 +34,10 @@ diff --git a/src/llm.ts b/src/llm.ts
     * Reset the inactivity timer. Called after each model operation.
     *
 diff --git a/src/store.ts b/src/store.ts
+index 24bd626..5b3f8ff 100644
 --- a/src/store.ts
 +++ b/src/store.ts
-@@ -5991,6 +5991,20 @@
+@@ -6006,6 +6006,20 @@ export async function rerank(query: string, documents: { file: string; text: str
    // reuse another model's cache entries (#764).
    const cacheModel = llm.rerankModelName ?? model;
  
@@ -55,7 +58,7 @@ diff --git a/src/store.ts b/src/store.ts
    const cachedResults: Map<string, number> = new Map();
    const uncachedDocsByChunk: Map<string, RerankDocument> = new Map();
  
-@@ -6013,10 +6027,7 @@
+@@ -6028,10 +6042,7 @@ export async function rerank(query: string, documents: { file: string; text: str
    // Rerank uncached documents using LlamaCpp
    if (uncachedDocsByChunk.size > 0) {
      const uncachedDocs = [...uncachedDocsByChunk.values()];
