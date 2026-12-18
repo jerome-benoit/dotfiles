@@ -411,7 +411,7 @@ requires-dist = [{ name = "pyyaml", specifier = ">=6.0.2" }]
             self.refresh("reminders")
 
     def test_desks_checks_layout_and_refuses_packaging_or_launcher_drift(self):
-        def write_desks(root: Path, launcher: str = "# launcher\n") -> None:
+        def write_desks(root, launcher="# launcher\n"):
             for rel in (
                 "desks/__main__.py",
                 "desk_core/worker.py",
@@ -427,31 +427,40 @@ requires-dist = [{ name = "pyyaml", specifier = ">=6.0.2" }]
         self.refresh("desks")
         check_lock_pins(self.pins, {_PREFIX + "desks": self.new})
 
-        # Missing or symlinked required entry fails closed.
+        # Missing or symlinked required entry fails closed in both check and refresh.
         terminal = self.new / "desk_terminal/__main__.py"
         terminal.unlink()
         with self.assertRaisesRegex(ValueError, "Nix Desks package requires a regular source file: desk_terminal/__main__.py"):
             check_lock_pins(self.pins, {_PREFIX + "desks": self.new})
+        with self.assertRaisesRegex(ValueError, "Nix Desks package requires a regular source file: desk_terminal/__main__.py"):
+            self.refresh("desks")
         elsewhere = self.new / "other.py"
         elsewhere.write_text("# other\n")
         terminal.symlink_to(elsewhere)
         with self.assertRaisesRegex(ValueError, "Nix Desks package requires a regular source file: desk_terminal/__main__.py"):
             check_lock_pins(self.pins, {_PREFIX + "desks": self.new})
+        with self.assertRaisesRegex(ValueError, "Nix Desks package requires a regular source file: desk_terminal/__main__.py"):
+            self.refresh("desks")
         terminal.unlink()
         elsewhere.unlink()
         terminal.write_text("# ok\n")
 
-        # Unexpected Python packaging file (regular or symlink) fails closed.
-        for marker in ("pyproject.toml", "uv.lock"):
-            path = self.new / marker
-            path.write_text("[project]\n")
-            with self.assertRaisesRegex(ValueError, f"Desks added Python packaging file {marker}"):
-                check_lock_pins(self.pins, {_PREFIX + "desks": self.new})
-            path.unlink()
-            path.symlink_to(terminal)
-            with self.assertRaisesRegex(ValueError, f"Desks added Python packaging file {marker}"):
-                check_lock_pins(self.pins, {_PREFIX + "desks": self.new})
-            path.unlink()
+        # Unexpected Python packaging file (regular or symlink) fails closed in both check and refresh.
+        for marker in ("pyproject.toml", "requirements.txt", "uv.lock", "setup.py", "setup.cfg"):
+            with self.subTest(marker=marker):
+                path = self.new / marker
+                path.write_text("[project]\n")
+                with self.assertRaisesRegex(ValueError, f"Desks added Python packaging file {marker}"):
+                    check_lock_pins(self.pins, {_PREFIX + "desks": self.new})
+                with self.assertRaisesRegex(ValueError, f"Desks added Python packaging file {marker}"):
+                    self.refresh("desks")
+                path.unlink()
+                path.symlink_to(terminal)
+                with self.assertRaisesRegex(ValueError, f"Desks added Python packaging file {marker}"):
+                    check_lock_pins(self.pins, {_PREFIX + "desks": self.new})
+                with self.assertRaisesRegex(ValueError, f"Desks added Python packaging file {marker}"):
+                    self.refresh("desks")
+                path.unlink()
 
         # Launcher script drift across bumps fails closed in refresh_dependencies.
         (self.new / "scripts/write_worker_launcher.py").write_text("# changed launcher\n")

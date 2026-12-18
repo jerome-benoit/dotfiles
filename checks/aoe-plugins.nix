@@ -442,6 +442,13 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
             elif name == "desks":
                 await setting("desk_build", None)
                 await setting("desk_review", None)
+                published = set()
+                while len(published) < 2:
+                    message = await receive()
+                    assert message["method"] == "ui.state.set", message
+                    published.add((message["params"]["slot"], message["params"]["id"]))
+                    await reply(message["id"], {"ok": True})
+                assert published == {("page", "desks"), ("home-pane", "desk")}, published
             elif name == "reminders":
                 # Startup checks run before suggestion discovery. Empty lists
                 # and disabled sources avoid accessing macOS Reminders.
@@ -504,6 +511,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
             root = catalog / "plugins/agent-of-empires.reminders"
             assert "remindctl" in probe([root / ".aoe-build/bin/remindctl", "--help"], root)
 
+        # Mirrors rewrite_catalog_integration_commands in src/plugin/nix_catalog.rs.
         desks_root = catalog / "plugins/agent-of-empires.desks"
         desks_manifest = tomllib.loads((desks_root / "aoe-plugin.toml").read_text())
         desks_command = desks_manifest["agent_integrations"][0]["command"]
@@ -522,7 +530,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
             ("desk-terminal catalog integration", ["/bin/sh", "-c", desks_rewritten]),
         ):
             with tempfile.TemporaryDirectory() as home:
-                env = probe_env(home)
+                env = dict(probe_env, HOME=home, XDG_CONFIG_HOME=home)
                 if label.endswith("integration"):
                     env["PATH"] = "/bin"
                 completed = subprocess.run(
