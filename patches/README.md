@@ -152,7 +152,6 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 ### [`home-manager/modules/development/opencode.nix`](../home-manager/modules/development/opencode.nix)
 
-- **The pinned Desktop hash table lacks the Rune revision in Cargo.lock.** [OpenCode #71899](https://github.com/anomalyco/opencode/pull/71899) selects Rune `c0afcc3f`. Remove the override when the selected source includes that revision's hash.
 - **An adopted Nix CLI wrapper can execute outside its stage.** See [`opencode-nix-cli-stages.patch`](opencode-nix-cli-stages.patch).
 - **The macOS installer links the CLI to a removable app bundle.** See [`opencode-nix-managed-cli.patch`](opencode-nix-managed-cli.patch).
 
@@ -197,4 +196,4 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 - **OMP packaged addon library lookup** — Local; [oh-my-pi PR #9127](https://github.com/can1357/oh-my-pi/pull/9127) (merged `f15bb35d`), [oh-my-pi PR #12946](https://github.com/can1357/oh-my-pi/pull/12946) (merged `b25c141b`). On Linux, remove the main executable's `DT_NEEDED` addition and the worker's `OMP_NATIVE_LIBRARY_PATH` default only when both paths resolve their compiler runtime dependencies without them.
 - **Prime Agent packaged Python wheels and offline kernel** — Local; —. Keep the lock-matched wheels until upstream supplies an equivalent hermetic kernel dependency set. The pinned `httpx2` 2.16.0 is in the range of [published advisories](https://github.com/pydantic/httpx2/security/advisories); impact on Prime Agent has not been verified. Prioritize a runtime lock refresh that updates `httpx2` and `httpcore2` together.
 - **Himalaya implicit Maildir for native API accounts** — Local; —. Retire when the upstream renderer models native API backends without synthesizing Maildir and still preserves explicit Maildir.
-- **QMD Hugging Face model cache** — Tracked; [qmd #1187](https://github.com/tobi/qmd/issues/1187) (open). At the pinned revision `335195b7`, pulling a model can remove another repository's cached model with the same basename. Reproduced in an isolated cache with metadata and download stubbed. No local patch.
+- **QMD Hugging Face model cache** — Tracked; [qmd #1187](https://github.com/tobi/qmd/issues/1187) (open). At the pinned revision `b870549e`, pulling a model can remove another repository's cached model with the same basename. Reproduced in an isolated cache with metadata and download stubbed. No local patch.

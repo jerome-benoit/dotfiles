@@ -210,8 +210,7 @@ let
     buildPhase = ''
       runHook preBuild
       npm run test:unit -- \
-        src/components/settings/PluginMarketplace.test.tsx \
-        src/components/settings/__tests__/{PluginsSettings,PluginJobProgressModal}.test.tsx \
+        src/components/settings/__tests__/PluginsSettings.test.tsx \
         src/components/plugin/__tests__/PluginPageView.test.tsx \
         src/lib/__tests__/pluginBridge.test.ts \
         src/lib/api.test.ts

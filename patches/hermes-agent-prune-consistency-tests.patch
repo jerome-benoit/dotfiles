@@ -1,12 +1,12 @@
-# base: NousResearch/hermes-agent 8da18dacdb479943254a637e8597a75c5e1ac27b
+# base: NousResearch/hermes-agent df9014d778a53498d6caa23b635a5ae5a13f25b9
 # prerequisites: none (applied to the check source, not the wheel)
 # intent: verify prune and request-dump cleanup against the patched Python package.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/164679 partially addresses the runtime behavior.
 # removal: keep the regressions active until equivalent upstream tests run against the installed package.
-diff --git i/tests/agent/test_run_agent.py w/tests/agent/test_run_agent.py
+diff --git a/tests/agent/test_run_agent.py b/tests/agent/test_run_agent.py
 index 3c23226..c73cf02 100644
---- i/tests/agent/test_run_agent.py
-+++ w/tests/agent/test_run_agent.py
+--- a/tests/agent/test_run_agent.py
++++ b/tests/agent/test_run_agent.py
 @@ -485,7 +485,7 @@ class TestSessionFilenameSafety:
          # The sanitizer is the chokepoint: every session-ID-derived artifact
          # path goes through it, so it must always yield a single, traversal-free
@@ -16,10 +16,10 @@ index 3c23226..c73cf02 100644
          for raw in ("../../etc/passwd", "/abs/path", "..\\win\\trav", "a/b/c"):
              out = f(raw)
              assert "/" not in out and "\\" not in out and ".." not in out, out
-diff --git i/tests/contracts/_reference/housekeeping/maintenance.py w/tests/contracts/_reference/housekeeping/maintenance.py
-index f06ee8e..6fc55ff 100644
---- i/tests/contracts/_reference/housekeeping/maintenance.py
-+++ w/tests/contracts/_reference/housekeeping/maintenance.py
+diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/contracts/_reference/housekeeping/maintenance.py
+index 4c5c684..5c5bd17 100644
+--- a/tests/contracts/_reference/housekeeping/maintenance.py
++++ b/tests/contracts/_reference/housekeeping/maintenance.py
 @@ -12,7 +12,9 @@ import hashlib
  import json
  import math
@@ -29,8 +29,8 @@ index f06ee8e..6fc55ff 100644
 +from contextlib import contextmanager
  from datetime import UTC, datetime
  from pathlib import Path
- from typing import Any, Callable, Mapping, Optional, Sequence
-@@ -193,6 +195,7 @@ class InMemoryMaintenance:
+ from typing import Any, Callable, Collection, Mapping, Optional, Sequence
+@@ -195,6 +197,7 @@ class InMemoryMaintenance:
  
      def __init__(self, backend: InMemoryBackend) -> None:
          self._backend = backend
@@ -38,7 +38,7 @@ index f06ee8e..6fc55ff 100644
  
      # ── storage plumbing ──────────────────────────────────────────────────
  
-@@ -345,7 +348,7 @@ class InMemoryMaintenance:
+@@ -347,7 +350,7 @@ class InMemoryMaintenance:
              prunable=len(prunable), total=total, prunable_bytes=measured(prunable), total_bytes=measured(list(transcripts)) if measure_total_bytes else None,
          )
  
@@ -47,7 +47,7 @@ index f06ee8e..6fc55ff 100644
          if criteria.include_open:
              raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
          selected = self._whole_lineages(self._selected(self._resolved(older_than_days, criteria), source))
-@@ -358,6 +361,9 @@ class InMemoryMaintenance:
+@@ -360,6 +363,9 @@ class InMemoryMaintenance:
                  and sessions._ledger_idle(staged.authority, str(record.session_id))
              )
              sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
@@ -57,7 +57,7 @@ index f06ee8e..6fc55ff 100644
              messages = staged.scope.get("messages", {})
              for sid in doomed:
                  messages.get("transcripts", {}).pop(sid, None)
-@@ -367,6 +373,28 @@ class InMemoryMaintenance:
+@@ -369,6 +375,28 @@ class InMemoryMaintenance:
                      row["parent_session_id"] = None
          return PruneResult(count=len(doomed), deleted_ids=tuple(SessionId(sid) for sid in doomed))
  
@@ -86,7 +86,7 @@ index f06ee8e..6fc55ff 100644
      def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
          cutoff = datetime.now(UTC) - GHOST_SESSION_MIN_AGE
          sessions = self._backend.sessions
-@@ -381,7 +409,8 @@ class InMemoryMaintenance:
+@@ -383,7 +411,8 @@ class InMemoryMaintenance:
              sessions._retire_staged(staged.scope, staged.authority, ghosts, media_root)
          return tuple(SessionId(sid) for sid in ghosts)
  
@@ -96,7 +96,7 @@ index f06ee8e..6fc55ff 100644
          cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
          sessions = self._backend.sessions
          transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
-@@ -404,6 +433,9 @@ class InMemoryMaintenance:
+@@ -406,6 +435,9 @@ class InMemoryMaintenance:
                  and all(sessions._ledger_idle(staged.authority, x) for x in whole)
              ]
              sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
@@ -106,10 +106,10 @@ index f06ee8e..6fc55ff 100644
              for row in staged.scope.get("sessions", {}).values():
                  if row["parent_session_id"] in doomed:
                      row["parent_session_id"] = None
-diff --git i/tests/contracts/housekeeping/test_session_retention.py w/tests/contracts/housekeeping/test_session_retention.py
+diff --git a/tests/contracts/housekeeping/test_session_retention.py b/tests/contracts/housekeeping/test_session_retention.py
 index 66f3c60..fbd20f8 100644
---- i/tests/contracts/housekeeping/test_session_retention.py
-+++ w/tests/contracts/housekeeping/test_session_retention.py
+--- a/tests/contracts/housekeeping/test_session_retention.py
++++ b/tests/contracts/housekeeping/test_session_retention.py
 @@ -362,15 +362,17 @@ def test_run_auto_prune_survives_a_failing_cleanup_after_the_reap(backend, scope
      store = backend.open(scope_a)
      _seed(store, _cron_open("s-dead-cron", NOW - 3 * DAY), _payload("s-open-cli", NOW - 100 * DAY))
@@ -134,10 +134,10 @@ index 66f3c60..fbd20f8 100644
  
  
  # ── collect_retired_media and collect_retired_spillover ──────────────────────
-diff --git i/tests/gateway/test_session_prune_cleanup.py w/tests/gateway/test_session_prune_cleanup.py
+diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_session_prune_cleanup.py
 index 872f7dd..3e26d08 100644
---- i/tests/gateway/test_session_prune_cleanup.py
-+++ w/tests/gateway/test_session_prune_cleanup.py
+--- a/tests/gateway/test_session_prune_cleanup.py
++++ b/tests/gateway/test_session_prune_cleanup.py
 @@ -3,6 +3,9 @@ even when the post-delete cleanup raises, and still runs that cleanup when nothi
  
  from __future__ import annotations
@@ -234,10 +234,10 @@ index 872f7dd..3e26d08 100644
 +    assert asyncio.run(_apply(authority, {"older_than_days": 30}, None)) == {"deleted": 0}
      assert calls.cleanup == [[]]
 +    assert calls.media == 1
-diff --git i/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py w/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
+diff --git a/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py b/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
 index 28632a1..2508752 100644
---- i/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
-+++ w/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
+--- a/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
++++ b/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
 @@ -7,7 +7,21 @@ from __future__ import annotations
  import json
  import time
@@ -282,10 +282,10 @@ index 28632a1..2508752 100644
      old = time.time() - 3 * 86400
      assert store.maintenance.import_sessions([
          _ghost("comp-parent", old, end_reason="compression"),
-diff --git i/tests/test_session_retention.py w/tests/test_session_retention.py
+diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
 index 0f88008..1b9bfb4 100644
---- i/tests/test_session_retention.py
-+++ w/tests/test_session_retention.py
+--- a/tests/test_session_retention.py
++++ b/tests/test_session_retention.py
 @@ -6,11 +6,26 @@ a PATTERN: its own dumps were left behind and another session's could be matched
  
  from __future__ import annotations
