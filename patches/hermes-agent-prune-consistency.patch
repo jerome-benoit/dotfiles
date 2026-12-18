@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent df9014d778a53498d6caa23b635a5ae5a13f25b9
+# base: NousResearch/hermes-agent a34e8e1836c34b071829b30b6948574e382d8a1a
 # prerequisites: none
 # intent: preserve whole conversations, report committed batches across interruption, and resume incomplete pruning and transcript cleanup.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/164679 supplies the whole-conversation filter and gateway committed-ID cleanup in this pin.
@@ -26,7 +26,7 @@ index 7cc57b3..b2ad3d2 100644
          # a whole-JSON pass can eat a string's closing quote and the dump would be dropped.
          from agent.redact_structured import redact_structured
 diff --git a/agent/session_persistence.py b/agent/session_persistence.py
-index af4d379..1fe13bd 100644
+index f0bb27a..1d71fc0 100644
 --- a/agent/session_persistence.py
 +++ b/agent/session_persistence.py
 @@ -1,10 +1,7 @@
@@ -288,10 +288,10 @@ index 8e77c21..a75d3af 100644
          from session_retention import archive_sessions
          archived = archive_sessions(persistence, persistence.scope.profile_dir, **bounds, criteria=criteria)
 diff --git a/hermes_cli/web_routers/sessions.py b/hermes_cli/web_routers/sessions.py
-index a069168..1bcf60c 100644
+index 483847b..6f2509d 100644
 --- a/hermes_cli/web_routers/sessions.py
 +++ b/hermes_cli/web_routers/sessions.py
-@@ -138,10 +138,12 @@ def _prune_sessions(body: SessionPrune):
+@@ -139,10 +139,12 @@ def _prune_sessions(body: SessionPrune):
                               for r in rows]}
          sessions_dir = profile_home / "sessions"
          outcome = prune_with_cleanup(
@@ -308,7 +308,7 @@ index a069168..1bcf60c 100644
  
  
  _ACTIVE_WINDOW_S = 300
-@@ -1319,4 +1321,7 @@ async def prune_sessions_endpoint(body: SessionPrune):
+@@ -1393,4 +1395,7 @@ async def prune_sessions_endpoint(body: SessionPrune):
      def _open_matches():  # what the owner's prune left: open sessions are never pruned
          with _profile_store(body.profile, read_only=True) as store:
              return store.maintenance.count_open_prune_matches(older_than, source, criteria=PruneCriteria(**fields))
@@ -599,7 +599,7 @@ index 7e7cf1d..c553bf5 100644
  
      def sweep_orphaned_sessions(self, *, max_idle_seconds: float, sources: tuple[str, ...] = ('tui', 'desktop', 'subagent'), exclude_ids: tuple[str, ...] = (), exclude_pinned: bool = False, heartbeat_staleness_seconds: Optional[float] = None, heartbeat_ownership_grace_seconds: Optional[float] = None, respect_gateway_heartbeats: bool = True) -> tuple[SessionId, ...]:
 diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
-index 3039ef6..ac79b0d 100644
+index af4a59a..00ea6ff 100644
 --- a/persistence/sqlite/_holder.py
 +++ b/persistence/sqlite/_holder.py
 @@ -15,6 +15,7 @@ import logging
@@ -609,8 +609,8 @@ index 3039ef6..ac79b0d 100644
 +import signal
  import sqlite3
  import stat
- import sys
-@@ -28,6 +29,7 @@ from pathlib import Path
+ import struct
+@@ -29,6 +30,7 @@ from pathlib import Path
  from typing import Any, Callable, Generator, Literal, Optional, Protocol, TypeVar, overload
  
  from hermes_constants import mkdir_under_hermes_home
@@ -618,7 +618,7 @@ index 3039ef6..ac79b0d 100644
  from persistence.core.io_guard import check_storage_io
  from persistence.sqlite._state.common import escape_like as _escape_like, stat_db_file_identity as _stat_db_file_identity
  from persistence.sqlite._state.holders import read_only_db_uri
-@@ -76,6 +78,31 @@ logger = logging.getLogger("hermes_state")
+@@ -77,6 +79,31 @@ logger = logging.getLogger("hermes_state")
  
  T = TypeVar("T")
  
@@ -650,7 +650,7 @@ index 3039ef6..ac79b0d 100644
  # Back off from read-only opens after one fails: not per query, but short enough that
  # transient fd pressure doesn't strand the read pool.
  _READ_OPEN_RETRY_SECONDS = 60.0
-@@ -950,13 +977,15 @@ class StoreHolder:
+@@ -989,13 +1016,15 @@ class StoreHolder:
          return conn
  
      def _execute_write(  # health: allow CC -- lock retry, rollback and repair share one deadline
@@ -668,7 +668,7 @@ index 3039ef6..ac79b0d 100644
          check_storage_io("write")
          self._log_reopen_notice("write")
          if patience_s is None:
-@@ -991,7 +1020,13 @@ class StoreHolder:
+@@ -1030,7 +1059,13 @@ class StoreHolder:
                      try:
                          fn_started = True
                          result = fn(conn)
@@ -683,7 +683,7 @@ index 3039ef6..ac79b0d 100644
                      except BaseException:
                          try:
                              conn.rollback()
-@@ -1000,10 +1035,12 @@ class StoreHolder:
+@@ -1039,10 +1074,12 @@ class StoreHolder:
                          raise
                  # Success — periodic best-effort checkpoint + FTS merge.
                  self._write_count += 1

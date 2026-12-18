@@ -1,10 +1,10 @@
-# base: agent-of-empires/agent-of-empires 827bdef0c1c27a7780391c680c98719f06af9fd2
+# base: agent-of-empires/agent-of-empires 009564ed4131d2059fd3b34cff8fb91980d5f5fb
 # prerequisites: apply agent-of-empires-serve-url-safety.patch first.
 # intent: load read-only Nix-managed plugins and their pinned capability grants without overriding manual installations.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/issues/7393
 # removal: drop the OMP executable check when upstream resolves wrapped `omp` commands (`env ... omp ...`) without substring fallback.
 diff --git a/aoe-daemon-client/src/error.rs b/aoe-daemon-client/src/error.rs
-index baed2fe..f2bbb15 100644
+index 7583b32..63085f9 100644
 --- a/aoe-daemon-client/src/error.rs
 +++ b/aoe-daemon-client/src/error.rs
 @@ -22,6 +22,7 @@ pub enum ApiErrorCode {
@@ -15,7 +15,7 @@ index baed2fe..f2bbb15 100644
      /// A companion extension decision named a changed plugin, or a target AoE did not install.
      AgentExtensionRefused,
      /// Another plugin operation holds the operation lock.
-@@ -144,6 +145,7 @@ impl ApiErrorCode {
+@@ -147,6 +148,7 @@ impl ApiErrorCode {
              Self::PluginTreeHashMismatch => "plugin_tree_hash_mismatch",
              Self::PluginJobActive => "plugin_job_active",
              Self::PluginAlreadyInstalled => "plugin_already_installed",
@@ -23,7 +23,7 @@ index baed2fe..f2bbb15 100644
              Self::AgentExtensionRefused => "agent_extension_refused",
              Self::AgentExtensionBusy => "agent_extension_busy",
              Self::LifecycleLocked => "lifecycle_locked",
-@@ -262,6 +264,7 @@ impl ApiErrorCode {
+@@ -268,6 +270,7 @@ impl ApiErrorCode {
              | Self::AgentHooksNotApproved
              | Self::PluginJobActive
              | Self::PluginAlreadyInstalled
@@ -31,7 +31,7 @@ index baed2fe..f2bbb15 100644
              | Self::AgentExtensionRefused
              | Self::AgentExtensionBusy
              | Self::GroupNotEmpty
-@@ -375,6 +378,7 @@ impl ApiErrorCode {
+@@ -384,6 +387,7 @@ impl ApiErrorCode {
              b"plugin_tree_hash_mismatch" => Self::PluginTreeHashMismatch,
              b"plugin_job_active" => Self::PluginJobActive,
              b"plugin_already_installed" => Self::PluginAlreadyInstalled,
@@ -39,7 +39,7 @@ index baed2fe..f2bbb15 100644
              b"agent_extension_refused" => Self::AgentExtensionRefused,
              b"agent_extension_busy" => Self::AgentExtensionBusy,
              b"lifecycle_locked" => Self::LifecycleLocked,
-@@ -767,6 +771,7 @@ mod tests {
+@@ -787,6 +791,7 @@ mod tests {
              PluginTreeHashMismatch,
              PluginJobActive,
              PluginAlreadyInstalled,
@@ -48,7 +48,7 @@ index baed2fe..f2bbb15 100644
              AgentExtensionBusy,
              LifecycleLocked,
 diff --git a/src/acp/client/http.rs b/src/acp/client/http.rs
-index 7ef0764..0c928ea 100644
+index 4265d75..b04b970 100644
 --- a/src/acp/client/http.rs
 +++ b/src/acp/client/http.rs
 @@ -149,6 +149,8 @@ pub enum HttpError {
@@ -146,7 +146,7 @@ index 7ef0764..0c928ea 100644
          (_, Some(ApiErrorCode::NoRevive)) => HttpError::RevivalRequired,
          (_, Some(ApiErrorCode::PendingTargetGone)) => HttpError::ApprovalGone,
          (_, Some(ApiErrorCode::SmartRenameSkipped)) => HttpError::SmartRenameSkipped,
-@@ -2607,6 +2663,8 @@ mod tests {
+@@ -2022,6 +2078,8 @@ mod tests {
              (409, "plugin_job_active"),
              (409, "plugin_already_installed"),
              (502, "plugin_already_installed"),
@@ -155,7 +155,7 @@ index 7ef0764..0c928ea 100644
          ] {
              let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
              let address = listener.local_addr().unwrap();
-@@ -2625,7 +2683,7 @@ mod tests {
+@@ -2040,7 +2098,7 @@ mod tests {
              let client =
                  HttpClient::new(endpoint(&format!("http://{address}"), Some("token"))).unwrap();
              let error = tokio::time::timeout(Duration::from_secs(2), async {
@@ -164,7 +164,7 @@ index 7ef0764..0c928ea 100644
                      client.uninstall_plugin("acme.fixture").await.err().unwrap()
                  } else {
                      client
-@@ -2646,9 +2704,16 @@ mod tests {
+@@ -2061,9 +2119,16 @@ mod tests {
                  (502, "preview_failed", HttpError::PluginPreviewFailed)
                  | (409, "plugin_job_active", HttpError::PluginJobActive)
                  | (409, "plugin_already_installed", HttpError::PluginAlreadyInstalled) => {}
@@ -367,7 +367,7 @@ index 3a876ed..208a1ef 100644
  
  fn matches_local_identity(client: &DaemonClient, info: &RuntimeInfo) -> bool {
 diff --git a/src/main.rs b/src/main.rs
-index a1e02cc..1cc0419 100644
+index 1d00103..eb18704 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -58,10 +58,34 @@ fn serve_unavailable_error(cli: &Cli) -> Option<clap::Error> {
@@ -408,7 +408,7 @@ index a1e02cc..1cc0419 100644
          return agent_of_empires::process::exec_frozen_environment();
      }
 diff --git a/src/plugin/agent_integration.rs b/src/plugin/agent_integration.rs
-index 0b9e500..e58757f 100644
+index 36408bc..0643756 100644
 --- a/src/plugin/agent_integration.rs
 +++ b/src/plugin/agent_integration.rs
 @@ -27,7 +27,14 @@ fn provider<'a>(
@@ -980,7 +980,7 @@ index 0b9e500..e58757f 100644
      if bytes.len() > MAX_REPORT_BYTES {
          return Err(ReportFailure::rejected(
              "integration report exceeds size limit",
-@@ -4529,6 +4763,214 @@ api_version = 36
+@@ -4527,6 +4761,214 @@ api_version = 36
          }
      }
  
@@ -1656,7 +1656,7 @@ index c21d46f..d3577da 100644
          let probes = HashMap::from([
              ("gh:acme/a".to_string(), ManifestProbe::Missing),
 diff --git a/src/plugin/featured.rs b/src/plugin/featured.rs
-index 6e9338e..80ca7e9 100644
+index cd558f2..036b7de 100644
 --- a/src/plugin/featured.rs
 +++ b/src/plugin/featured.rs
 @@ -72,10 +72,13 @@ impl FeaturedIndex {
@@ -4645,7 +4645,7 @@ index 140a039..4523560 100644
                  json!({}),
                  Duration::from_millis(20),
 diff --git a/src/plugin/install.rs b/src/plugin/install.rs
-index 095fd1b..a409039 100644
+index 4b68e1c..4832021 100644
 --- a/src/plugin/install.rs
 +++ b/src/plugin/install.rs
 @@ -11,21 +11,25 @@ use aoe_plugin_api::agent_integration::{AcpDeclaration, AcpEnv, AgentIntegration
@@ -5388,7 +5388,7 @@ index 095fd1b..a409039 100644
  }
  
  fn with_publication<T>(
-@@ -3922,6 +4154,7 @@ mod tests {
+@@ -3660,6 +3892,7 @@ mod tests {
      }
  
      struct RestoreMode(Vec<std::path::PathBuf>);
@@ -5396,7 +5396,7 @@ index 095fd1b..a409039 100644
      impl Drop for RestoreMode {
          fn drop(&mut self) {
              use std::os::unix::fs::PermissionsExt;
-@@ -5417,4 +5650,377 @@ else:
+@@ -5155,4 +5388,377 @@ else:
              assert!(check_recovery_evidence().is_err());
          }
      }
@@ -8181,7 +8181,7 @@ index 12ed354..4d7068a 100644
          .prepare(
              "SELECT item_id FROM suggestion_dismissals WHERE profile = ?1 AND provider_id = ?2",
 diff --git a/src/plugin/suggestions/mod.rs b/src/plugin/suggestions/mod.rs
-index 354bb67..9b4fb90 100644
+index f0cd59b..d834933 100644
 --- a/src/plugin/suggestions/mod.rs
 +++ b/src/plugin/suggestions/mod.rs
 @@ -54,16 +54,23 @@ pub(crate) fn providers() -> Vec<Provider> {
@@ -8659,7 +8659,7 @@ index 4066361..34991ee 100644
          ),
          (
 diff --git a/src/server/api/plugins.rs b/src/server/api/plugins.rs
-index 8165b43..951e2b2 100644
+index 47299a0..fd9b47a 100644
 --- a/src/server/api/plugins.rs
 +++ b/src/server/api/plugins.rs
 @@ -84,12 +84,14 @@ fn source_gate(source: &str, dev: bool, principal: Option<&Principal>) -> Result
@@ -9707,9 +9707,9 @@ index 8165b43..951e2b2 100644
      #[tokio::test]
      #[serial_test::serial]
      async fn a_lazy_pane_is_marked_in_the_snapshot_and_served_only_for_known_panes() {
-@@ -3414,4 +4110,103 @@ id = "voice"
-             assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{id}");
-         }
+@@ -3436,4 +4132,103 @@ id = "voice"
+             .unwrap();
+         assert_eq!(statuses, (StatusCode::OK, StatusCode::NOT_FOUND));
      }
 +
 +    #[cfg(unix)]
@@ -9965,10 +9965,10 @@ index 0ca3769..7210c02 100644
      #[serial_test::serial]
      fn plugin_owned_override_follows_the_configured_command() {
 diff --git a/src/server/api/sessions/tests.rs b/src/server/api/sessions/tests.rs
-index 04ebf76..b514523 100644
+index c72aebf..1c6e4d6 100644
 --- a/src/server/api/sessions/tests.rs
 +++ b/src/server/api/sessions/tests.rs
-@@ -5599,6 +5599,7 @@ struct PluginStatusFeed {
+@@ -6083,6 +6083,7 @@ struct PluginStatusFeed {
      rx: tokio::sync::mpsc::Receiver<String>,
      _host: std::sync::Arc<crate::plugin::host::PluginHost>,
      _dir: tempfile::TempDir,
@@ -9976,7 +9976,7 @@ index 04ebf76..b514523 100644
  }
  
  impl PluginStatusFeed {
-@@ -5630,6 +5631,8 @@ impl PluginStatusFeed {
+@@ -6114,6 +6115,8 @@ impl PluginStatusFeed {
              state.runtime.work.clone(),
          )
          .unwrap();
@@ -9985,7 +9985,7 @@ index 04ebf76..b514523 100644
          let rx = host.register_test_worker("acme.watcher", Some(16)).await;
          state.runtime.work.spawn(
              "plugin status test forwarder",
-@@ -5643,6 +5646,7 @@ impl PluginStatusFeed {
+@@ -6127,6 +6130,7 @@ impl PluginStatusFeed {
              rx,
              _host: host,
              _dir: dir,
@@ -9993,7 +9993,7 @@ index 04ebf76..b514523 100644
          }
      }
  
-@@ -5669,6 +5673,7 @@ impl PluginStatusFeed {
+@@ -6153,6 +6157,7 @@ impl PluginStatusFeed {
  
  /// The same gap for the explicit structured start, which flips the live row to `Idle`.
  #[tokio::test]
@@ -10001,7 +10001,7 @@ index 04ebf76..b514523 100644
  async fn start_session_notifies_plugins() {
      let _home = crate::session::test_support::isolate_app_dir();
      let mut inst = Instance::new("start-notify", "/tmp/aoe-start-notify");
-@@ -5693,6 +5698,7 @@ async fn start_session_notifies_plugins() {
+@@ -6184,6 +6189,7 @@ async fn start_session_notifies_plugins() {
  
  /// A canonical purge reservation publishes its transition before removal.
  #[tokio::test]
@@ -10234,7 +10234,7 @@ index bc0b447..0a8f656 100644
          .route("/api/plugins/jobs/{job_id}", get(api::plugin_job_status))
          .route(
 diff --git a/src/server/runtime.rs b/src/server/runtime.rs
-index f41072a..239c313 100644
+index d88b32a..dae804f 100644
 --- a/src/server/runtime.rs
 +++ b/src/server/runtime.rs
 @@ -27,7 +27,7 @@ use crate::daemon::{
@@ -10574,7 +10574,7 @@ index e82b32e..8ce3df4 100644
          format!("{provider_id}/{criterion}")
      } else {
 diff --git a/src/theme/mod.rs b/src/theme/mod.rs
-index 3887465..22945f2 100644
+index c900e78..2d84678 100644
 --- a/src/theme/mod.rs
 +++ b/src/theme/mod.rs
 @@ -127,31 +127,44 @@ pub fn discover_custom_themes() -> Vec<(String, PathBuf)> {
@@ -10712,7 +10712,7 @@ index 3887465..22945f2 100644
          theme.downsample_to_palette();
      }
 diff --git a/src/tmux/mod.rs b/src/tmux/mod.rs
-index d8e2c7f..21583ea 100644
+index e4a21f3..da67bf2 100644
 --- a/src/tmux/mod.rs
 +++ b/src/tmux/mod.rs
 @@ -74,12 +74,12 @@ pub mod test_support {
@@ -10992,7 +10992,7 @@ index d8e2c7f..21583ea 100644
  /// Like [`tmux_command`], but pins `LC_MESSAGES=C` so tmux's connection-failure
  /// messages on stderr stay stable English for callers that match them. tmux's
  /// `client.c` prints `error connecting to <socket> (strerror(errno))` for a
-@@ -5140,6 +5321,129 @@ pub(crate) mod tests {
+@@ -5161,6 +5342,129 @@ pub(crate) mod tests {
          );
      }
  

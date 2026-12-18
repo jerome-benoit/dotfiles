@@ -283,6 +283,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
           lib.genAttrs (
             [
               freebuf
+              "agent-of-empires.desks"
               github
               "agent-of-empires.linear"
             ]
@@ -418,7 +419,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                 line = await worker.stdout.readline()
                 assert line, "Worker closed stdout before completing its RPC"
                 message = json.loads(line)
-                assert message["jsonrpc"] == "2.0" and type(message["id"]) is int, message
+                assert message["jsonrpc"] == "2.0" and type(message["id"]) in (int, str), message
                 return message
 
             async def send(message):
@@ -438,6 +439,8 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
 
             if name == "cron":
                 await setting("jobs", [])
+            elif name == "desks":
+                await setting("desk_build", None)
             elif name == "reminders":
                 # Startup checks run before suggestion discovery. Empty lists
                 # and disabled sources avoid accessing macOS Reminders.
@@ -485,7 +488,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                         worker.kill()
                         await asyncio.wait_for(worker.communicate(), 10)
 
-        workers = ["cron", "github", "linear"]
+        workers = ["cron", "desks", "github", "linear"]
         if platform == "darwin":
             workers.append("reminders")
         for name in workers:

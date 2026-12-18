@@ -143,6 +143,33 @@ let
           "$out/.aoe-build/cargo-target/release/plugin-cron-worker"
       '';
     };
+    # Desks is pure-stdlib Python with two entry points: the worker and the
+    # terminal program.
+    "agent-of-empires.desks" = {
+      nativeBuildInputs = [ pkgs.makeWrapper ];
+      postInstall = ''
+        makeWrapper ${python}/bin/python3 "$out/.aoe-build/bin/desks-worker" \
+          --set PYTHONPATH "$out" \
+          --set PYTHONDONTWRITEBYTECODE 1 \
+          --prefix PATH : "${
+            lib.makeBinPath [
+              pkgs.gitMinimal
+              pkgs.gh
+            ]
+          }" \
+          --add-flags "-P -s -m desks"
+        makeWrapper ${python}/bin/python3 "$out/.aoe-build/bin/desk-terminal" \
+          --set PYTHONPATH "$out" \
+          --set PYTHONDONTWRITEBYTECODE 1 \
+          --prefix PATH : "${
+            lib.makeBinPath [
+              pkgs.gitMinimal
+              pkgs.gh
+            ]
+          }" \
+          --add-flags "-P -s -m desk_terminal"
+      '';
+    };
     "agent-of-empires.github" = pythonWorker "github" [ pins.pythonWheels.pyyaml.${system} ];
     # Kanban ships its bundled worker and page. The AoE host supplies Node
     # for the manifest's `node dist/worker.js` command.

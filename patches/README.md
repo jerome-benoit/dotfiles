@@ -153,6 +153,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 ### [`home-manager/modules/development/opencode.nix`](../home-manager/modules/development/opencode.nix)
 
+- **the pinned Desktop hash table lacks the Rune revision in Cargo.lock.** Local — `desktopHashOverride` supplies the missing `cargoGit` hash for `cbe77705`. Remove when the selected source includes that revision's hash.
 - **upstream nix/desktop.nix only adds cctools.libtool on Darwin, but libghostty-vt's libsystem_override.sh invokes xcrun nmedit (anomalyco/opencode#73166).** Tracked — [opencode #73166](https://github.com/anomalyco/opencode/issues/73166) (open). Remove when upstream provides `nmedit` in `opencode-desktop`'s Darwin `nativeBuildInputs`.
 - **An adopted Nix CLI wrapper can execute outside its stage.** See [`opencode-nix-cli-stages.patch`](opencode-nix-cli-stages.patch).
 - **The macOS installer links the CLI to a removable app bundle.** See [`opencode-nix-managed-cli.patch`](opencode-nix-managed-cli.patch).
