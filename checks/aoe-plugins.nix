@@ -515,6 +515,8 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         desks_root = catalog / "plugins/agent-of-empires.desks"
         desks_manifest = tomllib.loads((desks_root / "aoe-plugin.toml").read_text())
         desks_command = desks_manifest["agent_integrations"][0]["command"]
+        assert 'for d in "$XDG_CONFIG_HOME/agent-of-empires"' in desks_command, desks_command
+        assert "plugins/agent-of-empires.desks/" in desks_command, desks_command
         sq = chr(39)
         escaped_catalog = (
             str(catalog)
