@@ -205,6 +205,9 @@
                 nodejs = pkgs.nodejs_24;
               };
             }
+            // nixpkgs.lib.optionalAttrs (packages ? imsg) {
+              imsg = pkgs.callPackage "${source}/nix/pkgs/imsg.nix" { };
+            }
           ) inputs.nix-openclaw-tools.packages;
         };
       };
