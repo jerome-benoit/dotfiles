@@ -1,8 +1,8 @@
 # base: agent-of-empires/agent-of-empires 827bdef0c1c27a7780391c680c98719f06af9fd2
 # prerequisites: apply agent-of-empires-serve-url-safety.patch first.
 # intent: load read-only Nix-managed plugins and their pinned capability grants without overriding manual installations.
-# upstream: https://github.com/agent-of-empires/agent-of-empires/issues/7264 (closed by PR #7292, 86c4f4af, in this pin for direct commands; wrapped commands like `env FOO=1 omp ...` still fall back to substring matching).
-# removal: drop the OMP executable check when upstream resolves wrapped explicit commands and Nix-managed OMP defaults without substring fallback.
+# upstream: https://github.com/agent-of-empires/agent-of-empires/issues/7393
+# removal: drop the OMP executable check when upstream resolves wrapped `omp` commands (`env ... omp ...`) without substring fallback.
 diff --git a/aoe-daemon-client/src/error.rs b/aoe-daemon-client/src/error.rs
 index baed2fe..f2bbb15 100644
 --- a/aoe-daemon-client/src/error.rs
