@@ -1,4 +1,4 @@
-# base: https://github.com/tobi/qmd b870549e13eb6545ee06dd682f8d4faf7af9ca62
+# base: tobi/qmd b870549e13eb6545ee06dd682f8d4faf7af9ca62
 # prerequisites: qmd-rerank-candidate-cache.patch
 # intent: route models by role, atomically publish HTTP model generations per URL, retry unused-generation cleanup, and redact signed URLs.
 # upstream: https://github.com/tobi/qmd/pull/1169 introduced HTTP(S) Decisions endpoints.

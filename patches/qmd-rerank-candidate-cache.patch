@@ -1,4 +1,4 @@
-# base: https://github.com/tobi/qmd b870549e13eb6545ee06dd682f8d4faf7af9ca62
+# base: tobi/qmd b870549e13eb6545ee06dd682f8d4faf7af9ca62
 # prerequisites: none
 # intent: preserve the ordered candidates for batch and choice without per-document cache reuse or deduplication.
 # upstream: https://github.com/tobi/qmd/issues/1171
