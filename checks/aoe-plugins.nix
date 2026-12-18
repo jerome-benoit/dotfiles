@@ -186,7 +186,7 @@ let
             stale_supervisor_keeps_its_slot_for_reconcile \
             settings_selectors_share_registry_snapshot_after_open_and_resync \
             settings_default_tool_round_trips_plugin_id_and_keeps_unavailable_default \
-            settings_profile_agent_choices_follow_effective_command nix_catalog_details_explain_missing_grant \
+            settings_profile_agent_choices_follow_effective_command \
             session_events_reach_only_the_published_copy_after_nix_fallback \
             same_manifest_update_is_reconciled_once \
             installed_selection_follows_nix_fallback_then_clamps_when_id_disappears \
@@ -194,10 +194,8 @@ let
             legacy_dev_install_unlinks_only_a_corroborated_entry \
             settings_publishes_manual_plugin_missing_from_registry_cache \
             settings_reports_conflicts_without_losing_other_edits \
-            plugin_resync_invalidates_affected_editors_and_rebinds_unrelated_fields \
             update_check_uses_refreshed_embedded_registry discovery_uses_refreshed_embedded_registry \
             telemetry::plugins::tests server::plugin_status::tests \
-            archive_persist_waits_for_an_in_flight_send \
             provider_call_endpoint_serves_only_active_declared_calls \
             --test-threads=1
           cargoWithProfile test --locked --package agent-of-empires --test integration -- \

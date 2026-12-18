@@ -8659,7 +8659,7 @@ index 4066361..34991ee 100644
          ),
          (
 diff --git a/src/server/api/plugins.rs b/src/server/api/plugins.rs
-index 8165b43..400ae36 100644
+index 8165b43..951e2b2 100644
 --- a/src/server/api/plugins.rs
 +++ b/src/server/api/plugins.rs
 @@ -84,12 +84,14 @@ fn source_gate(source: &str, dev: bool, principal: Option<&Principal>) -> Result
@@ -9707,7 +9707,7 @@ index 8165b43..400ae36 100644
      #[tokio::test]
      #[serial_test::serial]
      async fn a_lazy_pane_is_marked_in_the_snapshot_and_served_only_for_known_panes() {
-@@ -3414,4 +4110,106 @@ id = "voice"
+@@ -3414,4 +4110,103 @@ id = "voice"
              assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{id}");
          }
      }
@@ -9721,7 +9721,7 @@ index 8165b43..400ae36 100644
 +
 +        use crate::plugin::host::PluginHost;
 +        use crate::plugin::install::OPERATION_LOCK;
-+        use crate::plugin::worker_requests::WorkerIdentity;
++        use crate::plugin::worker_requests::WorkerRef;
 +
 +        async fn wait_until<F, Fut>(what: &str, mut done: F)
 +        where
@@ -9753,10 +9753,7 @@ index 8165b43..400ae36 100644
 +        let registry = crate::plugin::reload_registry();
 +        host.mark_crashed_for_test(
 +            crashed_id,
-+            WorkerIdentity::new(
-+                registry.get(crashed_id).unwrap(),
-+                registry.worker_generation(registry.get(crashed_id).unwrap()),
-+            ),
++            WorkerRef::new(&registry, registry.get(crashed_id).unwrap()).identity(),
 +        )
 +        .await;
 +        host.start(&registry).await;
