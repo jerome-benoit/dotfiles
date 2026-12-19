@@ -52,7 +52,7 @@ let
       lib.mapAttrs (_: plugin: {
         inherit (plugin) version treeHash;
         source = "gh:agent-of-empires/${plugin.pname}";
-      }) (package.aoePlugins // { ${ompId} = withOmp.aoePlugins.${ompId}; })
+      }) package.aoePlugins
     )
   );
   empty = configure { plugins = [ ]; };
@@ -60,12 +60,6 @@ let
   unknown = configure { plugins = [ "does.not.exist" ]; };
   grantedByDefault = configure { enableWeb = true; };
   ompId = "agent-of-empires.omp";
-  withOmp = configure {
-    plugins = [
-      ompId
-      "agent-of-empires.opencode"
-    ];
-  };
   explicitlyGranted = configure {
     enableWeb = true;
     pluginGrants = lib.mapAttrs (_: plugin: plugin.treeHash) packages;
@@ -166,8 +160,8 @@ let
         __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
         checkPhase = ''
           runHook preCheck
-          AOE_TEST_CATALOG=${withOmp.aoePluginCatalog} \
-            AOE_TEST_DEFAULT_CATALOG=${grantedByDefault.aoePluginCatalog} \
+          AOE_TEST_DEFAULT_CATALOG=${grantedByDefault.aoePluginCatalog} \
+            AOE_TEST_WITHOUT_OMP_CATALOG=${subset.aoePluginCatalog} \
             PATH=${
               lib.makeBinPath [
                 pkgs.which
@@ -218,12 +212,10 @@ let
   });
 in
 assert empty.aoePluginCatalog == null && empty.aoePlugins == { };
-assert !(grantedByDefault.aoePluginCatalog.entries ? "plugins/${ompId}");
+assert grantedByDefault.aoePluginCatalog.entries ? "plugins/${ompId}";
 assert
-  !((builtins.fromJSON grantedByDefault.aoePluginCatalog.entries."grants.json".text) ? ${ompId});
-assert
-  (builtins.fromJSON withOmp.aoePluginCatalog.entries."grants.json".text).${ompId}
-  == withOmp.aoePlugins.${ompId}.treeHash;
+  (builtins.fromJSON grantedByDefault.aoePluginCatalog.entries."grants.json".text).${ompId}
+  == grantedByDefault.aoePlugins.${ompId}.treeHash;
 assert builtins.attrNames subset.aoePlugins == [ github ];
 assert !(builtins.tryEval (toString unknown.aoePluginCatalog)).success;
 assert !(builtins.tryEval (toString unselectedGrant.aoePluginCatalog)).success;
@@ -374,8 +366,6 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                 "source": featured[plugin]["source"],
             }, (plugin, metadata)
 
-        # OMP is attested above but only delivered when explicitly selected.
-        del expected["${ompId}"]
         approved = {"${freebuf}", "${kanban}"}
 
         def aoe(*args):
@@ -400,6 +390,16 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
             assert Path(source).samefile(root), info
             grant = f'modules.development.aoe.pluginGrants."{plugin}" = "{metadata["treeHash"]}";'
             assert (grant in lines) == (plugin not in approved), info
+            manifest = tomllib.loads((root / "aoe-plugin.toml").read_text())
+            extension_sources = [
+                entry["source"]
+                for integration in manifest.get("agent_integrations", [])
+                for entry in integration.get("extension", {}).get("files", [])
+            ]
+            if plugin == "${ompId}":
+                assert extension_sources, manifest
+            for source_file in extension_sources:
+                assert (root / source_file).is_file(), (plugin, source_file)
 
         # Board and FreeBuf get a real host below.
         probe_env = {key: os.environ[key] for key in
