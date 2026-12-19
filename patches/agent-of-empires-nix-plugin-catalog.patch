@@ -9884,7 +9884,7 @@ index 47299a0..fd9b47a 100644
 +    }
  }
 diff --git a/src/server/api/sessions/cli_create.rs b/src/server/api/sessions/cli_create.rs
-index 0ca3769..7210c02 100644
+index 0ca3769..9ec375f 100644
 --- a/src/server/api/sessions/cli_create.rs
 +++ b/src/server/api/sessions/cli_create.rs
 @@ -430,7 +430,7 @@ fn resolve_host_creation(
@@ -9939,15 +9939,16 @@ index 0ca3769..7210c02 100644
          {
              body.command_override = command.to_owned();
          }
-@@ -688,6 +705,96 @@ fn resolve_host_creation(
+@@ -688,6 +705,109 @@ fn resolve_host_creation(
  mod tests {
      use super::*;
  
 +    #[test]
-+    #[ignore = "requires the default Nix plugin catalog"]
++    #[ignore = "requires a Nix plugin catalog without OMP"]
 +    #[serial_test::serial(hook_base)]
-+    fn omp_catalog_default_resolves_by_executable() {
-+        let catalog = std::env::var_os("AOE_TEST_DEFAULT_CATALOG").expect("default AoE catalog");
++    fn omp_catalog_without_omp_resolves_by_executable() {
++        let catalog = std::env::var_os("AOE_TEST_WITHOUT_OMP_CATALOG")
++            .expect("AoE catalog without OMP");
 +        let home = tempfile::tempdir().unwrap();
 +        let _app = crate::session::test_support::isolate_app_dir_at(home.path());
 +        let registry = crate::plugin::registry::PluginRegistry::load_from(
@@ -9971,10 +9972,10 @@ index 0ca3769..7210c02 100644
 +    }
 +
 +    #[test]
-+    #[ignore = "requires a Nix plugin catalog containing OMP and OpenCode"]
++    #[ignore = "requires the default Nix plugin catalog"]
 +    #[serial_test::serial(hook_base)]
-+    fn omp_catalog_opt_in_preserves_cli_and_native_replies() {
-+        let catalog = std::env::var_os("AOE_TEST_CATALOG").expect("AoE plugin catalog");
++    fn omp_catalog_default_preserves_cli_and_native_replies() {
++        let catalog = std::env::var_os("AOE_TEST_DEFAULT_CATALOG").expect("default AoE catalog");
 +        let home = tempfile::tempdir().unwrap();
 +        let _app = crate::session::test_support::isolate_app_dir_at(home.path());
 +        let registry = crate::plugin::registry::PluginRegistry::load_from(
@@ -9987,6 +9988,18 @@ index 0ca3769..7210c02 100644
 +            assert!(registry.get(id).is_some_and(|plugin| plugin.nix_managed() && plugin.active()));
 +        }
 +        let _registry = crate::plugin::install_owned_test_registry(registry);
++        let offered = crate::plugin::companion_extension::offer(
++            "omp",
++            &crate::session::config::Config::default(),
++            "default",
++        )
++        .expect("default Nix catalog offers the OMP companion extension");
++        assert_eq!(offered.plugin_id, "agent-of-empires.omp");
++        assert!(!offered.files.is_empty());
++        assert!(offered
++            .files
++            .iter()
++            .all(|file| offered.plugin_dir.join(&file.source).is_file()));
 +        let (_hooks, _, _hook_dir) = crate::hooks::test_support::BaseGuard::ready();
 +        let mut omp = crate::session::Instance::new("catalog-omp", home.path().to_str().unwrap());
 +        omp.tool = "omp".into();
