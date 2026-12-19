@@ -654,11 +654,12 @@ pkgs.runCommandLocal "check-ci-contract"
     test "$(git rev-list --count "$base"..HEAD)" -eq 2
     cmp "$TMPDIR/branch-prime.json" "$primePin"
     cmp "$TMPDIR/branch-caveman.json" "$cavemanPin"
-    jq -e '.version == "9.9.9"
+    jq -e '
+      .version == "9.9.9"
       and .hashes["darwin-arm64"] == "sha256-DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD="
       and .hashes["linux-arm64"] == "sha256-LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL="
-      and .hashes["linux-x64"] == "sha256-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX="' \
-      "$ompPin" >/dev/null
+      and .hashes["linux-x64"] == "sha256-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX="
+    ' "$ompPin" >/dev/null
     cp "$ompPin" "$TMPDIR/updated-omp.json"
 
     base=$(git rev-parse HEAD)
