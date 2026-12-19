@@ -654,6 +654,11 @@ pkgs.runCommandLocal "check-ci-contract"
     test "$(git rev-list --count "$base"..HEAD)" -eq 2
     cmp "$TMPDIR/branch-prime.json" "$primePin"
     cmp "$TMPDIR/branch-caveman.json" "$cavemanPin"
+    jq -e '.version == "9.9.9"
+      and .hashes["darwin-arm64"] == "sha256-DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD="
+      and .hashes["linux-arm64"] == "sha256-LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL="
+      and .hashes["linux-x64"] == "sha256-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX="' \
+      "$ompPin" >/dev/null
     cp "$ompPin" "$TMPDIR/updated-omp.json"
 
     base=$(git rev-parse HEAD)
@@ -885,21 +890,6 @@ pkgs.runCommandLocal "check-ci-contract"
     test "$(git rev-parse HEAD)" = "$before"
     assert_tracked_clean
     assert_remote_unchanged "$remoteBefore"
-    base=$(git rev-parse HEAD)
-    jq '.version = "9.9.9"' "$ompPin" > "$TMPDIR/pin.json"
-    mv "$TMPDIR/pin.json" "$ompPin"
-    git add "$ompPin"
-    git commit --quiet -m "renovate: bump omp"
-    remoteBefore=$(remote_head)
-    bash ${self}/scripts/fix-nix-hashes.sh update "$base"
-    assert_remote_unchanged "$remoteBefore"
-    push_fixture_head
-    jq -e '.version == "9.9.9"
-      and .hashes["darwin-arm64"] == "sha256-DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD="
-      and .hashes["linux-arm64"] == "sha256-LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL="
-      and .hashes["linux-x64"] == "sha256-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX="' \
-      "$ompPin" >/dev/null
-    assert_tracked_clean
 
     touch "$out"
   ''
