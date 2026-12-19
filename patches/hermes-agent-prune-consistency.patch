@@ -3,7 +3,7 @@
 # intent: preserve whole conversations, report committed batches across interruption, and resume incomplete pruning and transcript cleanup.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/164679 supplies the whole-conversation filter and gateway committed-ID cleanup in this pin.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/165053 tracks failed transcript cleanup that is not retried.
-# upstream: https://github.com/NousResearch/hermes-agent/issues/167631 tracks incomplete pruning reported as success.
+# upstream: https://github.com/NousResearch/hermes-agent/issues/167631 and https://github.com/NousResearch/hermes-agent/pull/167936 track incomplete pruning reported as success.
 # upstream: ef201619c4e5 reports incomplete passes; fee006b68b50 and afc98a79ac98 finish cleanup after committed local deletes, including on Ctrl-C.
 # upstream: d7d42193d5ed bounds fallback read mutex acquisition; prune cleanup still skips unrelated post-commit maintenance.
 # removal: remove when all prune paths preserve conversations and resume deletion and transcript cleanup with durable receipts and dashboard retry without waiting for unrelated maintenance.
