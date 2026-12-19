@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 8bd598e61082fe27bb44a5fe72422c446426a424
+# base: NousResearch/hermes-agent 87b101dfb77b7a0f86988d13dcf565eebff32af4
 # prerequisites: none
 # intent: preserve keep-alive admission, credential attribution and cache timing across retries.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/159768 (introduced credential renewal)
@@ -600,7 +600,7 @@ index 5b8be2d..5efd5b2 100644
      if _recovered:
          return _verdict("continue")
 diff --git a/agent/turn_recovery.py b/agent/turn_recovery.py
-index f68e955..34a8b06 100644
+index 4679eab..634ba36 100644
 --- a/agent/turn_recovery.py
 +++ b/agent/turn_recovery.py
 @@ -14,12 +14,13 @@ import locale
@@ -685,7 +685,7 @@ index f68e955..34a8b06 100644
  
      if _recover_format_errors(agent, api_error, classified, _retry, messages, api_messages):
 diff --git a/agent/turn_retry_state.py b/agent/turn_retry_state.py
-index 0699b82..f90384f 100644
+index 812a5a3..eaf5250 100644
 --- a/agent/turn_retry_state.py
 +++ b/agent/turn_retry_state.py
 @@ -37,6 +37,7 @@ class TurnRetryState:

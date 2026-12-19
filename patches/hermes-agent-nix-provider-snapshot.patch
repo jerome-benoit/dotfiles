@@ -1,27 +1,28 @@
-# base: NousResearch/hermes-agent 8bd598e61082fe27bb44a5fe72422c446426a424
+# base: NousResearch/hermes-agent 87b101dfb77b7a0f86988d13dcf565eebff32af4
 # prerequisites: none
 # intent: make only owned copies of read-only provider directories writable before publication and cleanup.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/156560 tracks snapshot publication and cleanup failures.
 # removal: remove when Hermes discovers providers from read-only sources and cleans up on exit or partial copy failure without mutating the source or external link targets.
 diff --git a/providers/plugin_reload.py b/providers/plugin_reload.py
-index 18394ec..2e8f2e6 100644
+index af873b1..b7514c1 100644
 --- a/providers/plugin_reload.py
 +++ b/providers/plugin_reload.py
-@@ -155,8 +155,15 @@ def _snapshot(plugin_dir: Path, module_name: str) -> Path:
-     target.parent.mkdir(parents=True, exist_ok=True)
-     private = Path(tempfile.mkdtemp(prefix=".copy-", dir=target.parent))
+@@ -168,8 +168,16 @@ def _snapshot(plugin_dir: Path, module_name: str) -> Path:
+     target_fs.parent.mkdir(parents=True, exist_ok=True)
+     private = Path(tempfile.mkdtemp(prefix=".copy-", dir=target_fs.parent))
      try:
--        shutil.copytree(plugin_dir, private / plugin_dir.name, ignore=_SNAPSHOT_IGNORE)
--        os.rename(private / plugin_dir.name, target)
+-        shutil.copytree(long_root(plugin_dir), private / plugin_dir.name, ignore=_snapshot_ignore)
+-        os.rename(private / plugin_dir.name, target_fs)
 +        copied = private / plugin_dir.name
++        copied_fs = long_root(copied)
 +        try:
-+            shutil.copytree(plugin_dir, copied, ignore=_SNAPSHOT_IGNORE)
++            shutil.copytree(long_root(plugin_dir), copied_fs, ignore=_snapshot_ignore)
 +        finally:
-+            for directory, _, _ in os.walk(copied):
++            for directory, _, _ in os.walk(copied_fs):
 +                mode = os.stat(directory).st_mode
 +                if not mode & 0o200:
 +                    os.chmod(directory, mode | 0o200)
-+        os.rename(copied, target)
++        os.rename(copied_fs, target_fs)
      except OSError:
-         if not target.is_dir():  # another scan publishing the same copy first is fine
+         if not target_fs.is_dir():  # another scan publishing the same copy first is fine
              raise

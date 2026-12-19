@@ -1,4 +1,4 @@
-# base: agent-of-empires/agent-of-empires 9c8a30f22eef16b2ef377afaaaadfa463018e92b
+# base: agent-of-empires/agent-of-empires f01dab80adec378005b6ea61dc1c0be3ec93d5d2
 # prerequisites: no prior web patches; the running daemon needs agent-of-empires-nix-plugin-catalog.patch for catalog ownership and discovery badges.
 # intent: show Nix-managed plugin ownership and capability approval in the dashboard, and keep Marketplace discovery independent of the installed list.
 # removal: remove with agent-of-empires-nix-plugin-catalog.patch when upstream exposes package management in the dashboard.
@@ -2128,10 +2128,10 @@ index 9d286b6..5170d4d 100644
    const rows = (mcpAccess?: string) => runtimeJson({ sessions: [{ id: "s1", mcp_access: mcpAccess }] });
  
 diff --git a/src/lib/api.ts b/src/lib/api.ts
-index 872222b..0597800 100644
+index a2dcba7..91eb291 100644
 --- a/src/lib/api.ts
 +++ b/src/lib/api.ts
-@@ -816,6 +816,11 @@ export interface PluginView {
+@@ -839,6 +839,11 @@ export interface PluginView {
    icon_asset_url: string | null;
    enabled: boolean;
    builtin: boolean;
@@ -2143,7 +2143,7 @@ index 872222b..0597800 100644
    /** Validation provenance: "builtin" | "featured" | "community" | "local" | "dev". */
    validation: string;
    source: string | null;
-@@ -899,14 +904,17 @@ export async function fetchPluginUpdates(): Promise<PluginUpdatesResult> {
+@@ -922,14 +927,17 @@ export async function fetchPluginUpdates(): Promise<PluginUpdatesResult> {
    }
  }
  
@@ -2164,7 +2164,7 @@ index 872222b..0597800 100644
    /** The featured index marks the manifest as declaring `[suggestions]`. */
    suggestions: boolean;
    install_command: string;
-@@ -1173,9 +1181,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
+@@ -1196,9 +1204,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
   *  remote moved since the preview) surfaces as a failed job, which the UI
   *  recovers from by re-previewing. */
  export async function applyPluginUpdate(id: string, expectedFingerprint: string | null): Promise<PluginJobStartResult> {
@@ -2178,7 +2178,7 @@ index 872222b..0597800 100644
  }
  
  /** Structured install disclosure (`POST /api/plugins/install/preview`),
-@@ -1225,28 +1234,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
+@@ -1248,28 +1257,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
   *  read_only / elevation_required is handled by the fetch interceptor). */
  export type PluginJobStartResult = { kind: "ok"; jobId: string } | { kind: "error"; message: string };
  
@@ -2252,10 +2252,10 @@ index 872222b..0597800 100644
  
  /** A lifecycle job's status, mirroring the Rust `PluginJobStatus` tag. */
 diff --git a/tests/coverage-matrix.json b/tests/coverage-matrix.json
-index 5edcef2..d3f715b 100644
+index 274df42..7d1bea8 100644
 --- a/tests/coverage-matrix.json
 +++ b/tests/coverage-matrix.json
-@@ -88,6 +88,14 @@
+@@ -107,6 +107,14 @@
        ],
        "notes": "Marketplace install and installed-plugin update previews display agent declarations and escape hostile text before approval."
      },
@@ -2270,7 +2270,7 @@ index 5edcef2..d3f715b 100644
      {
        "id": "trash.unfinished-recovery",
        "kind": "live-playwright",
-@@ -6960,6 +6968,7 @@
+@@ -7000,6 +7008,7 @@
        "kind": "vitest",
        "risk": "high",
        "specs": ["src/components/settings/__tests__/PluginsSettings.test.tsx"],
