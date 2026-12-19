@@ -1,4 +1,4 @@
-# base: NickvanDyke/opencode.nvim 4851ae503585dc5142ad66a98e8952a74e1f7b3a
+# base: NickvanDyke/opencode.nvim ba6ba8efe67da891499e34901f568281f2d861fd
 # prerequisites: none
 # intent: register native OpenCode execution lifecycle events and map completion or interruption to idle status.
 # upstream: https://github.com/nickjvandyke/opencode.nvim/issues/341 open exact lifecycle; PR330 closed unmerged general V2 support is not this fix.
