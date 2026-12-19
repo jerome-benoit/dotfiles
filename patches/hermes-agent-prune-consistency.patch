@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent a34e8e1836c34b071829b30b6948574e382d8a1a
+# base: NousResearch/hermes-agent 8bd598e61082fe27bb44a5fe72422c446426a424
 # prerequisites: none
 # intent: preserve whole conversations, report committed batches across interruption, and resume incomplete pruning and transcript cleanup.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/164679 supplies the whole-conversation filter and gateway committed-ID cleanup in this pin.
@@ -26,7 +26,7 @@ index 7cc57b3..b2ad3d2 100644
          # a whole-JSON pass can eat a string's closing quote and the dump would be dropped.
          from agent.redact_structured import redact_structured
 diff --git a/agent/session_persistence.py b/agent/session_persistence.py
-index f0bb27a..1d71fc0 100644
+index 79f01c4..93abe35 100644
 --- a/agent/session_persistence.py
 +++ b/agent/session_persistence.py
 @@ -1,10 +1,7 @@
@@ -40,7 +40,7 @@ index f0bb27a..1d71fc0 100644
  from contextlib import nullcontext
  
  from typing import Any, Dict, List, Optional, Tuple
-@@ -41,16 +38,6 @@ _PERSIST_AFTER_ADMISSION_INTERRUPT = "_persist_after_admission_interrupt"
+@@ -42,16 +39,6 @@ _PERSIST_AFTER_ADMISSION_INTERRUPT = "_persist_after_admission_interrupt"
  # written — any in-place mutation that must persist MUST pop it (turn_finalizer, context_compressor).
  
  
@@ -505,13 +505,13 @@ index 76fa104..58eae98 100644
 +                failed.add(owner)
 +        return tuple(sid for sid in session_ids if sid not in failed)
 diff --git a/persistence/core/context.py b/persistence/core/context.py
-index 6f8cc88..633c34f 100644
+index c26f738..cbf21c2 100644
 --- a/persistence/core/context.py
 +++ b/persistence/core/context.py
-@@ -6,10 +6,28 @@
- from __future__ import annotations
+@@ -7,10 +7,28 @@ from __future__ import annotations
  
  import os
+ import stat
 +from contextlib import contextmanager
 +from contextvars import ContextVar
  from dataclasses import dataclass, field
@@ -536,8 +536,8 @@ index 6f8cc88..633c34f 100644
 +def post_commit_maintenance_is_skipped() -> bool:
 +    return _skip_post_commit_maintenance.get()
  
- 
- def _canonical_dir(path: Path) -> Path:
+ #: ``abspath`` -> (``(st_dev, st_ino)`` the path led to, resolved). The change watcher builds scopes for
+ #: the same homes every 0.5 s and ``resolve`` stats every component (11 % of an idle Windows gateway,
 diff --git a/persistence/housekeeping/maintenance.py b/persistence/housekeeping/maintenance.py
 index 7e7cf1d..c553bf5 100644
 --- a/persistence/housekeeping/maintenance.py
@@ -599,7 +599,7 @@ index 7e7cf1d..c553bf5 100644
  
      def sweep_orphaned_sessions(self, *, max_idle_seconds: float, sources: tuple[str, ...] = ('tui', 'desktop', 'subagent'), exclude_ids: tuple[str, ...] = (), exclude_pinned: bool = False, heartbeat_staleness_seconds: Optional[float] = None, heartbeat_ownership_grace_seconds: Optional[float] = None, respect_gateway_heartbeats: bool = True) -> tuple[SessionId, ...]:
 diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
-index af4a59a..00ea6ff 100644
+index 8f073a6..587da24 100644
 --- a/persistence/sqlite/_holder.py
 +++ b/persistence/sqlite/_holder.py
 @@ -15,6 +15,7 @@ import logging
@@ -616,9 +616,9 @@ index af4a59a..00ea6ff 100644
  from hermes_constants import mkdir_under_hermes_home
 +from persistence.core.context import post_commit_maintenance_is_skipped
  from persistence.core.io_guard import check_storage_io
- from persistence.sqlite._state.common import escape_like as _escape_like, stat_db_file_identity as _stat_db_file_identity
- from persistence.sqlite._state.holders import read_only_db_uri
-@@ -77,6 +79,31 @@ logger = logging.getLogger("hermes_state")
+ from persistence.sqlite._state.common import (
+     escape_like as _escape_like, key_prefix_ranges_casefold, stat_db_file_identity as _stat_db_file_identity,
+@@ -79,6 +81,31 @@ logger = logging.getLogger("hermes_state")
  
  T = TypeVar("T")
  
@@ -650,7 +650,7 @@ index af4a59a..00ea6ff 100644
  # Back off from read-only opens after one fails: not per query, but short enough that
  # transient fd pressure doesn't strand the read pool.
  _READ_OPEN_RETRY_SECONDS = 60.0
-@@ -989,13 +1016,15 @@ class StoreHolder:
+@@ -991,13 +1018,15 @@ class StoreHolder:
          return conn
  
      def _execute_write(  # health: allow CC -- lock retry, rollback and repair share one deadline
@@ -668,7 +668,7 @@ index af4a59a..00ea6ff 100644
          check_storage_io("write")
          self._log_reopen_notice("write")
          if patience_s is None:
-@@ -1030,7 +1059,13 @@ class StoreHolder:
+@@ -1032,7 +1061,13 @@ class StoreHolder:
                      try:
                          fn_started = True
                          result = fn(conn)
@@ -683,7 +683,7 @@ index af4a59a..00ea6ff 100644
                      except BaseException:
                          try:
                              conn.rollback()
-@@ -1039,10 +1074,12 @@ class StoreHolder:
+@@ -1041,10 +1076,12 @@ class StoreHolder:
                          raise
                  # Success — periodic best-effort checkpoint + FTS merge.
                  self._write_count += 1
@@ -1342,7 +1342,7 @@ index 42a53bc..1ae89be 100644
              logger.info("state.db auto-maintenance: closed %d stale open session(s), "
                          "pruned %d session(s) inactive for %d days%s",
 diff --git a/tui_gateway/contracts/canonical.py b/tui_gateway/contracts/canonical.py
-index d7695dd..5aa6135 100644
+index ac81250..35f4669 100644
 --- a/tui_gateway/contracts/canonical.py
 +++ b/tui_gateway/contracts/canonical.py
 @@ -118,13 +118,14 @@ canonical_method("session.mutate", params=SessionMutateParams, result=SessionMut

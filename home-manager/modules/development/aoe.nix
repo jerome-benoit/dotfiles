@@ -73,7 +73,7 @@ let
         previousAttrs:
         {
           patches = (previousAttrs.patches or [ ]) ++ [
-            # Publish serve.url atomically and invalidate stale URLs on restart.
+            # Invalidate stale serve.url on restart before writing a new daemon PID.
             ../../../patches/agent-of-empires-serve-url-safety.patch
             # Load the read-only Nix catalog without displacing manual installations.
             ../../../patches/agent-of-empires-nix-plugin-catalog.patch
