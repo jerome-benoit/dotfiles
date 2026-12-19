@@ -15,6 +15,13 @@
       "treeHash": "sha256:b98ab9304a9906bd33acdcc5b4c1f5e9d6eb44db442d7409f82dcd8b0eeac2ac",
       "cargoHash": "sha256-IPAb1It/4k5bH9Lrzibwd/8oreRhkv3CG6f/5kevi3Y="
     },
+    "agent-of-empires.desks": {
+      "repo": "plugin-desks",
+      "version": "0.3.3",
+      "rev": "3c959c0298aa52d5b6a16da03a7980a9b04a9654",
+      "hash": "sha256-JLvQ60BXFT78vJ1mwZHargGC/r2eTJzx2ooacbqga9I=",
+      "treeHash": "sha256:83a31b0079b2166fbc3a5e2329930e806462fa060672ce91a3cd71cf373d5c8e"
+    },
     "agent-of-empires.github": {
       "repo": "plugin-github",
       "version": "2.6.0",
@@ -45,10 +52,10 @@
     },
     "agent-of-empires.omp": {
       "repo": "plugin-omp",
-      "version": "0.7.0",
-      "rev": "5c0f48a3547e69ce1a53b8ad08e56c67a7dd4271",
-      "hash": "sha256-MvVwCmsL2lfPUSkVZIdljerL04nx1dXTPUETFuATceI=",
-      "treeHash": "sha256:bfc8dc93a051792e62fd22752746fc787933c5fa92913c90c6d5db33d1e3a5cf"
+      "version": "0.8.1",
+      "rev": "af78787e7c086eeccab89bcd6a5172a9fc9bad5f",
+      "hash": "sha256-tYFQOIo7FVuZ59Wz/pX3MqvSN9gO1x3G/RLqGX9ioxU=",
+      "treeHash": "sha256:7790884466329418fdc5659e73c894da02cd0fec7d520a7c25436de06cbda7ff"
     },
     "agent-of-empires.opencode": {
       "repo": "plugin-opencode",

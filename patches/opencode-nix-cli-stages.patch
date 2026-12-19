@@ -1,4 +1,4 @@
-# base: anomalyco/opencode d63d467e149eb4dece6728f8a8f8e56ad1718812 (packages/desktop)
+# base: anomalyco/opencode cbe777054e17894185635ce32cb9c1bb6817d41b (packages/desktop)
 # prerequisites: set OPENCODE_NIX_STORE_DIR at compile time for Nix-managed Linux bundles.
 # intent: retain the stage of an adopted CLI when its wrapper execs into the Nix store.
 # upstream: https://github.com/anomalyco/opencode/pull/71673 fingerprints stages but only keeps the exact Linux executable stage when /proc can be read.

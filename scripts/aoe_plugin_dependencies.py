@@ -14,7 +14,9 @@ from packaging.version import Version
 _PREFIX = "agent-of-empires."
 _FREEBUF = _PREFIX + "aoe-freebuf"
 _CRON = _PREFIX + "cron"
+_DESKS = _PREFIX + "desks"
 _REMINDERS = _PREFIX + "reminders"
+_PYTHON_PACKAGING_FILES = ("pyproject.toml", "requirements.txt", "uv.lock", "setup.py", "setup.cfg")
 _PYTHON = ("github", "linear")
 _MANIFEST_ONLY = {"grok", "omp", "opencode"}
 _NPM_ROOTS = {"@types/node", "typescript"}
@@ -210,6 +212,20 @@ def _check_python_worker_layout(source, worker):
     _require(_is_regular_source_file(source / entry), f"Nix worker requires a regular source file: {entry}")
 
 
+def _check_desks_layout(source):
+    # Desks is stdlib-only Python and runs both entry points directly from $out.
+    for entry in (
+        "scripts/write_worker_launcher.py",
+        "desks/__main__.py",
+        "desk_core/worker.py",
+        "desk_terminal/__main__.py",
+    ):
+        _require(_is_regular_source_file(source / entry), f"Nix Desks package requires a regular source file: {entry}")
+    for file in _PYTHON_PACKAGING_FILES:
+        path = source / file
+        _require(not path.exists() and not path.is_symlink(), f"Desks added Python packaging file {file}; review Nix packaging")
+
+
 def _python_wheels(source, worker):
     _check_python_worker_layout(source, worker)
     project = _toml(source / "pyproject.toml")["project"]
@@ -285,13 +301,15 @@ def check_lock_pins(pins, sources):
     """Check dependency pins and Python worker layouts for the supplied plugin sources."""
     python = {}
     yaml = None
-    for plugin in (_FREEBUF, *(_PREFIX + worker for worker in _PYTHON), _REMINDERS):
+    for plugin in (_FREEBUF, _DESKS, *(_PREFIX + worker for worker in _PYTHON), _REMINDERS):
         if plugin not in sources:
             continue
         try:
             if plugin == _FREEBUF:
                 _require(_freebuf(sources[plugin]) == pins["freebufBuildDependencies"],
                          "npm dependency pins do not match package-lock.json")
+            elif plugin == _DESKS:
+                _check_desks_layout(sources[plugin])
             elif plugin == _REMINDERS:
                 _check_python_worker_layout(sources[plugin], "reminders")
             else:
@@ -421,7 +439,7 @@ def _reminders_contract(source):
     # launcher, and dependency declarations unchanged.
     files = [source / "scripts/write_worker_launcher.py"]
     files.extend(path for path in (source / "src").rglob("*") if not path.is_dir() or path.is_symlink())
-    for file in ("pyproject.toml", "requirements.txt", "uv.lock", "setup.py", "setup.cfg"):
+    for file in _PYTHON_PACKAGING_FILES:
         path = source / file
         if path.exists() or path.is_symlink():
             files.append(path)
@@ -451,6 +469,10 @@ def refresh_dependencies(pins, changes, *, root, verify=False):
             elif plugin == _CRON:
                 data = _cargo_inputs(new)
                 cargo = (new, not verify and _file(old / "Cargo.lock") != data)
+            elif plugin == _DESKS:
+                _check_desks_layout(new)
+                _require(_file(old / "scripts/write_worker_launcher.py") == _file(new / "scripts/write_worker_launcher.py"),
+                         "scripts/write_worker_launcher.py changed; review Nix packaging")
             elif worker in _PYTHON:
                 python[worker], platforms = _python_wheels(new, worker)
                 if platforms is not None:

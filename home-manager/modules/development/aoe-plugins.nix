@@ -78,6 +78,11 @@ let
         --add-flag "$out/${launcher}"
     '';
 
+  gitGhPath = lib.makeBinPath [
+    pkgs.gitMinimal
+    pkgs.gh
+  ];
+
   pythonWorker =
     name: extraWheels:
     let
@@ -92,10 +97,7 @@ let
           inherit name;
           launcher = ".aoe-build/venv/bin/aoe-${name}-worker";
           hasWheels = true;
-          toolPath = lib.makeBinPath [
-            pkgs.gitMinimal
-            pkgs.gh
-          ];
+          toolPath = gitGhPath;
         };
     };
 
@@ -141,6 +143,22 @@ let
       postInstall = ''
         install -Dm755 ${cronWorker}/bin/plugin-cron-worker \
           "$out/.aoe-build/cargo-target/release/plugin-cron-worker"
+      '';
+    };
+    # Desks is pure-stdlib Python with two entry points: the worker and the
+    # terminal program.
+    "agent-of-empires.desks" = {
+      nativeBuildInputs = [ pkgs.makeWrapper ];
+      postInstall = ''
+        makeWrapper ${python}/bin/python3 "$out/.aoe-build/bin/desks-worker" \
+          --set PYTHONPATH "$out" \
+          --set PYTHONDONTWRITEBYTECODE 1 \
+          --prefix PATH : "${gitGhPath}" \
+          --add-flags "-P -s -m desks"
+        makeWrapper ${python}/bin/python3 "$out/.aoe-build/bin/desk-terminal" \
+          --set PYTHONPATH "$out" \
+          --set PYTHONDONTWRITEBYTECODE 1 \
+          --add-flags "-P -s -m desk_terminal"
       '';
     };
     "agent-of-empires.github" = pythonWorker "github" [ pins.pythonWheels.pyyaml.${system} ];

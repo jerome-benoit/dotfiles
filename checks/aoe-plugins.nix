@@ -283,6 +283,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
           lib.genAttrs (
             [
               freebuf
+              "agent-of-empires.desks"
               github
               "agent-of-empires.linear"
             ]
@@ -418,7 +419,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                 line = await worker.stdout.readline()
                 assert line, "Worker closed stdout before completing its RPC"
                 message = json.loads(line)
-                assert message["jsonrpc"] == "2.0" and type(message["id"]) is int, message
+                assert message["jsonrpc"] == "2.0" and type(message["id"]) in (int, str), message
                 return message
 
             async def send(message):
@@ -438,6 +439,16 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
 
             if name == "cron":
                 await setting("jobs", [])
+            elif name == "desks":
+                await setting("desk_build", None)
+                await setting("desk_review", None)
+                published = set()
+                while len(published) < 2:
+                    message = await receive()
+                    assert message["method"] == "ui.state.set", message
+                    published.add((message["params"]["slot"], message["params"]["id"]))
+                    await reply(message["id"], {"ok": True})
+                assert published == {("page", "desks"), ("home-pane", "desk")}, published
             elif name == "reminders":
                 # Startup checks run before suggestion discovery. Empty lists
                 # and disabled sources avoid accessing macOS Reminders.
@@ -485,7 +496,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                         worker.kill()
                         await asyncio.wait_for(worker.communicate(), 10)
 
-        workers = ["cron", "github", "linear"]
+        workers = ["cron", "desks", "github", "linear"]
         if platform == "darwin":
             workers.append("reminders")
         for name in workers:
@@ -499,6 +510,44 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         if platform == "darwin":
             root = catalog / "plugins/agent-of-empires.reminders"
             assert "remindctl" in probe([root / ".aoe-build/bin/remindctl", "--help"], root)
+
+        # Mirrors rewrite_catalog_integration_commands in src/plugin/nix_catalog.rs.
+        desks_root = catalog / "plugins/agent-of-empires.desks"
+        desks_manifest = tomllib.loads((desks_root / "aoe-plugin.toml").read_text())
+        desks_command = desks_manifest["agent_integrations"][0]["command"]
+        assert 'for d in "$XDG_CONFIG_HOME/agent-of-empires"' in desks_command, desks_command
+        assert "plugins/agent-of-empires.desks/" in desks_command, desks_command
+        sq = chr(39)
+        escaped_catalog = (
+            str(catalog)
+            .replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("$", "\\$")
+            .replace("`", "\\`")
+            .replace(sq, sq + "\\" + sq + sq)
+        )
+        desks_rewritten = desks_command.replace("for d in ", f'for d in "{escaped_catalog}" ', 1)
+        for label, argv in (
+            ("desk-terminal wrapper", [str(desks_root / ".aoe-build/bin/desk-terminal")]),
+            ("desk-terminal catalog integration", ["/bin/sh", "-c", desks_rewritten]),
+        ):
+            with tempfile.TemporaryDirectory() as home:
+                env = dict(probe_env, HOME=home, XDG_CONFIG_HOME=home)
+                if label.endswith("integration"):
+                    env["PATH"] = "/bin"
+                completed = subprocess.run(
+                    argv,
+                    cwd=home,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                combined = completed.stdout + completed.stderr
+                assert completed.returncode == 1, (label, completed.returncode, combined)
+                assert "needs a terminal" in combined, (label, combined)
+                assert "not installed" not in combined, (label, combined)
 
         class UnixConnection(http.client.HTTPConnection):
             def __init__(self, path):
