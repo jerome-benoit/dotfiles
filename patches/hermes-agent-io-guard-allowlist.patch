@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 8bd598e61082fe27bb44a5fe72422c446426a424
+# base: NousResearch/hermes-agent 87b101dfb77b7a0f86988d13dcf565eebff32af4
 # prerequisites: none
 # intent: ship the gateway storage I/O allowlist beside its loader in the wheel.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/164592 introduced the guard.

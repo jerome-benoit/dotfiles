@@ -1,13 +1,13 @@
-# base: agent-of-empires/agent-of-empires 9c8a30f22eef16b2ef377afaaaadfa463018e92b
+# base: agent-of-empires/agent-of-empires f01dab80adec378005b6ea61dc1c0be3ec93d5d2
 # prerequisites: no prior patches.
 # intent: purge any stale serve.url before writing a new daemon PID (a hard kill leaves the previous URL behind).
 # issues: https://github.com/agent-of-empires/agent-of-empires/issues/6888
 # removal: remove when upstream invalidates stale serve.url on restart before writing the new PID.
 diff --git a/src/cli/serve.rs b/src/cli/serve.rs
-index daac4a4..117a3f9 100644
+index f0253ff..e3512a2 100644
 --- a/src/cli/serve.rs
 +++ b/src/cli/serve.rs
-@@ -1440,6 +1440,8 @@ pub async fn run(profile: &str, mut args: ServeArgs, startup: Option<ServeStartu
+@@ -1449,6 +1449,8 @@ pub async fn run(profile: &str, mut args: ServeArgs, startup: Option<ServeStartu
      // Write PID file for non-daemon mode too (so --stop works either way)
      if let Ok(path) = pid_file_path() {
          let _lock = lock_serve_state()?;

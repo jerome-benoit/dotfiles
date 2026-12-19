@@ -1,13 +1,13 @@
-# base: NousResearch/hermes-agent 8bd598e61082fe27bb44a5fe72422c446426a424
+# base: NousResearch/hermes-agent 87b101dfb77b7a0f86988d13dcf565eebff32af4
 # prerequisites: hermes-agent-prune-consistency.patch (Python service)
 # intent: publish the generated TypeScript and OpenRPC contract for the carried prune fix.
 # upstream: none (generated from the carried prune fix).
 # removal: remove with the local prune RPC changes.
 diff --git a/apps/shared/src/gateway-contract.generated.ts b/apps/shared/src/gateway-contract.generated.ts
-index 70ea61e..2087f2d 100644
+index 29f69b0..78abb37 100644
 --- a/apps/shared/src/gateway-contract.generated.ts
 +++ b/apps/shared/src/gateway-contract.generated.ts
-@@ -5221,18 +5221,20 @@ export interface SessionMutateResult {
+@@ -5224,18 +5224,20 @@ export interface SessionMutateResult {
    revision?: number | null
    [key: string]: unknown
  }
@@ -29,7 +29,7 @@ index 70ea61e..2087f2d 100644
  }
  /** Newest first, unique, at most 1000: the owner's typed prompts from every surface. */
  export interface PromptHistoryListResult {
-@@ -7894,7 +7896,7 @@ export interface CanonicalRpcMethods {
+@@ -7906,7 +7908,7 @@ export interface CanonicalRpcMethods {
    'session.list': { params: CanonicalListParams; result: CanonicalListResult }
    /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
    'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
@@ -39,10 +39,10 @@ index 70ea61e..2087f2d 100644
    'session.redirect': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
    'session.resume': { params: CanonicalResumeParams; result: CanonicalSnapshot }
 diff --git a/apps/shared/src/gateway-contract.openrpc.json b/apps/shared/src/gateway-contract.openrpc.json
-index ad20d30..bd53492 100644
+index c57d7f7..1f4b952 100644
 --- a/apps/shared/src/gateway-contract.openrpc.json
 +++ b/apps/shared/src/gateway-contract.openrpc.json
-@@ -43856,7 +43856,7 @@
+@@ -43911,7 +43911,7 @@
        },
        "SessionPruneParams": {
          "additionalProperties": false,
@@ -51,7 +51,7 @@ index ad20d30..bd53492 100644
          "properties": {
            "filters": {
              "anyOf": [
-@@ -43909,6 +43909,18 @@
+@@ -43964,6 +43964,18 @@
              ],
              "default": null,
              "title": "Empty"
@@ -70,7 +70,7 @@ index ad20d30..bd53492 100644
            }
          },
          "title": "SessionPruneParams",
-@@ -43959,6 +43971,18 @@
+@@ -44014,6 +44026,18 @@
              ],
              "default": null,
              "title": "Skipped Ids"
@@ -89,7 +89,7 @@ index ad20d30..bd53492 100644
            }
          },
          "required": [
-@@ -56192,7 +56216,7 @@
+@@ -56265,7 +56289,7 @@
      },
      {
        "name": "session.prune",
