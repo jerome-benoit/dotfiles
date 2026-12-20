@@ -191,6 +191,14 @@ let
   kernelPython = py.withPackages (
     _ps: builtins.attrValues kernelRequirements ++ builtins.attrValues bundledSkills
   );
+  runtimePath = lib.makeBinPath [
+    kernelPython
+    pkgs.bash
+    pkgs.git
+    pkgs.fd
+    pkgs.ripgrep
+    pkgs.nodejs
+  ];
 
   supported = builtins.elem hp.system platforms;
 
@@ -296,16 +304,7 @@ let
         postFixup = ''
           makeWrapper $out/libexec/prime-agent $out/bin/prime-agent \
             --set PI_PACKAGE_DIR $out/share/prime-agent \
-            --prefix PATH : ${
-              lib.makeBinPath [
-                kernelPython
-                pkgs.bash
-                pkgs.git
-                pkgs.fd
-                pkgs.ripgrep
-                pkgs.nodejs
-              ]
-            } \
+            --prefix PATH : ${runtimePath} \
             --set-default PRIME_AGENT_KERNEL_PYTHON ${kernelPython}/bin/python3
         '';
 
@@ -316,6 +315,10 @@ let
           export HOME=$(mktemp -d)
           export DO_NOT_TRACK=1
           export PI_OFFLINE=1
+          # Resolve bundled launchers without falling back to the build environment.
+          for launcher in apply_patch artifact; do
+            PATH=${runtimePath} "$launcher" --help > /dev/null
+          done
           ${kernelPython}/bin/python3 ${src}/scripts/release/bundle_catalog.py verify --out $out/share/prime-agent
           # Schema validation intentionally accepts upstream fixture catalogs.
           ${kernelPython}/bin/python3 - "$out/share/prime-agent" <<'PY'
