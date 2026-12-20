@@ -629,7 +629,7 @@ index 556a4cde..4399e1f5 100644
            cancelTestId="plugin-update-decline"
            onCancel={() => (needsConsent ? onDecline?.() : closeIfIdle())}
 diff --git a/src/components/settings/PluginsSettings.tsx b/src/components/settings/PluginsSettings.tsx
-index 322a5f13..9c3959c8 100644
+index 322a5f13..2d787523 100644
 --- a/src/components/settings/PluginsSettings.tsx
 +++ b/src/components/settings/PluginsSettings.tsx
 @@ -1,7 +1,24 @@
@@ -1229,6 +1229,7 @@ index 322a5f13..9c3959c8 100644
 +
  /** Disabling the Web dashboard plugin turns off the page the user is on once the Daemon restarts. */
 -function WebDashboardOffConfirm({ onConfirm, onCancel }: { onConfirm: () => void; onCancel: () => void }) {
+-  const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
 +function WebDashboardOffConfirm({
 +  disabled,
 +  onConfirm,
@@ -1238,7 +1239,7 @@ index 322a5f13..9c3959c8 100644
 +  onConfirm: () => void;
 +  onCancel: () => void;
 +}) {
-   const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
++  const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
    // A ref, not state, so an Enter+click double fire is blocked before a re-render.
    const firedRef = useRef(false);
    const confirm = useCallback(() => {
@@ -1247,16 +1248,22 @@ index 322a5f13..9c3959c8 100644
      firedRef.current = true;
      onConfirm();
 -  }, [onConfirm]);
-+  }, [disabled, onConfirm]);
-   useDialogFocus(confirmButtonRef);
+-  useDialogFocus(confirmButtonRef);
 -  useConfirmKeys(onCancel, confirm);
++  }, [disabled, onConfirm]);
++  useDialogFocus(cancelButtonRef);
 +  useConfirmKeys(onCancel, confirm, disabled);
  
    return (
      <Dialog
-@@ -378,6 +607,7 @@ function WebDashboardOffConfirm({ onConfirm, onCancel }: { onConfirm: () => void
+@@ -374,10 +603,10 @@ function WebDashboardOffConfirm({ onConfirm, onCancel }: { onConfirm: () => void
+       onDismiss={onCancel}
+       footer={
+         <>
+-          <CancelButton onClick={onCancel} />
++          <CancelButton buttonRef={cancelButtonRef} onClick={onCancel} />
            <ConfirmButton
-             buttonRef={confirmButtonRef}
+-            buttonRef={confirmButtonRef}
              onClick={confirm}
 +            disabled={disabled}
              testId="web-dashboard-off-confirm"
@@ -3095,7 +3102,7 @@ index 7379ab43..0012c62b 100644
          "web/src/components/settings/pluginFlows.ts",
          "web/src/components/settings/PluginModal.tsx"
 diff --git a/tests/settings-dialog-escape.spec.ts b/tests/settings-dialog-escape.spec.ts
-index 23a48018..b439d784 100644
+index 23a48018..9742a15c 100644
 --- a/tests/settings-dialog-escape.spec.ts
 +++ b/tests/settings-dialog-escape.spec.ts
 @@ -18,6 +18,9 @@ const EXAMPLE = {
@@ -3108,7 +3115,7 @@ index 23a48018..b439d784 100644
  test.beforeEach(async ({ page }) => {
    await mockStaticApis(page);
    await mockSettingsApis(page);
-@@ -29,10 +32,323 @@ test.beforeEach(async ({ page }) => {
+@@ -29,10 +32,325 @@ test.beforeEach(async ({ page }) => {
        },
      }),
    );
@@ -3356,6 +3363,8 @@ index 23a48018..b439d784 100644
 +  await started;
 +  try {
 +    await expect(confirm).toBeDisabled();
++    await expect(modal.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
++    await modal.getByRole("heading").click();
 +    await page.keyboard.press("Enter");
 +    expect(await publishedRequests(page, enabledPath, "POST")).toEqual([]);
 +  } finally {
@@ -3432,7 +3441,7 @@ index 23a48018..b439d784 100644
  test("Escape dismisses uninstall without uninstalling or leaving Settings", async ({ page }) => {
    await page.getByTestId("plugin-open-example.plugin").click();
    await page.getByTestId("plugin-uninstall-example.plugin").click();
-@@ -43,12 +359,24 @@ test("Escape dismisses uninstall without uninstalling or leaving Settings", asyn
+@@ -43,12 +361,24 @@ test("Escape dismisses uninstall without uninstalling or leaving Settings", asyn
    await expect(dialog).toBeHidden();
    await expect(page).toHaveURL(/\/settings\/plugins\/example\.plugin$/);
    await expect(page.getByTestId("plugin-page-example.plugin")).toBeVisible();
@@ -3458,7 +3467,7 @@ index 23a48018..b439d784 100644
  test("Escape closes the palette before the underlying uninstall confirmation", async ({ page }) => {
    await page.getByTestId("plugin-open-example.plugin").click();
    await page.getByTestId("plugin-uninstall-example.plugin").click();
-@@ -63,13 +391,57 @@ test("Escape closes the palette before the underlying uninstall confirmation", a
+@@ -63,13 +393,57 @@ test("Escape closes the palette before the underlying uninstall confirmation", a
    await expect(palette).toBeHidden();
    await expect(uninstall).toBeVisible();
    await expect(page).toHaveURL(/\/settings\/plugins\/example\.plugin$/);
