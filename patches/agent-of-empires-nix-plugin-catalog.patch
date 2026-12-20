@@ -422,7 +422,7 @@ index 3a81b5e..2dcaf26 100644
          return agent_of_empires::process::exec_frozen_environment();
      }
 diff --git a/src/plugin/agent_integration.rs b/src/plugin/agent_integration.rs
-index 11314be..c4b0275 100644
+index 11314be5..9807f928 100644
 --- a/src/plugin/agent_integration.rs
 +++ b/src/plugin/agent_integration.rs
 @@ -27,7 +27,14 @@ fn provider<'a>(
@@ -576,7 +576,26 @@ index 11314be..c4b0275 100644
      /// Whether the provider reports its own status, which needs the
      /// `session.integration` capability.
      pub(crate) fn reports_status(&self) -> bool {
-@@ -701,6 +733,18 @@ pub fn declared_agent<'a>(
+@@ -678,9 +710,16 @@ pub fn inactive_provider_message(registry: &super::PluginRegistry, tool: &str) -
+                  Enable it with: aoe plugin enable {id}"
+             ))
+         } else if plugin.needs_reapproval() {
++            let remedy = if plugin.nix_managed() {
++                format!(
++                    "Run `aoe plugin info {id}` to review its capabilities and source tree hash. \
++                     Update `modules.development.aoe.pluginGrants`, apply Home Manager, and restart AoE."
++                )
++            } else {
++                format!("Approve it with: aoe plugin update {id}")
++            };
+             Some(format!(
+-                "Agent '{tool}' comes from plugin {id}, which awaits approval. \
+-                 Approve it with: aoe plugin update {id}"
++                "Agent '{tool}' comes from plugin {id}, which awaits approval. {remedy}"
+             ))
+         } else {
+             None
+@@ -701,6 +740,18 @@ pub fn declared_agent<'a>(
      if custom_names.into_iter().any(|name| name == tool) {
          return None;
      }
@@ -595,7 +614,7 @@ index 11314be..c4b0275 100644
      if let Some(builtin) = reserved_builtin(tool) {
          for plugin in registry.active().filter(|plugin| {
              plugin
-@@ -713,7 +757,8 @@ pub fn declared_agent<'a>(
+@@ -713,7 +764,8 @@ pub fn declared_agent<'a>(
          }
          return None;
      }
@@ -605,7 +624,7 @@ index 11314be..c4b0275 100644
      for (plugin_index, plugin) in registry.all().iter().enumerate() {
          if !plugin.active() {
              continue;
-@@ -723,19 +768,17 @@ pub fn declared_agent<'a>(
+@@ -723,19 +775,17 @@ pub fn declared_agent<'a>(
                  && entry.command.is_some()
                  && launch_declaration_applies(plugin, entry)
              {
@@ -633,7 +652,7 @@ index 11314be..c4b0275 100644
  }
  
  /// The launch command and ready markers the declaration owning `tool` provides,
-@@ -1494,14 +1537,11 @@ pub fn hook_declaring_tools(registry: &super::PluginRegistry) -> Vec<String> {
+@@ -1494,14 +1544,11 @@ pub fn hook_declaring_tools(registry: &super::PluginRegistry) -> Vec<String> {
  /// Publishes each active declaration's pane rules to the pane detector, so an
  /// agent still reads its own screen while no report describes the session.
  ///
@@ -652,7 +671,7 @@ index 11314be..c4b0275 100644
      for plugin in registry.active() {
          for entry in &plugin.manifest.agent_integrations {
              if entry.command.is_none()
-@@ -1510,7 +1550,8 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
+@@ -1510,7 +1557,8 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
              {
                  continue;
              }
@@ -662,7 +681,7 @@ index 11314be..c4b0275 100644
              let Some(pane) = entry
                  .detection
                  .as_ref()
-@@ -1519,14 +1560,18 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
+@@ -1519,14 +1567,18 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
                  continue;
              };
              let rules = pane.iter().filter_map(pane_rule).collect();
@@ -684,7 +703,7 @@ index 11314be..c4b0275 100644
              .collect(),
      );
  }
-@@ -1589,9 +1634,10 @@ pub(crate) fn owns_status(
+@@ -1589,9 +1641,10 @@ pub(crate) fn owns_status(
          return false;
      }
      let registry = super::registry();
@@ -697,7 +716,7 @@ index 11314be..c4b0275 100644
              Ok(None) => false,
              Ok(Some(_)) => true,
              // Two claims on a custom wrapper's alias leave nothing to read.
-@@ -1711,22 +1757,174 @@ fn config_for_profile(profile: &str) -> Result<std::sync::Arc<crate::session::Co
+@@ -1711,22 +1764,174 @@ fn config_for_profile(profile: &str) -> Result<std::sync::Arc<crate::session::Co
  /// that leaves the name to the plugin grants them: with an unreadable profile a
  /// same-name custom wrapper must keep its terminal approval keys.
  fn configured_for(instance: &Instance, replies: bool) -> bool {
@@ -887,7 +906,7 @@ index 11314be..c4b0275 100644
  }
  
  /// Return a fresh verified provider snapshot when available.
-@@ -1803,9 +2001,21 @@ fn in_launch_gap(instance: &Instance) -> bool {
+@@ -1803,9 +2008,21 @@ fn in_launch_gap(instance: &Instance) -> bool {
          .is_some_and(|started| started.elapsed().is_ok_and(|age| age < REPORT_MAX_AGE))
  }
  
@@ -909,7 +928,7 @@ index 11314be..c4b0275 100644
      plugin.manifest.agent_integrations.iter().any(|entry| {
          entry.tool == tool
              && entry
-@@ -1824,16 +2034,12 @@ pub(crate) fn owned_status(
+@@ -1824,16 +2041,12 @@ pub(crate) fn owned_status(
          return None;
      }
      let registry = super::registry();
@@ -927,7 +946,7 @@ index 11314be..c4b0275 100644
      // Report each ambiguous name once, whichever branch consumes it.
      if let Err(error) = &own_claim {
          warn_ambiguous(&instance.tool, error);
-@@ -1889,12 +2095,15 @@ pub(crate) fn owned_status(
+@@ -1889,12 +2102,15 @@ pub(crate) fn owned_status(
          None
      } else {
          let read = plugin.and_then(|plugin| {
@@ -944,7 +963,7 @@ index 11314be..c4b0275 100644
              ) {
                  Ok(read) => Some(read),
                  Err(failure) => {
-@@ -1914,7 +2123,9 @@ pub(crate) fn owned_status(
+@@ -1914,7 +2130,9 @@ pub(crate) fn owned_status(
              Some(ReportRead::Absent) => {
                  // A provider publishes just after its launch, so this gap is the
                  // normal state and not something to warn about.
@@ -955,7 +974,7 @@ index 11314be..c4b0275 100644
                      warn_unusable_report(
                          &instance.id,
                          tool,
-@@ -2086,6 +2297,17 @@ fn read_report(
+@@ -2086,6 +2304,17 @@ fn read_report(
      plugin: &super::LoadedPlugin,
      sandboxed: bool,
      launch: Option<&str>,
@@ -973,7 +992,7 @@ index 11314be..c4b0275 100644
  ) -> std::result::Result<ReportRead, ReportFailure> {
      let Some(dir) =
          dir_guard::open_instance_dir_read_only(instance_id).map_err(ReportFailure::rejected)?
-@@ -2109,7 +2331,19 @@ fn read_report(
+@@ -2109,7 +2338,19 @@ fn read_report(
              false => Ok(ReportRead::Absent),
          };
      };
@@ -994,7 +1013,35 @@ index 11314be..c4b0275 100644
      if bytes.len() > MAX_REPORT_BYTES {
          return Err(ReportFailure::rejected(
              "integration report exceeds size limit",
-@@ -4742,6 +4976,214 @@ api_version = 36
+@@ -2427,6 +2668,27 @@ sandbox = "{sandbox}"
+         declared_agent(registry, "example-helper", std::iter::empty()).unwrap()
+     }
+ 
++    #[test]
++    fn nix_catalog_provider_approval_uses_home_manager() {
++        use super::super::{PluginRegistry, registry::ValidationState};
++
++        for (validation, remedy) in [
++            (ValidationState::NixFeatured, "modules.development.aoe.pluginGrants"),
++            (ValidationState::Local, "aoe plugin update acme.helper"),
++        ] {
++            let mut plugins = pane_rule_plugins(&[("acme.helper", "")]);
++            plugins[0].validation = validation;
++            plugins[0].granted = false;
++            let registry = PluginRegistry::from_test_plugins(plugins);
++
++            let message = inactive_provider_message(&registry, "helper").unwrap();
++            assert!(message.contains(remedy), "{message}");
++            if validation == ValidationState::NixFeatured {
++                assert!(!message.contains("aoe plugin update"), "{message}");
++            }
++        }
++    }
++
+     fn pane_rule_plugins(declarations: &[(&str, &str)]) -> Vec<super::super::LoadedPlugin> {
+         declarations
+             .iter()
+@@ -4742,6 +5004,214 @@ api_version = 36
          }
      }
  
