@@ -1,8 +1,7 @@
 """Build-time installCheck for prime-agent update --check.
 
-Across the listed offline, skip and channel cases, assert the expected manifest
-requests, unchanged settings.json contents, and no ~/.local directory after each
-invocation. HOME and TMPDIR come from the environment.
+Check exit status, manifest requests, unchanged settings.json contents, and
+absence of ~/.local for offline, skip, and channel selection.
 
 Invoked as python3 prime-agent-update-readonly.py <prime-agent-binary> from
 the Nix installCheck.
@@ -42,12 +41,12 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), ManifestHandler) as serve
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        for offline, skip, channel, expected in (
-            ("0", None, "stable", ["/latest.json"]),
-            (" Yes ", None, "stable", []),
-            (None, None, "stable", ["/latest.json"]),
-            ("0", "1", "stable", []),
-            ("0", None, "nightly", ["/beta.json"]),
+        for offline, skip, channel, expected_status, expected_requests in (
+            ("0", None, "stable", 0, ["/latest.json"]),
+            (" Yes ", None, "stable", 1, []),
+            (None, None, "stable", 0, ["/latest.json"]),
+            ("0", "1", "stable", 0, []),
+            ("0", None, "nightly", 0, ["/beta.json"]),
         ):
             env = {
                 "HOME": os.environ["HOME"],
@@ -69,8 +68,8 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), ManifestHandler) as serve
                 check=False,
                 timeout=15,
             )
-            assert result.returncode == (0 if expected else 1), (result.stdout, result.stderr)
-            assert requests == expected, requests
+            assert result.returncode == expected_status, (result.stdout, result.stderr)
+            assert requests == expected_requests, requests
             assert settings.read_bytes() == before
             assert not (settings.parents[2] / ".local").exists()
             print(f"Read-only check: offline={offline!r}, skip={skip!r}, channel={channel}, HTTP={requests}")

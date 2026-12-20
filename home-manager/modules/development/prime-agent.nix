@@ -166,6 +166,8 @@ let
       {
         agent-message.importName = "agent_message";
         agent-observe.importName = "agent_observe";
+        apply-patch.importName = "apply_patch";
+        artifact.importName = "artifact";
         attach-image = {
           pname = "prime-agent-skill-attach-image";
           importName = "attach_image";
