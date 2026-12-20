@@ -18,7 +18,7 @@ let
       # Workaround: the pinned Desktop hash table lacks the Rune revision in Cargo.lock.
       # Remove when the selected source includes that revision's hash.
       desktopHashOverride =
-        lib.optionalAttrs ((inputs.opencode.rev or null) == "2c035fd4c5aa61c4fbfd3e10ce4368970db9ad91")
+        lib.optionalAttrs ((inputs.opencode.rev or null) == "a1e41091db8a29080ea5919eb14892ced04cecf3")
           {
             desktopHashes =
               let
@@ -27,8 +27,8 @@ let
               upstream
               // {
                 cargoGit = upstream.cargoGit // {
-                  "https://github.com/anomalyco/rune#5748afe11c8fc34cd4cd58b3117aa40db7607272" =
-                    "sha256-SOkEPHV0FbWsBsAG+oOF+h2Us/dsWSbEc6ApDl0U3ns=";
+                  "https://github.com/anomalyco/rune#b04b4bb01d4ec8a0b2611860fb36ef644eb6c995" =
+                    "sha256-8jnhnHl5Zhl5oqpsA1Qy3gR6w4rVO88OtEr0C6BqQkY=";
                 };
               };
           };

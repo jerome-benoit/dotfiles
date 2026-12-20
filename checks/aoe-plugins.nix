@@ -170,7 +170,7 @@ let
             }:$PATH \
             cargoWithProfile test --locked --package agent-of-empires --lib \
               omp_catalog_ -- --ignored
-          cargoWithProfile test --locked --package agent-of-empires --package aoe-daemon-client --lib -- \
+          cargoWithProfile test --locked --package agent-of-empires --package aoe-core --package aoe-daemon-client --lib -- \
             nix_catalog_ plugin::discover::tests ownership_change_ plugin_settings_merge_tests \
             managed_worker_ managed_plugin_refusal plugin_failures_use_fixed_headers \
             nix_freebuf_ reconcile_plans_only_exactly_granted_nix_workers every_error_code_round_trips \
