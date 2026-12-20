@@ -630,7 +630,7 @@ index 556a4cde..4399e1f5 100644
            cancelTestId="plugin-update-decline"
            onCancel={() => (needsConsent ? onDecline?.() : closeIfIdle())}
 diff --git a/src/components/settings/PluginsSettings.tsx b/src/components/settings/PluginsSettings.tsx
-index 322a5f13..76648dad 100644
+index 322a5f13..28f0eea9 100644
 --- a/src/components/settings/PluginsSettings.tsx
 +++ b/src/components/settings/PluginsSettings.tsx
 @@ -1,7 +1,24 @@
@@ -698,7 +698,7 @@ index 322a5f13..76648dad 100644
    readOnly = false,
    initialMarketplaceFilter,
    pluginId,
-@@ -45,98 +75,162 @@ export function PluginsSettings({
+@@ -45,98 +75,161 @@ export function PluginsSettings({
    onPluginsChanged,
    renderSettings,
  }: Props) {
@@ -739,7 +739,7 @@ index 322a5f13..76648dad 100644
 -  const shownPluginRef = useRef<string | null>(null);
 -  useEffect(() => {
 -    shownPluginRef.current = pluginId;
-+  const [job, setJob] = useState<(PluginJobRef & { uninstallTarget?: string }) | null>(null);
++  const [job, setJob] = useState<(PluginJobRef & { uninstall?: { id: string; visit: symbol | null } }) | null>(null);
 +  const updates = usePluginUpdates(setActionError, setJob);
 +  const { syncPlugins } = updates;
 +  const marketplaceVisible = visible && !readOnly && pluginId === null && tab === "marketplace";
@@ -792,23 +792,21 @@ index 322a5f13..76648dad 100644
 +  }, [invalidateDiscovery, reload]);
 +
 +  const onJobClose = (succeeded: boolean) => {
-+    const target = job?.uninstallTarget;
-+    const visit = shownVisit.current;
++    const target = job?.uninstall;
 +    setJob(null);
 +    onPluginsChanged?.();
 +    const refresh = jobRefresh.current;
 +    jobRefresh.current = null;
 +    if (!refresh) return;
 +    void afterJobRefresh(refresh).then((next) => {
-+      // Leave the removed plugin's page only if it is still the page the user is on.
++      // Leave the removed plugin's page only on the visit that started the uninstall.
 +      if (
 +        succeeded &&
-+        target !== undefined &&
-+        target === pluginId &&
-+        visit !== null &&
-+        shownVisit.current === visit &&
++        target?.id === pluginId &&
++        target.visit !== null &&
++        shownVisit.current === target.visit &&
 +        next &&
-+        !next.plugins.some((p) => p.id === target)
++        !next.plugins.some((p) => p.id === target.id)
 +      ) {
 +        onClosePlugin();
 +      }
@@ -863,10 +861,11 @@ index 322a5f13..76648dad 100644
 -    if (res.kind === "ok") setJob({ id: res.jobId, title: `Uninstalling ${plugin.name}` });
 -    else setError(res.message);
 +  const onConfirmUninstall = async (id: string, name: string, plan: PluginUninstallPlan) => {
++    const visit = shownVisit.current;
 +    setUninstallBusy(true);
 +    try {
 +      const res = await startPluginUninstall(id, plan);
-+      if (res.kind === "ok") setJob({ id: res.jobId, title: `Uninstalling ${name}`, uninstallTarget: id });
++      if (res.kind === "ok") setJob({ id: res.jobId, title: `Uninstalling ${name}`, uninstall: { id, visit } });
 +      else setActionError(res.message);
 +    } finally {
 +      setUninstallBusy(false);
@@ -923,7 +922,7 @@ index 322a5f13..76648dad 100644
        )}
  
        {opened && (
-@@ -145,14 +239,23 @@ export function PluginsSettings({
+@@ -145,14 +238,23 @@ export function PluginsSettings({
            plugin={opened}
            update={updates.updates[opened.id]}
            readOnly={readOnly}
@@ -948,7 +947,7 @@ index 322a5f13..76648dad 100644
            onOpenDetail={() =>
              setDetail({
                source: opened.source ?? "",
-@@ -206,8 +309,7 @@ export function PluginsSettings({
+@@ -206,8 +308,7 @@ export function PluginsSettings({
        {pluginId === null && tab === "marketplace" && (
          <PluginMarketplace
            market={market}
@@ -958,7 +957,7 @@ index 322a5f13..76648dad 100644
          />
        )}
  
-@@ -221,11 +323,11 @@ export function PluginsSettings({
+@@ -221,11 +322,11 @@ export function PluginsSettings({
              </Notice>
            )}
  
@@ -972,7 +971,7 @@ index 322a5f13..76648dad 100644
                onClick={() => void updates.check()}
                data-testid="plugins-check-updates"
              >
-@@ -246,6 +348,7 @@ export function PluginsSettings({
+@@ -246,6 +347,7 @@ export function PluginsSettings({
                    plugin={plugin}
                    update={updates.updates[plugin.id]}
                    readOnly={readOnly}
@@ -980,7 +979,7 @@ index 322a5f13..76648dad 100644
                    toggleBusy={busy}
                    updating={updates.updatingId === plugin.id}
                    onOpen={() => onOpenPlugin(plugin)}
-@@ -258,9 +361,19 @@ export function PluginsSettings({
+@@ -258,9 +360,19 @@ export function PluginsSettings({
          </div>
        )}
  
@@ -1002,7 +1001,7 @@ index 322a5f13..76648dad 100644
          <PluginUpdateConsentModal
            key={review.plugin.id}
            consent={review.consent}
-@@ -269,6 +382,7 @@ export function PluginsSettings({
+@@ -269,6 +381,7 @@ export function PluginsSettings({
            toVersion={review.toVersion}
            changelog={review.changelog}
            busy={updates.busy}
@@ -1010,7 +1009,7 @@ index 322a5f13..76648dad 100644
            error={updates.reviewError}
            onApprove={() => void updates.approve()}
            onDecline={review.consent ? () => void updates.decline() : undefined}
-@@ -287,85 +401,203 @@ export function PluginsSettings({
+@@ -287,85 +400,203 @@ export function PluginsSettings({
          />
        )}
  
@@ -1268,7 +1267,7 @@ index 322a5f13..76648dad 100644
  
    return (
      <Dialog
-@@ -374,10 +606,10 @@ function WebDashboardOffConfirm({ onConfirm, onCancel }: { onConfirm: () => void
+@@ -374,10 +605,10 @@ function WebDashboardOffConfirm({ onConfirm, onCancel }: { onConfirm: () => void
        onDismiss={onCancel}
        footer={
          <>
@@ -3115,7 +3114,7 @@ index 7379ab43..0012c62b 100644
          "web/src/components/settings/pluginFlows.ts",
          "web/src/components/settings/PluginModal.tsx"
 diff --git a/tests/settings-dialog-escape.spec.ts b/tests/settings-dialog-escape.spec.ts
-index 23a48018..17a87bd4 100644
+index 23a48018..934ce4d8 100644
 --- a/tests/settings-dialog-escape.spec.ts
 +++ b/tests/settings-dialog-escape.spec.ts
 @@ -18,6 +18,9 @@ const EXAMPLE = {
@@ -3128,7 +3127,7 @@ index 23a48018..17a87bd4 100644
  test.beforeEach(async ({ page }) => {
    await mockStaticApis(page);
    await mockSettingsApis(page);
-@@ -29,10 +32,426 @@ test.beforeEach(async ({ page }) => {
+@@ -29,10 +32,466 @@ test.beforeEach(async ({ page }) => {
        },
      }),
    );
@@ -3354,6 +3353,46 @@ index 23a48018..17a87bd4 100644
 +  }
 +});
 +
++test("closing an uninstall job leaves an earlier visit to the same plugin open", async ({ page }) => {
++  await page.setViewportSize({ width: 1400, height: 900 });
++  const put = Promise.withResolvers<void>();
++  await page.route(`**${UNINSTALL_PATH}`, async (route) => {
++    if (route.request().method() !== "PUT") return route.fallback();
++    await put.promise;
++    await route.fulfill({ status: 202, json: { job_id: "example-uninstall" } });
++  });
++  await page.route(/\/api\/plugins\/jobs\/example-uninstall/, (route) => route.fulfill({ json: {
++    job: { id: "example-uninstall", kind: "uninstall", target: EXAMPLE.id, status: { state: "succeeded" }, started_at: 0, finished_at: 1 },
++    log: { path: "", exists: false, tail: "", lines_returned: 0 },
++  } }));
++  await page.getByTestId("plugin-open-example.plugin").click();
++  const historyKey = () => page.evaluate(() => history.state.key);
++  const first = await historyKey();
++  await page.getByRole("combobox", { name: "Search settings" }).fill("Example");
++  await page.getByRole("option", { name: "Example Page Agents & tools › Plugins" }).click();
++  await expect.poll(historyKey).not.toEqual(first);
++  const second = await historyKey();
++  await page.getByTestId("plugin-uninstall-example.plugin").click();
++  await page.route("**/api/plugins", (route) => route.fulfill({ json: { plugins: [], load_errors: [] } }));
++  try {
++    const requested = page.waitForRequest((request) =>
++      request.method() === "PUT" && request.url().endsWith(UNINSTALL_PATH),
++    );
++    await page.getByTestId("plugin-uninstall-confirm-button").click();
++    await requested;
++    await page.goBack();
++    await expect.poll(historyKey).toEqual(first);
++    put.resolve();
++    await page.getByTestId("plugin-job-done").click();
++    await expect(page.getByTestId("plugin-missing")).toBeVisible();
++    await expect.poll(historyKey).toEqual(first);
++    await page.goForward();
++    await expect.poll(historyKey).toEqual(second);
++  } finally {
++    put.resolve();
++  }
++});
++
 +const UPDATE_PATH = "/api/plugins/example.plugin/update";
 +const UPDATE_CHANGELOG = { entries: [], truncated: false, unavailable_reason: null, more_url: null };
 +
@@ -3555,7 +3594,7 @@ index 23a48018..17a87bd4 100644
  test("Escape dismisses uninstall without uninstalling or leaving Settings", async ({ page }) => {
    await page.getByTestId("plugin-open-example.plugin").click();
    await page.getByTestId("plugin-uninstall-example.plugin").click();
-@@ -43,12 +462,24 @@ test("Escape dismisses uninstall without uninstalling or leaving Settings", asyn
+@@ -43,12 +502,24 @@ test("Escape dismisses uninstall without uninstalling or leaving Settings", asyn
    await expect(dialog).toBeHidden();
    await expect(page).toHaveURL(/\/settings\/plugins\/example\.plugin$/);
    await expect(page.getByTestId("plugin-page-example.plugin")).toBeVisible();
@@ -3581,7 +3620,7 @@ index 23a48018..17a87bd4 100644
  test("Escape closes the palette before the underlying uninstall confirmation", async ({ page }) => {
    await page.getByTestId("plugin-open-example.plugin").click();
    await page.getByTestId("plugin-uninstall-example.plugin").click();
-@@ -63,13 +494,57 @@ test("Escape closes the palette before the underlying uninstall confirmation", a
+@@ -63,13 +534,57 @@ test("Escape closes the palette before the underlying uninstall confirmation", a
    await expect(palette).toBeHidden();
    await expect(uninstall).toBeVisible();
    await expect(page).toHaveURL(/\/settings\/plugins\/example\.plugin$/);
