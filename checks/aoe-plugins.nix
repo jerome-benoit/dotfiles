@@ -621,14 +621,15 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         """), encoding="utf-8")
         received = project.parent / "keys"
 
-        # AoE's tmux client resolves a relative -S path from the app directory,
-        # not the daemon or worker cwd. Keep the fixture on that same socket.
+        # Only the relative -S path fits in sockaddr_un. AoE resolves it from
+        # the app directory, not the daemon or worker cwd.
         with tempfile.TemporaryDirectory(prefix="af-", dir="/tmp") as work:
-            socket_path = app / "s"
+            socket_path = app.resolve() / ("s" * (120 - len(os.fsencode(app.resolve()))))
+            assert len(os.fsencode(socket_path)) == 121, socket_path
             env = dict(os.environ, AOE_TMUX_SOCKET=socket_path.name,
                        TMUX_TMPDIR=work, FREEBUFF_CONFIG_DIR=str(provider),
                        LC_ALL="en_US.UTF-8" if platform == "darwin" else "C.UTF-8")
-            tmux = ["tmux", "-u", "-S", str(socket_path), "-f", "/dev/null"]
+            tmux = ["tmux", "-u", "-S", socket_path.name, "-f", "/dev/null"]
             log_path = project.parent / "aoe-daemon.log"
             hook = None
             with log_path.open("w") as log, subprocess.Popen(
@@ -681,8 +682,15 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                     subprocess.run(
                         [*tmux, "new-session", "-d", "-s", f"aoe_{title}_{session_id[:8]}",
                          "-x", "80", "-y", "24", sys.executable, str(pane), str(received)],
-                        env=env, check=True, timeout=10,
+                        cwd=app, env=env, check=True, timeout=10,
                     )
+                    subprocess.run([*tmux, "list-sessions"], cwd=app, env=env,
+                                   check=True, capture_output=True, timeout=10)
+                    absolute = subprocess.run(
+                        ["tmux", "-S", str(socket_path), "list-sessions"],
+                        cwd=app, env=env, capture_output=True, timeout=10,
+                    )
+                    assert absolute.returncode != 0, absolute
 
                     report_path = hook / "integration-${freebuf}.json"
                     def captured_prompt():
@@ -728,7 +736,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                             daemon.kill()
                             daemon.wait()
                     if socket_path.exists():
-                        subprocess.run([*tmux, "kill-server"], env=env, timeout=10)
+                        subprocess.run([*tmux, "kill-server"], cwd=app, env=env, timeout=10)
                     if hook is not None and hook.exists():
                         shutil.rmtree(hook)
         PY

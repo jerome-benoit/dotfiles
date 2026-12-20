@@ -10868,10 +10868,9 @@ index c900e78..a788a3d 100644
          theme.downsample_to_palette();
      }
 diff --git a/src/tmux/mod.rs b/src/tmux/mod.rs
-index 07b9ee4..3681431 100644
 --- a/src/tmux/mod.rs
 +++ b/src/tmux/mod.rs
-@@ -60,12 +60,12 @@ pub mod test_support {
+@@ -60,12 +60,12 @@
  }
  
  use std::collections::{HashMap, HashSet};
@@ -10886,7 +10885,7 @@ index 07b9ee4..3681431 100644
  use std::time::{Duration, Instant};
  
  /// Environment variable that overrides the tmux socket path. Set by the e2e
-@@ -98,6 +98,15 @@ enum TmuxSocket {
+@@ -98,6 +98,15 @@
      Name(String),
  }
  
@@ -10902,7 +10901,7 @@ index 07b9ee4..3681431 100644
  /// Resolve which tmux server this build talks to, or `None` to use tmux's
  /// default per-user socket. Cached: neither the process env nor the config are
  /// re-read at runtime (moving live sessions across servers is not meaningful).
-@@ -115,24 +124,22 @@ enum TmuxSocket {
+@@ -115,24 +124,22 @@
  ///   their own socket above.
  /// - release builds        -> `None`: keep tmux's default socket so upgrading
  ///   does not orphan the release build's live sessions.
@@ -10943,7 +10942,7 @@ index 07b9ee4..3681431 100644
  }
  
  /// Which socket namespace this binary belongs to.
-@@ -232,16 +239,21 @@ fn tmux_client_cwd() -> Option<PathBuf> {
+@@ -232,16 +239,21 @@
  pub fn tmux_command() -> Command {
      #[cfg(any(test, debug_assertions))]
      fork_probe::record();
@@ -10974,7 +10973,7 @@ index 07b9ee4..3681431 100644
      if let Some(cwd) = tmux_client_cwd() {
          cmd.current_dir(cwd);
      }
-@@ -258,6 +270,186 @@ pub fn tmux_command() -> Command {
+@@ -258,6 +270,183 @@
      cmd
  }
  
@@ -10992,13 +10991,14 @@ index 07b9ee4..3681431 100644
 +pub(crate) fn nix_freebuf_tmux_route(
 +    inherited: impl Fn(&str) -> Option<OsString>,
 +) -> std::io::Result<String> {
-+    encode_freebuf_tmux_route(tmux_socket(), inherited)
++    encode_freebuf_tmux_route(tmux_socket(), inherited, tmux_client_cwd)
 +}
 +
 +#[cfg(unix)]
 +fn encode_freebuf_tmux_route(
 +    socket: Option<&TmuxSocket>,
 +    inherited: impl Fn(&str) -> Option<OsString>,
++    native_cwd: impl FnOnce() -> Option<PathBuf>,
 +) -> std::io::Result<String> {
 +    use base64::{engine::general_purpose::STANDARD, Engine};
 +    use std::os::unix::ffi::OsStrExt;
@@ -11018,40 +11018,30 @@ index 07b9ee4..3681431 100644
 +                ("-S", OsStr::from_bytes(path))
 +            })
 +    });
-+    // Match the native client's cwd, not the daemon's or worker's working directory.
-+    let absolute = if flag == "-S" && std::path::Path::new(target).is_relative() {
-+        Some(tmux_route_path(target)?)
-+    } else {
-+        None
-+    };
-+    let target = absolute.as_ref().map_or(target, |path| path.as_os_str());
 +    let tmpdir = if flag == "-L" {
-+        inherited("TMUX_TMPDIR")
-+            .filter(|path| !path.is_empty())
-+            .map(tmux_route_path)
-+            .transpose()?
++        inherited("TMUX_TMPDIR").filter(|path| !path.is_empty())
++    } else {
++        None
++    };
++    let is_relative = |path: &OsStr| std::path::Path::new(path).is_relative();
++    // Joining a relative -S path to the cwd can exceed the Unix socket path limit.
++    // Carry the cwd separately and let tmux resolve relative paths as it normally does.
++    let cwd = if (flag == "-S" && is_relative(target))
++        || tmpdir.as_deref().is_some_and(is_relative)
++    {
++        Some(native_cwd().map_or_else(std::env::current_dir, std::path::absolute)?)
 +    } else {
 +        None
 +    };
 +
-+    // Node's environment uses UTF-8. Preserve the OS bytes of both paths.
++    // Node's environment uses UTF-8. Encode each path's original OS bytes.
++    let encode = |path: &OsStr| STANDARD.encode(path.as_bytes());
 +    Ok(format!(
-+        "{flag}:{}:{}",
-+        STANDARD.encode(target.as_bytes()),
-+        tmpdir.map_or_else(String::new, |path| STANDARD
-+            .encode(path.as_os_str().as_bytes()))
++        "{flag}:{}:{}:{}",
++        encode(target),
++        tmpdir.as_deref().map_or_else(String::new, encode),
++        cwd.as_ref().map_or_else(String::new, |path| encode(path.as_os_str())),
 +    ))
-+}
-+
-+#[cfg(unix)]
-+fn tmux_route_path(path: impl AsRef<std::path::Path>) -> std::io::Result<PathBuf> {
-+    let path = path.as_ref();
-+    if path.is_relative() {
-+        if let Some(cwd) = tmux_client_cwd() {
-+            return std::path::absolute(cwd.join(path));
-+        }
-+    }
-+    std::path::absolute(path)
 +}
 +
 +#[cfg(unix)]
@@ -11059,6 +11049,7 @@ index 07b9ee4..3681431 100644
 +    flag: &'static str,
 +    target: OsString,
 +    tmpdir: Option<OsString>,
++    cwd: Option<OsString>,
 +}
 +
 +#[cfg(unix)]
@@ -11076,22 +11067,27 @@ index 07b9ee4..3681431 100644
 +            "-L" => "-L",
 +            _ => bail!("invalid FreeBuf tmux socket flag"),
 +        };
-+        let (target, tmpdir) = paths
++        let (target, paths) = paths
 +            .split_once(':')
 +            .context("missing FreeBuf tmux socket directory")?;
-+        let decode = |value| STANDARD.decode(value).map(OsString::from_vec);
++        let (tmpdir, cwd) = paths
++            .split_once(':')
++            .context("missing FreeBuf tmux client cwd")?;
++        let decode = |value: &str| STANDARD.decode(value).map(OsString::from_vec);
++        let decode_optional = |value: &str| (!value.is_empty()).then(|| decode(value)).transpose();
 +        Ok(Self {
 +            flag,
 +            target: decode(target).context("decode FreeBuf tmux socket")?,
-+            tmpdir: (!tmpdir.is_empty())
-+                .then(|| decode(tmpdir))
-+                .transpose()
-+                .context("decode FreeBuf tmux socket directory")?,
++            tmpdir: decode_optional(tmpdir).context("decode FreeBuf tmux socket directory")?,
++            cwd: decode_optional(cwd).context("decode FreeBuf tmux client cwd")?,
 +        })
 +    }
 +
 +    fn apply(&self, cmd: &mut Command) {
 +        cmd.arg(self.flag).arg(&self.target);
++        if let Some(cwd) = &self.cwd {
++            cmd.current_dir(cwd);
++        }
 +        if self.flag == "-L" {
 +            if let Some(tmpdir) = &self.tmpdir {
 +                cmd.env("TMUX_TMPDIR", tmpdir);
@@ -11161,46 +11157,54 @@ index 07b9ee4..3681431 100644
  /// Like [`tmux_command`], but pins `LC_MESSAGES=C` so tmux's connection-failure
  /// messages on stderr stay stable English for callers that match them. tmux's
  /// `client.c` prints `error connecting to <socket> (strerror(errno))` for a
-@@ -5239,6 +5431,133 @@ pub(crate) mod tests {
+@@ -5239,7 +5428,146 @@
          );
      }
  
 +    #[cfg(unix)]
-+    #[test]
-+    #[serial_test::serial]
-+    fn nix_freebuf_tmux_route_resolves_relative_paths_without_losing_os_bytes() {
+     #[test]
++    fn nix_freebuf_tmux_route_preserves_relative_paths_and_cwd_bytes() {
 +        use std::os::unix::ffi::OsStrExt;
 +
-+        let _app = crate::session::test_support::isolate_app_dir();
-+        let native_client = new_tmux_command();
-+        let cwd = native_client.get_current_dir().unwrap();
++        let cwd = OsStr::from_bytes(b"/app-\xff");
 +        let path = OsStr::from_bytes(b"s-\xff");
 +        let socket_root = OsStr::from_bytes(b"t-\xff");
-+        let expected_path = cwd.join(path).into_os_string();
-+        let expected_root = cwd.join(socket_root).into_os_string();
 +        let explicit = TmuxSocket::Path(path.into());
 +        let ambient = OsStr::from_bytes(b"s-\xff,1,0");
 +        for (socket, inherited_tmux) in [(Some(&explicit), None), (None, Some(ambient))] {
-+            let route = encode_freebuf_tmux_route(socket, |name| match name {
-+                "TMUX" => inherited_tmux.map(OsStr::to_owned),
-+                "TMUX_TMPDIR" => Some(socket_root.to_owned()),
-+                _ => None,
-+            })
++            let route = encode_freebuf_tmux_route(
++                socket,
++                |name| match name {
++                    "TMUX" => inherited_tmux.map(OsStr::to_owned),
++                    "TMUX_TMPDIR" => Some(socket_root.to_owned()),
++                    _ => None,
++                },
++                || Some(cwd.into()),
++            )
 +            .unwrap();
 +            let route = FreebufTmuxRoute::decode(&route).unwrap();
-+            assert_eq!(route.flag, "-S");
-+            assert_eq!(route.target, expected_path);
-+            assert_eq!(route.tmpdir, None);
++            let mut cmd = Command::new("tmux");
++            route.apply(&mut cmd);
++            assert!(cmd.get_args().eq([OsStr::new("-S"), path]));
++            assert_eq!(cmd.get_current_dir().unwrap().as_os_str(), cwd);
++            assert!(!cmd.get_envs().any(|(name, _)| name == "TMUX_TMPDIR"));
 +        }
 +
-+        let route = encode_freebuf_tmux_route(None, |name| {
-+            (name == "TMUX_TMPDIR").then(|| socket_root.to_owned())
-+        })
++        let route = encode_freebuf_tmux_route(
++            None,
++            |name| (name == "TMUX_TMPDIR").then(|| socket_root.to_owned()),
++            || Some(cwd.into()),
++        )
 +        .unwrap();
-+        let route = FreebufTmuxRoute::decode(&route).unwrap();
-+        assert_eq!(route.flag, "-L");
-+        assert_eq!(route.target, "default");
-+        assert_eq!(route.tmpdir, Some(expected_root));
++        let mut cmd = Command::new("tmux");
++        FreebufTmuxRoute::decode(&route).unwrap().apply(&mut cmd);
++        assert!(cmd.get_args().eq(["-L", "default"]));
++        assert_eq!(cmd.get_current_dir().unwrap().as_os_str(), cwd);
++        assert_eq!(
++            cmd.get_envs()
++                .find_map(|(name, value)| (name == "TMUX_TMPDIR").then_some(value)),
++            Some(Some(socket_root)),
++        );
 +    }
 +
 +    #[cfg(unix)]
@@ -11243,15 +11247,19 @@ index 07b9ee4..3681431 100644
 +                    .env_remove("TMUX");
 +                cmd
 +            };
-+            let route = encode_freebuf_tmux_route(socket.as_ref(), |name| match name {
-+                "TMUX" if use_ambient => {
-+                    let mut ambient = path.as_os_str().to_owned();
-+                    ambient.push(",1,0");
-+                    Some(ambient)
-+                }
-+                "TMUX_TMPDIR" => Some(socket_root.as_os_str().to_owned()),
-+                _ => None,
-+            })
++            let route = encode_freebuf_tmux_route(
++                socket.as_ref(),
++                |name| match name {
++                    "TMUX" if use_ambient => {
++                        let mut ambient = path.as_os_str().to_owned();
++                        ambient.push(",1,0");
++                        Some(ambient)
++                    }
++                    "TMUX_TMPDIR" => Some(socket_root.as_os_str().to_owned()),
++                    _ => None,
++                },
++                || panic!("absolute routes do not need the native cwd"),
++            )
 +            .unwrap();
 +            let args = ["list-sessions", "-F", "#{session_name}"].map(OsString::from);
 +            let mut list = freebuf_tmux_command(&route, args).unwrap();
@@ -11292,9 +11300,10 @@ index 07b9ee4..3681431 100644
 +        }
 +    }
 +
-     #[test]
++    #[test]
      fn socket_from_config_name_accepts_bare_names_only() {
          let named = |n: &str| Some(TmuxSocket::Name(n.to_string()));
+         for (configured, want) in [
 diff --git a/src/tui/app.rs b/src/tui/app.rs
 index 01caf1a..a3c89e4 100644
 --- a/src/tui/app.rs
