@@ -2246,9 +2246,15 @@ index cce6edb1..2da96bd4 100644
 +  });
  });
 diff --git a/src/components/settings/pluginFlows.ts b/src/components/settings/pluginFlows.ts
-index ab3a9c1a..7f3b7db3 100644
+index ab3a9c1a..309c1fc3 100644
 --- a/src/components/settings/pluginFlows.ts
 +++ b/src/components/settings/pluginFlows.ts
+@@ -1,4 +1,4 @@
+-import { useCallback, useEffect, useRef, useState } from "react";
++import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+ 
+ import {
+   applyPluginUpdate,
 @@ -24,7 +24,12 @@ export interface PluginJobRef {
    title: string;
  }
@@ -2262,7 +2268,7 @@ index ab3a9c1a..7f3b7db3 100644
    plugin: PluginView;
    fromVersion: string;
    toVersion: string;
-@@ -34,40 +39,171 @@ interface UpdateReview {
+@@ -34,40 +39,168 @@ interface UpdateReview {
    fingerprint: string;
  }
  
@@ -2287,12 +2293,17 @@ index ab3a9c1a..7f3b7db3 100644
    const [data, setData] = useState<PluginListResponse | null>(null);
    const [error, setError] = useState<string | null>(null);
 +  const [visible, setVisible] = useState(pluginsVisible);
-+  const [validated, setValidated] = useState(false);
-+  const [validationRetry, setValidationRetry] = useState(0);
++  const [generation, setGeneration] = useState(0);
++  const [validatedGeneration, setValidatedGeneration] = useState(-1);
 +  if (visible !== pluginsVisible) {
 +    setVisible(pluginsVisible);
-+    if (pluginsVisible) setValidated(false);
++    if (pluginsVisible) setGeneration(generation + 1);
 +  }
++  // Old toggle handlers can start reconciliation after a new visit has committed.
++  const currentGeneration = useRef(generation);
++  useLayoutEffect(() => {
++    currentGeneration.current = generation;
++  }, [generation]);
 +  const snapshot = useRef<PluginListResponse | null>(null);
 +  const observers = useRef(new Set<ListObserver>());
 +  const requests = useRef({ started: 0, latestRead: 0, adopted: 0, invalidatedReadsThrough: 0, pendingReads: 0 });
@@ -2316,12 +2327,14 @@ index ab3a9c1a..7f3b7db3 100644
 +    async (fromJob = false) => {
 +      const state = requests.current;
 +      const request = ++state.started;
++      const readGeneration = currentGeneration.current;
 +      state.latestRead = request;
 +      state.pendingReads++;
 +      const next = await fetchPlugins();
 +      state.pendingReads--;
 +      const valid = request > state.invalidatedReadsThrough;
 +      const adopted = valid && next && adopt(next, request, fromJob);
++      if (adopted && readGeneration === currentGeneration.current) setValidatedGeneration(readGeneration);
 +      if (valid && request === state.latestRead) setError(next ? null : "Failed to load plugins.");
 +      return adopted ? undefined : request;
 +    },
@@ -2380,28 +2393,19 @@ index ab3a9c1a..7f3b7db3 100644
  
    useEffect(() => {
 -    // Deferred so the effect body does not set state synchronously.
+-    const timer = setTimeout(() => {
+-      void reload();
+-    }, 0);
 +    // Load once for Settings search, then revalidate on entry to Plugins.
 +    if (!pluginsVisible && requests.current.latestRead !== 0) return;
-+    let cancelled = false;
-     const timer = setTimeout(() => {
--      void reload();
-+      void reload().then((failed) => {
-+        if (!cancelled && failed === undefined) setValidated(true);
-+      });
-     }, 0);
--    return () => clearTimeout(timer);
++    const timer = setTimeout(() => void reload(), 0);
+     return () => clearTimeout(timer);
 -  }, [reload]);
-+    return () => {
-+      cancelled = true;
-+      clearTimeout(timer);
-+    };
-+  }, [pluginsVisible, reload, validationRetry]);
++  }, [pluginsVisible, reload, generation]);
  
 -  return { data, setData, error, setError, reload };
-+  const retryValidation = () => {
-+    setValidated(false);
-+    setValidationRetry((retry) => retry + 1);
-+  };
++  const retryValidation = () => setGeneration((current) => current + 1);
++  const validated = validatedGeneration === generation;
 +
 +  return { data, error, validated, retryValidation, reload, beginToggle, commitToggle, afterJobRefresh, subscribe };
  }
@@ -2448,7 +2452,7 @@ index ab3a9c1a..7f3b7db3 100644
    const clearBadge = (id: string) =>
      setUpdates((u) => {
        const next = { ...u };
-@@ -76,12 +212,19 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -76,12 +209,19 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
      });
  
    const check = async () => {
@@ -2469,7 +2473,7 @@ index ab3a9c1a..7f3b7db3 100644
        } else {
          setUpdates({});
          setError(res.message);
-@@ -92,10 +235,13 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -92,10 +232,13 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
    };
  
    const preview = async (plugin: PluginView) => {
@@ -2484,7 +2488,7 @@ index ab3a9c1a..7f3b7db3 100644
        if (res.kind !== "ok") {
          setError(res.message);
          return;
-@@ -107,6 +253,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -107,6 +250,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
          clearBadge(plugin.id);
        } else if (p.kind === "safe_update") {
          setReview({
@@ -2492,7 +2496,7 @@ index ab3a9c1a..7f3b7db3 100644
            plugin,
            fromVersion: plugin.version,
            toVersion: p.to_version,
-@@ -116,6 +263,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -116,6 +260,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
          });
        } else {
          setReview({
@@ -2500,7 +2504,7 @@ index ab3a9c1a..7f3b7db3 100644
            plugin,
            fromVersion: p.consent.from_version,
            toVersion: p.consent.to_version,
-@@ -125,7 +273,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -125,7 +270,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
          });
        }
      } finally {
@@ -2509,7 +2513,7 @@ index ab3a9c1a..7f3b7db3 100644
      }
    };
  
-@@ -139,33 +287,39 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -139,33 +284,39 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
      }
    };
  
@@ -2561,7 +2565,7 @@ index ab3a9c1a..7f3b7db3 100644
      check,
      preview,
      approve,
-@@ -177,8 +331,47 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -177,8 +328,47 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
  /** The `gh:owner/repo` source taken from a discovery row's install command. */
  export const sourceFromCommand = (command: string) => command.replace(/^.*\binstall\s+/, "").trim();
  
@@ -2610,7 +2614,7 @@ index ab3a9c1a..7f3b7db3 100644
    const [query, setQuery] = useState("");
    const [suggestionsOnly, setSuggestionsOnly] = useState(initialSuggestionsOnly);
    const [results, setResults] = useState<PluginDiscoveryResult[] | null>(null);
-@@ -189,22 +382,71 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+@@ -189,22 +379,71 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
    const [installBusy, setInstallBusy] = useState(false);
    const [installError, setInstallError] = useState<string | null>(null);
  
@@ -2693,7 +2697,7 @@ index ab3a9c1a..7f3b7db3 100644
    /** Resolves `true` when the preview opened a consent. */
    const install = async (source: string): Promise<boolean> => {
      setPreviewingSource(source);
-@@ -249,7 +491,11 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+@@ -249,7 +488,11 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
      consent,
      installBusy,
      installError,
@@ -2929,7 +2933,7 @@ index 7379ab43..0012c62b 100644
          "web/src/components/settings/pluginFlows.ts",
          "web/src/components/settings/PluginModal.tsx"
 diff --git a/tests/settings-dialog-escape.spec.ts b/tests/settings-dialog-escape.spec.ts
-index 23a48018..080e88ba 100644
+index 23a48018..ce5ea504 100644
 --- a/tests/settings-dialog-escape.spec.ts
 +++ b/tests/settings-dialog-escape.spec.ts
 @@ -18,6 +18,9 @@ const EXAMPLE = {
@@ -2942,7 +2946,7 @@ index 23a48018..080e88ba 100644
  test.beforeEach(async ({ page }) => {
    await mockStaticApis(page);
    await mockSettingsApis(page);
-@@ -29,10 +32,84 @@ test.beforeEach(async ({ page }) => {
+@@ -29,10 +32,120 @@ test.beforeEach(async ({ page }) => {
        },
      }),
    );
@@ -2971,6 +2975,42 @@ index 23a48018..080e88ba 100644
 +  await page.getByTestId("plugin-open-example.plugin").click();
 +  await expect(page.getByTestId("plugin-page-example.plugin")).toBeVisible();
 +  await expect(page.getByTestId("plugin-uninstall-example.plugin")).toBeHidden();
++});
++
++test("a reconciled list re-enables actions after returning to Plugins", async ({ page }) => {
++  const toggled = { plugins: [{ ...EXAMPLE, enabled: false }], load_errors: [] };
++  const entry = { plugins: [EXAMPLE], load_errors: [] };
++  const toggle = Promise.withResolvers<void>();
++  const firstRead = Promise.withResolvers<void>();
++  await page.route("**/api/plugins/example.plugin/enabled", async (route) => {
++    await toggle.promise;
++    await route.fulfill({ json: toggled });
++  });
++  const control = page.getByRole("switch", { name: "Enable Example" });
++  await expect(control).toBeEnabled();
++  const startedToggle = page.waitForRequest("**/api/plugins/example.plugin/enabled");
++  await control.click();
++  await startedToggle;
++  await page.locator('button[data-settings-tab="theme"]:visible').click();
++  let first = true;
++  await page.route("**/api/plugins", async (route) => {
++    if (!first) return route.fulfill({ json: toggled });
++    first = false;
++    await firstRead.promise;
++    return route.fulfill({ json: entry });
++  });
++
++  const startedRead = page.waitForRequest("**/api/plugins");
++  await page.locator('button[data-settings-tab="plugins"]:visible').click();
++  await startedRead;
++  await expect(control).toBeDisabled();
++  toggle.resolve();
++  try {
++    await expect(control).toBeEnabled();
++  } finally {
++    firstRead.resolve();
++  }
++  await expect(control).toHaveAttribute("aria-checked", "false");
 +});
 +
 +test("failed revalidation keeps cached actions disabled until Retry succeeds", async ({ page }) => {
@@ -3027,7 +3067,7 @@ index 23a48018..080e88ba 100644
  test("Escape dismisses uninstall without uninstalling or leaving Settings", async ({ page }) => {
    await page.getByTestId("plugin-open-example.plugin").click();
    await page.getByTestId("plugin-uninstall-example.plugin").click();
-@@ -43,7 +120,7 @@ test("Escape dismisses uninstall without uninstalling or leaving Settings", asyn
+@@ -43,7 +156,7 @@ test("Escape dismisses uninstall without uninstalling or leaving Settings", asyn
    await expect(dialog).toBeHidden();
    await expect(page).toHaveURL(/\/settings\/plugins\/example\.plugin$/);
    await expect(page.getByTestId("plugin-page-example.plugin")).toBeVisible();
@@ -3036,7 +3076,7 @@ index 23a48018..080e88ba 100644
  
    await page.keyboard.press("Escape");
    await expect(page).toHaveURL(/\/$/);
-@@ -63,13 +140,57 @@ test("Escape closes the palette before the underlying uninstall confirmation", a
+@@ -63,13 +176,57 @@ test("Escape closes the palette before the underlying uninstall confirmation", a
    await expect(palette).toBeHidden();
    await expect(uninstall).toBeVisible();
    await expect(page).toHaveURL(/\/settings\/plugins\/example\.plugin$/);
