@@ -1,4 +1,4 @@
-# base: v0.10.8 (821925f705ce9f20ac8a9d5a0ff1ec834d89d01c)
+# base: v0.10.10 (f607828c5d60fb5d49470f638a214855f30857ff)
 # prerequisites: none
 # intent: register selected Python skill sources together in the managed Nix interpreter.
 # upstream: https://github.com/PrimeIntellect-ai/prime-agent/discussions/3971; PR #4406 binds each skill to its source but imports and probes skills individually.
@@ -6,7 +6,7 @@
 diff --git a/crates/pa-core/src/kernel/bootstrap/mod.rs b/crates/pa-core/src/kernel/bootstrap/mod.rs
 --- a/crates/pa-core/src/kernel/bootstrap/mod.rs
 +++ b/crates/pa-core/src/kernel/bootstrap/mod.rs
-@@ -211,7 +211,10 @@
+@@ -217,7 +217,10 @@ async fn ensure_kernel_python_uncached(
                      ));
                  }
              }
@@ -21,8 +21,8 @@ diff --git a/crates/pa-core/src/kernel/bootstrap/mod.rs b/crates/pa-core/src/ker
 diff --git a/crates/pa-core/src/kernel/bootstrap/runtime_code.rs b/crates/pa-core/src/kernel/bootstrap/runtime_code.rs
 --- a/crates/pa-core/src/kernel/bootstrap/runtime_code.rs
 +++ b/crates/pa-core/src/kernel/bootstrap/runtime_code.rs
-@@ -83,6 +83,44 @@
-         rlm._raise_missing()
+@@ -130,6 +130,44 @@ def _prime_agent_import_skill_module(name, package_path):
+     return module
  "#;
  
 +const NIX_SELECTED_SKILL_SOURCES_CODE: &str = r#"
@@ -66,7 +66,7 @@ diff --git a/crates/pa-core/src/kernel/bootstrap/runtime_code.rs b/crates/pa-cor
  /// The code the session injects right after kernel start/restore: binds the `rlm`, `bash`, and MCP
  /// surfaces, imports every Python skill. `bash_notices_wired` emits the bounded-await toggle only
  /// when the host registers the bash completion notice.
-@@ -111,7 +149,20 @@
+@@ -158,7 +196,20 @@ pub fn build_rlm_bootstrap_code(
              ));
          }
      }
@@ -88,7 +88,7 @@ diff --git a/crates/pa-core/src/kernel/bootstrap/runtime_code.rs b/crates/pa-cor
          return base_code;
      }
      let imports_json = serde_json::to_string(&imports).unwrap_or_else(|_| "[]".to_string());
-@@ -213,10 +264,12 @@
+@@ -220,10 +271,12 @@ def _prime_agent_wrap_skill_module(module):
  
  _PRIME_AGENT_SKILL_IMPORT_ERRORS = {{}}
  
