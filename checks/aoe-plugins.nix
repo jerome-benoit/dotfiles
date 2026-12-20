@@ -619,10 +619,10 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         """), encoding="utf-8")
         received = project.parent / "keys"
 
-        # Short absolute path for tmux itself. The daemon uses a relative -S
-        # path so an unadapted worker cannot find the socket from its own cwd.
+        # AoE's tmux client resolves a relative -S path from the app directory,
+        # not the daemon or worker cwd. Keep the fixture on that same socket.
         with tempfile.TemporaryDirectory(prefix="af-", dir="/tmp") as work:
-            socket_path = Path(work) / "s"
+            socket_path = app / "s"
             env = dict(os.environ, AOE_TMUX_SOCKET=socket_path.name,
                        TMUX_TMPDIR=work, FREEBUFF_CONFIG_DIR=str(provider),
                        LC_ALL="en_US.UTF-8" if platform == "darwin" else "C.UTF-8")
