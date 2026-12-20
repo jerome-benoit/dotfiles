@@ -90,6 +90,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 - **serve.url remains stale across hard restarts.** See [`agent-of-empires-serve-url-safety.patch`](agent-of-empires-serve-url-safety.patch).
 - **AoE cannot read a package-managed plugin catalog.** See [`agent-of-empires-nix-plugin-catalog.patch`](agent-of-empires-nix-plugin-catalog.patch) and its [dashboard patch](agent-of-empires-nix-plugin-catalog-web.patch).
+- **Relative `AOE_TMUX_SOCKET` paths now resolve from the AoE app directory, not the previous launch directory.** Tracked — [agent-of-empires #7605](https://github.com/agent-of-empires/agent-of-empires/issues/7605). Before starting the updated AoE with an existing server, set the override to its absolute socket path and verify it with `tmux -S "$AOE_TMUX_SOCKET" list-sessions`. If that path exceeds the socket length limit, finish the existing sessions from the old directory before switching. Absolute overrides and configurations without this override need no migration.
 
 ### [`home-manager/modules/development/caveman/blocks.nix`](../home-manager/modules/development/caveman/blocks.nix)
 
