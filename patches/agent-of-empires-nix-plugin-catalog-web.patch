@@ -630,12 +630,12 @@ index 556a4cde..4399e1f5 100644
            cancelTestId="plugin-update-decline"
            onCancel={() => (needsConsent ? onDecline?.() : closeIfIdle())}
 diff --git a/src/components/settings/PluginsSettings.tsx b/src/components/settings/PluginsSettings.tsx
-index 322a5f13..28f0eea9 100644
+index 322a5f13..5cfc2d55 100644
 --- a/src/components/settings/PluginsSettings.tsx
 +++ b/src/components/settings/PluginsSettings.tsx
-@@ -1,7 +1,24 @@
+@@ -1,10 +1,26 @@
 -import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
++import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
  
 -import { setPluginEnabled, startPluginUninstall, type PluginView } from "../../lib/api";
 -import { BACKDROP, BUTTON_DANGER, BUTTON_GHOST, BUTTON_SECONDARY, CARD, DIALOG, ROWS } from "../../lib/surfaces";
@@ -660,8 +660,11 @@ index 322a5f13..28f0eea9 100644
 +} from "../../lib/surfaces";
  import { CancelButton, ConfirmButton, Dialog } from "../Dialog";
  import { Notice, PanelMessage } from "../panelParts";
- import { useConfirmKeys, useDialogFocus } from "../dialogHooks";
-@@ -12,14 +29,25 @@ import { PluginMarketplace } from "./PluginMarketplace";
+-import { useConfirmKeys, useDialogFocus } from "../dialogHooks";
+ import { PluginDetailModal } from "./PluginDetailModal";
+ import { PluginInstallConsentModal } from "./PluginInstallConsentModal";
+ import { PluginJobProgressModal } from "./PluginJobProgressModal";
+@@ -12,14 +28,25 @@ import { PluginMarketplace } from "./PluginMarketplace";
  import { PluginPage } from "./PluginPage";
  import { PluginRow } from "./PluginRow";
  import { PluginUpdateConsentModal } from "./PluginUpdateConsentModal";
@@ -689,7 +692,7 @@ index 322a5f13..28f0eea9 100644
    readOnly?: boolean;
    initialMarketplaceFilter?: "suggestions";
    /** The plugin whose page is open, in place of the list. */
-@@ -37,6 +65,8 @@ interface Props {
+@@ -37,6 +64,8 @@ interface Props {
   *  session; the fetch interceptor handles `403 elevation_required`. */
  export function PluginsSettings({
    list,
@@ -698,7 +701,7 @@ index 322a5f13..28f0eea9 100644
    readOnly = false,
    initialMarketplaceFilter,
    pluginId,
-@@ -45,98 +75,161 @@ export function PluginsSettings({
+@@ -45,98 +74,161 @@ export function PluginsSettings({
    onPluginsChanged,
    renderSettings,
  }: Props) {
@@ -922,7 +925,7 @@ index 322a5f13..28f0eea9 100644
        )}
  
        {opened && (
-@@ -145,14 +238,23 @@ export function PluginsSettings({
+@@ -145,14 +237,23 @@ export function PluginsSettings({
            plugin={opened}
            update={updates.updates[opened.id]}
            readOnly={readOnly}
@@ -947,7 +950,7 @@ index 322a5f13..28f0eea9 100644
            onOpenDetail={() =>
              setDetail({
                source: opened.source ?? "",
-@@ -206,8 +308,7 @@ export function PluginsSettings({
+@@ -206,8 +307,7 @@ export function PluginsSettings({
        {pluginId === null && tab === "marketplace" && (
          <PluginMarketplace
            market={market}
@@ -957,7 +960,7 @@ index 322a5f13..28f0eea9 100644
          />
        )}
  
-@@ -221,11 +322,11 @@ export function PluginsSettings({
+@@ -221,11 +321,11 @@ export function PluginsSettings({
              </Notice>
            )}
  
@@ -971,7 +974,7 @@ index 322a5f13..28f0eea9 100644
                onClick={() => void updates.check()}
                data-testid="plugins-check-updates"
              >
-@@ -246,6 +347,7 @@ export function PluginsSettings({
+@@ -246,6 +346,7 @@ export function PluginsSettings({
                    plugin={plugin}
                    update={updates.updates[plugin.id]}
                    readOnly={readOnly}
@@ -979,7 +982,7 @@ index 322a5f13..28f0eea9 100644
                    toggleBusy={busy}
                    updating={updates.updatingId === plugin.id}
                    onOpen={() => onOpenPlugin(plugin)}
-@@ -258,9 +360,19 @@ export function PluginsSettings({
+@@ -258,9 +359,19 @@ export function PluginsSettings({
          </div>
        )}
  
@@ -1001,7 +1004,7 @@ index 322a5f13..28f0eea9 100644
          <PluginUpdateConsentModal
            key={review.plugin.id}
            consent={review.consent}
-@@ -269,6 +381,7 @@ export function PluginsSettings({
+@@ -269,6 +380,7 @@ export function PluginsSettings({
            toVersion={review.toVersion}
            changelog={review.changelog}
            busy={updates.busy}
@@ -1009,7 +1012,7 @@ index 322a5f13..28f0eea9 100644
            error={updates.reviewError}
            onApprove={() => void updates.approve()}
            onDecline={review.consent ? () => void updates.decline() : undefined}
-@@ -287,85 +400,203 @@ export function PluginsSettings({
+@@ -287,97 +399,227 @@ export function PluginsSettings({
          />
        )}
  
@@ -1165,32 +1168,7 @@ index 322a5f13..28f0eea9 100644
 +  const dialogRef = useRef<HTMLDivElement | null>(null);
 +  const cancelRef = useRef<HTMLButtonElement | null>(null);
 +  useFocusTrap(() => dialogRef.current, { restoreFocus: true, opener });
-+  useEffect(() => {
-+    // Capture before the document shortcut handles Escape. Focus may be on the
-+    // body after clicking non-focusable text, but only the top modal owns it.
-+    const onEscape = (event: KeyboardEvent) => {
-+      if (event.key !== "Escape" || shownModals().at(-1) !== dialogRef.current) return;
-+      event.preventDefault();
-+      event.stopPropagation();
-+      onCancel();
-+    };
-+    window.addEventListener("keydown", onEscape, true);
-+    return () => window.removeEventListener("keydown", onEscape, true);
-+  }, [onCancel]);
-+  useEffect(() => {
-+    const focusWhenTopmost = () => {
-+      if (shownModals().at(-1) !== dialogRef.current) return false;
-+      cancelRef.current?.focus();
-+      return true;
-+    };
-+    if (focusWhenTopmost()) return;
-+    // A palette opened during the preview still owns focus and Escape.
-+    const observer = new MutationObserver(() => {
-+      if (focusWhenTopmost()) observer.disconnect();
-+    });
-+    observer.observe(document.body, { childList: true, subtree: true });
-+    return () => observer.disconnect();
-+  }, []);
++  useFrontConfirmation(dialogRef, cancelRef, onCancel);
 +
 +  return (
 +    <div
@@ -1238,6 +1216,41 @@ index 322a5f13..28f0eea9 100644
 +  );
 +}
 +
++function useFrontConfirmation(
++  dialog: RefObject<HTMLDivElement | null>,
++  initialFocus: RefObject<HTMLButtonElement | null>,
++  onCancel: () => void,
++  onConfirm?: () => void,
++) {
++  useLayoutEffect(() => {
++    // Capture before the global shortcut. Escape belongs to the top modal even when focus is on body.
++    const onKey = (event: KeyboardEvent) => {
++      const action = event.key === "Escape" ? onCancel
++        : event.key === "Enter" && event.target === document.body ? onConfirm : undefined;
++      if (!action || shownModals().at(-1) !== dialog.current) return;
++      event.preventDefault();
++      event.stopPropagation();
++      action();
++    };
++    window.addEventListener("keydown", onKey, true);
++    return () => window.removeEventListener("keydown", onKey, true);
++  }, [dialog, onCancel, onConfirm]);
++
++  useEffect(() => {
++    const focusWhenTopmost = () => {
++      if (shownModals().at(-1) !== dialog.current) return false;
++      initialFocus.current?.focus();
++      return true;
++    };
++    if (focusWhenTopmost()) return;
++    const observer = new MutationObserver(() => {
++      if (focusWhenTopmost()) observer.disconnect();
++    });
++    observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ["hidden", "inert"] });
++    return () => observer.disconnect();
++  }, [dialog, initialFocus]);
++}
++
  /** Disabling the Web dashboard plugin turns off the page the user is on once the Daemon restarts. */
 -function WebDashboardOffConfirm({ onConfirm, onCancel }: { onConfirm: () => void; onCancel: () => void }) {
 -  const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -1250,6 +1263,7 @@ index 322a5f13..28f0eea9 100644
 +  onConfirm: () => void;
 +  onCancel: () => void;
 +}) {
++  const dialogRef = useRef<HTMLDivElement | null>(null);
 +  const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
    // A ref, not state, so an Enter+click double fire is blocked before a re-render.
    const firedRef = useRef(false);
@@ -1262,12 +1276,14 @@ index 322a5f13..28f0eea9 100644
 -  useDialogFocus(confirmButtonRef);
 -  useConfirmKeys(onCancel, confirm);
 +  }, [disabled, onConfirm]);
-+  useDialogFocus(cancelButtonRef);
-+  useConfirmKeys(onCancel, confirm, disabled);
++  useFocusTrap(() => dialogRef.current, { restoreFocus: true });
++  useFrontConfirmation(dialogRef, cancelButtonRef, onCancel, disabled ? undefined : confirm);
  
    return (
      <Dialog
-@@ -374,10 +605,10 @@ function WebDashboardOffConfirm({ onConfirm, onCancel }: { onConfirm: () => void
+       id="web-dashboard-off-dialog"
++      rootRef={dialogRef}
+       title="Turn off the Web dashboard?"
        onDismiss={onCancel}
        footer={
          <>
@@ -3114,7 +3130,7 @@ index 7379ab43..0012c62b 100644
          "web/src/components/settings/pluginFlows.ts",
          "web/src/components/settings/PluginModal.tsx"
 diff --git a/tests/settings-dialog-escape.spec.ts b/tests/settings-dialog-escape.spec.ts
-index 23a48018..934ce4d8 100644
+index 23a48018..ba7a4bbd 100644
 --- a/tests/settings-dialog-escape.spec.ts
 +++ b/tests/settings-dialog-escape.spec.ts
 @@ -18,6 +18,9 @@ const EXAMPLE = {
@@ -3127,7 +3143,7 @@ index 23a48018..934ce4d8 100644
  test.beforeEach(async ({ page }) => {
    await mockStaticApis(page);
    await mockSettingsApis(page);
-@@ -29,10 +32,466 @@ test.beforeEach(async ({ page }) => {
+@@ -29,10 +32,497 @@ test.beforeEach(async ({ page }) => {
        },
      }),
    );
@@ -3486,6 +3502,37 @@ index 23a48018..934ce4d8 100644
 +  });
 +});
 +
++test("returning to Plugins keeps focus and Escape in the front modal", async ({ page }) => {
++  await page.setViewportSize({ width: 390, height: 844 });
++  const plugin = { ...EXAMPLE, id: "aoe.web", name: "Web dashboard", builtin: true };
++  await page.route("**/api/plugins", (route) =>
++    route.fulfill({ json: { plugins: [plugin], load_errors: [] } }),
++  );
++  await page.goto("/settings");
++  await page.locator('button[data-settings-tab="plugins"]:visible').click();
++  await page.getByRole("switch", { name: "Enable Web dashboard" }).click();
++  const confirmation = page.getByRole("dialog", { name: "Turn off the Web dashboard?", exact: true });
++  const cancel = confirmation.getByRole("button", { name: "Cancel", exact: true });
++  await expect(cancel).toBeFocused();
++  await page.goBack();
++  await expect(confirmation).toBeHidden();
++  await page.keyboard.press("ControlOrMeta+k");
++  const palette = page.getByRole("dialog", { name: "Command palette", exact: true });
++  const input = palette.getByRole("combobox");
++  await expect(input).toBeFocused();
++
++  await page.goForward();
++  await expect(confirmation).toBeVisible();
++  await expect(input).toBeFocused();
++  await page.keyboard.type("example");
++  await expect(input).toHaveValue("example");
++  await page.keyboard.press("Escape");
++  await expect(palette).toBeHidden();
++  await expect(cancel).toBeFocused();
++  await page.keyboard.press("Escape");
++  await expect(confirmation).toBeHidden();
++});
++
 +test("Web off confirmation cannot bypass mobile list revalidation", async ({ page }) => {
 +  await page.setViewportSize({ width: 390, height: 844 });
 +  const plugin = { ...EXAMPLE, id: "aoe.web", name: "Web dashboard", builtin: true };
@@ -3594,7 +3641,7 @@ index 23a48018..934ce4d8 100644
  test("Escape dismisses uninstall without uninstalling or leaving Settings", async ({ page }) => {
    await page.getByTestId("plugin-open-example.plugin").click();
    await page.getByTestId("plugin-uninstall-example.plugin").click();
-@@ -43,12 +502,24 @@ test("Escape dismisses uninstall without uninstalling or leaving Settings", asyn
+@@ -43,12 +533,24 @@ test("Escape dismisses uninstall without uninstalling or leaving Settings", asyn
    await expect(dialog).toBeHidden();
    await expect(page).toHaveURL(/\/settings\/plugins\/example\.plugin$/);
    await expect(page.getByTestId("plugin-page-example.plugin")).toBeVisible();
@@ -3620,7 +3667,7 @@ index 23a48018..934ce4d8 100644
  test("Escape closes the palette before the underlying uninstall confirmation", async ({ page }) => {
    await page.getByTestId("plugin-open-example.plugin").click();
    await page.getByTestId("plugin-uninstall-example.plugin").click();
-@@ -63,13 +534,57 @@ test("Escape closes the palette before the underlying uninstall confirmation", a
+@@ -63,13 +565,57 @@ test("Escape closes the palette before the underlying uninstall confirmation", a
    await expect(palette).toBeHidden();
    await expect(uninstall).toBeVisible();
    await expect(page).toHaveURL(/\/settings\/plugins\/example\.plugin$/);
