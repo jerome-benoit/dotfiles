@@ -464,6 +464,8 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                 await reply(await request("suggestions.sources", {}), {"sources": []})
                 await reply(await request("suggestions.set", {"items": []}), {"ok": True})
             else:
+                if name == "github":
+                    await setting("owner_accounts", [])
                 # Both workers service pane commands while waiting for config.
                 # Select without a session to exercise dispatch without network access.
                 first_key, value, next_key, method = {

@@ -2,6 +2,19 @@
 # prerequisites: no prior web patches; the running daemon needs agent-of-empires-nix-plugin-catalog.patch for catalog ownership and discovery badges.
 # intent: show Nix-managed plugin ownership and capability approval in the dashboard, and keep Marketplace discovery independent of the installed list.
 # removal: remove with agent-of-empires-nix-plugin-catalog.patch when upstream exposes package management in the dashboard.
+diff --git a/src/components/SettingsView.tsx b/src/components/SettingsView.tsx
+index 74f737df..6f6336dc 100644
+--- a/src/components/SettingsView.tsx
++++ b/src/components/SettingsView.tsx
+@@ -366,7 +366,7 @@ export function SettingsView({
+     setRevealView(shownView);
+     if (anchorRequest && anchorRequest.tab !== shownView) setAnchorRequest(null);
+   }
+-  const pluginList = usePluginList();
++  const pluginList = usePluginList(shownView === "plugins");
+   const plugins = pluginList.data?.plugins;
+   const pluginId = activeTab === "plugins" ? routePlugin : null;
+   const openPlugin = pluginId === null ? undefined : plugins?.find((p) => p.id === pluginId);
 diff --git a/src/components/settings/PluginBadges.tsx b/src/components/settings/PluginBadges.tsx
 index 3718b03d..63f0302e 100644
 --- a/src/components/settings/PluginBadges.tsx
@@ -195,27 +208,32 @@ index beef3997..7de0e3d0 100644
                  </div>
                );
 diff --git a/src/components/settings/PluginPage.tsx b/src/components/settings/PluginPage.tsx
-index ef4644a5..12bcacc8 100644
+index ef4644a5..b37a8d32 100644
 --- a/src/components/settings/PluginPage.tsx
 +++ b/src/components/settings/PluginPage.tsx
-@@ -1,6 +1,7 @@
+@@ -1,7 +1,8 @@
 -import { useState, type ReactNode } from "react";
 +import { useRef, useState, type ReactNode } from "react";
  
  import type { PluginUpdateStatus, PluginView } from "../../lib/api";
+-import { BUTTON_DANGER_GHOST_SM, BUTTON_INLINE, BUTTON_SECONDARY_SM, CARD, ROWS } from "../../lib/surfaces";
 +import { writeClipboard } from "../../lib/clipboard";
- import { BUTTON_DANGER_GHOST_SM, BUTTON_INLINE, BUTTON_SECONDARY_SM, CARD, ROWS } from "../../lib/surfaces";
++import { BUTTON_INLINE, BUTTON_SECONDARY_SM, CARD, ROWS } from "../../lib/surfaces";
  import { Notice, PanelMessage } from "../panelParts";
  import { PluginBadges } from "./PluginBadges";
-@@ -16,6 +17,7 @@ interface Props {
+ import { PluginIdentityIcon } from "./PluginIdentityIcon";
+@@ -16,21 +17,79 @@ interface Props {
    toggleBusy: boolean;
    updating: boolean;
    checking: boolean;
-+  uninstallBusy: boolean;
++  uninstallAction: ReactNode;
    /** The settings rows, null when the plugin has none to show now; undefined leaves the section out. */
    settings?: ReactNode;
    onToggle: (enabled: boolean) => void;
-@@ -26,11 +28,69 @@ interface Props {
+   onCheckUpdate: () => void;
+   onUpdate: () => void;
+-  onUninstall: () => void;
+   onOpenDetail: () => void;
  }
  
  /** Why a plugin's page shows no settings. */
@@ -287,15 +305,16 @@ index ef4644a5..12bcacc8 100644
  /** One plugin by itself: what it is and what waits on the user, its settings, then its access and its version. */
  export function PluginPage({
    plugin,
-@@ -39,6 +99,7 @@ export function PluginPage({
+@@ -39,15 +98,15 @@ export function PluginPage({
    toggleBusy,
    updating,
    checking,
-+  uninstallBusy,
++  uninstallAction,
    settings,
    onToggle,
    onCheckUpdate,
-@@ -47,7 +108,7 @@ export function PluginPage({
+   onUpdate,
+-  onUninstall,
    onOpenDetail,
  }: Props) {
    const slots = uniqueSlots(plugin.ui_contributions ?? []);
@@ -304,7 +323,7 @@ index ef4644a5..12bcacc8 100644
    return (
      <div className="space-y-6" data-testid={`plugin-page-${plugin.id}`}>
        <div className={`${CARD} flex items-start gap-3 py-3.5`}>
-@@ -73,7 +134,10 @@ export function PluginPage({
+@@ -73,7 +132,10 @@ export function PluginPage({
          )}
        </div>
  
@@ -316,7 +335,7 @@ index ef4644a5..12bcacc8 100644
          <Notice tone="warning" title="Needs your approval before it runs">
            <p>
              In a terminal, run <code>aoe plugin update {plugin.id}</code>. It lists what {plugin.name} can do and asks.
-@@ -93,7 +157,7 @@ export function PluginPage({
+@@ -93,7 +155,7 @@ export function PluginPage({
              <span className="min-w-0 break-words">
                {update?.needs_update ? `${update.current} → ${update.available ?? "modified"}` : plugin.version}
              </span>
@@ -325,27 +344,33 @@ index ef4644a5..12bcacc8 100644
                !readOnly &&
                (update?.needs_update ? (
                  <button
-@@ -136,10 +200,11 @@ export function PluginPage({
+@@ -136,16 +198,7 @@ export function PluginPage({
              </Line>
            )}
          </dl>
 -        {external && !readOnly && (
-+        {mutable && !readOnly && (
-           <button
-             type="button"
-             className={BUTTON_DANGER_GHOST_SM}
-+            disabled={uninstallBusy}
-             onClick={onUninstall}
-             data-testid={`plugin-uninstall-${plugin.id}`}
-           >
+-          <button
+-            type="button"
+-            className={BUTTON_DANGER_GHOST_SM}
+-            onClick={onUninstall}
+-            data-testid={`plugin-uninstall-${plugin.id}`}
+-          >
+-            Uninstall {plugin.name}
+-          </button>
+-        )}
++        {mutable && !readOnly && uninstallAction}
+       </SettingsGroup>
+     </div>
+   );
 diff --git a/src/components/settings/PluginsSettings.tsx b/src/components/settings/PluginsSettings.tsx
-index 322a5f13..82e465cd 100644
+index 322a5f13..b7af76a0 100644
 --- a/src/components/settings/PluginsSettings.tsx
 +++ b/src/components/settings/PluginsSettings.tsx
-@@ -1,6 +1,14 @@
+@@ -1,7 +1,24 @@
  import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
  
 -import { setPluginEnabled, startPluginUninstall, type PluginView } from "../../lib/api";
+-import { BACKDROP, BUTTON_DANGER, BUTTON_GHOST, BUTTON_SECONDARY, CARD, DIALOG, ROWS } from "../../lib/surfaces";
 +import {
 +  previewPluginUninstall,
 +  setPluginEnabled,
@@ -355,10 +380,20 @@ index 322a5f13..82e465cd 100644
 +  type PluginView,
 +} from "../../lib/api";
 +import { useFocusTrap } from "../../hooks/useFocusTrap";
- import { BACKDROP, BUTTON_DANGER, BUTTON_GHOST, BUTTON_SECONDARY, CARD, DIALOG, ROWS } from "../../lib/surfaces";
++import {
++  BACKDROP,
++  BUTTON_DANGER,
++  BUTTON_DANGER_GHOST_SM,
++  BUTTON_GHOST,
++  BUTTON_SECONDARY,
++  CARD,
++  DIALOG,
++  ROWS,
++} from "../../lib/surfaces";
  import { CancelButton, ConfirmButton, Dialog } from "../Dialog";
  import { Notice, PanelMessage } from "../panelParts";
-@@ -12,11 +20,26 @@ import { PluginMarketplace } from "./PluginMarketplace";
+ import { useConfirmKeys, useDialogFocus } from "../dialogHooks";
+@@ -12,11 +29,20 @@ import { PluginMarketplace } from "./PluginMarketplace";
  import { PluginPage } from "./PluginPage";
  import { PluginRow } from "./PluginRow";
  import { PluginUpdateConsentModal } from "./PluginUpdateConsentModal";
@@ -378,16 +413,10 @@ index 322a5f13..82e465cd 100644
 +type DetailTarget = Pick<Parameters<typeof PluginDetailModal>[0], "source" | "title" | "fallback"> & {
 +  marketplace?: true;
 +};
-+
-+interface UninstallConfirmation {
-+  id: string;
-+  name: string;
-+  plan: PluginUninstallPlan;
-+}
  
  interface Props {
    list: PluginList;
-@@ -45,32 +68,79 @@ export function PluginsSettings({
+@@ -45,32 +71,78 @@ export function PluginsSettings({
    onPluginsChanged,
    renderSettings,
  }: Props) {
@@ -404,7 +433,6 @@ index 322a5f13..82e465cd 100644
    const [detail, setDetail] = useState<DetailTarget | null>(null);
 -  const [confirmUninstall, setConfirmUninstall] = useState<PluginView | null>(null);
 -  const uninstallDialogRef = useRef<HTMLDivElement | null>(null);
-+  const [confirmUninstall, setConfirmUninstall] = useState<UninstallConfirmation | null>(null);
 +  const [uninstallBusy, setUninstallBusy] = useState(false);
    const [confirmWebOff, setConfirmWebOff] = useState<PluginView | null>(null);
    const [job, setJob] = useState<PluginJobRef | null>(null);
@@ -487,7 +515,7 @@ index 322a5f13..82e465cd 100644
    useEffect(() => {
      shownPluginRef.current = pluginId;
      return () => {
-@@ -79,64 +149,89 @@ export function PluginsSettings({
+@@ -79,64 +151,74 @@ export function PluginsSettings({
    }, [pluginId]);
  
    useEffect(() => {
@@ -536,12 +564,11 @@ index 322a5f13..82e465cd 100644
 -    const res = await startPluginUninstall(plugin.id);
 -    if (res.kind === "ok") setJob({ id: res.jobId, title: `Uninstalling ${plugin.name}` });
 -    else setError(res.message);
-+  const onPreviewUninstall = async ({ id, name }: PluginView) => {
++  const onConfirmUninstall = async (id: string, name: string, plan: PluginUninstallPlan) => {
 +    setUninstallBusy(true);
-+    setActionError(null);
 +    try {
-+      const res = await previewPluginUninstall(id);
-+      if (res.kind === "ok") setConfirmUninstall({ id, name, plan: res.plan });
++      const res = await startPluginUninstall(id, plan);
++      if (res.kind === "ok") setJob({ id: res.jobId, title: `Uninstalling ${name}` });
 +      else setActionError(res.message);
 +    } finally {
 +      setUninstallBusy(false);
@@ -551,20 +578,7 @@ index 322a5f13..82e465cd 100644
 -  if (!data && !error) {
 -    return <PanelMessage className="px-1">Loading plugins…</PanelMessage>;
 -  }
-+  const onConfirmUninstall = async () => {
-+    if (!confirmUninstall) return;
-+    const { id, name, plan } = confirmUninstall;
-+    setConfirmUninstall(null);
-+    setUninstallBusy(true);
-+    try {
-+      const res = await startPluginUninstall(id, plan);
-+      if (res.kind === "ok") setJob({ id: res.jobId, title: `Uninstalling ${name}` });
-+      else setActionError(res.message);
-+    } finally {
-+      setUninstallBusy(false);
-+    }
-+  };
- 
+-
    const requestToggle = (plugin: PluginView, enabled: boolean) =>
      plugin.id === WEB_PLUGIN_ID && !enabled ? setConfirmWebOff(plugin) : void onToggle(plugin, enabled);
  
@@ -611,21 +625,27 @@ index 322a5f13..82e465cd 100644
        )}
  
        {opened && (
-@@ -148,11 +243,12 @@ export function PluginsSettings({
+@@ -148,11 +230,18 @@ export function PluginsSettings({
            toggleBusy={busy}
            updating={updates.updatingId === opened.id}
            checking={updates.checking}
-+          uninstallBusy={uninstallBusy}
++          uninstallAction={
++            <PluginUninstallAction
++              plugin={opened}
++              busy={uninstallBusy}
++              clearActionError={() => setActionError(null)}
++              onConfirm={(plan) => void onConfirmUninstall(opened.id, opened.name, plan)}
++            />
++          }
            settings={renderSettings?.(opened.id)}
            onToggle={(enabled) => requestToggle(opened, enabled)}
            onCheckUpdate={() => void updates.check()}
            onUpdate={() => void updates.preview(opened)}
 -          onUninstall={() => setConfirmUninstall(opened)}
-+          onUninstall={() => void onPreviewUninstall(opened)}
            onOpenDetail={() =>
              setDetail({
                source: opened.source ?? "",
-@@ -189,7 +285,10 @@ export function PluginsSettings({
+@@ -189,7 +278,10 @@ export function PluginsSettings({
                type="button"
                role="tab"
                aria-selected={tab === t}
@@ -637,7 +657,7 @@ index 322a5f13..82e465cd 100644
                data-testid={`plugins-tab-${t}`}
                className={`-mb-px min-h-9 max-md:min-h-11 cursor-pointer border-b-2 md:text-body max-md:text-[15px] capitalize transition-colors ${
                  tab === t
-@@ -206,8 +305,7 @@ export function PluginsSettings({
+@@ -206,8 +298,7 @@ export function PluginsSettings({
        {pluginId === null && tab === "marketplace" && (
          <PluginMarketplace
            market={market}
@@ -647,7 +667,7 @@ index 322a5f13..82e465cd 100644
          />
        )}
  
-@@ -221,7 +319,7 @@ export function PluginsSettings({
+@@ -221,7 +312,7 @@ export function PluginsSettings({
              </Notice>
            )}
  
@@ -656,7 +676,7 @@ index 322a5f13..82e465cd 100644
              <button
                type="button"
                className={BUTTON_SECONDARY}
-@@ -258,7 +356,17 @@ export function PluginsSettings({
+@@ -258,7 +349,17 @@ export function PluginsSettings({
          </div>
        )}
  
@@ -675,10 +695,11 @@ index 322a5f13..82e465cd 100644
  
        {review && (
          <PluginUpdateConsentModal
-@@ -298,62 +406,82 @@ export function PluginsSettings({
+@@ -297,59 +398,133 @@ export function PluginsSettings({
+         />
        )}
  
-       {confirmUninstall && (
+-      {confirmUninstall && (
 -        <div
 -          ref={uninstallDialogRef}
 -          className={`fixed inset-0 z-50 flex items-center justify-center ${BACKDROP} p-4`}
@@ -714,13 +735,8 @@ index 322a5f13..82e465cd 100644
 -            </div>
 -          </div>
 -        </div>
-+        <UninstallDialog
-+          confirmation={confirmUninstall}
-+          onCancel={() => setConfirmUninstall(null)}
-+          onConfirm={() => void onConfirmUninstall()}
-+        />
-       )}
- 
+-      )}
+-
        {job && (
          <PluginJobProgressModal
            jobId={job.id}
@@ -733,21 +749,82 @@ index 322a5f13..82e465cd 100644
 -              const gone = opened && next && !next.plugins.some((p) => p.id === opened.id);
 -              if (gone && shownPluginRef.current === opened.id) onClosePlugin();
 -            });
--          }}
 +          onSettled={onJobSettled}
 +          onClose={onJobClose}
++        />
++      )}
++    </div>
++  );
++}
++
++// PluginPage is keyed by ID. A preview or confirmation belongs only to that visit.
++function PluginUninstallAction({
++  plugin: { id, name },
++  busy,
++  clearActionError,
++  onConfirm,
++}: {
++  plugin: PluginView;
++  busy: boolean;
++  clearActionError: () => void;
++  onConfirm: (plan: PluginUninstallPlan) => void;
++}) {
++  const [previewing, setPreviewing] = useState(false);
++  const [plan, setPlan] = useState<PluginUninstallPlan | null>(null);
++  const [error, setError] = useState<string | null>(null);
++
++  async function preview() {
++    setPreviewing(true);
++    setError(null);
++    clearActionError();
++    try {
++      const res = await previewPluginUninstall(id);
++      if (res.kind === "ok") setPlan(res.plan);
++      else setError(res.message);
++    } finally {
++      setPreviewing(false);
++    }
++  }
++
++  return (
++    <>
++      {error && (
++        <Notice tone="error" role="alert">
++          {error}
++        </Notice>
++      )}
++      <button
++        type="button"
++        className={BUTTON_DANGER_GHOST_SM}
++        disabled={previewing || busy}
++        onClick={() => void preview()}
++        data-testid={`plugin-uninstall-${id}`}
++      >
++        Uninstall {name}
++      </button>
++      {plan && (
++        <UninstallDialog
++          name={name}
++          plan={plan}
++          onCancel={() => setPlan(null)}
++          onConfirm={() => {
++            setPlan(null);
++            onConfirm(plan);
+           }}
          />
        )}
-     </div>
-   );
- }
- 
++    </>
++  );
++}
++
 +function UninstallDialog({
-+  confirmation: { name, plan },
++  name,
++  plan,
 +  onCancel,
 +  onConfirm,
 +}: {
-+  confirmation: UninstallConfirmation;
++  name: string;
++  plan: PluginUninstallPlan;
 +  onCancel: () => void;
 +  onConfirm: () => void;
 +}) {
@@ -795,18 +872,14 @@ index 322a5f13..82e465cd 100644
 +          </button>
 +        </div>
 +      </div>
-+    </div>
-+  );
-+}
-+
- /** Disabling the Web dashboard plugin turns off the page the user is on once the Daemon restarts. */
- function WebDashboardOffConfirm({ onConfirm, onCancel }: { onConfirm: () => void; onCancel: () => void }) {
-   const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
+     </div>
+   );
+ }
 diff --git a/src/components/settings/__tests__/PluginsSettings.test.tsx b/src/components/settings/__tests__/PluginsSettings.test.tsx
-index cce6edb1..045f84b1 100644
+index cce6edb1..2da96bd4 100644
 --- a/src/components/settings/__tests__/PluginsSettings.test.tsx
 +++ b/src/components/settings/__tests__/PluginsSettings.test.tsx
-@@ -1,13 +1,16 @@
+@@ -1,13 +1,17 @@
  // @vitest-environment jsdom
  
  import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -822,10 +895,11 @@ index cce6edb1..045f84b1 100644
    PluginJobResult,
    PluginListResponse,
 +  PluginToggleResult,
++  PluginUninstallPlan,
    PluginUpdateChangelog,
    PluginUpdatePreviewResult,
    PluginUpdateStatus,
-@@ -25,11 +28,14 @@ const api = vi.hoisted(() => ({
+@@ -25,11 +29,14 @@ const api = vi.hoisted(() => ({
    dismissPluginUpdate: vi.fn(),
    previewPluginInstall: vi.fn(),
    startPluginInstall: vi.fn(),
@@ -840,7 +914,7 @@ index cce6edb1..045f84b1 100644
  vi.mock("../../../lib/toastBus", () => ({ reportInfo }));
  
  import { PluginsSettings } from "../PluginsSettings";
-@@ -74,7 +80,13 @@ const EXAMPLE: PluginView = {
+@@ -74,7 +81,13 @@ const EXAMPLE: PluginView = {
    ],
  };
  
@@ -855,7 +929,7 @@ index cce6edb1..045f84b1 100644
  
  const jobResult = (state: "succeeded", tail: string): PluginJobResult =>
    ({
-@@ -110,7 +122,7 @@ const details = (over: Record<string, unknown> = {}) =>
+@@ -110,7 +123,7 @@ const details = (over: Record<string, unknown> = {}) =>
      detail: { source: "gh:acme/widget", manifest: manifest(), manifest_error: null, release_tags: [], ...over },
    });
  
@@ -864,7 +938,7 @@ index cce6edb1..045f84b1 100644
    slug: "gh:acme/widget",
    html_url: "https://github.com/acme/widget",
    description: "A widget plugin.",
-@@ -118,11 +130,20 @@ const WIDGET = {
+@@ -118,11 +131,20 @@ const WIDGET = {
    badge: "unvetted",
    suggestions: false,
    install_command: "aoe plugin install gh:acme/widget",
@@ -885,7 +959,7 @@ index cce6edb1..045f84b1 100644
    api.fetchPlugins.mockResolvedValue(list());
    api.fetchPluginUpdates.mockResolvedValue({ kind: "ok", updates: [] });
    api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [WIDGET] });
-@@ -132,6 +153,7 @@ beforeEach(() => {
+@@ -132,6 +154,7 @@ beforeEach(() => {
    });
    api.applyPluginUpdate.mockResolvedValue({ kind: "ok", jobId: "job1" });
    api.startPluginInstall.mockResolvedValue({ kind: "ok", jobId: "job1" });
@@ -893,7 +967,7 @@ index cce6edb1..045f84b1 100644
    api.startPluginUninstall.mockResolvedValue({ kind: "ok", jobId: "job1" });
    api.fetchPluginJob.mockResolvedValue(jobResult("succeeded", "done"));
  });
-@@ -141,21 +163,43 @@ const click = async (testId: string) => fireEvent.click(await screen.findByTestI
+@@ -141,21 +164,43 @@ const click = async (testId: string) => fireEvent.click(await screen.findByTestI
  const onPluginsChanged = vi.fn();
  const onClosePlugin = vi.fn();
  
@@ -917,7 +991,7 @@ index cce6edb1..045f84b1 100644
 +  initialMarketplaceFilter?: "suggestions";
 +}) {
    const [open, setOpen] = useState(initial);
-+  const pluginList = usePluginList();
++  const pluginList = usePluginList(true);
    return (
 -    <PluginsSettings
 -      list={usePluginList()}
@@ -949,7 +1023,7 @@ index cce6edb1..045f84b1 100644
    );
  }
  
-@@ -204,6 +248,56 @@ describe("installed plugins", () => {
+@@ -204,6 +249,56 @@ describe("installed plugins", () => {
      expect(screen.getByTestId("plugin-aoe.status")).toBeTruthy();
    });
  
@@ -1006,7 +1080,7 @@ index cce6edb1..045f84b1 100644
    it("disabling the Web dashboard plugin asks first; only Turn off sends the request", async () => {
      const web = { ...STATUS, id: "aoe.web", name: "Web Dashboard" };
      renderWith([web]);
-@@ -239,6 +333,30 @@ describe("installed plugins", () => {
+@@ -239,6 +334,30 @@ describe("installed plugins", () => {
      await waitFor(() => expect(on()).toBe(true));
      expect(api.setPluginEnabled).toHaveBeenLastCalledWith("aoe.web", true);
    });
@@ -1037,7 +1111,7 @@ index cce6edb1..045f84b1 100644
  });
  
  describe("detail modal", () => {
-@@ -258,21 +376,26 @@ describe("detail modal", () => {
+@@ -258,21 +377,26 @@ describe("detail modal", () => {
  });
  
  describe("updates", () => {
@@ -1078,7 +1152,7 @@ index cce6edb1..045f84b1 100644
    const consentPreview = (over: Record<string, unknown> = {}): PluginUpdatePreviewResult =>
      ({
        kind: "ok",
-@@ -314,6 +437,50 @@ describe("updates", () => {
+@@ -314,6 +438,50 @@ describe("updates", () => {
      await click("plugin-update-example.plugin");
    }
  
@@ -1129,7 +1203,7 @@ index cce6edb1..045f84b1 100644
    it("a consent-required update discloses the new access and changelog, then applies pinned to its fingerprint", async () => {
      await openReview(consentPreview());
      await waitFor(() => expect(api.previewPluginUpdate).toHaveBeenCalledWith("example.plugin"));
-@@ -446,6 +613,81 @@ describe("marketplace", () => {
+@@ -446,6 +614,81 @@ describe("marketplace", () => {
      await waitFor(() => expect(screen.queryByTestId("plugin-install-consent-modal")).toBeNull());
      await screen.findByTestId("plugin-job-modal");
    });
@@ -1211,7 +1285,7 @@ index cce6edb1..045f84b1 100644
    it("discloses plugin agent commands when they are the only install access", async () => {
      if (installConsent.kind !== "ok") throw new Error("expected an install consent fixture");
      api.previewPluginInstall.mockResolvedValue({
-@@ -474,41 +716,699 @@ describe("marketplace", () => {
+@@ -474,41 +717,715 @@ describe("marketplace", () => {
    });
  });
  
@@ -1623,6 +1697,22 @@ index cce6edb1..045f84b1 100644
      await screen.findByTestId("plugin-aoe.status");
 +    await click("plugins-tab-marketplace");
 +    expect(api.discoverPlugins).not.toHaveBeenCalled();
++  });
++
++  it("discards an uninstall preview from an earlier visit to the same plugin", async () => {
++    const old = Promise.withResolvers<{ kind: "ok"; plan: PluginUninstallPlan }>();
++    api.previewPluginUninstall.mockReturnValueOnce(old.promise);
++    renderWith();
++    await previewUninstall();
++
++    await click("settings-plugins-back");
++    await click("plugin-open-example.plugin");
++    await act(async () => old.resolve({ kind: "ok", plan: NIX_UNINSTALL_PLAN }));
++    expect(screen.queryByTestId("plugin-uninstall-confirm")).toBeNull();
++
++    await click("plugin-uninstall-example.plugin");
++    expect(await screen.findByText(/removes the plugin's files/)).toBeTruthy();
++    expect(api.startPluginUninstall).not.toHaveBeenCalled();
    });
  
    it("leaves the user where they went while the list was still refreshing", async () => {
@@ -1927,7 +2017,7 @@ index cce6edb1..045f84b1 100644
 +  });
  });
 diff --git a/src/components/settings/pluginFlows.ts b/src/components/settings/pluginFlows.ts
-index ab3a9c1a..2e2e6b0a 100644
+index ab3a9c1a..55a3aef9 100644
 --- a/src/components/settings/pluginFlows.ts
 +++ b/src/components/settings/pluginFlows.ts
 @@ -24,7 +24,12 @@ export interface PluginJobRef {
@@ -1943,7 +2033,7 @@ index ab3a9c1a..2e2e6b0a 100644
    plugin: PluginView;
    fromVersion: string;
    toVersion: string;
-@@ -34,40 +39,148 @@ interface UpdateReview {
+@@ -34,40 +39,149 @@ interface UpdateReview {
    fingerprint: string;
  }
  
@@ -1962,7 +2052,7 @@ index ab3a9c1a..2e2e6b0a 100644
 +}
 +
 +/** The shared installed list. Reads and toggles both return full snapshots. */
-+export function usePluginList(): PluginList {
++export function usePluginList(pluginsVisible: boolean): PluginList {
    const [data, setData] = useState<PluginListResponse | null>(null);
    const [error, setError] = useState<string | null>(null);
 +  const snapshot = useRef<PluginListResponse | null>(null);
@@ -2051,13 +2141,16 @@ index ab3a9c1a..2e2e6b0a 100644
    }, []);
  
    useEffect(() => {
-     // Deferred so the effect body does not set state synchronously.
+-    // Deferred so the effect body does not set state synchronously.
 -    const timer = setTimeout(() => {
 -      void reload();
 -    }, 0);
++    // Load once for Settings search, then revalidate on entry to Plugins.
++    if (!pluginsVisible && requests.current.latestRead !== 0) return;
 +    const timer = setTimeout(() => void reload(), 0);
      return () => clearTimeout(timer);
-   }, [reload]);
+-  }, [reload]);
++  }, [pluginsVisible, reload]);
  
 -  return { data, setData, error, setError, reload };
 +  return { data, error, reload, beginToggle, commitToggle, afterJobRefresh, subscribe };
@@ -2105,7 +2198,7 @@ index ab3a9c1a..2e2e6b0a 100644
    const clearBadge = (id: string) =>
      setUpdates((u) => {
        const next = { ...u };
-@@ -76,12 +189,19 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -76,12 +190,19 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
      });
  
    const check = async () => {
@@ -2126,7 +2219,7 @@ index ab3a9c1a..2e2e6b0a 100644
        } else {
          setUpdates({});
          setError(res.message);
-@@ -92,10 +212,13 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -92,10 +213,13 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
    };
  
    const preview = async (plugin: PluginView) => {
@@ -2141,7 +2234,7 @@ index ab3a9c1a..2e2e6b0a 100644
        if (res.kind !== "ok") {
          setError(res.message);
          return;
-@@ -107,6 +230,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -107,6 +231,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
          clearBadge(plugin.id);
        } else if (p.kind === "safe_update") {
          setReview({
@@ -2149,7 +2242,7 @@ index ab3a9c1a..2e2e6b0a 100644
            plugin,
            fromVersion: plugin.version,
            toVersion: p.to_version,
-@@ -116,6 +240,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -116,6 +241,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
          });
        } else {
          setReview({
@@ -2157,7 +2250,7 @@ index ab3a9c1a..2e2e6b0a 100644
            plugin,
            fromVersion: p.consent.from_version,
            toVersion: p.consent.to_version,
-@@ -125,7 +250,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -125,7 +251,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
          });
        }
      } finally {
@@ -2166,7 +2259,7 @@ index ab3a9c1a..2e2e6b0a 100644
      }
    };
  
-@@ -139,33 +264,39 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -139,33 +265,39 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
      }
    };
  
@@ -2218,7 +2311,7 @@ index ab3a9c1a..2e2e6b0a 100644
      check,
      preview,
      approve,
-@@ -177,8 +308,47 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -177,8 +309,47 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
  /** The `gh:owner/repo` source taken from a discovery row's install command. */
  export const sourceFromCommand = (command: string) => command.replace(/^.*\binstall\s+/, "").trim();
  
@@ -2267,7 +2360,7 @@ index ab3a9c1a..2e2e6b0a 100644
    const [query, setQuery] = useState("");
    const [suggestionsOnly, setSuggestionsOnly] = useState(initialSuggestionsOnly);
    const [results, setResults] = useState<PluginDiscoveryResult[] | null>(null);
-@@ -189,22 +359,71 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+@@ -189,22 +360,71 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
    const [installBusy, setInstallBusy] = useState(false);
    const [installError, setInstallError] = useState<string | null>(null);
  
@@ -2350,7 +2443,7 @@ index ab3a9c1a..2e2e6b0a 100644
    /** Resolves `true` when the preview opened a consent. */
    const install = async (source: string): Promise<boolean> => {
      setPreviewingSource(source);
-@@ -249,7 +468,11 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+@@ -249,7 +469,11 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
      consent,
      installBusy,
      installError,
@@ -2586,7 +2679,7 @@ index 7379ab43..0012c62b 100644
          "web/src/components/settings/pluginFlows.ts",
          "web/src/components/settings/PluginModal.tsx"
 diff --git a/tests/settings-dialog-escape.spec.ts b/tests/settings-dialog-escape.spec.ts
-index 23a48018..94940ca6 100644
+index 23a48018..9b5fc6dc 100644
 --- a/tests/settings-dialog-escape.spec.ts
 +++ b/tests/settings-dialog-escape.spec.ts
 @@ -18,6 +18,9 @@ const EXAMPLE = {
@@ -2599,7 +2692,7 @@ index 23a48018..94940ca6 100644
  test.beforeEach(async ({ page }) => {
    await mockStaticApis(page);
    await mockSettingsApis(page);
-@@ -29,6 +32,9 @@ test.beforeEach(async ({ page }) => {
+@@ -29,10 +32,33 @@ test.beforeEach(async ({ page }) => {
        },
      }),
    );
@@ -2609,7 +2702,31 @@ index 23a48018..94940ca6 100644
    await page.goto("/settings/plugins");
    await expect(page.getByTestId("plugin-example.plugin")).toBeVisible();
  });
-@@ -43,7 +49,7 @@ test("Escape dismisses uninstall without uninstalling or leaving Settings", asyn
+ 
++test("returning to Plugins refreshes ownership before showing lifecycle controls", async ({ page }) => {
++  await page.locator('button[data-settings-tab="theme"]:visible').click();
++  await expect(page).toHaveURL(/\/settings\/theme$/);
++  await page.route("**/api/plugins", (route) =>
++    route.fulfill({
++      json: {
++        plugins: [{ ...EXAMPLE, source: null, nix_managed: true }],
++        load_errors: [],
++      },
++    }),
++  );
++
++  await page.locator('button[data-settings-tab="plugins"]:visible').click();
++  const plugin = page.getByTestId("plugin-example.plugin");
++  await expect(plugin.getByText("Nix-managed")).toBeVisible();
++  await page.getByTestId("plugin-open-example.plugin").click();
++  await expect(page.getByTestId("plugin-page-example.plugin")).toBeVisible();
++  await expect(page.getByTestId("plugin-uninstall-example.plugin")).toBeHidden();
++});
++
+ test("Escape dismisses uninstall without uninstalling or leaving Settings", async ({ page }) => {
+   await page.getByTestId("plugin-open-example.plugin").click();
+   await page.getByTestId("plugin-uninstall-example.plugin").click();
+@@ -43,7 +69,7 @@ test("Escape dismisses uninstall without uninstalling or leaving Settings", asyn
    await expect(dialog).toBeHidden();
    await expect(page).toHaveURL(/\/settings\/plugins\/example\.plugin$/);
    await expect(page.getByTestId("plugin-page-example.plugin")).toBeVisible();
@@ -2618,7 +2735,7 @@ index 23a48018..94940ca6 100644
  
    await page.keyboard.press("Escape");
    await expect(page).toHaveURL(/\/$/);
-@@ -63,13 +69,57 @@ test("Escape closes the palette before the underlying uninstall confirmation", a
+@@ -63,13 +89,57 @@ test("Escape closes the palette before the underlying uninstall confirmation", a
    await expect(palette).toBeHidden();
    await expect(uninstall).toBeVisible();
    await expect(page).toHaveURL(/\/settings\/plugins\/example\.plugin$/);
