@@ -1,4 +1,4 @@
-# base: agent-of-empires/agent-of-empires 3740c0a4c28b7eab0390f0dd9db2150be4621889
+# base: agent-of-empires/agent-of-empires 6861a521753a5c74fa54724d277bbb71b620494d
 # prerequisites: no prior patches.
 # intent: purge any stale serve.url before writing a new daemon PID (a hard kill leaves the previous URL behind).
 # issues: https://github.com/agent-of-empires/agent-of-empires/issues/6888

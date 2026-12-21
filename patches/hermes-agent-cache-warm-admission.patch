@@ -1,14 +1,14 @@
-# base: NousResearch/hermes-agent 02b8f3353462c1c459ea987b9c665aba91518ca3
+# base: NousResearch/hermes-agent b938355219d76359b5a86d3a5622ca0b523dcf6b
 # prerequisites: none
 # intent: preserve keep-alive admission, credential attribution and cache timing across retries.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/159768 (introduced credential renewal)
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794 (admission); https://github.com/NousResearch/hermes-agent/issues/164087 (401 attribution); https://github.com/NousResearch/hermes-agent/issues/164088 (.env adoption); https://github.com/NousResearch/hermes-agent/issues/164089 (retry timing); https://github.com/NousResearch/hermes-agent/issues/164090 (Nous bearer recovery).
 # removal: remove when upstream preserves retry admission and budgets, adopts .env credentials atomically, attributes 401s before pool recovery, and uses per-attempt cache timing.
 diff --git a/agent/client_lifecycle.py b/agent/client_lifecycle.py
-index 444a6dc..a17735c 100644
+index cf1c18d4..aeb5ef98 100644
 --- a/agent/client_lifecycle.py
 +++ b/agent/client_lifecycle.py
-@@ -799,6 +799,16 @@ class ClientLifecycleMixin:
+@@ -802,6 +802,16 @@ class ClientLifecycleMixin:
          if self.api_mode == "anthropic_messages":
              self._try_refresh_anthropic_client_credentials()
  
@@ -25,7 +25,7 @@ index 444a6dc..a17735c 100644
      def _resolve_env_credentials(self) -> Optional[tuple]:
          """Current ``.env``-sourced ``(api_key, base_url, default_base)`` for this provider, or ``None``.
  
-@@ -806,11 +816,10 @@ class ClientLifecycleMixin:
+@@ -809,11 +819,10 @@ class ClientLifecycleMixin:
          """
          try:
              from agent.credential_pool import get_env_prefer_dotenv
@@ -39,7 +39,7 @@ index 444a6dc..a17735c 100644
              # First non-empty env var wins (lazy: later vars are not read).
              api_key = next((k for k in (get_env_prefer_dotenv(v).strip() for v in pconfig.api_key_env_vars) if k), "")
              if not api_key:
-@@ -877,6 +886,14 @@ class ClientLifecycleMixin:
+@@ -880,6 +889,14 @@ class ClientLifecycleMixin:
          latter resolve to ``provider="custom"`` with no registry entry, so they are matched through the
          runtime provider's config lookup instead.
          """
@@ -54,7 +54,7 @@ index 444a6dc..a17735c 100644
          if self.api_mode != "chat_completions" or getattr(self, "_fallback_activated", False):
              return False
          resolved = self._resolve_env_credentials()
-@@ -1211,36 +1228,38 @@ class ClientLifecycleMixin:
+@@ -1214,36 +1231,38 @@ class ClientLifecycleMixin:
              if not anthropic_foundry_entry_ok(entry, stripped_base):  # an OAuth/unbound row never reaches Foundry (#154242)
                  logger.info("Credential %s skipped: not a key bound to this Foundry endpoint", getattr(entry, "id", "?"))
                  return False
@@ -121,7 +121,7 @@ index 444a6dc..a17735c 100644
      def _reapply_route_client_config(self, *, route_changed: bool) -> None:
          """Recompute route-derived client kwargs (TLS material, default headers) for ``self.base_url``.
 diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.py
-index 285e1d8..153500a 100644
+index 285e1d8f..153500a7 100644
 --- a/agent/credential_auth_recovery.py
 +++ b/agent/credential_auth_recovery.py
 @@ -30,6 +30,7 @@ _MAX_AUTH_REFRESH_ATTEMPTS = 2
@@ -200,10 +200,18 @@ index 285e1d8..153500a 100644
  
  
 diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecycle/warmer.py
-index 63c2662..4bfefa4 100644
+index 6c3d3aca..68be009c 100644
 --- a/agent/prompt_cache_lifecycle/warmer.py
 +++ b/agent/prompt_cache_lifecycle/warmer.py
-@@ -465,10 +465,15 @@ class PromptCacheWarmer:
+@@ -3,6 +3,7 @@
+ 
+ from __future__ import annotations
+ 
++import contextlib
+ import contextvars
+ import copy
+ import logging
+@@ -464,10 +465,15 @@ class PromptCacheWarmer:
              return cache_window(self.agent), self.last_sent_at
  
      # -- internals ------------------------------------------------------------------------------
@@ -220,7 +228,7 @@ index 63c2662..4bfefa4 100644
      def _clear_run(self) -> Optional[_Run]:
          with self._lock:
              run, self._run = self._run, None
-@@ -580,6 +585,35 @@ class PromptCacheWarmer:
+@@ -579,6 +585,35 @@ class PromptCacheWarmer:
              self._stop(reason)
          return reason is None
  
@@ -256,7 +264,7 @@ index 63c2662..4bfefa4 100644
      def _admit(self, run: _Run, decision: CacheWarmingDecision) -> Optional[float]:
          """The one send admission: ownership, cancellation, currency, deadline and the spend it draws on
          checked, the keep-alive reserved (count and estimated cost), and the run marked in flight, in one
-@@ -590,28 +624,29 @@ class PromptCacheWarmer:
+@@ -589,28 +624,29 @@ class PromptCacheWarmer:
          with self._lock:
              if not self._may_send(run):
                  return None
@@ -305,7 +313,7 @@ index 63c2662..4bfefa4 100644
      def _refresh(self, run: _Run) -> None:
          from hermes_logging import set_session_context
  
-@@ -629,22 +664,32 @@ class PromptCacheWarmer:
+@@ -628,22 +664,32 @@ class PromptCacheWarmer:
                  return
              self._stop_if_current(run, decision.stop_reason)
              return
@@ -352,7 +360,7 @@ index 63c2662..4bfefa4 100644
          self._announce()
          if miss is not None and not miss.startswith("cache refresh missed"):
              self._stop_if_current(run, miss)
-@@ -743,26 +788,68 @@ class PromptCacheWarmer:
+@@ -742,26 +788,68 @@ class PromptCacheWarmer:
              _remember_missed_route(b["session_id"], self._missed_route)
          logger.info("%sprompt cache warming disabled for session: keep-alive missed", self._prefix())
  
@@ -435,7 +443,7 @@ index 63c2662..4bfefa4 100644
  
      def _still_admitted(self, run: _Run) -> bool:
          with self._lock:
-@@ -776,7 +863,10 @@ class PromptCacheWarmer:
+@@ -775,7 +863,10 @@ class PromptCacheWarmer:
          agent, b = self.agent, run.billing
          if _route_key(agent.provider, agent.base_url, b["model"]) != _route_key(b["provider"], b["base_url"], b["model"]):
              raise RuntimeError("credential renewal moved the route off the cached prefix")
@@ -447,7 +455,7 @@ index 63c2662..4bfefa4 100644
          b["api_key"] = getattr(agent, "api_key", b["api_key"])
          return run.client
  
-@@ -786,8 +876,11 @@ class PromptCacheWarmer:
+@@ -785,8 +876,11 @@ class PromptCacheWarmer:
          return (getattr(agent, "api_key", None), getattr(agent, "_anthropic_api_key", None),
                  getattr(agent, "_credential_pool_entry_id", None))
  
@@ -461,7 +469,7 @@ index 63c2662..4bfefa4 100644
          classifier (a relayed connect failure never judged the key) and acted on only for the
          credential that sent it (``issued``): a late 401 for a key the turn rotated away meanwhile
          resends on the current key without renewing it again. Otherwise the turn loop's renewals of
-@@ -800,17 +893,21 @@ class PromptCacheWarmer:
+@@ -799,17 +893,21 @@ class PromptCacheWarmer:
  
          agent = self.agent
          if getattr(exc, "status_code", None) != 401 or not key_was_judged(classify_api_error(
@@ -491,7 +499,7 @@ index 63c2662..4bfefa4 100644
  
      def _renew_pool_row(self) -> bool:
          """A pool-bound Anthropic agent's 401: force-refresh the row that sent it, as the turn's pool
-@@ -821,7 +918,8 @@ class PromptCacheWarmer:
+@@ -820,7 +918,8 @@ class PromptCacheWarmer:
  
      def _send_with(self, run: _Run, client: Any) -> Any:
          with_options = getattr(client, "with_options", None)
@@ -502,7 +510,7 @@ index 63c2662..4bfefa4 100644
          kwargs = dict(run.api_kwargs)
          kwargs.pop("stream", None)
 diff --git a/agent/relay_llm.py b/agent/relay_llm.py
-index f6d9206..46696e5 100644
+index f6d92065..46696e51 100644
 --- a/agent/relay_llm.py
 +++ b/agent/relay_llm.py
 @@ -356,8 +356,10 @@ class ManagedLlmStream(Iterator[Any]):
@@ -533,10 +541,10 @@ index f6d9206..46696e5 100644
              raise
          finally:
 diff --git a/agent/turn_api_call.py b/agent/turn_api_call.py
-index 43804cf..4cc6b54 100644
+index abe1ad64..3909231e 100644
 --- a/agent/turn_api_call.py
 +++ b/agent/turn_api_call.py
-@@ -93,6 +93,16 @@ def perform_api_call(
+@@ -94,6 +94,16 @@ def perform_api_call(
          thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
  
      _use_streaming = _should_stream(agent)
@@ -553,7 +561,7 @@ index 43804cf..4cc6b54 100644
  
      def _perform_api_call(next_api_kwargs):
          if agent.api_mode == "codex_responses":
-@@ -103,6 +113,8 @@ def perform_api_call(
+@@ -104,6 +114,8 @@ def perform_api_call(
                  sanitize_harmony_tokens=agent._is_codex_backend(),
              )
          if _use_streaming:
@@ -562,7 +570,7 @@ index 43804cf..4cc6b54 100644
              return agent._interruptible_streaming_api_call(
                  next_api_kwargs, on_first_delta=_stop_spinner
              )
-@@ -110,7 +122,7 @@ def perform_api_call(
+@@ -111,7 +123,7 @@ def perform_api_call(
  
          return relay_llm.execute(
              next_api_kwargs,
@@ -571,7 +579,7 @@ index 43804cf..4cc6b54 100644
              session_id=str(agent.session_id or ""),
              name=str(agent.provider or "provider"),
              model_name=str(agent.model or ""),
-@@ -141,6 +153,15 @@ def perform_api_call(
+@@ -143,6 +155,15 @@ def perform_api_call(
              provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
              api_call_count=api_call_count, middleware_trace=list(_llm_middleware_trace),
          )
@@ -588,7 +596,7 @@ index 43804cf..4cc6b54 100644
          with _bracket:
              if _model_request_active is not None:
 diff --git a/agent/turn_api_error.py b/agent/turn_api_error.py
-index 5b8be2d..5efd5b2 100644
+index 5b8be2dc..5efd5b24 100644
 --- a/agent/turn_api_error.py
 +++ b/agent/turn_api_error.py
 @@ -157,6 +157,7 @@ def handle_api_error(
@@ -600,7 +608,7 @@ index 5b8be2d..5efd5b2 100644
      if _recovered:
          return _verdict("continue")
 diff --git a/agent/turn_recovery.py b/agent/turn_recovery.py
-index 4679eab..634ba36 100644
+index dabc75d8..d8728c45 100644
 --- a/agent/turn_recovery.py
 +++ b/agent/turn_recovery.py
 @@ -14,12 +14,13 @@ import locale
@@ -685,7 +693,7 @@ index 4679eab..634ba36 100644
  
      if _recover_format_errors(agent, api_error, classified, _retry, messages, api_messages):
 diff --git a/agent/turn_retry_state.py b/agent/turn_retry_state.py
-index 812a5a3..eaf5250 100644
+index 812a5a3b..eaf52508 100644
 --- a/agent/turn_retry_state.py
 +++ b/agent/turn_retry_state.py
 @@ -37,6 +37,7 @@ class TurnRetryState:

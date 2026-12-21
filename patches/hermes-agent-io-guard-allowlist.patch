@@ -1,14 +1,14 @@
-# base: NousResearch/hermes-agent 02b8f3353462c1c459ea987b9c665aba91518ca3
+# base: NousResearch/hermes-agent b938355219d76359b5a86d3a5622ca0b523dcf6b
 # prerequisites: none
 # intent: ship the gateway storage I/O allowlist beside its loader in the wheel.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/164592 introduced the guard.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/165051 tracks the missing wheel data.
 # removal: remove when the upstream wheel supplies the allowlist and the installed check passes.
 diff --git a/pyproject.toml b/pyproject.toml
-index f189633..c799046 100644
+index 2202bf04..2f14d642 100644
 --- a/pyproject.toml
 +++ b/pyproject.toml
-@@ -790,6 +790,7 @@ pm = ["lock.json", "artifact-mirror.json", "pyproject.toml", "uv.lock"]
+@@ -796,6 +796,7 @@ pm = ["lock.json", "artifact-mirror.json", "signed-artifacts.json", "pyproject.t
  # Bot Desktop starts Xvnc + Xfce through a shell launcher and seeds the wallpaper; both are read
  # via Path(__file__).parent in bots/desktop/runtime.py and vanish from sealed wheels otherwise.
  bots = ["desktop/launcher.sh", "desktop/wallpaper.png"]

@@ -171,6 +171,7 @@ let
     "agent-of-empires.grok" = { };
     "agent-of-empires.omp" = { };
     "agent-of-empires.opencode" = { };
+    "agent-of-empires.pi" = { };
   }
   // lib.optionalAttrs (system == "aarch64-darwin") {
     "agent-of-empires.reminders" = {

@@ -1,10 +1,10 @@
-# base: NousResearch/hermes-agent 02b8f3353462c1c459ea987b9c665aba91518ca3
+# base: NousResearch/hermes-agent b938355219d76359b5a86d3a5622ca0b523dcf6b
 # prerequisites: no prior patches; substitute @HERMES_NIX_MISE_PATH@ with the Nix resolver.
 # intent: restore gateway mise shim priority after local login profiles, before snapshots and opted-in background commands.
 # upstream: local managed packaging contract; no exact upstream replacement established.
 # removal: remove with the resolver substitution when shim priority is restored after login and inherited PATH repair, before local login snapshots and background commands with restore_login_path. Preserve unmarked sessions and non-opted-in background commands; marked bootstrap failures must not fall back to a non-login shell.
 diff --git a/terminal_backends/local.py b/terminal_backends/local.py
-index 954750f..2b55705 100644
+index 954750f2..2b557050 100644
 --- a/terminal_backends/local.py
 +++ b/terminal_backends/local.py
 @@ -1074,7 +1074,9 @@ def _prepend_shell_init(cmd_string: str, files: list[str]) -> str:
@@ -59,7 +59,7 @@ index 954750f..2b55705 100644
          command_file = None
          try:
 diff --git a/terminal_backends/process_registry.py b/terminal_backends/process_registry.py
-index f81ba77..8a8a126 100644
+index f81ba778..8a8a1268 100644
 --- a/terminal_backends/process_registry.py
 +++ b/terminal_backends/process_registry.py
 @@ -783,7 +783,11 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
