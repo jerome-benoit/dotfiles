@@ -233,6 +233,8 @@ pkgs.runCommand "check-hermes-agent"
       pkgs.python3
       pkgs.coreutils
     ];
+    # The warmer race regressions bind a loopback HTTP server.
+    __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
     setup = smokeActivation.hermesAgentSetup.data;
     environment = smokeActivation.hermesAgentEnvironment.data;
     passAsFile = [
@@ -307,6 +309,14 @@ pkgs.runCommand "check-hermes-agent"
         "agent/prompt_cache_lifecycle/test_warmer.py": [
             "test_replay_is_the_original_request_capped_at_one_token",
         ],
+        "agent/prompt_cache_lifecycle/test_warmer_races.py": [
+            "test_a_refresh_from_before_a_reset_stays_out_of_the_new_sessions_totals",
+            "test_a_reset_never_lands_between_the_epoch_check_and_the_add",
+        ],
+        "agent/test_moa_usage_and_context.py": [
+            "test_session_totals_lock_identity_persists_across_warmer_creation",
+            "test_session_totals_lock_serializes_late_booking_against_reset_without_warmer",
+        ],
         "agent/test_credential_pool_nous_transient_401.py": [
             "test_a_401_retries_at_once_with_a_key_a_peer_rotated_into_the_store",
             "test_a_store_that_keeps_changing_gets_bounded_fast_retries_and_a_stop_ends_them",
@@ -353,6 +363,10 @@ pkgs.runCommand "check-hermes-agent"
         ],
         "tools/test_hermes_subprocess_env.py": [
             "TestInternalDynamicSecrets::test_osc7577_token_scrubbed_from_subprocesses",
+        ],
+        "contracts/housekeeping/test_session_retention.py": [
+            "test_unlink_unheld_keeps_file_when_alias_lookup_fails",
+            "test_unlink_unheld_removes_file_when_alias_parent_is_not_a_directory",
         ],
         "test_session_retention.py": [
             "test_removing_many_sessions_lists_the_transcript_directory_once",
@@ -412,9 +426,12 @@ pkgs.runCommand "check-hermes-agent"
             "agent/__init__.py",
             "agent/prompt_cache_lifecycle/__init__.py",
             "agent/test_run_agent.py",
+            "contracts/_scopes.py",
             "contracts/_reference/housekeeping/maintenance.py",
             "contracts/housekeeping/test_session_retention.py",
             "hermes_cli/test_auth_nous_provider.py",
+            "fixtures/__init__.py",
+            "fixtures/storage_seed.py",
         )
         for relative in (*cases, *helpers):
             test = root / "tests" / relative

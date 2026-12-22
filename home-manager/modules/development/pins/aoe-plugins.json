@@ -17,10 +17,10 @@
     },
     "agent-of-empires.desks": {
       "repo": "plugin-desks",
-      "version": "0.9.0",
-      "rev": "d1f6c7ffb720ea2115e5a42b7266ddf523de3f3f",
-      "hash": "sha256-YCtYnT/clNGiXKH1tDVXIKixnF48WblOmjIwNC7z2sQ=",
-      "treeHash": "sha256:2d699bf169ff6b9f8c64671af1c6b15ccd738aa50c422208fc2be2c3e7f85af2"
+      "version": "0.11.2",
+      "rev": "10c19ef5f0eaa53a7fdff2b219e6b219a40b73fc",
+      "hash": "sha256-X7CYUa8EDOgI9kiltjsrI3xB4yBhUceM+TQtexKlkus=",
+      "treeHash": "sha256:0677efe947cd040db0185c2964b4a2b09290bb11dee2052eaddcbf2e3ed98143"
     },
     "agent-of-empires.github": {
       "repo": "plugin-github",
@@ -63,6 +63,13 @@
       "rev": "3ca7e63f3647b9f9a2dafb656534555cba68aa61",
       "hash": "sha256-Zcbl3FnGykD4P5B3AsqbcLjBwGN/RH1F+8zl1997FIc=",
       "treeHash": "sha256:412fb6a86a8523de4431c6e033043910627d4e76606ac8b0c4dad318b8153fc5"
+    },
+    "agent-of-empires.pi": {
+      "repo": "plugin-pi",
+      "version": "0.2.3",
+      "rev": "a6a48c73e9c5680e725860b023624c0ccb860042",
+      "hash": "sha256-T8CQ63tcW9mnSpC/MzgOoKhmPwGH53+48s+5fuOWMD8=",
+      "treeHash": "sha256:a1d7d6371a092dcefd6a5562a5af292d58be47c0b36a5c5e0eec95532f4ce14a"
     },
     "agent-of-empires.reminders": {
       "repo": "plugin-reminders",

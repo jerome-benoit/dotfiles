@@ -1,10 +1,9 @@
-# base: agent-of-empires/agent-of-empires 3740c0a4c28b7eab0390f0dd9db2150be4621889
+# base: agent-of-empires/agent-of-empires 6861a521753a5c74fa54724d277bbb71b620494d
 # prerequisites: apply agent-of-empires-serve-url-safety.patch first.
 # intent: load read-only Nix-managed plugins and their pinned capability grants without overriding manual installations.
-# upstream: https://github.com/agent-of-empires/agent-of-empires/issues/7393
-# removal: drop the OMP executable check when upstream resolves wrapped `omp` commands (`env ... omp ...`) without substring fallback.
+# removal: drop the Nix OMP launch adapters when upstream provides equivalent native-launch attestation and wrapped-command resolution for Nix-managed plugins.
 diff --git a/aoe-daemon-client/src/error.rs b/aoe-daemon-client/src/error.rs
-index c303cd7..23f78ba 100644
+index 6ed581f..794e78a 100644
 --- a/aoe-daemon-client/src/error.rs
 +++ b/aoe-daemon-client/src/error.rs
 @@ -22,6 +22,7 @@ pub enum ApiErrorCode {
@@ -15,7 +14,7 @@ index c303cd7..23f78ba 100644
      PluginInactive,
      /// No installed plugin declares the page or its terminal view.
      PluginTerminalNotFound,
-@@ -172,6 +173,7 @@ impl ApiErrorCode {
+@@ -191,6 +192,7 @@ impl ApiErrorCode {
              Self::PluginTreeHashMismatch => "plugin_tree_hash_mismatch",
              Self::PluginJobActive => "plugin_job_active",
              Self::PluginAlreadyInstalled => "plugin_already_installed",
@@ -23,7 +22,7 @@ index c303cd7..23f78ba 100644
              Self::PluginInactive => "plugin_inactive",
              Self::PluginTerminalNotFound => "plugin_terminal_not_found",
              Self::PluginTerminalFailed => "terminal_failed",
-@@ -314,6 +316,7 @@ impl ApiErrorCode {
+@@ -346,6 +348,7 @@ impl ApiErrorCode {
              | Self::AgentHooksNotApproved
              | Self::PluginJobActive
              | Self::PluginAlreadyInstalled
@@ -31,7 +30,7 @@ index c303cd7..23f78ba 100644
              | Self::PluginInactive
              | Self::AgentExtensionRefused
              | Self::AgentExtensionBusy
-@@ -450,6 +453,7 @@ impl ApiErrorCode {
+@@ -492,6 +495,7 @@ impl ApiErrorCode {
              b"plugin_tree_hash_mismatch" => Self::PluginTreeHashMismatch,
              b"plugin_job_active" => Self::PluginJobActive,
              b"plugin_already_installed" => Self::PluginAlreadyInstalled,
@@ -39,7 +38,7 @@ index c303cd7..23f78ba 100644
              b"plugin_inactive" => Self::PluginInactive,
              b"plugin_terminal_not_found" => Self::PluginTerminalNotFound,
              b"terminal_failed" => Self::PluginTerminalFailed,
-@@ -873,6 +877,7 @@ mod tests {
+@@ -927,6 +931,7 @@ mod tests {
              PluginTreeHashMismatch,
              PluginJobActive,
              PluginAlreadyInstalled,
@@ -48,10 +47,10 @@ index c303cd7..23f78ba 100644
              PluginTerminalNotFound,
              PluginTerminalFailed,
 diff --git a/src/acp/client/http.rs b/src/acp/client/http.rs
-index 8eaff0f..cd0acd9 100644
+index ee1ac45..640a6a5 100644
 --- a/src/acp/client/http.rs
 +++ b/src/acp/client/http.rs
-@@ -149,6 +149,8 @@ pub enum HttpError {
+@@ -152,6 +152,8 @@ pub enum HttpError {
      PluginJobActive,
      #[error("plugin is already installed; run `aoe plugin update <id>` or `aoe plugin uninstall <id>` on the same Daemon endpoint")]
      PluginAlreadyInstalled,
@@ -60,7 +59,7 @@ index 8eaff0f..cd0acd9 100644
      #[error("subagent cannot be cancelled")]
      SubagentNotCancellable,
      #[error("the daemon does not support clearing selected queued prompts; upgrade or restart it")]
-@@ -758,12 +760,12 @@ impl HttpClient {
+@@ -761,12 +763,12 @@ impl HttpClient {
          serde_json::from_str(&text).map_err(|_| HttpError::Transport)
      }
  
@@ -78,7 +77,7 @@ index 8eaff0f..cd0acd9 100644
          );
          let res = self.execute_elevated(|| self.http.post(&url)).await?;
          check_global_status(res)?;
-@@ -1414,6 +1416,59 @@ impl HttpClient {
+@@ -1446,6 +1448,59 @@ impl HttpClient {
          Ok(crate::daemon::decode_json(response).await?)
      }
  
@@ -138,7 +137,7 @@ index 8eaff0f..cd0acd9 100644
      pub async fn plugin_job(
          &self,
          id: &str,
-@@ -1714,6 +1769,7 @@ fn classify_code(
+@@ -1746,6 +1801,7 @@ fn classify_code(
          (_, Some(ApiErrorCode::PluginTreeHashMismatch)) => HttpError::PluginTreeHashMismatch,
          (_, Some(ApiErrorCode::PluginJobActive)) => HttpError::PluginJobActive,
          (_, Some(ApiErrorCode::PluginAlreadyInstalled)) => HttpError::PluginAlreadyInstalled,
@@ -146,7 +145,7 @@ index 8eaff0f..cd0acd9 100644
          (_, Some(ApiErrorCode::NoRevive)) => HttpError::RevivalRequired,
          (_, Some(ApiErrorCode::PendingTargetGone)) => HttpError::ApprovalGone,
          (_, Some(ApiErrorCode::SmartRenameSkipped)) => HttpError::SmartRenameSkipped,
-@@ -2043,6 +2099,8 @@ mod tests {
+@@ -2070,6 +2126,8 @@ mod tests {
              (409, "plugin_job_active"),
              (409, "plugin_already_installed"),
              (502, "plugin_already_installed"),
@@ -155,7 +154,7 @@ index 8eaff0f..cd0acd9 100644
          ] {
              let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
              let address = listener.local_addr().unwrap();
-@@ -2061,7 +2119,7 @@ mod tests {
+@@ -2088,7 +2146,7 @@ mod tests {
              let client =
                  HttpClient::new(endpoint(&format!("http://{address}"), Some("token"))).unwrap();
              let error = tokio::time::timeout(Duration::from_secs(2), async {
@@ -164,7 +163,7 @@ index 8eaff0f..cd0acd9 100644
                      client.uninstall_plugin("acme.fixture").await.err().unwrap()
                  } else {
                      client
-@@ -2082,9 +2140,16 @@ mod tests {
+@@ -2109,9 +2167,16 @@ mod tests {
                  (502, "preview_failed", HttpError::PluginPreviewFailed)
                  | (409, "plugin_job_active", HttpError::PluginJobActive)
                  | (409, "plugin_already_installed", HttpError::PluginAlreadyInstalled) => {}
@@ -183,7 +182,7 @@ index 8eaff0f..cd0acd9 100644
                  // back to the generic "check GitHub access" preview hint.
                  (502, "plugin_reserved_namespace", HttpError::PluginReservedNamespace) => {
 diff --git a/src/acp/resolved_agent.rs b/src/acp/resolved_agent.rs
-index 17f85da5..b98ce923 100644
+index 426f9ba..71ccecf 100644
 --- a/src/acp/resolved_agent.rs
 +++ b/src/acp/resolved_agent.rs
 @@ -31,7 +31,7 @@ impl Provenance {
@@ -196,10 +195,10 @@ index 17f85da5..b98ce923 100644
                  Self::Unverified
              }
 diff --git a/src/agents.rs b/src/agents.rs
-index fd5b225..4a98da9 100644
+index 26cb957..ba8113a 100644
 --- a/src/agents.rs
 +++ b/src/agents.rs
-@@ -1557,7 +1557,12 @@ pub fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
+@@ -1755,7 +1755,12 @@ pub fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
  
  /// `native_agents` minus the bundled fallbacks an active plugin has taken over.
  pub fn listed_agents() -> impl Iterator<Item = &'static AgentDef<'static>> {
@@ -380,7 +379,7 @@ index dcc67a1..1f02ebb 100644
  
  fn matches_local_identity(client: &DaemonClient, info: &RuntimeInfo) -> bool {
 diff --git a/src/main.rs b/src/main.rs
-index 3a81b5e..2dcaf26 100644
+index 97059e2..2fcd49f 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -58,11 +58,35 @@ fn serve_unavailable_error(cli: &Cli) -> Option<clap::Error> {
@@ -422,7 +421,7 @@ index 3a81b5e..2dcaf26 100644
          return agent_of_empires::process::exec_frozen_environment();
      }
 diff --git a/src/plugin/agent_integration.rs b/src/plugin/agent_integration.rs
-index 11314be5..9807f928 100644
+index 3f7550c..dc379f8 100644
 --- a/src/plugin/agent_integration.rs
 +++ b/src/plugin/agent_integration.rs
 @@ -27,7 +27,14 @@ fn provider<'a>(
@@ -467,7 +466,7 @@ index 11314be5..9807f928 100644
          "multiple approved integrations claim {tool}"
      );
      Ok(selected)
-@@ -272,11 +291,7 @@ pub fn catalog<'a, 'b, 'c>(
+@@ -303,11 +322,7 @@ pub fn catalog<'a, 'b, 'c>(
      builtin_names: impl IntoIterator<Item = &'b str>,
      custom_names: impl IntoIterator<Item = &'c str>,
  ) -> Vec<PluginAgent<'a>> {
@@ -480,7 +479,7 @@ index 11314be5..9807f928 100644
  }
  
  /// [`catalog`] as it would be without the hold [`super::LoadedPlugin::held_by_remote`] describes.
-@@ -285,11 +300,7 @@ fn lifted_catalog<'a, 'b, 'c>(
+@@ -316,11 +331,7 @@ fn lifted_catalog<'a, 'b, 'c>(
      builtin_names: impl IntoIterator<Item = &'b str>,
      custom_names: impl IntoIterator<Item = &'c str>,
  ) -> Vec<PluginAgent<'a>> {
@@ -493,7 +492,7 @@ index 11314be5..9807f928 100644
  }
  
  fn held_by_remote(registry: &super::PluginRegistry, agent: &PluginAgent<'_>) -> bool {
-@@ -298,8 +309,8 @@ fn held_by_remote(registry: &super::PluginRegistry, agent: &PluginAgent<'_>) ->
+@@ -329,8 +340,8 @@ fn held_by_remote(registry: &super::PluginRegistry, agent: &PluginAgent<'_>) ->
          .is_some_and(super::LoadedPlugin::held_by_remote)
  }
  
@@ -504,7 +503,7 @@ index 11314be5..9807f928 100644
  pub fn remote_held_catalog<'a, 'b, 'c>(
      registry: &'a super::PluginRegistry,
      builtin_names: impl IntoIterator<Item = &'b str>,
-@@ -328,25 +339,39 @@ pub fn remote_held_reason(agent: &PluginAgent<'_>) -> String {
+@@ -359,25 +370,39 @@ pub fn remote_held_reason(agent: &PluginAgent<'_>) -> String {
      )
  }
  
@@ -562,7 +561,7 @@ index 11314be5..9807f928 100644
  }
  
  /// The plugin tool `command` names: a tool's own name wins over another tool's command or alias.
-@@ -487,6 +512,13 @@ impl DeclaredAgent {
+@@ -518,6 +543,13 @@ impl DeclaredAgent {
              .agent_integrations[self.entry_index]
      }
  
@@ -576,7 +575,7 @@ index 11314be5..9807f928 100644
      /// Whether the provider reports its own status, which needs the
      /// `session.integration` capability.
      pub(crate) fn reports_status(&self) -> bool {
-@@ -678,9 +710,16 @@ pub fn inactive_provider_message(registry: &super::PluginRegistry, tool: &str) -
+@@ -824,9 +856,16 @@ pub fn inactive_provider_message(registry: &super::PluginRegistry, tool: &str) -
                   Enable it with: aoe plugin enable {id}"
              ))
          } else if plugin.needs_reapproval() {
@@ -595,7 +594,7 @@ index 11314be5..9807f928 100644
              ))
          } else {
              None
-@@ -701,6 +740,18 @@ pub fn declared_agent<'a>(
+@@ -847,6 +886,18 @@ pub fn declared_agent<'a>(
      if custom_names.into_iter().any(|name| name == tool) {
          return None;
      }
@@ -614,7 +613,7 @@ index 11314be5..9807f928 100644
      if let Some(builtin) = reserved_builtin(tool) {
          for plugin in registry.active().filter(|plugin| {
              plugin
-@@ -713,7 +764,8 @@ pub fn declared_agent<'a>(
+@@ -859,7 +910,8 @@ pub fn declared_agent<'a>(
          }
          return None;
      }
@@ -624,7 +623,7 @@ index 11314be5..9807f928 100644
      for (plugin_index, plugin) in registry.all().iter().enumerate() {
          if !plugin.active() {
              continue;
-@@ -723,19 +775,17 @@ pub fn declared_agent<'a>(
+@@ -869,19 +921,17 @@ pub fn declared_agent<'a>(
                  && entry.command.is_some()
                  && launch_declaration_applies(plugin, entry)
              {
@@ -652,7 +651,7 @@ index 11314be5..9807f928 100644
  }
  
  /// The launch command and ready markers the declaration owning `tool` provides,
-@@ -1494,14 +1544,11 @@ pub fn hook_declaring_tools(registry: &super::PluginRegistry) -> Vec<String> {
+@@ -1716,14 +1766,11 @@ pub fn hook_declaring_tools(registry: &super::PluginRegistry) -> Vec<String> {
  /// Publishes each active declaration's pane rules to the pane detector, so an
  /// agent still reads its own screen while no report describes the session.
  ///
@@ -671,7 +670,7 @@ index 11314be5..9807f928 100644
      for plugin in registry.active() {
          for entry in &plugin.manifest.agent_integrations {
              if entry.command.is_none()
-@@ -1510,7 +1557,8 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
+@@ -1732,7 +1779,8 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
              {
                  continue;
              }
@@ -681,7 +680,7 @@ index 11314be5..9807f928 100644
              let Some(pane) = entry
                  .detection
                  .as_ref()
-@@ -1519,14 +1567,18 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
+@@ -1741,14 +1789,18 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
                  continue;
              };
              let rules = pane.iter().filter_map(pane_rule).collect();
@@ -703,7 +702,7 @@ index 11314be5..9807f928 100644
              .collect(),
      );
  }
-@@ -1589,9 +1641,10 @@ pub(crate) fn owns_status(
+@@ -1811,9 +1863,10 @@ pub(crate) fn owns_status(
          return false;
      }
      let registry = super::registry();
@@ -716,7 +715,7 @@ index 11314be5..9807f928 100644
              Ok(None) => false,
              Ok(Some(_)) => true,
              // Two claims on a custom wrapper's alias leave nothing to read.
-@@ -1711,22 +1764,174 @@ fn config_for_profile(profile: &str) -> Result<std::sync::Arc<crate::session::Co
+@@ -1933,22 +1986,174 @@ fn config_for_profile(profile: &str) -> Result<std::sync::Arc<crate::session::Co
  /// that leaves the name to the plugin grants them: with an unreadable profile a
  /// same-name custom wrapper must keep its terminal approval keys.
  fn configured_for(instance: &Instance, replies: bool) -> bool {
@@ -906,7 +905,7 @@ index 11314be5..9807f928 100644
  }
  
  /// Return a fresh verified provider snapshot when available.
-@@ -1803,9 +2008,21 @@ fn in_launch_gap(instance: &Instance) -> bool {
+@@ -2025,9 +2230,21 @@ fn in_launch_gap(instance: &Instance) -> bool {
          .is_some_and(|started| started.elapsed().is_ok_and(|age| age < REPORT_MAX_AGE))
  }
  
@@ -928,7 +927,7 @@ index 11314be5..9807f928 100644
      plugin.manifest.agent_integrations.iter().any(|entry| {
          entry.tool == tool
              && entry
-@@ -1824,16 +2041,12 @@ pub(crate) fn owned_status(
+@@ -2046,16 +2263,12 @@ pub(crate) fn owned_status(
          return None;
      }
      let registry = super::registry();
@@ -946,7 +945,7 @@ index 11314be5..9807f928 100644
      // Report each ambiguous name once, whichever branch consumes it.
      if let Err(error) = &own_claim {
          warn_ambiguous(&instance.tool, error);
-@@ -1889,12 +2102,15 @@ pub(crate) fn owned_status(
+@@ -2111,12 +2324,15 @@ pub(crate) fn owned_status(
          None
      } else {
          let read = plugin.and_then(|plugin| {
@@ -963,7 +962,7 @@ index 11314be5..9807f928 100644
              ) {
                  Ok(read) => Some(read),
                  Err(failure) => {
-@@ -1914,7 +2130,9 @@ pub(crate) fn owned_status(
+@@ -2136,7 +2352,9 @@ pub(crate) fn owned_status(
              Some(ReportRead::Absent) => {
                  // A provider publishes just after its launch, so this gap is the
                  // normal state and not something to warn about.
@@ -974,7 +973,7 @@ index 11314be5..9807f928 100644
                      warn_unusable_report(
                          &instance.id,
                          tool,
-@@ -2086,6 +2304,17 @@ fn read_report(
+@@ -2308,6 +2526,17 @@ fn read_report(
      plugin: &super::LoadedPlugin,
      sandboxed: bool,
      launch: Option<&str>,
@@ -992,7 +991,7 @@ index 11314be5..9807f928 100644
  ) -> std::result::Result<ReportRead, ReportFailure> {
      let Some(dir) =
          dir_guard::open_instance_dir_read_only(instance_id).map_err(ReportFailure::rejected)?
-@@ -2109,7 +2338,19 @@ fn read_report(
+@@ -2331,7 +2560,19 @@ fn read_report(
              false => Ok(ReportRead::Absent),
          };
      };
@@ -1013,7 +1012,7 @@ index 11314be5..9807f928 100644
      if bytes.len() > MAX_REPORT_BYTES {
          return Err(ReportFailure::rejected(
              "integration report exceeds size limit",
-@@ -2427,6 +2668,27 @@ sandbox = "{sandbox}"
+@@ -2649,6 +2890,27 @@ sandbox = "{sandbox}"
          declared_agent(registry, "example-helper", std::iter::empty()).unwrap()
      }
  
@@ -1041,7 +1040,7 @@ index 11314be5..9807f928 100644
      fn pane_rule_plugins(declarations: &[(&str, &str)]) -> Vec<super::super::LoadedPlugin> {
          declarations
              .iter()
-@@ -4742,6 +5004,214 @@ api_version = 36
+@@ -4971,6 +5233,214 @@ api_version = 36
          }
      }
  
@@ -1756,7 +1755,7 @@ index 1dd4836..c74513f 100644
          assert!(!entry.suggestions, "suggestions defaults to off");
          assert!(
 diff --git a/src/plugin/host.rs b/src/plugin/host.rs
-index f74d9e39..08bc194f 100644
+index f74d9e3..08bc194 100644
 --- a/src/plugin/host.rs
 +++ b/src/plugin/host.rs
 @@ -3,7 +3,7 @@
@@ -4721,7 +4720,7 @@ index f74d9e39..08bc194f 100644
                  json!({}),
                  Duration::from_millis(20),
 diff --git a/src/plugin/install.rs b/src/plugin/install.rs
-index 05008a09..c6aa38f7 100644
+index e00966a..f15653e 100644
 --- a/src/plugin/install.rs
 +++ b/src/plugin/install.rs
 @@ -11,21 +11,25 @@ use aoe_plugin_api::agent_integration::{AcpDeclaration, AcpEnv, AgentIntegration
@@ -4940,7 +4939,7 @@ index 05008a09..c6aa38f7 100644
      let final_dir = super::plugins_dir()?.join(id);
      ensure_approved(id, prepared.needs_consent, grant.as_ref())?;
      log.line(&format!(
-@@ -1915,13 +1966,23 @@ pub struct ReapproveConsent {
+@@ -1927,13 +1978,23 @@ pub struct ReapproveConsent {
  }
  
  pub fn reapprove_consent(id: &str) -> Result<ReapproveConsent> {
@@ -4965,7 +4964,7 @@ index 05008a09..c6aa38f7 100644
      let unknown: Vec<&str> = plugin
          .manifest
          .capabilities
-@@ -1981,19 +2042,10 @@ pub fn approve_installed(id: &str, expected_manifest_hash: &str) -> Result<()> {
+@@ -1993,19 +2054,10 @@ pub fn approve_installed(id: &str, expected_manifest_hash: &str) -> Result<()> {
  }
  
  pub fn nudge_daemon_enabled(changes: Vec<(String, bool)>) {
@@ -4987,7 +4986,7 @@ index 05008a09..c6aa38f7 100644
          let Ok(endpoint) = crate::acp::client::discovery::discover_local() else {
              return;
          };
-@@ -2004,23 +2056,19 @@ pub fn nudge_daemon_enabled(changes: Vec<(String, bool)>) {
+@@ -2016,23 +2068,19 @@ pub fn nudge_daemon_enabled(changes: Vec<(String, bool)>) {
                  return;
              }
          };
@@ -5018,7 +5017,7 @@ index 05008a09..c6aa38f7 100644
      update_config(|config| {
          let Some(entry) = config.plugins.get_mut(id) else {
              bail!("{id} is not an installed external plugin");
-@@ -2060,17 +2108,98 @@ fn skip_reason(prepared: &Prepared) -> String {
+@@ -2072,17 +2120,98 @@ fn skip_reason(prepared: &Prepared) -> String {
      }
  }
  
@@ -5121,7 +5120,7 @@ index 05008a09..c6aa38f7 100644
          tracing::info!(target: "plugin.install", plugin = %id, ?version, "plugin uninstalled");
          Ok(())
      });
-@@ -2081,41 +2210,134 @@ pub fn uninstall(id: &str) -> Result<()> {
+@@ -2093,41 +2222,134 @@ pub fn uninstall(id: &str) -> Result<()> {
      result
  }
  
@@ -5285,7 +5284,7 @@ index 05008a09..c6aa38f7 100644
  }
  
  /// Whether an update replaces the installed `[suggestions]` block; an
-@@ -2162,8 +2384,13 @@ pub(crate) fn persist_suggestions_cleanup(plugin_id: &str, spec_changed: bool) -
+@@ -2174,8 +2396,13 @@ pub(crate) fn persist_suggestions_cleanup(plugin_id: &str, spec_changed: bool) -
      Ok(Cleanup::Persisted)
  }
  
@@ -5300,7 +5299,7 @@ index 05008a09..c6aa38f7 100644
      cleanup_marker(plugin_id).is_ok_and(|marker| marker.exists())
  }
  
-@@ -2190,10 +2417,7 @@ pub(crate) fn finish_suggestions_cleanup(plugin_id: &str) -> Result<()> {
+@@ -2202,10 +2429,7 @@ pub(crate) fn finish_suggestions_cleanup(plugin_id: &str) -> Result<()> {
  }
  
  pub fn uninstall_logged(id: &str, log: &OperationLog) -> Result<()> {
@@ -5312,7 +5311,7 @@ index 05008a09..c6aa38f7 100644
  }
  
  fn reject_reserved_or_builtin(
-@@ -2466,28 +2690,67 @@ fn confirm_capabilities(
+@@ -2478,28 +2702,67 @@ fn confirm_capabilities(
  /// Remove only an AoE-owned tree. Never follow links or chmod a pathname:
  /// legacy dev-install links are unlinked without touching their user-owned target.
  pub(super) fn remove_owned_tree(path: &Path) -> Result<()> {
@@ -5388,7 +5387,7 @@ index 05008a09..c6aa38f7 100644
  
      fn same_entry(left: &FileStat, right: &FileStat) -> bool {
          left.st_dev == right.st_dev
-@@ -2496,11 +2759,11 @@ fn remove_owned_tree_inner(
+@@ -2508,11 +2771,11 @@ fn remove_owned_tree_inner(
      }
  
      fn remove(
@@ -5402,7 +5401,7 @@ index 05008a09..c6aa38f7 100644
          verify_mount: bool,
      ) -> Result<()> {
          let observed = match fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
-@@ -2509,10 +2772,20 @@ fn remove_owned_tree_inner(
+@@ -2521,10 +2784,20 @@ fn remove_owned_tree_inner(
              Err(error) => return Err(error).context("inspecting owned cleanup entry"),
          };
          let kind = observed.st_mode & libc::S_IFMT;
@@ -5427,7 +5426,7 @@ index 05008a09..c6aa38f7 100644
          match kind {
              libc::S_IFDIR => {
                  if observed.st_uid != geteuid().as_raw() || device != observed.st_dev {
-@@ -2536,7 +2809,7 @@ fn remove_owned_tree_inner(
+@@ -2548,7 +2821,7 @@ fn remove_owned_tree_inner(
                      );
                  }
                  if verify_mount {
@@ -5436,7 +5435,7 @@ index 05008a09..c6aa38f7 100644
                  }
                  if opened.st_mode & 0o700 != 0o700 {
                      fchmod(&fd, Mode::from_bits_truncate(opened.st_mode | 0o700))
-@@ -2547,7 +2820,7 @@ fn remove_owned_tree_inner(
+@@ -2559,7 +2832,7 @@ fn remove_owned_tree_inner(
                      let entry = entry.context("reading owned cleanup directory")?;
                      let name = entry.file_name();
                      if name.to_bytes() != b"." && name.to_bytes() != b".." {
@@ -5445,7 +5444,7 @@ index 05008a09..c6aa38f7 100644
                      }
                  }
                  let current = fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
-@@ -2568,40 +2841,11 @@ fn remove_owned_tree_inner(
+@@ -2580,40 +2853,11 @@ fn remove_owned_tree_inner(
          Ok(())
      }
  
@@ -5489,7 +5488,7 @@ index 05008a09..c6aa38f7 100644
  }
  
  fn with_publication<T>(
-@@ -3684,6 +3928,7 @@ mod tests {
+@@ -3703,6 +3947,7 @@ mod tests {
      }
  
      struct RestoreMode(Vec<std::path::PathBuf>);
@@ -5497,7 +5496,7 @@ index 05008a09..c6aa38f7 100644
      impl Drop for RestoreMode {
          fn drop(&mut self) {
              use std::os::unix::fs::PermissionsExt;
-@@ -5297,4 +5542,377 @@ else:
+@@ -5392,4 +5637,377 @@ else:
              assert!(check_recovery_evidence().is_err());
          }
      }
@@ -6551,7 +6550,7 @@ index af81107..88ca22b 100644
 +    }
  }
 diff --git a/src/plugin/mod.rs b/src/plugin/mod.rs
-index 7f28843..3a574a0 100644
+index a9738fa..0831110 100644
 --- a/src/plugin/mod.rs
 +++ b/src/plugin/mod.rs
 @@ -17,6 +17,7 @@ pub mod fetch;
@@ -6562,7 +6561,7 @@ index 7f28843..3a574a0 100644
  pub mod registry;
  pub mod source;
  pub mod update_check;
-@@ -42,13 +43,17 @@ pub mod worker_requests;
+@@ -43,13 +44,17 @@ pub mod worker_requests;
  
  pub mod launch;
  
@@ -6581,7 +6580,7 @@ index 7f28843..3a574a0 100644
  static REMOTE_EXPOSURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
  
  /// Called by `aoe serve --remote`; dev plugins then refuse to spawn workers.
-@@ -89,12 +94,18 @@ impl Drop for RemoteExposureGuard {
+@@ -90,12 +95,18 @@ impl Drop for RemoteExposureGuard {
  pub(crate) type NodeEnv = Vec<(&'static str, std::ffi::OsString)>;
  
  fn resolve_node() -> Option<crate::acp::node::ResolvedNode> {
@@ -6605,7 +6604,7 @@ index 7f28843..3a574a0 100644
  }
  
  fn absolute_node_path(
-@@ -126,6 +137,41 @@ pub(crate) fn node_env() -> NodeEnv {
+@@ -127,6 +138,41 @@ pub(crate) fn node_env() -> NodeEnv {
          .unwrap_or_default()
  }
  
@@ -6647,7 +6646,7 @@ index 7f28843..3a574a0 100644
  fn node_env_for(node: &std::path::Path) -> NodeEnv {
      let mut env = vec![("AOE_NODE", node.as_os_str().to_owned())];
      if let Some(bin_dir) = node.parent() {
-@@ -192,41 +238,99 @@ pub fn registry_revision() -> u64 {
+@@ -193,52 +239,111 @@ pub fn registry_revision() -> u64 {
      REGISTRY_REVISION.load(std::sync::atomic::Ordering::SeqCst)
  }
  
@@ -6703,31 +6702,46 @@ index 7f28843..3a574a0 100644
 -    let _reload = REGISTRY_RELOAD
 -        .lock()
 -        .unwrap_or_else(|error| error.into_inner());
--    let config = crate::session::Config::load_or_warn();
--    let reg = Arc::new(PluginRegistry::load(&config));
--    *REGISTRY.write_safe() = Some(reg.clone());
--    agent_integration::install_pane_rules(&reg);
+-    publish_registry(&crate::session::Config::load_or_warn())
 +    let _reload = lock_registry_reload();
 +    publish_registry_from_disk()
-+}
-+
+ }
+ 
+ /// Like `reload_registry`, but keeps the live registry when the config cannot be read.
+ pub fn reload_registry_if_config_reads() -> anyhow::Result<Arc<PluginRegistry>> {
+-    let _reload = REGISTRY_RELOAD
+-        .lock()
+-        .unwrap_or_else(|error| error.into_inner());
++    let _reload = lock_registry_reload();
+     Ok(publish_registry(&crate::session::Config::load()?))
+ }
+ 
 +pub fn reload_registry_for_restart(on_admission: impl FnOnce()) -> anyhow::Result<()> {
 +    // Match installer lock order and never scan a manual tree mid-publication.
 +    let _operation = install::begin_operation()?;
 +    on_admission();
 +    let _reload = lock_registry_reload();
 +    let config = crate::session::Config::load()?;
-+    publish_registry(Arc::new(PluginRegistry::load(&config)));
++    publish_registry(&config);
 +    Ok(())
++}
++
+ fn publish_registry(config: &crate::session::Config) -> Arc<PluginRegistry> {
+-    let reg = Arc::new(PluginRegistry::load(config));
+-    *REGISTRY.write_safe() = Some(reg.clone());
+-    agent_integration::install_pane_rules(&reg);
++    let registry = Arc::new(PluginRegistry::load_with_catalog(config, nix_catalog::root()));
++    publish_loaded_registry(registry.clone());
++    registry
 +}
 +
 +fn publish_registry_from_disk() -> Arc<PluginRegistry> {
 +    let registry = registry_from_disk().0;
-+    publish_registry(registry.clone());
++    publish_loaded_registry(registry.clone());
 +    registry
 +}
 +
-+fn publish_registry(registry: Arc<PluginRegistry>) {
++fn publish_loaded_registry(registry: Arc<PluginRegistry>) {
 +    let mut slot = REGISTRY.write_safe();
 +    agent_integration::install_pane_rules(&registry);
 +    *slot = Some(registry);
@@ -6769,7 +6783,7 @@ index 7f28843..3a574a0 100644
  }
  
  /// Test-only fixed registry, restored on drop.
-@@ -254,10 +358,13 @@ impl Drop for TestRegistryGuard {
+@@ -266,10 +371,13 @@ impl Drop for TestRegistryGuard {
  
  #[cfg(any(test, debug_assertions))]
  pub fn install_test_registry(plugins: Vec<LoadedPlugin>) -> TestRegistryGuard {
@@ -6787,7 +6801,7 @@ index 7f28843..3a574a0 100644
      let previous = REGISTRY.write_safe().replace(registry.clone());
      agent_integration::install_pane_rules(&registry);
      bump_registry_revision();
-@@ -388,6 +495,56 @@ mod node_env_tests {
+@@ -400,6 +508,56 @@ mod node_env_tests {
          assert_eq!(std::env::split_paths(&path).next().unwrap(), temp.path());
      }
  
@@ -7888,10 +7902,10 @@ index 87f77c9..bf65773 100644
              params,
          )
 diff --git a/src/plugin/registry.rs b/src/plugin/registry.rs
-index a47308f..923222d 100644
+index bfb05ed..97fff59 100644
 --- a/src/plugin/registry.rs
 +++ b/src/plugin/registry.rs
-@@ -1,10 +1,14 @@
+@@ -1,11 +1,15 @@
  //! Plugin registry: the compiled-in first-party plugins, the externally
  
  use std::collections::HashMap;
@@ -7899,6 +7913,7 @@ index a47308f..923222d 100644
 +use std::os::unix::fs::MetadataExt;
  use std::path::{Path, PathBuf};
  use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::Arc;
 +use std::time::UNIX_EPOCH;
  
  use aoe_plugin_api::{PluginManifest, TrustLevel, UiSlot};
@@ -7906,7 +7921,7 @@ index a47308f..923222d 100644
  
  use super::featured::FeaturedIndex;
  use super::integrity;
-@@ -14,6 +18,7 @@ use crate::session::{CapabilityGrant, Config};
+@@ -16,6 +20,7 @@ use crate::session::{CapabilityGrant, Config};
  pub enum ValidationState {
      Builtin,
      Featured,
@@ -7914,7 +7929,7 @@ index a47308f..923222d 100644
      Community,
      Local,
      Dev,
-@@ -23,7 +28,7 @@ impl ValidationState {
+@@ -25,7 +30,7 @@ impl ValidationState {
      pub fn as_str(self) -> &'static str {
          match self {
              ValidationState::Builtin => "builtin",
@@ -7923,7 +7938,7 @@ index a47308f..923222d 100644
              ValidationState::Community => "community",
              ValidationState::Local => "local",
              ValidationState::Dev => "dev",
-@@ -102,6 +107,10 @@ impl LoadedPlugin {
+@@ -104,6 +109,10 @@ impl LoadedPlugin {
          matches!(self.trust, TrustLevel::Builtin)
      }
  
@@ -7934,7 +7949,19 @@ index a47308f..923222d 100644
      pub fn active(&self) -> bool {
          self.active_under(super::remote_exposure())
      }
-@@ -140,6 +149,8 @@ pub(super) fn grant_covers(
+@@ -139,7 +148,10 @@ impl LoadedPlugin {
+                         .all(|part| !part.eq_ignore_ascii_case(".git"))
+             })
+         };
+-        self.validation == ValidationState::Featured
++        matches!(
++            self.validation,
++            ValidationState::Featured | ValidationState::NixFeatured
++        )
+             && self.manifest.page_web_images(page_id)
+             && self
+                 .manifest
+@@ -180,6 +192,8 @@ type FolderListing = std::sync::OnceLock<Option<Arc<PageFolder>>>;
  pub struct PluginRegistry {
      plugins: Vec<LoadedPlugin>,
      load_errors: Vec<String>,
@@ -7942,13 +7969,14 @@ index a47308f..923222d 100644
 +    manual_generations: HashMap<String, uuid::Uuid>,
      /// The hash of each page's file, by page URL.
      page_revisions: HashMap<String, String>,
- }
-@@ -165,12 +176,36 @@ impl PluginRegistry {
+     /// Listed when first asked for, by plugin and folder; `None` when it could not be.
+@@ -207,13 +221,37 @@ impl PluginRegistry {
              plugins,
              load_errors: Vec::new(),
              page_revisions: HashMap::new(),
 +            nix_catalog: super::nix_catalog::LoadedCatalog::default(),
 +            manual_generations: HashMap::new(),
+             page_folders: Default::default(),
          }
      }
  
@@ -7980,7 +8008,7 @@ index a47308f..923222d 100644
  
          for builtin in builtins() {
              match PluginManifest::from_toml_str(builtin.manifest_toml) {
-@@ -199,19 +234,57 @@ impl PluginRegistry {
+@@ -242,14 +280,44 @@ impl PluginRegistry {
              }
          }
  
@@ -8020,13 +8048,29 @@ index a47308f..923222d 100644
 +            })
 +            .unwrap_or_default();
  
-         Self {
+         let mut registry = Self {
              page_revisions: page_revisions(&plugins),
-             plugins,
-             load_errors,
 +            nix_catalog,
 +            manual_generations,
-         }
+             page_folders: Default::default(),
+             plugins,
+             load_errors,
+@@ -266,7 +334,12 @@ impl PluginRegistry {
+         // An update may replace the tree between the pin check and these reads; then the pin vouched for neither.
+         let replaced: Vec<String> = registry
+             .active()
+-            .filter(|p| p.validation == ValidationState::Featured)
++            .filter(|p| {
++                matches!(
++                    p.validation,
++                    ValidationState::Featured | ValidationState::NixFeatured
++                )
++            })
+             .filter(|p| p.manifest.ui.iter().any(|u| p.loads_web_images(&u.id)))
+             .filter(|p| {
+                 let hash = p.dir.as_deref().map(integrity::tree_hash);
+@@ -290,6 +363,14 @@ impl PluginRegistry {
+         registry
      }
  
 +    pub(super) fn catalog_ids_hidden_by_unloaded_manual(&self) -> &[String] {
@@ -8040,7 +8084,7 @@ index a47308f..923222d 100644
      pub fn all(&self) -> &[LoadedPlugin] {
          &self.plugins
      }
-@@ -258,20 +331,36 @@ fn validation_for(
+@@ -366,20 +447,36 @@ fn validation_for(
      }
  }
  
@@ -8085,7 +8129,7 @@ index a47308f..923222d 100644
          Ok(entries) => entries,
          Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
          Err(e) => {
-@@ -291,7 +380,13 @@ fn load_external(
+@@ -399,7 +496,13 @@ fn load_external(
          let dir = entry.path();
          let name = entry.file_name();
          let name = name.to_string_lossy();
@@ -8100,7 +8144,7 @@ index a47308f..923222d 100644
              continue;
          }
          let manifest_path = dir.join("aoe-plugin.toml");
-@@ -350,6 +445,7 @@ fn load_external(
+@@ -458,6 +561,7 @@ fn load_external(
              .map(|g| grant_covers(g, &manifest, &manifest_hash))
              .unwrap_or(false);
  
@@ -8108,7 +8152,7 @@ index a47308f..923222d 100644
          plugins.push(LoadedPlugin {
              manifest,
              enabled,
-@@ -367,6 +463,234 @@ fn load_external(
+@@ -475,6 +579,234 @@ fn load_external(
  mod tests {
      use super::*;
  
@@ -8343,6 +8387,14 @@ index a47308f..923222d 100644
      #[test]
      fn dev_plugins_are_inactive_only_under_remote_exposure() {
          let manifest = PluginManifest::from_toml_str(
+@@ -523,6 +855,7 @@ mod tests {
+         let asks = "web_images = true\nentry = \"dist/board.html\"\n";
+         for (validation, keys, loads) in [
+             (ValidationState::Featured, asks.to_string(), true),
++            (ValidationState::NixFeatured, asks.to_string(), true),
+             (ValidationState::Community, asks.to_string(), false),
+             (
+                 ValidationState::Featured,
 diff --git a/src/plugin/suggestions/auto.rs b/src/plugin/suggestions/auto.rs
 index fc8eb9f..bdc8f74 100644
 --- a/src/plugin/suggestions/auto.rs
@@ -8596,7 +8648,7 @@ index 504cc75..62924d3 100644
          let cause =
              anyhow::anyhow!("clone https://user:hunter2@example.com/o/r failed token=hunter2");
 diff --git a/src/plugin/view.rs b/src/plugin/view.rs
-index 22b0cf3..480a45f 100644
+index ca1354e..1d1b785 100644
 --- a/src/plugin/view.rs
 +++ b/src/plugin/view.rs
 @@ -17,6 +17,11 @@ pub struct PluginView {
@@ -8611,7 +8663,7 @@ index 22b0cf3..480a45f 100644
      pub validation: String,
      pub source: Option<String>,
      pub capabilities: Vec<String>,
-@@ -64,8 +69,21 @@ pub fn page_url(plugin_id: &str, page_id: &str) -> String {
+@@ -66,8 +71,21 @@ pub fn page_url(plugin_id: &str, page_id: &str) -> String {
      format!("/api/plugins/{plugin_id}/pages/{page_id}")
  }
  
@@ -8634,7 +8686,7 @@ index 22b0cf3..480a45f 100644
          PluginView {
              id: self.id().to_string(),
              name: self.manifest.name.clone(),
-@@ -76,6 +94,9 @@ impl LoadedPlugin {
+@@ -78,6 +96,9 @@ impl LoadedPlugin {
                  .then(|| format!("/plugin-icons/{}", self.id())),
              enabled: self.enabled,
              builtin: self.builtin(),
@@ -8644,7 +8696,7 @@ index 22b0cf3..480a45f 100644
              validation: self.validation.as_str().to_string(),
              source: self.source.clone(),
              capabilities: self.capability_ids(),
-@@ -92,7 +113,7 @@ impl LoadedPlugin {
+@@ -94,7 +115,7 @@ impl LoadedPlugin {
                  })
                  .collect(),
              granted: self.granted,
@@ -8787,10 +8839,10 @@ index 183e58c..22ab116 100644
              Self::Rejected => f.write_str("worker rejected the request"),
              Self::QueueFull => f.write_str("worker request queue is full"),
 diff --git a/src/server/access.rs b/src/server/access.rs
-index 5f5d73e..610a8be 100644
+index d6f2ac8..ba92688 100644
 --- a/src/server/access.rs
 +++ b/src/server/access.rs
-@@ -555,6 +555,7 @@ pub(super) const CITYHALL_MUTATION_DENY: &[(&str, &str)] = &[
+@@ -563,6 +563,7 @@ pub(super) const CITYHALL_MUTATION_DENY: &[(&str, &str)] = &[
      ("POST", "/api/plugins/{id}/pages/{page_id}/terminal"),
      ("POST", "/api/plugins/{id}/worker/restart"),
      ("POST", "/api/plugins/{id}/uninstall"),
@@ -8798,7 +8850,7 @@ index 5f5d73e..610a8be 100644
      ("POST", "/api/plugins/{id}/update/apply"),
      ("POST", "/api/plugins/{id}/update/dismiss"),
      ("POST", "/api/plugins/agent-extensions/decision"),
-@@ -1927,6 +1928,7 @@ mod tests {
+@@ -1953,6 +1954,7 @@ mod tests {
          ("POST", "/api/plugins/{id}/provider-calls/{name}", Elevation::NotElevated, "{}"),
          ("POST", "/api/plugins/{id}/settings/options/resolve", Elevation::NotElevated, "{}"),
          ("POST", "/api/plugins/{id}/uninstall", Elevation::Elevated, "{}"),
@@ -8807,10 +8859,10 @@ index 5f5d73e..610a8be 100644
          ("POST", "/api/plugins/{id}/update/dismiss", Elevation::Elevated, "{\"fingerprint\":\"f\"}"),
          ("POST", "/api/plugins/{id}/worker/restart", Elevation::Elevated, "{}"),
 diff --git a/src/server/api/mod.rs b/src/server/api/mod.rs
-index 2e7dc3a..57a20c4 100644
+index 62becee..fac58a7 100644
 --- a/src/server/api/mod.rs
 +++ b/src/server/api/mod.rs
-@@ -71,6 +71,7 @@ pub use plugins::{
+@@ -76,6 +76,7 @@ pub use plugins::{
      preview_plugin_install, restart_plugin_worker, serve_plugin_icon, serve_plugin_page,
      set_plugin_enabled, start_plugin_install, start_plugin_uninstall,
  };
@@ -8818,7 +8870,7 @@ index 2e7dc3a..57a20c4 100644
  pub use projects::{create_project, delete_project, list_projects, update_project};
  pub use replaced_binary::{report_replaced_binary, restart_daemon};
  #[cfg(test)]
-@@ -775,6 +776,7 @@ mod tests {
+@@ -781,6 +782,7 @@ mod tests {
                  "set_plugin_enabled",
                  "start_plugin_install",
                  "start_plugin_uninstall",
@@ -8827,10 +8879,10 @@ index 2e7dc3a..57a20c4 100644
          ),
          (
 diff --git a/src/server/api/plugins.rs b/src/server/api/plugins.rs
-index f6ff03c8..7e4e46b0 100644
+index 9dec85b..110b5f2 100644
 --- a/src/server/api/plugins.rs
 +++ b/src/server/api/plugins.rs
-@@ -85,12 +85,14 @@ fn source_gate(source: &str, dev: bool, principal: Option<&Principal>) -> Result
+@@ -87,12 +87,14 @@ fn source_gate(source: &str, dev: bool, principal: Option<&Principal>) -> Result
  }
  
  async fn update_source_gate(id: &str, principal: Option<&Principal>) -> Result<(), Response> {
@@ -8851,7 +8903,7 @@ index f6ff03c8..7e4e46b0 100644
      };
      if let Some(entry) = config.plugins.get(id) {
          if let Some(source) = &entry.source {
-@@ -100,17 +102,57 @@ async fn update_source_gate(id: &str, principal: Option<&Principal>) -> Result<(
+@@ -102,17 +104,57 @@ async fn update_source_gate(id: &str, principal: Option<&Principal>) -> Result<(
      Ok(())
  }
  
@@ -8915,7 +8967,7 @@ index f6ff03c8..7e4e46b0 100644
  }
  
  /// Resolve a declared plugin file (`icon_asset`, page `entry`) against its
-@@ -715,12 +757,10 @@ pub struct DiscoverQuery {
+@@ -809,12 +851,10 @@ pub struct DiscoverQuery {
      pub q: Option<String>,
  }
  
@@ -8932,7 +8984,7 @@ index f6ff03c8..7e4e46b0 100644
  pub async fn plugin_discover(
      State(state): State<std::sync::Arc<AppState>>,
      Query(query): Query<DiscoverQuery>,
-@@ -803,11 +843,11 @@ pub async fn plugin_pane(
+@@ -897,11 +937,11 @@ pub async fn plugin_pane(
      if let Some(resp) = super::cityhall_block(&state) {
          return resp;
      }
@@ -8947,7 +8999,7 @@ index f6ff03c8..7e4e46b0 100644
          return api_error(
              StatusCode::NOT_FOUND,
              "unknown_pane",
-@@ -837,10 +877,7 @@ pub async fn plugin_pane(
+@@ -931,10 +971,7 @@ pub async fn plugin_pane(
      let params = json!({ "id": pane_id, "session_id": query.session_id });
      let rendered = match host
          .request_worker(
@@ -8959,7 +9011,7 @@ index f6ff03c8..7e4e46b0 100644
              "ui.pane.render",
              params,
              PANE_RENDER_TIMEOUT,
-@@ -1146,8 +1183,8 @@ fn strip_composer_snapshot_without_capability(plugin_id: &str, params: &mut serd
+@@ -1240,8 +1277,8 @@ fn strip_composer_snapshot_without_capability(plugin_id: &str, params: &mut serd
  /// `GET /api/plugins/{id}/update/preview`: classify the available update for one
  /// installed external plugin (no_update / safe_update / consent_required) and,
  /// when consent is required, return the structured disclosure the dashboard and
@@ -8970,7 +9022,7 @@ index f6ff03c8..7e4e46b0 100644
  /// to fetch the capability diff before deciding (elevation is required on the
  /// actual apply). Network failures (no release, dead remote) surface as a 502.
  pub async fn plugin_update_preview(
-@@ -1201,16 +1238,15 @@ pub async fn apply_plugin_update(
+@@ -1295,16 +1332,15 @@ pub async fn apply_plugin_update(
      let fingerprint = body.expected_fingerprint;
      let host = state.plugin_host.clone();
      start_job(state, PluginJobKind::Update, id, move |log| async move {
@@ -8990,7 +9042,7 @@ index f6ff03c8..7e4e46b0 100644
          Ok(())
      })
      .await
-@@ -1246,7 +1282,9 @@ pub async fn dismiss_plugin_update(
+@@ -1340,7 +1376,9 @@ pub async fn dismiss_plugin_update(
              tracing::debug!(target: "plugin.host", %plugin, "plugin update dismissed");
              (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
          }
@@ -9001,7 +9053,7 @@ index f6ff03c8..7e4e46b0 100644
          Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
      }
  }
-@@ -1269,16 +1307,20 @@ pub async fn set_plugin_enabled(
+@@ -1363,16 +1401,20 @@ pub async fn set_plugin_enabled(
      }
      let plugin = id.clone();
      let enabled = body.enabled;
@@ -9030,7 +9082,7 @@ index f6ff03c8..7e4e46b0 100644
              }
              list_plugins(State(state)).await
          }
-@@ -1347,28 +1389,92 @@ pub async fn open_plugin_page_terminal(
+@@ -1449,28 +1491,92 @@ pub async fn open_plugin_page_terminal(
      }
  }
  
@@ -9131,7 +9183,7 @@ index f6ff03c8..7e4e46b0 100644
  // Plugin lifecycle jobs: install, update, and uninstall.
  
  use std::sync::atomic::{AtomicBool, Ordering};
-@@ -1389,6 +1495,7 @@ const FINISHED_JOB_TTL_SECS: i64 = 3600;
+@@ -1491,6 +1597,7 @@ const FINISHED_JOB_TTL_SECS: i64 = 3600;
  /// Jobs and status live only for this Daemon epoch; their log files survive restart.
  pub struct PluginJobRegistry {
      jobs: Mutex<HashMap<String, TrackedPluginJob>>,
@@ -9139,7 +9191,7 @@ index f6ff03c8..7e4e46b0 100644
      /// At most one lifecycle mutation runs at a time. Config + lockfile writes
      /// and in-place tree mutations are not concurrency-safe, so a second start
      /// is rejected with 409 rather than queued (a queued mutation can go stale
-@@ -1406,6 +1513,7 @@ impl PluginJobRegistry {
+@@ -1508,6 +1615,7 @@ impl PluginJobRegistry {
      pub fn new() -> Self {
          Self {
              jobs: Mutex::new(HashMap::new()),
@@ -9147,7 +9199,7 @@ index f6ff03c8..7e4e46b0 100644
              active: AtomicBool::new(false),
          }
      }
-@@ -1499,10 +1607,7 @@ where
+@@ -1601,10 +1709,7 @@ where
      use futures_util::FutureExt;
  
      let Some((job_id, log_path)) = state.plugin_jobs.begin(kind, target) else {
@@ -9159,7 +9211,7 @@ index f6ff03c8..7e4e46b0 100644
      };
      let jobs = state.plugin_jobs.clone();
      let id = job_id.clone();
-@@ -1555,6 +1660,9 @@ pub async fn preview_plugin_install(
+@@ -1657,6 +1762,9 @@ pub async fn preview_plugin_install(
  
  fn preview_failure(error: anyhow::Error) -> Response {
      use plugin::install::ReservedNamespaceRefusal as Refusal;
@@ -9169,7 +9221,7 @@ index f6ff03c8..7e4e46b0 100644
      let already_installed = error.is::<plugin::install::PluginAlreadyInstalled>();
      let code = if already_installed {
          crate::daemon::ApiErrorCode::PluginAlreadyInstalled
-@@ -1601,19 +1709,95 @@ pub async fn start_plugin_install(
+@@ -1703,19 +1811,95 @@ pub async fn start_plugin_install(
          PluginJobKind::Install,
          source.clone(),
          move |log| async move {
@@ -9272,7 +9324,7 @@ index f6ff03c8..7e4e46b0 100644
  pub async fn start_plugin_uninstall(
      State(state): State<std::sync::Arc<AppState>>,
      session: Option<axum::Extension<AuthenticatedBrowserSession>>,
-@@ -1623,20 +1807,58 @@ pub async fn start_plugin_uninstall(
+@@ -1725,20 +1909,58 @@ pub async fn start_plugin_uninstall(
      if let Err(resp) = mutation_gate(&state, session.as_deref(), loopback.as_deref()).await {
          return resp;
      }
@@ -9337,7 +9389,7 @@ index f6ff03c8..7e4e46b0 100644
  #[derive(Deserialize)]
  pub struct JobLogQuery {
      /// Trailing lines to return; clamped to [1, 2000], default 200.
-@@ -1952,9 +2174,10 @@ mod tests {
+@@ -2054,9 +2276,10 @@ mod tests {
              PluginJobKind::Install,
              "acme.failure".into(),
              |log| async move {
@@ -9349,7 +9401,7 @@ index f6ff03c8..7e4e46b0 100644
                  writeln!(file, "early diagnostic sentinel")?;
                  writeln!(file, "cloning https://user:hunter2@example.com/acme failed")?;
                  for line in 0..250 {
-@@ -2080,6 +2303,128 @@ mod tests {
+@@ -2182,6 +2405,128 @@ mod tests {
          .unwrap()
      }
  
@@ -9478,7 +9530,7 @@ index f6ff03c8..7e4e46b0 100644
      #[cfg(unix)]
      #[tokio::test]
      #[serial_test::serial]
-@@ -2237,6 +2582,9 @@ mod tests {
+@@ -2339,6 +2684,9 @@ mod tests {
                  .version,
              "3.0.0"
          );
@@ -9488,7 +9540,7 @@ index f6ff03c8..7e4e46b0 100644
          let response = start_plugin_uninstall(
              State(state.clone()),
              None,
-@@ -2253,6 +2601,94 @@ mod tests {
+@@ -2355,6 +2703,94 @@ mod tests {
              .unwrap()
              .plugins
              .contains_key("aoe.dev-fixture"));
@@ -9583,7 +9635,7 @@ index f6ff03c8..7e4e46b0 100644
          state.runtime.work.drain().await;
      }
  
-@@ -2546,6 +2982,209 @@ mod tests {
+@@ -2651,6 +3087,209 @@ mod tests {
          }
      }
  
@@ -9793,7 +9845,7 @@ index f6ff03c8..7e4e46b0 100644
      #[test]
      fn resolve_plugin_file_confines_to_the_install_dir() {
          use aoe_plugin_api::{page_entry_path_ok, screenshot_path_ok};
-@@ -3112,7 +3751,7 @@ id = "voice"
+@@ -3242,7 +3881,7 @@ id = "voice"
          let _app_dir = AppDirEnvGuard::new();
          let id = "acme.lazy";
          install_lazy_plugin(id);
@@ -9802,7 +9854,7 @@ index f6ff03c8..7e4e46b0 100644
  
          let inst = crate::session::Instance::new("alpha", "/tmp/alpha");
          let session_id = inst.id.clone();
-@@ -3134,7 +3773,7 @@ id = "voice"
+@@ -3264,7 +3903,7 @@ id = "voice"
              },
          );
          let host = state.plugin_host.clone().unwrap();
@@ -9811,7 +9863,7 @@ index f6ff03c8..7e4e46b0 100644
          let app = crate::server::test_support::build_router_for_test(state);
          let path = format!("/api/plugins/{id}/panes/lazy?session_id={session_id}");
          let rendered = json!({ "blocks": [{ "kind": "heading", "text": "PR Watch" }] });
-@@ -3200,6 +3839,65 @@ id = "voice"
+@@ -3330,6 +3969,65 @@ id = "voice"
          }
      }
  
@@ -9877,7 +9929,7 @@ index f6ff03c8..7e4e46b0 100644
      #[tokio::test]
      #[serial_test::serial]
      async fn a_lazy_pane_is_marked_in_the_snapshot_and_served_only_for_known_panes() {
-@@ -3777,4 +4475,101 @@ id = "voice"
+@@ -4153,4 +4851,101 @@ id = "voice"
              .unwrap();
          assert_eq!(statuses, (StatusCode::OK, StatusCode::NOT_FOUND));
      }
@@ -9980,10 +10032,10 @@ index f6ff03c8..7e4e46b0 100644
 +    }
  }
 diff --git a/src/server/api/sessions/cli_create.rs b/src/server/api/sessions/cli_create.rs
-index 9e2ac46..31a7089 100644
+index d4faa02..9915089 100644
 --- a/src/server/api/sessions/cli_create.rs
 +++ b/src/server/api/sessions/cli_create.rs
-@@ -514,7 +514,7 @@ fn resolve_host_creation(
+@@ -586,13 +586,22 @@ fn resolve_host_creation(
              name,
              configured_custom_agents.iter().copied(),
          )
@@ -9992,22 +10044,9 @@ index 9e2ac46..31a7089 100644
      };
      // The bundled agent is not a registered tool, so the substring match below would
      // turn its name into the agent that owns its alias. Name it exactly first.
-@@ -528,22 +528,42 @@ fn resolve_host_creation(
-     };
+     let normalize_tool = |name: &str| crate::agents::resolve_tool_name(name).map(str::to_owned);
      let explicit_tool = !body.tool.trim().is_empty() || options.command.is_some();
      if let Some(command) = options.command.as_deref() {
--        body.tool = match normalize_tool(command) {
--            Some(tool) => tool,
--            None => plugin_tool(command).map_err(|held| match held {
--                Some(held) => anyhow::Error::new(AgentUnavailable(held)),
--                None => missing_plugin(command, true)
--                    .map(|message| anyhow::Error::new(AgentUnavailable(message)))
--                    .unwrap_or_else(|| {
--                        anyhow::Error::msg(unknown_tool(&format!(
--                            "Unknown tool in command: {command}"
--                        )))
--                    }),
--            })?,
 +        let nix_omp_available = || {
 +            crate::plugin::agent_integration::declared_agent(
 +                plugin_registry.clone(),
@@ -10015,32 +10054,53 @@ index 9e2ac46..31a7089 100644
 +                configured_custom_agents.iter().copied(),
 +            )
 +            .is_some_and(|agent| agent.allows_session_command_override())
-         };
-+        let explicit_omp = crate::session::Instance::is_omp_launch_command(command);
-+        body.tool = if explicit_omp {
-+            "omp".to_owned()
-+        } else {
-+            match normalize_tool(command) {
-+                Some(tool) => tool,
-+                None => plugin_tool(command).map_err(|held| match held {
-+                    Some(held) => anyhow::Error::new(AgentUnavailable(held)),
-+                    None => missing_plugin(command, true)
-+                        .map(|message| anyhow::Error::new(AgentUnavailable(message)))
-+                        .unwrap_or_else(|| {
-+                            anyhow::Error::msg(unknown_tool(&format!(
-+                                "Unknown tool in command: {command}"
-+                            )))
-+                        }),
-+                })?,
-+            }
 +        };
-+        let nix_native_default = body.tool == "omp"
-+            && !config
-+                .session
-+                .agent_command_override
-+                .get(&body.tool)
-+                .is_some_and(|command| !command.trim().is_empty())
-+            && nix_omp_available();
++        let mut nix_native_default = false;
+         if config
+             .session
+             .custom_agents
+@@ -607,23 +616,35 @@ fn resolve_host_creation(
+                 Err(None) => return Err(retired_agent_refusal(command)),
+             };
+         } else {
+-            body.tool = match normalize_tool(command) {
+-                Some(tool) => tool,
+-                None => plugin_tool(command).map_err(|held| match held {
+-                    Some(held) => anyhow::Error::new(AgentUnavailable(held)),
+-                    None => missing_plugin(command, true)
+-                        .map(|message| anyhow::Error::new(AgentUnavailable(message)))
+-                        .unwrap_or_else(|| {
+-                            anyhow::Error::msg(unknown_tool(&format!(
+-                                "Unknown tool in command: {command}"
+-                            )))
+-                        }),
+-                })?,
++            let explicit_omp = crate::session::Instance::is_omp_launch_command(command);
++            body.tool = if explicit_omp {
++                "omp".to_owned()
++            } else {
++                match normalize_tool(command) {
++                    Some(tool) => tool,
++                    None => plugin_tool(command).map_err(|held| match held {
++                        Some(held) => anyhow::Error::new(AgentUnavailable(held)),
++                        None => missing_plugin(command, true)
++                            .map(|message| anyhow::Error::new(AgentUnavailable(message)))
++                            .unwrap_or_else(|| {
++                                anyhow::Error::msg(unknown_tool(&format!(
++                                    "Unknown tool in command: {command}"
++                                )))
++                            }),
++                    })?,
++                }
+             };
++            nix_native_default = body.tool == "omp"
++                && !config
++                    .session
++                    .agent_command_override
++                    .get(&body.tool)
++                    .is_some_and(|command| !command.trim().is_empty())
++                && nix_omp_available();
+         }
          if command.trim().contains(' ')
              && body.command_override.is_empty()
 -            && config.session.resolve_tool_command(&body.tool).is_empty()
@@ -10048,7 +10108,7 @@ index 9e2ac46..31a7089 100644
          {
              body.command_override = command.to_owned();
          }
-@@ -779,6 +799,109 @@ fn resolve_host_creation(
+@@ -849,6 +870,109 @@ fn resolve_host_creation(
  mod tests {
      use super::*;
  
@@ -10159,10 +10219,10 @@ index 9e2ac46..31a7089 100644
      #[serial_test::serial]
      fn plugin_owned_override_follows_the_configured_command() {
 diff --git a/src/server/api/sessions/tests.rs b/src/server/api/sessions/tests.rs
-index ef40ea4..8d3630a 100644
+index f7336a1..2fd66f6 100644
 --- a/src/server/api/sessions/tests.rs
 +++ b/src/server/api/sessions/tests.rs
-@@ -6198,6 +6198,7 @@ struct PluginStatusFeed {
+@@ -6666,6 +6666,7 @@ struct PluginStatusFeed {
      rx: tokio::sync::mpsc::Receiver<String>,
      _host: std::sync::Arc<crate::plugin::host::PluginHost>,
      _dir: tempfile::TempDir,
@@ -10170,7 +10230,7 @@ index ef40ea4..8d3630a 100644
  }
  
  impl PluginStatusFeed {
-@@ -6229,6 +6230,8 @@ impl PluginStatusFeed {
+@@ -6697,6 +6698,8 @@ impl PluginStatusFeed {
              state.runtime.work.clone(),
          )
          .unwrap();
@@ -10179,7 +10239,7 @@ index ef40ea4..8d3630a 100644
          let rx = host.register_test_worker("acme.watcher", Some(16)).await;
          state.runtime.work.spawn(
              "plugin status test forwarder",
-@@ -6242,6 +6245,7 @@ impl PluginStatusFeed {
+@@ -6710,6 +6713,7 @@ impl PluginStatusFeed {
              rx,
              _host: host,
              _dir: dir,
@@ -10187,7 +10247,7 @@ index ef40ea4..8d3630a 100644
          }
      }
  
-@@ -6268,6 +6272,7 @@ impl PluginStatusFeed {
+@@ -6736,6 +6740,7 @@ impl PluginStatusFeed {
  
  /// The same gap for the explicit structured start, which flips the live row to `Idle`.
  #[tokio::test]
@@ -10195,7 +10255,7 @@ index ef40ea4..8d3630a 100644
  async fn start_session_notifies_plugins() {
      let _home = crate::session::test_support::isolate_app_dir();
      let mut inst = Instance::new("start-notify", "/tmp/aoe-start-notify");
-@@ -6395,6 +6400,7 @@ async fn abandon_receipt_reports_both_paths_without_touching_either_checkout() -
+@@ -6863,6 +6868,7 @@ async fn abandon_receipt_reports_both_paths_without_touching_either_checkout() -
  
  /// A canonical purge reservation publishes its transition before removal.
  #[tokio::test]
@@ -10412,10 +10472,10 @@ index 1769e6f..727be7a 100644
 +    }
  }
 diff --git a/src/server/router.rs b/src/server/router.rs
-index 8e8a2b4..3c1268e 100644
+index 8310fad..e3be085 100644
 --- a/src/server/router.rs
 +++ b/src/server/router.rs
-@@ -559,7 +559,10 @@ pub(super) fn build_router(state: Arc<AppState>) -> Router {
+@@ -564,7 +564,10 @@ pub(super) fn build_router(state: Arc<AppState>) -> Router {
          )
          .route(
              "/api/plugins/{id}/uninstall",
@@ -10428,7 +10488,7 @@ index 8e8a2b4..3c1268e 100644
          .route("/api/plugins/jobs/{job_id}", get(api::plugin_job_status))
          .route(
 diff --git a/src/server/runtime.rs b/src/server/runtime.rs
-index 5418e83..c3c81d5 100644
+index b2bee98..3184793 100644
 --- a/src/server/runtime.rs
 +++ b/src/server/runtime.rs
 @@ -27,7 +27,7 @@ use crate::daemon::{
@@ -10441,7 +10501,7 @@ index 5418e83..c3c81d5 100644
      tmux_socket: Option<String>,
      snapshots: watch::Sender<Option<Arc<PublishedSnapshot>>>,
 diff --git a/src/session/builder.rs b/src/session/builder.rs
-index c619dc4..4322f61 100644
+index 31c46d9..1447281 100644
 --- a/src/session/builder.rs
 +++ b/src/session/builder.rs
 @@ -41,6 +41,7 @@ pub fn apply_agent_launch_config(
@@ -10470,16 +10530,20 @@ index c619dc4..4322f61 100644
  /// Parameters for creating a new session instance.
  #[derive(Debug, Clone)]
  pub struct InstanceParams {
-@@ -1125,6 +1137,7 @@ pub fn plan_instance(
-     if instance.command.trim().is_empty()
-         && crate::agents::get_agent(&params.tool).is_none()
-         && params.tool != crate::acp::quickstart::BUNDLED_AGENT
+@@ -1122,7 +1134,10 @@ pub fn plan_instance(
+         &params.command_override,
+         Some(params.yolo_mode),
+     );
+-    if instance.command.trim().is_empty() && crate::agents::get_agent(&params.tool).is_none() {
++    if instance.command.trim().is_empty()
++        && crate::agents::get_agent(&params.tool).is_none()
 +        && !uses_implicit_nix_omp(&instance, &config.session)
-     {
++    {
          bail!(
              "No launch command resolved for custom agent '{}'. Config may have changed since validation.",
+             params.tool
 diff --git a/src/session/config/mod.rs b/src/session/config/mod.rs
-index f209997..1aee944 100644
+index ee120f9..faeb9b0 100644
 --- a/src/session/config/mod.rs
 +++ b/src/session/config/mod.rs
 @@ -190,7 +190,7 @@ pub struct PluginConfig {
@@ -10501,10 +10565,10 @@ index f209997..1aee944 100644
      pub grant: Option<CapabilityGrant>,
  
 diff --git a/src/session/instance/accessors.rs b/src/session/instance/accessors.rs
-index 2b144d4..8fa5fa8 100644
+index fc6b5f4..205cecf 100644
 --- a/src/session/instance/accessors.rs
 +++ b/src/session/instance/accessors.rs
-@@ -561,6 +561,115 @@ impl Instance {
+@@ -692,6 +692,115 @@ impl Instance {
      pub(crate) fn launch_invokes_resolved_agent_directly(
          &self,
          agent: &crate::agents::AgentDef,
@@ -10620,7 +10684,7 @@ index 2b144d4..8fa5fa8 100644
      ) -> bool {
          let contains_active_shell_syntax = Self::contains_active_shell_syntax;
          let raw_command = self.get_tool_command();
-@@ -584,10 +693,7 @@ impl Instance {
+@@ -715,10 +824,7 @@ impl Instance {
          } else {
              return false;
          }
@@ -10633,10 +10697,10 @@ index 2b144d4..8fa5fa8 100644
  
      /// The basename of the program this launch actually runs, which is the
 diff --git a/src/session/instance/launch_command.rs b/src/session/instance/launch_command.rs
-index 75deff3..7e0e029 100644
+index ff03733..7c6774f 100644
 --- a/src/session/instance/launch_command.rs
 +++ b/src/session/instance/launch_command.rs
-@@ -1174,7 +1174,7 @@ impl Instance {
+@@ -1185,7 +1185,7 @@ impl Instance {
          execution.map(|execution| (execution, None))
      }
  
@@ -10645,7 +10709,7 @@ index 75deff3..7e0e029 100644
      pub(super) fn prepare_launch_command(
          &mut self,
          expected_conversation: ConversationState,
-@@ -1183,6 +1183,12 @@ impl Instance {
+@@ -1194,6 +1194,12 @@ impl Instance {
          self.prepare_launch_command_in(CaptureStorage::Profiles(&file_watch), expected_conversation)
      }
  
@@ -10659,7 +10723,7 @@ index 75deff3..7e0e029 100644
          &mut self,
          stores: CaptureStorage<'_>,
 diff --git a/src/session/instance/ready.rs b/src/session/instance/ready.rs
-index af80004..4bc9d7f 100644
+index 732eaf5..bba4da1 100644
 --- a/src/session/instance/ready.rs
 +++ b/src/session/instance/ready.rs
 @@ -287,6 +287,14 @@ impl Instance {
@@ -10915,9 +10979,10 @@ index c900e78..a788a3d 100644
          theme.downsample_to_palette();
      }
 diff --git a/src/tmux/mod.rs b/src/tmux/mod.rs
+index 8704a8e..25b4203 100644
 --- a/src/tmux/mod.rs
 +++ b/src/tmux/mod.rs
-@@ -60,12 +60,12 @@
+@@ -73,12 +73,12 @@ pub mod test_support {
  }
  
  use std::collections::{HashMap, HashSet};
@@ -10932,7 +10997,7 @@ diff --git a/src/tmux/mod.rs b/src/tmux/mod.rs
  use std::time::{Duration, Instant};
  
  /// Environment variable that overrides the tmux socket path. Set by the e2e
-@@ -98,6 +98,15 @@
+@@ -111,6 +111,15 @@ enum TmuxSocket {
      Name(String),
  }
  
@@ -10948,7 +11013,7 @@ diff --git a/src/tmux/mod.rs b/src/tmux/mod.rs
  /// Resolve which tmux server this build talks to, or `None` to use tmux's
  /// default per-user socket. Cached: neither the process env nor the config are
  /// re-read at runtime (moving live sessions across servers is not meaningful).
-@@ -115,24 +124,22 @@
+@@ -128,24 +137,22 @@ enum TmuxSocket {
  ///   their own socket above.
  /// - release builds        -> `None`: keep tmux's default socket so upgrading
  ///   does not orphan the release build's live sessions.
@@ -10989,7 +11054,7 @@ diff --git a/src/tmux/mod.rs b/src/tmux/mod.rs
  }
  
  /// Which socket namespace this binary belongs to.
-@@ -232,16 +239,21 @@
+@@ -245,16 +252,21 @@ fn tmux_client_cwd() -> Option<PathBuf> {
  pub fn tmux_command() -> Command {
      #[cfg(any(test, debug_assertions))]
      fork_probe::record();
@@ -11020,7 +11085,7 @@ diff --git a/src/tmux/mod.rs b/src/tmux/mod.rs
      if let Some(cwd) = tmux_client_cwd() {
          cmd.current_dir(cwd);
      }
-@@ -258,6 +270,183 @@
+@@ -271,6 +283,183 @@ pub fn tmux_command() -> Command {
      cmd
  }
  
@@ -11204,12 +11269,12 @@ diff --git a/src/tmux/mod.rs b/src/tmux/mod.rs
  /// Like [`tmux_command`], but pins `LC_MESSAGES=C` so tmux's connection-failure
  /// messages on stderr stay stable English for callers that match them. tmux's
  /// `client.c` prints `error connecting to <socket> (strerror(errno))` for a
-@@ -5239,7 +5428,146 @@
+@@ -5297,6 +5486,145 @@ pub(crate) mod tests {
          );
      }
  
 +    #[cfg(unix)]
-     #[test]
++    #[test]
 +    fn nix_freebuf_tmux_route_preserves_relative_paths_and_cwd_bytes() {
 +        use std::os::unix::ffi::OsStrExt;
 +
@@ -11347,15 +11412,14 @@ diff --git a/src/tmux/mod.rs b/src/tmux/mod.rs
 +        }
 +    }
 +
-+    #[test]
+     #[test]
      fn socket_from_config_name_accepts_bare_names_only() {
          let named = |n: &str| Some(TmuxSocket::Name(n.to_string()));
-         for (configured, want) in [
 diff --git a/src/tui/app.rs b/src/tui/app.rs
-index 01caf1a..a3c89e4 100644
+index 48a0199..6d0c016 100644
 --- a/src/tui/app.rs
 +++ b/src/tui/app.rs
-@@ -766,7 +766,15 @@ impl App {
+@@ -752,7 +752,15 @@ impl App {
          ) {
              return;
          }
@@ -11373,7 +11437,7 @@ index 01caf1a..a3c89e4 100644
          self.theme_palette_mode = palette_mode;
          self.needs_redraw = true;
 diff --git a/src/tui/dialogs/plugin_manager.rs b/src/tui/dialogs/plugin_manager.rs
-index f570d119..989c8e9a 100644
+index f570d11..989c8e9 100644
 --- a/src/tui/dialogs/plugin_manager.rs
 +++ b/src/tui/dialogs/plugin_manager.rs
 @@ -5,22 +5,25 @@
@@ -13107,10 +13171,10 @@ index f570d119..989c8e9a 100644
          let submissions = Arc::new(AtomicUsize::new(0));
          let server = crate::server::test_support::serve_local_plugin_fixture(
 diff --git a/src/tui/home/input.rs b/src/tui/home/input.rs
-index b165425..5c69877 100644
+index 889de58..acc3d29 100644
 --- a/src/tui/home/input.rs
 +++ b/src/tui/home/input.rs
-@@ -3403,8 +3403,8 @@ impl HomeView {
+@@ -3386,8 +3386,8 @@ impl HomeView {
                      self.permission_response_dialog = None;
                      if let Some(target) = self.pending_permission_response.take() {
                          match target {
@@ -13121,7 +13185,7 @@ index b165425..5c69877 100644
                              }
                              PermissionResponseTarget::Declared { session_id, agent } => {
                                  self.execute_declared_permission_response(
-@@ -7957,15 +7957,22 @@ impl HomeView {
+@@ -7965,15 +7965,22 @@ impl HomeView {
              });
              return;
          }
@@ -13148,7 +13212,7 @@ index b165425..5c69877 100644
              if let Some(prompt) = snapshot.prompt.clone() {
                  match prompt {
                      aoe_plugin_api::agent_integration::AgentIntegrationPrompt::Approval {
-@@ -8000,7 +8007,6 @@ impl HomeView {
+@@ -8008,7 +8015,6 @@ impl HomeView {
                  }
                  return;
              }
@@ -13156,7 +13220,7 @@ index b165425..5c69877 100644
              self.info_dialog = Some(InfoDialog::new(
                  "Integration Unavailable",
                  "The approved provider report has no active prompt. No response was sent.",
-@@ -8008,7 +8014,7 @@ impl HomeView {
+@@ -8016,7 +8022,7 @@ impl HomeView {
              return;
          }
  
@@ -13165,7 +13229,7 @@ index b165425..5c69877 100644
              if let Some(dialog) = agent
                  .with_definition(|definition| {
                      definition.permission_response.map(|response| {
-@@ -8029,21 +8035,18 @@ impl HomeView {
+@@ -8037,21 +8043,18 @@ impl HomeView {
                  return;
              }
          }
@@ -13193,7 +13257,7 @@ index b165425..5c69877 100644
              &title,
              response.allow_always,
 diff --git a/src/tui/home/mod.rs b/src/tui/home/mod.rs
-index 8931e36..27cbd27 100644
+index b45935c..22ce9dc 100644
 --- a/src/tui/home/mod.rs
 +++ b/src/tui/home/mod.rs
 @@ -121,7 +121,10 @@ pub(super) struct SessionDeleteDialog {
@@ -13209,10 +13273,10 @@ index 8931e36..27cbd27 100644
          session_id: String,
          agent: crate::plugin::agent_integration::DeclaredAgent,
 diff --git a/src/tui/home/send.rs b/src/tui/home/send.rs
-index 716bf5e..19250d2 100644
+index 4311113..26c2e31 100644
 --- a/src/tui/home/send.rs
 +++ b/src/tui/home/send.rs
-@@ -341,10 +341,11 @@ impl HomeView {
+@@ -342,10 +342,11 @@ impl HomeView {
      /// `execute_send_message` performs: this action only makes sense
      /// against an already-live pane showing a prompt, so there is nothing
      /// to revive.
@@ -13225,7 +13289,7 @@ index 716bf5e..19250d2 100644
      ) {
          if !self.session_feed.native_interaction_available() {
              self.info_dialog = Some(InfoDialog::new(
-@@ -360,15 +361,43 @@ impl HomeView {
+@@ -361,15 +362,43 @@ impl HomeView {
          let Some(inst) = self.get_instance(session_id) else {
              return;
          };
@@ -13274,7 +13338,7 @@ index 716bf5e..19250d2 100644
              return;
          };
          let Some(tokens) = permission_response_tokens(&response, choice) else {
-@@ -384,12 +413,16 @@ impl HomeView {
+@@ -385,12 +414,16 @@ impl HomeView {
                  return;
              }
          };
@@ -13296,7 +13360,7 @@ index 716bf5e..19250d2 100644
          };
          if let Err(e) = tmux_session.send_key_tokens(tokens) {
              self.info_dialog = Some(InfoDialog::new(
-@@ -424,7 +457,10 @@ impl HomeView {
+@@ -425,7 +458,10 @@ impl HomeView {
              return;
          };
          if inst.is_structured()
@@ -13322,7 +13386,7 @@ index 5c49422..2125f97 100644
          }
      }
 diff --git a/src/tui/settings/fields.rs b/src/tui/settings/fields.rs
-index c2d9e95..3b72089 100644
+index 10e2aa9..44c9056 100644
 --- a/src/tui/settings/fields.rs
 +++ b/src/tui/settings/fields.rs
 @@ -11,12 +11,14 @@
@@ -13342,7 +13406,7 @@ index c2d9e95..3b72089 100644
  
  use super::SettingsScope;
  
-@@ -124,6 +126,8 @@ pub enum FieldValue {
+@@ -127,6 +129,8 @@ pub enum FieldValue {
      Select {
          selected: usize,
          options: Vec<String>,
@@ -13351,7 +13415,7 @@ index c2d9e95..3b72089 100644
      },
      List(Vec<String>),
      OptionalText(Option<String>),
-@@ -338,7 +342,9 @@ fn field_value_to_json_for_validation(value: &FieldValue) -> Value {
+@@ -341,7 +345,9 @@ fn field_value_to_json_for_validation(value: &FieldValue) -> Value {
              Some(s) => json!(s),
              None => Value::Null,
          },
@@ -13362,7 +13426,7 @@ index c2d9e95..3b72089 100644
              json!(options.get(*selected).cloned().unwrap_or_default())
          }
          FieldValue::List(items) => json!(items),
-@@ -358,9 +364,9 @@ fn value_display_string(value: &FieldValue) -> String {
+@@ -361,9 +367,9 @@ fn value_display_string(value: &FieldValue) -> String {
              }
          }
          FieldValue::Number(v) => v.to_string(),
@@ -13375,7 +13439,7 @@ index c2d9e95..3b72089 100644
          FieldValue::List(items) => format!("[{} items]", items.len()),
          FieldValue::OptionalText(v) => v.clone().unwrap_or_else(|| "(empty)".to_string()),
          FieldValue::SectionHeader => String::new(),
-@@ -431,7 +437,7 @@ fn nested_leaf(section: &str, field: &str, leaf: Value) -> Value {
+@@ -434,7 +440,7 @@ fn nested_leaf(section: &str, field: &str, leaf: Value) -> Value {
  // ---------------------------------------------------------------------------
  
  /// Build a `FieldValue` for a schema field from its current effective JSON.
@@ -13384,7 +13448,7 @@ index c2d9e95..3b72089 100644
      let null = Value::Null;
      let current = current.unwrap_or(&null);
      match widget {
-@@ -452,6 +458,7 @@ fn value_from_json(widget: &WidgetKind, current: Option<&Value>) -> FieldValue {
+@@ -455,6 +461,7 @@ fn value_from_json(widget: &WidgetKind, current: Option<&Value>) -> FieldValue {
              FieldValue::Select {
                  selected,
                  options: labels,
@@ -13392,7 +13456,7 @@ index c2d9e95..3b72089 100644
              }
          }
          WidgetKind::List => FieldValue::List(json_to_list(current)),
-@@ -468,7 +475,9 @@ fn value_from_json(widget: &WidgetKind, current: Option<&Value>) -> FieldValue {
+@@ -471,7 +478,9 @@ fn value_from_json(widget: &WidgetKind, current: Option<&Value>) -> FieldValue {
              };
              FieldValue::Text(text)
          }
@@ -13403,7 +13467,7 @@ index c2d9e95..3b72089 100644
      }
  }
  
-@@ -492,11 +501,27 @@ fn json_to_list(current: &Value) -> Vec<String> {
+@@ -495,11 +504,27 @@ fn json_to_list(current: &Value) -> Vec<String> {
      }
  }
  
@@ -13435,7 +13499,7 @@ index c2d9e95..3b72089 100644
          .collect();
      let available = crate::tmux::agent_availability_snapshot(&defs);
      let mut names: Vec<String> = defs
-@@ -504,18 +529,10 @@ fn installed_oneshot_agents() -> Vec<String> {
+@@ -507,18 +532,10 @@ fn installed_oneshot_agents() -> Vec<String> {
          .filter(|d| available.contains(d.name))
          .map(|d| d.name.to_string())
          .collect();
@@ -13458,7 +13522,7 @@ index c2d9e95..3b72089 100644
          let has_oneshot = registry.get(plugin.plugin).is_some_and(|owner| {
              owner.manifest.agent_integrations.iter().any(|entry| {
                  entry.tool == plugin.tool
-@@ -537,51 +554,122 @@ fn installed_oneshot_agents() -> Vec<String> {
+@@ -540,51 +557,122 @@ fn installed_oneshot_agents() -> Vec<String> {
      names
  }
  
@@ -13605,7 +13669,7 @@ index c2d9e95..3b72089 100644
          }
          "acp-defaults" => {
              // Raw JSON inline; commit validation rejects non-objects.
-@@ -686,22 +774,31 @@ fn schema_value_to_json(
+@@ -689,22 +777,31 @@ fn schema_value_to_json(
  /// Convert a `custom:*` widget's `FieldValue` back to its JSON leaf.
  fn custom_value_to_json(id: &str, value: &FieldValue) -> Value {
      match (id, value) {
@@ -13649,7 +13713,7 @@ index c2d9e95..3b72089 100644
              // Index 0 is "Same as session" (empty string), the rest agent
              // names. Persist from the rendered `options`, so an installed-set
              // change between render and save cannot shift the pick.
-@@ -714,7 +811,12 @@ fn custom_value_to_json(id: &str, value: &FieldValue) -> Value {
+@@ -717,7 +814,12 @@ fn custom_value_to_json(id: &str, value: &FieldValue) -> Value {
                      .unwrap_or_else(|| json!(""))
              }
          }
@@ -13663,7 +13727,7 @@ index c2d9e95..3b72089 100644
              .get(*selected)
              .map(|s| json!(volume_from_option(s)))
              .unwrap_or(Value::Null),
-@@ -748,13 +850,22 @@ fn custom_value_to_json(id: &str, value: &FieldValue) -> Value {
+@@ -751,13 +853,22 @@ fn custom_value_to_json(id: &str, value: &FieldValue) -> Value {
  // Building the rows for a category
  // ---------------------------------------------------------------------------
  
@@ -13687,7 +13751,7 @@ index c2d9e95..3b72089 100644
  ) -> Vec<SettingField> {
      let base_json = serde_json::to_value(base).unwrap_or_else(|_| json!({}));
      let over_json = serde_json::to_value(overrides).unwrap_or_else(|_| json!({}));
-@@ -769,6 +880,7 @@ pub fn build_fields_for_category(
+@@ -772,6 +883,7 @@ pub fn build_fields_for_category(
  
      let ctx = BuildCtx {
          scope,
@@ -13695,7 +13759,7 @@ index c2d9e95..3b72089 100644
          base_json: &base_json,
          over_json: &over_json,
          effective_json: &effective_json,
-@@ -799,8 +911,14 @@ pub fn build_fields_for_category(
+@@ -802,8 +914,14 @@ pub fn build_fields_for_category(
          });
      }
  
@@ -13712,7 +13776,7 @@ index c2d9e95..3b72089 100644
          .filter(|d| {
              crate::session::config::settings_schema::tui_page_for_descriptor(d)
                  == Some(category.id())
-@@ -826,7 +944,7 @@ pub fn build_fields_for_category(
+@@ -829,7 +947,7 @@ pub fn build_fields_for_category(
              primary.extend(build_logging_target_rows(category, &ctx));
              continue;
          }
@@ -13721,7 +13785,7 @@ index c2d9e95..3b72089 100644
          if desc.advanced {
              advanced.push(row);
          } else {
-@@ -884,6 +1002,7 @@ pub fn build_fields_for_category(
+@@ -887,6 +1005,7 @@ pub fn build_fields_for_category(
  /// Shared inputs for building rows in one category/scope pass.
  struct BuildCtx<'a> {
      scope: SettingsScope,
@@ -13729,7 +13793,7 @@ index c2d9e95..3b72089 100644
      base_json: &'a Value,
      over_json: &'a Value,
      effective_json: &'a Value,
-@@ -917,7 +1036,7 @@ fn build_schema_row(
+@@ -920,7 +1039,7 @@ fn build_schema_row(
          .or(desc.default.as_ref()),
          None => json_at(ctx.effective_json, &desc.section, &desc.field),
      };
@@ -13738,7 +13802,7 @@ index c2d9e95..3b72089 100644
      let value = if desc.web_only {
          let display = schema_value_display(&desc.section, &desc.field, &value);
          FieldValue::ReadOnly(display)
-@@ -936,6 +1055,7 @@ fn build_schema_row(
+@@ -939,6 +1058,7 @@ fn build_schema_row(
          let base_value = value_from_json(
              &desc.widget,
              json_at(ctx.base_json, &desc.section, &desc.field),
@@ -13746,7 +13810,7 @@ index c2d9e95..3b72089 100644
          );
          Some(schema_value_display(
              &desc.section,
-@@ -1155,6 +1275,7 @@ fn build_logging_target_rows(category: SettingsCategory, ctx: &BuildCtx) -> Vec<
+@@ -1158,6 +1278,7 @@ fn build_logging_target_rows(category: SettingsCategory, ctx: &BuildCtx) -> Vec<
                          .iter()
                          .map(|s| s.to_string())
                          .collect(),
@@ -13754,7 +13818,7 @@ index c2d9e95..3b72089 100644
                  },
                  category,
                  has_override: false,
-@@ -1275,7 +1396,10 @@ fn apply_logging_target(global: &mut Config, idx: usize, value: &FieldValue) {
+@@ -1278,7 +1399,10 @@ fn apply_logging_target(global: &mut Config, idx: usize, value: &FieldValue) {
      let Some(target) = crate::logging::KNOWN_SUB_TARGETS.get(idx) else {
          return;
      };
@@ -13766,7 +13830,7 @@ index c2d9e95..3b72089 100644
          let level = options.get(*selected).cloned().unwrap_or_default();
          if level.is_empty() || level == "(default)" {
              global.logging.targets.remove(*target);
-@@ -1357,6 +1481,14 @@ fn clear_override_path(profile: &mut ProfileConfig, section: &str, field: &str)
+@@ -1360,6 +1484,14 @@ fn clear_override_path(profile: &mut ProfileConfig, section: &str, field: &str)
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -13781,7 +13845,7 @@ index c2d9e95..3b72089 100644
  
      #[test]
      #[serial_test::serial]
-@@ -1384,7 +1516,14 @@ mod tests {
+@@ -1387,7 +1519,14 @@ mod tests {
          scope: SettingsScope,
          profile: &ProfileConfig,
      ) -> Vec<SettingField> {
@@ -13797,7 +13861,7 @@ index c2d9e95..3b72089 100644
      }
  
      fn idents(fields: &[SettingField]) -> Vec<String> {
-@@ -1540,12 +1679,15 @@ mod tests {
+@@ -1543,12 +1682,15 @@ mod tests {
  
          // A global change never promotes an inheriting profile row.
          let mut global = Config::default();
@@ -13813,7 +13877,7 @@ index c2d9e95..3b72089 100644
          );
          assert!(!field(&fields, "updates.update_check_mode").has_override);
  
-@@ -1556,6 +1698,8 @@ mod tests {
+@@ -1559,6 +1701,8 @@ mod tests {
              SettingsScope::Global,
              &global,
              &ProfileConfig::default(),
@@ -13822,7 +13886,7 @@ index c2d9e95..3b72089 100644
          );
          assert!(matches!(
              field(&fields, "worktree.enabled").value,
-@@ -1623,8 +1767,16 @@ mod tests {
+@@ -1626,8 +1770,16 @@ mod tests {
          );
          assert!(crate::agents::get_agent("claude").is_none());
  
@@ -13841,7 +13905,7 @@ index c2d9e95..3b72089 100644
              panic!("default tool should be a Select");
          };
          assert_ne!(*selected, 0, "{options:?}");
-@@ -1641,6 +1793,25 @@ mod tests {
+@@ -1644,6 +1796,25 @@ mod tests {
          assert!(matches!(&value, FieldValue::List(items) if items.len() == 2));
          assert_eq!(custom_value_to_json("plugin-notifications", &value), ids);
      }
@@ -13949,7 +14013,7 @@ index b184800..7a09348 100644
                  return SettingsAction::Continue;
              }
 diff --git a/src/tui/settings/mod.rs b/src/tui/settings/mod.rs
-index ff180fa..1718992 100644
+index 7c0107c..d312868 100644
 --- a/src/tui/settings/mod.rs
 +++ b/src/tui/settings/mod.rs
 @@ -4,12 +4,18 @@ mod fields;
@@ -14012,7 +14076,7 @@ index ff180fa..1718992 100644
              open_plugin: None,
          };
  
-@@ -465,8 +481,14 @@ impl SettingsView {
+@@ -466,8 +482,14 @@ impl SettingsView {
      pub(super) fn rebuild_fields(&mut self) {
          let category = self.current_category();
          let (scope_for_fields, global_ref, profile_ref) = self.field_build_inputs();
@@ -14029,7 +14093,7 @@ index ff180fa..1718992 100644
          self.fields = built;
          if category == SettingsCategory::PLUGINS {
              let open = self.open_plugin.as_deref();
-@@ -539,23 +561,25 @@ impl SettingsView {
+@@ -540,23 +562,25 @@ impl SettingsView {
          // `settings`) carry staged diffs; the lifecycle-owned fields
          // (`source`, `grant`, `dismissed_update`) always take the disk value,
          // so a staged toggle can never wipe a grant the operation just wrote.
@@ -14061,7 +14125,7 @@ index ff180fa..1718992 100644
                  });
                  (field.ident(), valid)
              })
-@@ -564,7 +588,22 @@ impl SettingsView {
+@@ -565,7 +589,22 @@ impl SettingsView {
          };
          let staged = std::mem::take(&mut self.global_config.plugins);
          let baseline_val = serde_json::to_value(&disk.plugins);
@@ -14085,7 +14149,7 @@ index ff180fa..1718992 100644
          if let (Some(obj), Ok(plugins_val)) = (self.baseline_global.as_object_mut(), baseline_val) {
              obj.insert("plugins".to_string(), plugins_val);
          }
-@@ -590,6 +629,21 @@ impl SettingsView {
+@@ -591,6 +630,21 @@ impl SettingsView {
          }
      }
  
@@ -14107,7 +14171,7 @@ index ff180fa..1718992 100644
      /// Advance `selected_field` to the first interactive field
      /// (`!is_section_header`) at or after the current index. Used
      /// after a category change so we don't land on a non-editable
-@@ -869,22 +923,31 @@ impl SettingsView {
+@@ -870,22 +924,31 @@ impl SettingsView {
      /// while the change was in flight read the old value, so an unedited toggle adopts the
      /// saved one.
      pub(in crate::tui) fn consent_saved(&mut self) {
@@ -14152,7 +14216,7 @@ index ff180fa..1718992 100644
          self.success_message_expires_at = Some(std::time::Instant::now() + SUCCESS_MESSAGE_TTL);
      }
  
-@@ -925,6 +988,8 @@ impl SettingsView {
+@@ -926,6 +989,8 @@ impl SettingsView {
          }
  
          let mut accepted_toggles = Vec::new();
@@ -14161,7 +14225,7 @@ index ff180fa..1718992 100644
          let mut consent_pending = false;
          match self.scope {
              SettingsScope::Global => {
-@@ -957,10 +1022,7 @@ impl SettingsView {
+@@ -958,10 +1023,7 @@ impl SettingsView {
                  ) {
                      *slot = saved.clone();
                  }
@@ -14173,7 +14237,7 @@ index ff180fa..1718992 100644
                      baseline
                          .get("plugins")
                          .cloned()
-@@ -968,7 +1030,7 @@ impl SettingsView {
+@@ -969,7 +1031,7 @@ impl SettingsView {
                  )?;
                  let staged_plugins = self.global_config.plugins.clone();
                  let plugin_edits = staged_plugins.iter().any(|(id, edited)| {
@@ -14182,7 +14246,7 @@ index ff180fa..1718992 100644
                      let base = baseline_plugins.get(id).unwrap_or(&default);
                      edited.enabled != base.enabled || edited.settings != base.settings
                  });
-@@ -981,8 +1043,23 @@ impl SettingsView {
+@@ -982,8 +1044,23 @@ impl SettingsView {
                  };
                  self.global_config = update_config(|c| -> anyhow::Result<Config> {
                      let before = serde_json::to_value(&c.plugins)?;
@@ -14208,7 +14272,7 @@ index ff180fa..1718992 100644
                      let mut fresh = serde_json::to_value(&*c)?;
                      let mut baseline = baseline.clone();
                      let mut edited = edited.clone();
-@@ -1068,8 +1145,11 @@ impl SettingsView {
+@@ -1069,8 +1146,11 @@ impl SettingsView {
          // wrote config wholesale, which a daemon never watches.
          if self.scope == SettingsScope::Global {
              let now_plugins = serde_json::to_value(&self.global_config.plugins).ok();
@@ -14222,7 +14286,7 @@ index ff180fa..1718992 100644
                  // The active set changed, so the virtual `plugin:<id>`
                  // settings sections may have too.
                  self.rebuild_fields();
-@@ -1079,16 +1159,24 @@ impl SettingsView {
+@@ -1080,16 +1160,24 @@ impl SettingsView {
              }
          }
  
@@ -14250,7 +14314,7 @@ index ff180fa..1718992 100644
          Ok(())
      }
  
-@@ -1166,6 +1254,8 @@ impl SettingsView {
+@@ -1167,6 +1255,8 @@ impl SettingsView {
                  scope_for_fields,
                  global_ref,
                  profile_ref,
@@ -14259,7 +14323,7 @@ index ff180fa..1718992 100644
              );
              for field in fields {
                  if field.is_section_header() {
-@@ -1228,34 +1318,84 @@ impl SettingsView {
+@@ -1229,34 +1319,84 @@ impl SettingsView {
      }
  }
  
@@ -14362,7 +14426,7 @@ index ff180fa..1718992 100644
          }
          let current = fresh.entry(id.clone()).or_default();
          if edited.enabled != base.enabled {
-@@ -1270,7 +1410,170 @@ fn merge_staged_plugins(
+@@ -1271,7 +1411,170 @@ fn merge_staged_plugins(
          );
          current.settings = serde_json::from_value(settings).expect("merged TOML settings");
      }
@@ -14534,7 +14598,7 @@ index ff180fa..1718992 100644
  }
  
  /// Report accepted enabled changes; removal is not an implicit enable.
-@@ -1383,7 +1686,10 @@ mod dirty_tracking_tests {
+@@ -1384,7 +1687,10 @@ mod dirty_tracking_tests {
          assert!(!reopened.global_config.telemetry.enabled);
          crate::session::update_config(|c| c.telemetry.enabled = true).unwrap();
          view.consent_saved();
@@ -14546,7 +14610,7 @@ index ff180fa..1718992 100644
          assert!(view.global_config.telemetry.enabled);
          reopened.consent_saved();
          assert!(reopened.global_config.telemetry.enabled);
-@@ -1481,10 +1787,17 @@ mod dirty_tracking_tests {
+@@ -1482,10 +1788,17 @@ mod dirty_tracking_tests {
      #[test]
      #[serial]
      fn resync_after_plugin_mutation_preserves_staged_edits() {
@@ -14567,7 +14631,7 @@ index ff180fa..1718992 100644
              a.source = Some("/fixture/a".into());
              a.grant = Some(crate::session::CapabilityGrant {
                  manifest_hash: "sha256:abc".into(),
-@@ -1494,20 +1807,19 @@ mod dirty_tracking_tests {
+@@ -1495,20 +1808,19 @@ mod dirty_tracking_tests {
              });
          })
          .unwrap();
@@ -14592,7 +14656,7 @@ index ff180fa..1718992 100644
              a.dismissed_update = Some("fresh-fingerprint".into());
              c.plugins.entry("b".to_string()).or_default().enabled = true;
          })
-@@ -1515,7 +1827,7 @@ mod dirty_tracking_tests {
+@@ -1516,7 +1828,7 @@ mod dirty_tracking_tests {
  
          view.resync_after_plugin_mutation();
  
@@ -14601,7 +14665,7 @@ index ff180fa..1718992 100644
          assert!(!a.enabled, "the staged toggle must survive the resync");
          assert_eq!(a.dismissed_update.as_deref(), Some("fresh-fingerprint"));
          assert!(
-@@ -1529,87 +1841,453 @@ mod dirty_tracking_tests {
+@@ -1530,87 +1842,453 @@ mod dirty_tracking_tests {
          assert!(view.has_changes, "the staged toggle keeps the view dirty");
      }
  

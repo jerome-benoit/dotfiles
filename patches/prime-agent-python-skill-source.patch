@@ -1,7 +1,7 @@
 # base: v0.10.10 (f607828c5d60fb5d49470f638a214855f30857ff)
 # prerequisites: none
 # intent: register selected Python skill sources together in the managed Nix interpreter.
-# upstream: https://github.com/PrimeIntellect-ai/prime-agent/discussions/3971; PR #4406 binds each skill to its source but imports and probes skills individually.
+# upstream: discussion #3971 remains open; PR #4406 (bb7321e5) is in v0.10.10 but does not enable cross-skill imports.
 # removal: remove when upstream resolves imports between selected non-project skills without installing them into the interpreter.
 diff --git a/crates/pa-core/src/kernel/bootstrap/mod.rs b/crates/pa-core/src/kernel/bootstrap/mod.rs
 --- a/crates/pa-core/src/kernel/bootstrap/mod.rs

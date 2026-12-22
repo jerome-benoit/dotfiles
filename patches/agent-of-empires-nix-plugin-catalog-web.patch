@@ -1,35 +1,22 @@
-# base: agent-of-empires/agent-of-empires 3740c0a4c28b7eab0390f0dd9db2150be4621889
+# base: agent-of-empires/agent-of-empires 6861a521753a5c74fa54724d277bbb71b620494d
 # prerequisites: no prior web patches; the running daemon needs agent-of-empires-nix-plugin-catalog.patch for catalog ownership and discovery badges.
 # intent: show Nix-managed plugin ownership and capability approval in the dashboard, and keep Marketplace discovery independent of the installed list.
 # removal: remove with agent-of-empires-nix-plugin-catalog.patch when upstream exposes package management in the dashboard.
-# issues: AoE #7573 (installed list revalidation), #7575 (iframe reload timeout).
 diff --git a/src/components/SettingsView.tsx b/src/components/SettingsView.tsx
-index 74f737df..45200e00 100644
+index 427f29f..e5c0f5e 100644
 --- a/src/components/SettingsView.tsx
 +++ b/src/components/SettingsView.tsx
-@@ -366,16 +366,17 @@ export function SettingsView({
-     setRevealView(shownView);
-     if (anchorRequest && anchorRequest.tab !== shownView) setAnchorRequest(null);
+@@ -369,7 +369,8 @@ export function SettingsView({
    }
--  const pluginList = usePluginList();
-+  // On wide screens /settings shows the remembered section beside its navigation.
-+  const wideViewport = useIsWideViewport();
-+  const phoneList = showList && !wideViewport;
-+  const pluginsVisible = activeTab === "plugins" && !phoneList;
+   const wideViewport = useIsWideViewport();
+   // Under the phone's section list a wide screen still shows the last page.
+-  const pluginList = usePluginList(activeTab === "plugins" && (!showList || wideViewport));
++  const pluginsVisible = activeTab === "plugins" && (!showList || wideViewport);
 +  const pluginList = usePluginList(pluginsVisible);
    const plugins = pluginList.data?.plugins;
    const pluginId = activeTab === "plugins" ? routePlugin : null;
    const openPlugin = pluginId === null ? undefined : plugins?.find((p) => p.id === pluginId);
-   // Empty until the list loads, unless the list this page was opened from named it.
-   const pluginName = openPlugin?.name ?? subPage?.label ?? (plugins ? pluginId : "");
-   const [profiles, setProfiles] = useState<ProfileInfo[]>([]);
--  // The phone's section list shows a short value on some rows; each loads only while that list is on screen.
--  const wideViewport = useIsWideViewport();
--  const phoneList = showList && !wideViewport;
-   const lastFocused = useRef<Element | null>(null);
-   const sidebarRef = useRef<HTMLElement>(null);
-   const sectionListRef = useRef<HTMLElement>(null);
-@@ -994,6 +995,8 @@ export function SettingsView({
+@@ -997,6 +998,8 @@ export function SettingsView({
          return (
            <PluginsSettings
              list={pluginList}
@@ -38,127 +25,8 @@ index 74f737df..45200e00 100644
              readOnly={cityhall}
              initialMarketplaceFilter={
                new URLSearchParams(window.location.search).get("marketplace") === "suggestions"
-diff --git a/src/components/plugin/PluginPageView.tsx b/src/components/plugin/PluginPageView.tsx
-index d3b7bde3..22f55fdb 100644
---- a/src/components/plugin/PluginPageView.tsx
-+++ b/src/components/plugin/PluginPageView.tsx
-@@ -222,10 +222,9 @@ export function PluginPageView({
-     refused?: boolean;
-   } | null>(null);
-   const [lost, setLost] = useState(false);
--  // Each keyed by its frame or attempt, so the next one starts hidden and unexpired.
-+  // Each keyed by its frame, so the next one starts hidden and unexpired.
-   const [loadedNonce, setLoadedNonce] = useState<string | null>(null);
--  const [stalledAttempt, setStalledAttempt] = useState<number | null>(null);
--  const stalled = stalledAttempt === attempt;
-+  const [stalledNonce, setStalledNonce] = useState<string | null>(null);
-   const frameRef = useRef<HTMLIFrameElement | null>(null);
-   // A frame's second load is a new document behind the same window, so it no longer holds the handshake.
-   const loads = useRef(0);
-@@ -242,12 +241,13 @@ export function PluginPageView({
-   const side: SplitSide = roomForBeside && besidePref ? "beside" : "below";
-   const ticket = page && minted?.url === page.url && minted.attempt === attempt ? minted : null;
-   const loaded = !!ticket && loadedNonce === ticket.nonce;
-+  const stalled = !!ticket && stalledNonce === ticket.nonce;
-   const revision = page?.revision;
-   // Without a revision the file could not be read, or the Daemon is an older one.
-   const pageUpdated = !!ticket?.revision && !!revision && ticket.revision !== revision;
-   // The split lives inside the framed page; an error in its place takes the session pane with it.
-   const framed = !lost && !stalled && !(pages !== null && !page) && ticket?.src !== null && !ticket?.refused;
--  const framing = framed && !!ticket?.src;
-+  const loadingNonce = framed && !loaded && ticket?.src ? ticket.nonce : null;
-   // Whether the page's openSession opens the split instead of leaving the page. The page is full size until it does.
-   const splitView = wide && !!page?.split_view && framed;
-   const shown = splitView ? selectedSessionId : null;
-@@ -387,15 +387,14 @@ export function PluginPageView({
-       cancelled = true;
-       // The ticket may work only once, so a plugin that comes back starts over.
-       setMinted(null);
--      setStalledAttempt(null);
-     };
-   }, [pageUrl, attempt]);
- 
-   useEffect(() => {
--    if (!framing || loaded) return;
--    const timer = setTimeout(() => setStalledAttempt(attempt), FRAME_LOAD_TIMEOUT_MS);
-+    if (loadingNonce === null) return;
-+    const timer = setTimeout(() => setStalledNonce(loadingNonce), FRAME_LOAD_TIMEOUT_MS);
-     return () => clearTimeout(timer);
--  }, [framing, loaded, attempt]);
-+  }, [loadingNonce]);
- 
-   // Installed before the frame exists, so a page's handshake cannot beat it.
-   useEffect(() => {
-diff --git a/src/components/plugin/__tests__/PluginPageView.test.tsx b/src/components/plugin/__tests__/PluginPageView.test.tsx
-index 433ad5f6..2825b158 100644
---- a/src/components/plugin/__tests__/PluginPageView.test.tsx
-+++ b/src/components/plugin/__tests__/PluginPageView.test.tsx
-@@ -114,10 +114,7 @@ function fakePort() {
-   return { port, request };
- }
- 
--async function openFrame(ui: ReactNode = <Host />) {
--  h.mint.mockResolvedValue(board.url);
--  const utils = render(ui);
--  const frame = (await screen.findByTestId("plugin-page-frame")) as HTMLIFrameElement;
-+function frameBridge(frame: HTMLIFrameElement) {
-   const win = frame.contentWindow!;
-   // jsdom's MessageEvent rejects foreign ports, so attach the transferred port after construction.
-   const send = (data: unknown, ports: unknown[] = [], source: Window | null = win) =>
-@@ -127,7 +124,14 @@ async function openFrame(ui: ReactNode = <Host />) {
-       window.dispatchEvent(event);
-     });
-   const nonce = new URL(frame.src).hash.slice(1);
--  return { ...utils, frame, send, nonce };
-+  return { send, nonce };
-+}
-+
-+async function openFrame(ui: ReactNode = <Host />) {
-+  h.mint.mockResolvedValue(board.url);
-+  const utils = render(ui);
-+  const frame = (await screen.findByTestId("plugin-page-frame")) as HTMLIFrameElement;
-+  return { ...utils, frame, ...frameBridge(frame) };
- }
- 
- beforeEach(() => {
-@@ -447,6 +451,35 @@ describe("PluginPageView", () => {
-     }
-   });
- 
-+  it("gives a bridge reload a full timeout even if the previous frame never loaded", async () => {
-+    vi.useFakeTimers();
-+    try {
-+      h.pages = [{ ...board, revision: "one" }];
-+      h.mint.mockResolvedValue(board.url);
-+      const { rerender } = view();
-+      await act(async () => {});
-+      const frame = screen.getByTestId("plugin-page-frame") as HTMLIFrameElement;
-+      const { send, nonce } = frameBridge(frame);
-+      const { port, request } = fakePort();
-+      await send({ aoeBridge: 1, id: "r", method: "ready", params: { nonce } }, [port]);
-+
-+      act(() => vi.advanceTimersByTime(14_000));
-+      h.pages = [{ ...board, revision: "two" }];
-+      rerender(<Host />);
-+      await request({ aoeBridge: 1, id: "n", method: "reload" });
-+
-+      const next = screen.getByTestId("plugin-page-frame");
-+      expect(next).not.toBe(frame);
-+      act(() => vi.advanceTimersByTime(14_999));
-+      expect(screen.getByTestId("plugin-page-frame")).toBe(next);
-+      act(() => vi.advanceTimersByTime(1));
-+      expect(screen.queryByTestId("plugin-page-frame")).toBeNull();
-+      expect(screen.getByText("This page did not load")).toBeTruthy();
-+    } finally {
-+      vi.useRealTimers();
-+    }
-+  });
-+
-   it("says so when the frame could not sign in, and Retry opens it with a new ticket", async () => {
-     const { send } = await openFrame();
-     await send({ aoeBridge: 1, id: 0, method: "signInFailed" });
 diff --git a/src/components/settings/PluginBadges.tsx b/src/components/settings/PluginBadges.tsx
-index 3718b03d..63f0302e 100644
+index 3718b03..63f0302 100644
 --- a/src/components/settings/PluginBadges.tsx
 +++ b/src/components/settings/PluginBadges.tsx
 @@ -13,7 +13,8 @@ export function PluginBadges({ plugin, update }: { plugin: PluginView; update: P
@@ -172,7 +40,7 @@ index 3718b03d..63f0302e 100644
            needs approval
          </span>
 diff --git a/src/components/settings/PluginDetailModal.tsx b/src/components/settings/PluginDetailModal.tsx
-index ea0f889e..96c75f79 100644
+index ea0f889..96c75f7 100644
 --- a/src/components/settings/PluginDetailModal.tsx
 +++ b/src/components/settings/PluginDetailModal.tsx
 @@ -22,11 +22,12 @@ interface Props {
@@ -198,7 +66,7 @@ index ea0f889e..96c75f79 100644
          <p className="text-meta text-text-secondary">
            Install in a terminal: <code>{installCommand}</code>
 diff --git a/src/components/settings/PluginJobProgressModal.tsx b/src/components/settings/PluginJobProgressModal.tsx
-index dbd8dc9e..535ed43c 100644
+index dbd8dc9..535ed43 100644
 --- a/src/components/settings/PluginJobProgressModal.tsx
 +++ b/src/components/settings/PluginJobProgressModal.tsx
 @@ -1,5 +1,6 @@
@@ -270,7 +138,7 @@ index dbd8dc9e..535ed43c 100644
  
    return (
 diff --git a/src/components/settings/PluginMarketplace.tsx b/src/components/settings/PluginMarketplace.tsx
-index beef3997..7de0e3d0 100644
+index beef399..7de0e3d 100644
 --- a/src/components/settings/PluginMarketplace.tsx
 +++ b/src/components/settings/PluginMarketplace.tsx
 @@ -1,19 +1,18 @@
@@ -378,7 +246,7 @@ index beef3997..7de0e3d0 100644
                  </div>
                );
 diff --git a/src/components/settings/PluginModal.tsx b/src/components/settings/PluginModal.tsx
-index 4d89022e..22fa8c1e 100644
+index 4d89022..22fa8c1 100644
 --- a/src/components/settings/PluginModal.tsx
 +++ b/src/components/settings/PluginModal.tsx
 @@ -133,6 +133,8 @@ function Commands({ label, commands, testId }: { label: string; commands: string
@@ -407,7 +275,7 @@ index 4d89022e..22fa8c1e 100644
        </ConfirmButton>
      </>
 diff --git a/src/components/settings/PluginPage.tsx b/src/components/settings/PluginPage.tsx
-index ef4644a5..a8e0cf5f 100644
+index ef4644a..a8e0cf5 100644
 --- a/src/components/settings/PluginPage.tsx
 +++ b/src/components/settings/PluginPage.tsx
 @@ -1,7 +1,8 @@
@@ -590,7 +458,7 @@ index ef4644a5..a8e0cf5f 100644
      </div>
    );
 diff --git a/src/components/settings/PluginRow.tsx b/src/components/settings/PluginRow.tsx
-index 2e70666c..bf976692 100644
+index 2e70666..bf97669 100644
 --- a/src/components/settings/PluginRow.tsx
 +++ b/src/components/settings/PluginRow.tsx
 @@ -10,6 +10,7 @@ interface Props {
@@ -629,7 +497,7 @@ index 2e70666c..bf976692 100644
            />
          </div>
 diff --git a/src/components/settings/PluginUpdateConsentModal.tsx b/src/components/settings/PluginUpdateConsentModal.tsx
-index 556a4cde..4399e1f5 100644
+index 556a4cd..4399e1f 100644
 --- a/src/components/settings/PluginUpdateConsentModal.tsx
 +++ b/src/components/settings/PluginUpdateConsentModal.tsx
 @@ -10,6 +10,7 @@ interface Props {
@@ -658,7 +526,7 @@ index 556a4cde..4399e1f5 100644
            cancelTestId="plugin-update-decline"
            onCancel={() => (needsConsent ? onDecline?.() : closeIfIdle())}
 diff --git a/src/components/settings/PluginsSettings.tsx b/src/components/settings/PluginsSettings.tsx
-index 322a5f13..5cfc2d55 100644
+index 322a5f1..5cfc2d5 100644
 --- a/src/components/settings/PluginsSettings.tsx
 +++ b/src/components/settings/PluginsSettings.tsx
 @@ -1,10 +1,26 @@
@@ -1325,7 +1193,7 @@ index 322a5f13..5cfc2d55 100644
              tone="danger"
            >
 diff --git a/src/components/settings/__tests__/PluginsSettings.test.tsx b/src/components/settings/__tests__/PluginsSettings.test.tsx
-index cce6edb1..afed29e9 100644
+index 6f71b77..d4821e2 100644
 --- a/src/components/settings/__tests__/PluginsSettings.test.tsx
 +++ b/src/components/settings/__tests__/PluginsSettings.test.tsx
 @@ -1,13 +1,17 @@
@@ -1333,9 +1201,9 @@ index cce6edb1..afed29e9 100644
  
  import { beforeEach, describe, expect, it, vi } from "vitest";
 -import { useState } from "react";
--import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+-import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 +import { StrictMode, useState } from "react";
-+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
++import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
  
  import type {
 +  DiscoverResult,
@@ -1473,7 +1341,26 @@ index cce6edb1..afed29e9 100644
    );
  }
  
-@@ -204,6 +250,56 @@ describe("installed plugins", () => {
+@@ -183,13 +229,16 @@ describe("installed plugins", () => {
+ 
+   it("a read still on its way when a toggle lands does not bring back the old list", async () => {
+     api.fetchPlugins.mockResolvedValueOnce(list([EXAMPLE]));
+-    const { result } = renderHook(() => usePluginList());
++    const { result } = renderHook(() => usePluginList(true));
+     await waitFor(() => expect(result.current.data).not.toBeNull());
+     const old = Promise.withResolvers<PluginListResponse>();
+     api.fetchPlugins.mockReturnValueOnce(old.promise);
+     let read: Promise<unknown> = Promise.resolve();
+     act(() => void (read = result.current.reload()));
+-    act(() => result.current.setData(list([{ ...EXAMPLE, enabled: true }])));
++    act(() => {
++      const request = result.current.beginToggle();
++      result.current.commitToggle(list([{ ...EXAMPLE, enabled: true }]), request);
++    });
+     await act(async () => {
+       old.resolve(list([EXAMPLE]));
+       await read;
+@@ -220,6 +269,56 @@ describe("installed plugins", () => {
      expect(screen.getByTestId("plugin-aoe.status")).toBeTruthy();
    });
  
@@ -1530,7 +1417,7 @@ index cce6edb1..afed29e9 100644
    it("disabling the Web dashboard plugin asks first; only Turn off sends the request", async () => {
      const web = { ...STATUS, id: "aoe.web", name: "Web Dashboard" };
      renderWith([web]);
-@@ -239,6 +335,30 @@ describe("installed plugins", () => {
+@@ -255,6 +354,30 @@ describe("installed plugins", () => {
      await waitFor(() => expect(on()).toBe(true));
      expect(api.setPluginEnabled).toHaveBeenLastCalledWith("aoe.web", true);
    });
@@ -1561,7 +1448,7 @@ index cce6edb1..afed29e9 100644
  });
  
  describe("detail modal", () => {
-@@ -258,21 +378,26 @@ describe("detail modal", () => {
+@@ -274,21 +397,26 @@ describe("detail modal", () => {
  });
  
  describe("updates", () => {
@@ -1602,7 +1489,7 @@ index cce6edb1..afed29e9 100644
    const consentPreview = (over: Record<string, unknown> = {}): PluginUpdatePreviewResult =>
      ({
        kind: "ok",
-@@ -314,6 +439,50 @@ describe("updates", () => {
+@@ -330,6 +458,50 @@ describe("updates", () => {
      await click("plugin-update-example.plugin");
    }
  
@@ -1653,7 +1540,7 @@ index cce6edb1..afed29e9 100644
    it("a consent-required update discloses the new access and changelog, then applies pinned to its fingerprint", async () => {
      await openReview(consentPreview());
      await waitFor(() => expect(api.previewPluginUpdate).toHaveBeenCalledWith("example.plugin"));
-@@ -446,6 +615,81 @@ describe("marketplace", () => {
+@@ -462,6 +634,81 @@ describe("marketplace", () => {
      await waitFor(() => expect(screen.queryByTestId("plugin-install-consent-modal")).toBeNull());
      await screen.findByTestId("plugin-job-modal");
    });
@@ -1735,7 +1622,7 @@ index cce6edb1..afed29e9 100644
    it("discloses plugin agent commands when they are the only install access", async () => {
      if (installConsent.kind !== "ok") throw new Error("expected an install consent fixture");
      api.previewPluginInstall.mockResolvedValue({
-@@ -474,41 +718,715 @@ describe("marketplace", () => {
+@@ -490,41 +737,715 @@ describe("marketplace", () => {
    });
  });
  
@@ -2467,7 +2354,7 @@ index cce6edb1..afed29e9 100644
 +  });
  });
 diff --git a/src/components/settings/pluginFlows.ts b/src/components/settings/pluginFlows.ts
-index ab3a9c1a..0e2796f6 100644
+index e64b605..0e2796f 100644
 --- a/src/components/settings/pluginFlows.ts
 +++ b/src/components/settings/pluginFlows.ts
 @@ -1,4 +1,4 @@
@@ -2489,12 +2376,12 @@ index ab3a9c1a..0e2796f6 100644
    plugin: PluginView;
    fromVersion: string;
    toVersion: string;
-@@ -34,40 +39,169 @@ interface UpdateReview {
+@@ -34,52 +39,169 @@ interface UpdateReview {
    fingerprint: string;
  }
  
--/** The installed plugins; `data` is null until they load. */
--export function usePluginList() {
+-/** The installed plugins; `data` is null until they load. Read once at mount, and again each time `shown` turns true. */
+-export function usePluginList(shown = true) {
 +type ListObserver = (next: PluginListResponse, fromJob: boolean) => void;
 +
 +export interface PluginList {
@@ -2513,6 +2400,9 @@ index ab3a9c1a..0e2796f6 100644
 +export function usePluginList(pluginsVisible: boolean): PluginList {
    const [data, setData] = useState<PluginListResponse | null>(null);
    const [error, setError] = useState<string | null>(null);
+-  const asked = useRef(false);
+-  // Moved on by each read and each write, so an answer older than either is dropped.
+-  const latest = useRef(0);
 +  const [visible, setVisible] = useState(pluginsVisible);
 +  const [generation, setGeneration] = useState(0);
 +  const [validatedGeneration, setValidatedGeneration] = useState(-1);
@@ -2531,7 +2421,9 @@ index ab3a9c1a..0e2796f6 100644
 +  const reconciliation = useRef<{ pending: Promise<void> | null; queued: boolean }>({ pending: null, queued: false });
  
 -  const reload = useCallback(async () => {
+-    const read = ++latest.current;
 -    const next = await fetchPlugins();
+-    if (read !== latest.current) return next;
 -    if (next) setData(next);
 -    setError(next ? null : "Failed to load plugins.");
 -    return next;
@@ -2614,21 +2506,27 @@ index ab3a9c1a..0e2796f6 100644
    }, []);
  
    useEffect(() => {
+-    if (asked.current && !shown) return;
 -    // Deferred so the effect body does not set state synchronously.
 -    const timer = setTimeout(() => {
+-      asked.current = true;
 -      void reload();
 -    }, 0);
 +    // Load once for Settings search, then revalidate on entry to Plugins.
 +    if (!pluginsVisible && requests.current.latestRead !== 0) return;
 +    const timer = setTimeout(() => void reload(), 0);
      return () => clearTimeout(timer);
--  }, [reload]);
+-  }, [reload, shown]);
 +  }, [pluginsVisible, reload, generation]);
  
--  return { data, setData, error, setError, reload };
+-  const commit = useCallback((next: PluginListResponse) => {
+-    latest.current += 1;
+-    setData(next);
+-  }, []);
 +  const retryValidation = () => setGeneration((current) => current + 1);
 +  const validated = validatedGeneration === generation;
-+
+ 
+-  return { data, setData: commit, error, setError, reload };
 +  return { data, error, validated, retryValidation, reload, beginToggle, commitToggle, afterJobRefresh, subscribe };
  }
  
@@ -2674,7 +2572,7 @@ index ab3a9c1a..0e2796f6 100644
    const clearBadge = (id: string) =>
      setUpdates((u) => {
        const next = { ...u };
-@@ -76,12 +210,19 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -88,12 +210,19 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
      });
  
    const check = async () => {
@@ -2695,7 +2593,7 @@ index ab3a9c1a..0e2796f6 100644
        } else {
          setUpdates({});
          setError(res.message);
-@@ -92,10 +233,13 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -104,10 +233,13 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
    };
  
    const preview = async (plugin: PluginView) => {
@@ -2710,7 +2608,7 @@ index ab3a9c1a..0e2796f6 100644
        if (res.kind !== "ok") {
          setError(res.message);
          return;
-@@ -107,6 +251,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -119,6 +251,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
          clearBadge(plugin.id);
        } else if (p.kind === "safe_update") {
          setReview({
@@ -2718,7 +2616,7 @@ index ab3a9c1a..0e2796f6 100644
            plugin,
            fromVersion: plugin.version,
            toVersion: p.to_version,
-@@ -116,6 +261,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -128,6 +261,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
          });
        } else {
          setReview({
@@ -2726,7 +2624,7 @@ index ab3a9c1a..0e2796f6 100644
            plugin,
            fromVersion: p.consent.from_version,
            toVersion: p.consent.to_version,
-@@ -125,7 +271,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -137,7 +271,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
          });
        }
      } finally {
@@ -2735,7 +2633,7 @@ index ab3a9c1a..0e2796f6 100644
      }
    };
  
-@@ -139,33 +285,39 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -151,33 +285,39 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
      }
    };
  
@@ -2787,7 +2685,7 @@ index ab3a9c1a..0e2796f6 100644
      check,
      preview,
      approve,
-@@ -177,8 +329,47 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -189,8 +329,47 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
  /** The `gh:owner/repo` source taken from a discovery row's install command. */
  export const sourceFromCommand = (command: string) => command.replace(/^.*\binstall\s+/, "").trim();
  
@@ -2836,7 +2734,7 @@ index ab3a9c1a..0e2796f6 100644
    const [query, setQuery] = useState("");
    const [suggestionsOnly, setSuggestionsOnly] = useState(initialSuggestionsOnly);
    const [results, setResults] = useState<PluginDiscoveryResult[] | null>(null);
-@@ -189,21 +380,74 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+@@ -201,21 +380,74 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
    const [installBusy, setInstallBusy] = useState(false);
    const [installError, setInstallError] = useState<string | null>(null);
  
@@ -2923,7 +2821,7 @@ index ab3a9c1a..0e2796f6 100644
  
    /** Resolves `true` when the preview opened a consent. */
    const install = async (source: string): Promise<boolean> => {
-@@ -249,7 +493,10 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+@@ -261,7 +493,10 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
      consent,
      installBusy,
      installError,
@@ -2936,7 +2834,7 @@ index ab3a9c1a..0e2796f6 100644
      approveInstall,
      closeConsent: () => setConsent(null),
 diff --git a/src/lib/api.test.ts b/src/lib/api.test.ts
-index 6b2c2f27..8c3ba4c1 100644
+index 6b2c2f2..8c3ba4c 100644
 --- a/src/lib/api.test.ts
 +++ b/src/lib/api.test.ts
 @@ -61,6 +61,7 @@ const skill = {
@@ -2996,7 +2894,7 @@ index 6b2c2f27..8c3ba4c1 100644
    const rows = (mcpAccess?: string) => runtimeJson({ sessions: [{ id: "s1", mcp_access: mcpAccess }] });
  
 diff --git a/src/lib/api.ts b/src/lib/api.ts
-index d4cbc387..386bd0e8 100644
+index 41471fa..68c96fa 100644
 --- a/src/lib/api.ts
 +++ b/src/lib/api.ts
 @@ -851,6 +851,11 @@ export interface PluginView {
@@ -3032,7 +2930,7 @@ index d4cbc387..386bd0e8 100644
    /** The featured index marks the manifest as declaring `[suggestions]`. */
    suggestions: boolean;
    install_command: string;
-@@ -1215,9 +1223,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
+@@ -1224,9 +1232,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
   *  remote moved since the preview) surfaces as a failed job, which the UI
   *  recovers from by re-previewing. */
  export async function applyPluginUpdate(id: string, expectedFingerprint: string | null): Promise<PluginJobStartResult> {
@@ -3046,7 +2944,7 @@ index d4cbc387..386bd0e8 100644
  }
  
  /** Structured install disclosure (`POST /api/plugins/install/preview`),
-@@ -1267,28 +1276,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
+@@ -1276,28 +1285,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
   *  read_only / elevation_required is handled by the fetch interceptor). */
  export type PluginJobStartResult = { kind: "ok"; jobId: string } | { kind: "error"; message: string };
  
@@ -3120,7 +3018,7 @@ index d4cbc387..386bd0e8 100644
  
  /** A lifecycle job's status, mirroring the Rust `PluginJobStatus` tag. */
 diff --git a/tests/coverage-matrix.json b/tests/coverage-matrix.json
-index 7379ab43..0012c62b 100644
+index 09dedbf..e06c3fd 100644
 --- a/tests/coverage-matrix.json
 +++ b/tests/coverage-matrix.json
 @@ -107,6 +107,14 @@
@@ -3138,7 +3036,7 @@ index 7379ab43..0012c62b 100644
      {
        "id": "trash.unfinished-recovery",
        "kind": "live-playwright",
-@@ -7076,6 +7084,7 @@
+@@ -7147,6 +7155,7 @@
        "kind": "vitest",
        "risk": "high",
        "specs": ["src/components/settings/__tests__/PluginsSettings.test.tsx"],
@@ -3146,7 +3044,7 @@ index 7379ab43..0012c62b 100644
        "components": [
          "web/src/components/settings/PluginsSettings.tsx",
          "web/src/components/settings/PluginDetailModal.tsx",
-@@ -7083,7 +7092,9 @@
+@@ -7154,7 +7163,9 @@
          "web/src/components/settings/PluginInstallConsentModal.tsx",
          "web/src/components/settings/PluginJobProgressModal.tsx",
          "web/src/components/settings/PluginIdentityIcon.tsx",
@@ -3158,7 +3056,7 @@ index 7379ab43..0012c62b 100644
          "web/src/components/settings/pluginFlows.ts",
          "web/src/components/settings/PluginModal.tsx"
 diff --git a/tests/settings-dialog-escape.spec.ts b/tests/settings-dialog-escape.spec.ts
-index 23a48018..6862bac8 100644
+index 23a4801..6862bac 100644
 --- a/tests/settings-dialog-escape.spec.ts
 +++ b/tests/settings-dialog-escape.spec.ts
 @@ -18,6 +18,9 @@ const EXAMPLE = {
