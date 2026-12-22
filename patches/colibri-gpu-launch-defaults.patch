@@ -1,7 +1,7 @@
 # base: JustVugg/colibri 3f367b9bd0b426db1856948c0df94219e1b1a0b7
 # prerequisites: none
 # intent: choose backend-specific launcher defaults after resolving the effective backend.
-# issues: PR #3238 (8f92aaf1) is merged but absent from 3f367b9b; #3244, PR #3245 and #3246 remain open.
+# issues: PR #3238 (8f92aaf1) is merged but absent from 3f367b9b; https://github.com/JustVugg/colibri/pull/3238#issuecomment-7414268359 (tier opt-outs and OpenMP profile precedence); #3244, PR #3245 and #3246 remain open.
 # removal: require backend selection before defaults, profile precedence, tier opt-outs, engine-owned V4 cache sizing, strict V4 validation, and unchanged OpenMP team and probe defaults. Keep the launcher regressions wired into the package check.
 diff --git a/c/coli b/c/coli
 index e1fb15a..02c15ed 100755
