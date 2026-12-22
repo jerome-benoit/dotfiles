@@ -2,7 +2,6 @@
 # prerequisites: caveman-nix-managed-install.patch
 # intent: separate closure-local execution from durable profile registrations and migrate active journal paths.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/863 managed capability context, not an exact generic bug fix.
-# issues: https://github.com/jerome-benoit/dotfiles/issues/264 historical durability contract.
 # removal: remove when all durable registrations and active journal commands use lexical profile paths while ephemeral execution remains closure-local.
 diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
 --- a/packages/cli/src/index.ts

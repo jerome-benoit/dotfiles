@@ -133,6 +133,33 @@ index 66f3c606..fbd20f82 100644
  
  
  # ── collect_retired_media and collect_retired_spillover ──────────────────────
+@@ -398,6 +400,26 @@
+     assert [value["path"] for _key, value in store.admissions.retired_candidates("media")] == [refs["mentioned.png"]["path"]]
+ 
+ 
++def test_unlink_unheld_keeps_file_when_alias_lookup_fails(tmp_path, monkeypatch):
++    import gateway.session_ingress_media as media
++    from gateway.session_ingress_media import native_inputs_root
++
++    root = native_inputs_root()
++    path = root / ("c" * 64) / "alias-error.png"
++    path.parent.mkdir(parents=True)
++    path.write_bytes(b"x")
++    reference = {"path": str(path), "sha256": path.parent.name, "size": 1}
++    failures = []
++
++    def fail_alias_lookup(_path):
++        raise OSError("alias inspection failed")
++
++    monkeypatch.setattr(media, "_short_path", fail_alias_lookup)
++    assert media._unlink_unheld([reference], set(), set(), set(), lambda: failures.append("retry")) == 0
++    assert path.read_bytes() == b"x"
++    assert failures == ["retry"]
++
++
+ def test_collect_retired_spillover_unlinks_unreferenced_archives(backend, scope_a, tmp_path, monkeypatch):
+     store = backend.open(scope_a)
+     spill = tmp_path / "cache" / "spillover"
 diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_session_prune_cleanup.py
 index 872f7dd6..3e26d089 100644
 --- a/tests/gateway/test_session_prune_cleanup.py

@@ -1,6 +1,7 @@
 # base: anomalyco/opencode 31de42deeee6f506fd221b730a59aa327bd6bdfa
 # prerequisites: set OPENCODE_NIX_STORE_DIR at compile time for Nix-managed Linux bundles.
 # intent: retain the stage of an adopted CLI when its wrapper execs into the Nix store.
+# upstream: PR #71673 (90eb86e0) is in 31de42de for stage fingerprinting; adopted-wrapper cleanup remains local.
 # removal: remove when Linux cleanup preserves adopted wrapped stages even when /proc/PID/exe points to the underlying CLI in the store.
 --- a/apps/desktop/src/workspace/servers/sidecar/cli.rs
 +++ b/apps/desktop/src/workspace/servers/sidecar/cli.rs

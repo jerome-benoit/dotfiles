@@ -364,6 +364,9 @@ pkgs.runCommand "check-hermes-agent"
         "tools/test_hermes_subprocess_env.py": [
             "TestInternalDynamicSecrets::test_osc7577_token_scrubbed_from_subprocesses",
         ],
+        "contracts/housekeeping/test_session_retention.py": [
+            "test_unlink_unheld_keeps_file_when_alias_lookup_fails",
+        ],
         "test_session_retention.py": [
             "test_removing_many_sessions_lists_the_transcript_directory_once",
             "test_retry_acknowledges_impossible_legacy_snapshot",
@@ -422,6 +425,7 @@ pkgs.runCommand "check-hermes-agent"
             "agent/__init__.py",
             "agent/prompt_cache_lifecycle/__init__.py",
             "agent/test_run_agent.py",
+            "contracts/_scopes.py",
             "contracts/_reference/housekeeping/maintenance.py",
             "contracts/housekeeping/test_session_retention.py",
             "hermes_cli/test_auth_nous_provider.py",

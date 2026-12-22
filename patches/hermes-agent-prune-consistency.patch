@@ -98,7 +98,8 @@ index cc3542b8..f18dfd6f 100644
      identity keeps; the count."""
      released = 0
 @@ -731,14 +744,19 @@ def _unlink_unheld(references, held, identities, touched):
-                 if alias := short_media_path(path):
+-                if alias := short_media_path(path):
++                if alias := _short_path(path):
                      alias.unlink(missing_ok=True)
                  path.unlink()
 -            released += 1
@@ -106,7 +107,7 @@ index cc3542b8..f18dfd6f 100644
 -        except (OSError, ValueError):
 +        except FileNotFoundError:
              continue
-+        except (OSError, ValueError):
++        except (OSError, ValueError, RuntimeError, NotImplementedError):
 +            if on_failure is not None:
 +                on_failure()
 +            continue
