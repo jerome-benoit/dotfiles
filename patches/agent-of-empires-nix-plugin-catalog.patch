@@ -11542,7 +11542,7 @@ index 48a01999bef77c1ee886d994a7f56e77d3ec8172..6d0c016fdd03297f17a7aef4dee2eb14
          self.theme_palette_mode = palette_mode;
          self.needs_redraw = true;
 diff --git a/src/tui/dialogs/plugin_manager.rs b/src/tui/dialogs/plugin_manager.rs
-index 5ab8f2f26509dce5a3ced5bfb2b49df03359a9f1..98c8553acbea2f080190e3027596d7d02d58d162 100644
+index 5ab8f2f26509dce5a3ced5bfb2b49df03359a9f1..ba398f1eb10e01f2736eba954f07353522472aa1 100644
 --- a/src/tui/dialogs/plugin_manager.rs
 +++ b/src/tui/dialogs/plugin_manager.rs
 @@ -5,23 +5,26 @@
@@ -12013,6 +12013,15 @@ index 5ab8f2f26509dce5a3ced5bfb2b49df03359a9f1..98c8553acbea2f080190e3027596d7d0
          match key.code {
              KeyCode::Char('y') | KeyCode::Enter => {
                  self.start_apply(review.id, Some(review.fingerprint));
+@@ -854,7 +1062,7 @@ impl PluginManagerDialog {
+             .and_then(|result| result.map_err(|error| format!("{error:#}")));
+             let result = match approval {
+                 Err(error) => Err(error),
+-                Ok(()) => Ok(match crate::plugin::install::restart_worker_live(&id).await {
++                Ok(()) => Ok(match crate::plugin::install::refresh_worker_live(&id).await {
+                     LiveRestart::Daemon => format!("Approved {id}; daemon refreshed."),
+                     LiveRestart::NoDaemon => {
+                         format!("Approved {id} locally; restart a running daemon to apply it.")
 @@ -876,8 +1084,7 @@ impl PluginManagerDialog {
          let Some(row) = self.rows.get(self.selected) else {
              return;
