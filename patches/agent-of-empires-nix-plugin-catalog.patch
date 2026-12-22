@@ -1,7 +1,6 @@
 # base: agent-of-empires/agent-of-empires 6861a521753a5c74fa54724d277bbb71b620494d
 # prerequisites: apply agent-of-empires-serve-url-safety.patch first.
 # intent: load read-only Nix-managed plugins and their pinned capability grants without overriding manual installations.
-# upstream: https://github.com/agent-of-empires/agent-of-empires/issues/7393; PR #7567 is included in this base but does not replace Nix native-launch attestation.
 # removal: drop the Nix OMP launch adapters when upstream provides equivalent native-launch attestation and wrapped-command resolution for Nix-managed plugins.
 diff --git a/aoe-daemon-client/src/error.rs b/aoe-daemon-client/src/error.rs
 index 6ed581f..794e78a 100644

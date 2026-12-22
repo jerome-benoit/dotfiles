@@ -2,7 +2,6 @@
 # prerequisites: no prior web patches; the running daemon needs agent-of-empires-nix-plugin-catalog.patch for catalog ownership and discovery badges.
 # intent: show Nix-managed plugin ownership and capability approval in the dashboard, and keep Marketplace discovery independent of the installed list.
 # removal: remove with agent-of-empires-nix-plugin-catalog.patch when upstream exposes package management in the dashboard.
-# upstream: AoE PR #7598 and #7599 are included in this base; only catalog-specific adaptations remain.
 diff --git a/src/components/SettingsView.tsx b/src/components/SettingsView.tsx
 index 427f29f..e5c0f5e 100644
 --- a/src/components/SettingsView.tsx

@@ -233,6 +233,8 @@ pkgs.runCommand "check-hermes-agent"
       pkgs.python3
       pkgs.coreutils
     ];
+    # The warmer race regressions bind a loopback HTTP server.
+    __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
     setup = smokeActivation.hermesAgentSetup.data;
     environment = smokeActivation.hermesAgentEnvironment.data;
     passAsFile = [

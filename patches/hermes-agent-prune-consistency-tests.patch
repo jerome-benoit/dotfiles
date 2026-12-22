@@ -1,7 +1,6 @@
 # base: NousResearch/hermes-agent b938355219d76359b5a86d3a5622ca0b523dcf6b
 # prerequisites: none (applied to the check source, not the wheel)
 # intent: verify prune and request-dump cleanup against the patched Python package.
-# upstream: https://github.com/NousResearch/hermes-agent/pull/164679 partially addresses the runtime behavior.
 # removal: keep the regressions active until equivalent upstream tests run against the installed package.
 diff --git a/tests/agent/test_run_agent.py b/tests/agent/test_run_agent.py
 index 3c232265..c73cf027 100644
