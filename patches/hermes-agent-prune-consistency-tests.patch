@@ -133,7 +133,7 @@ index 66f3c606..fbd20f82 100644
  
  
  # ── collect_retired_media and collect_retired_spillover ──────────────────────
-@@ -398,6 +400,26 @@
+@@ -398,6 +400,41 @@
      assert [value["path"] for _key, value in store.admissions.retired_candidates("media")] == [refs["mentioned.png"]["path"]]
  
  
@@ -155,6 +155,21 @@ index 66f3c606..fbd20f82 100644
 +    assert media._unlink_unheld([reference], set(), set(), set(), lambda: failures.append("retry")) == 0
 +    assert path.read_bytes() == b"x"
 +    assert failures == ["retry"]
++
++
++def test_unlink_unheld_removes_file_when_alias_parent_is_not_a_directory(tmp_path):
++    from gateway.session_ingress_media import _unlink_unheld
++
++    path = tmp_path / "native" / ("c" * 64) / "attachment.png"
++    path.parent.mkdir(parents=True)
++    path.write_bytes(b"x")
++    (tmp_path / "files").touch()
++    reference = {"path": str(path), "sha256": path.parent.name, "size": 1}
++    failures = []
++
++    assert _unlink_unheld([reference], set(), set(), set(), lambda: failures.append("retry")) == 1
++    assert not path.exists()
++    assert not failures
 +
 +
  def test_collect_retired_spillover_unlinks_unreferenced_archives(backend, scope_a, tmp_path, monkeypatch):

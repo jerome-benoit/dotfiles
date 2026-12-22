@@ -366,6 +366,7 @@ pkgs.runCommand "check-hermes-agent"
         ],
         "contracts/housekeeping/test_session_retention.py": [
             "test_unlink_unheld_keeps_file_when_alias_lookup_fails",
+            "test_unlink_unheld_removes_file_when_alias_parent_is_not_a_directory",
         ],
         "test_session_retention.py": [
             "test_removing_many_sessions_lists_the_transcript_directory_once",

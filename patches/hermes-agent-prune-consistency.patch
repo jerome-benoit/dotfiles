@@ -67,6 +67,15 @@ index cc3542b8..f18dfd6f 100644
  from contextvars import ContextVar
  import hashlib
  import json
+@@ -445,7 +445,7 @@ def _short_path(path, *, publish=False):
+         try:
+             if _file_identity(alias) == source_id:
+                 return alias
+-        except (FileNotFoundError, ValueError):
++        except (FileNotFoundError, NotADirectoryError, ValueError):
+             continue
+     return None
+ 
 @@ -708,12 +708,25 @@ def collect_unheld_api_images(store):
          return 0
  
