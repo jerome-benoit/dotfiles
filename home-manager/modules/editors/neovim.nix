@@ -9,6 +9,7 @@
 let
   cfg = config.modules.editors.neovim;
 
+  opencode = config.modules.development.opencode;
   opencodeBridgeDirectory = "${config.home.profileDirectory}/share/opencode-neovim";
   opencodeBridgePackage = pkgs.writeTextDir "share/opencode-neovim/tui.js" (
     builtins.readFile ./opencode-neovim/tui.js
@@ -382,8 +383,13 @@ let
 
   nvimOpencodeConfig = lib.optionalString cfg.plugins.opencode.enable ''
     -- OpenCode AI Integration
-    -- The TUI starts or reuses the daemon; opencode.nvim reads its service registry.
-    local opencode_cmd = "opencode"
+    -- Use the pinned CLI for this terminal even if the ordinary CLI is overridden.
+    local opencode_cmd = { ${
+      if opencode.neovimPackage == null then
+        "nil"
+      else
+        builtins.toJSON (lib.getExe opencode.neovimPackage)
+    } }
     local function opencode_prepare_plugin()
       local root = vim.env.OPENCODE_CONFIG_DIR
       if not root or root == "" then
@@ -417,18 +423,50 @@ let
       { "opc", "prompt.clear", "Prompt: Clear" },
       { "oc", "agent.cycle", "Cycle agent" },
     }
-    local opencode_terminal_opts = {
-      env = {
-        NVIM_OPENCODE_COMMANDS = vim.json.encode(vim.tbl_map(function(action) return action[2] end, opencode_actions)),
-      },
-      win = {
-        position = "right",
-        enter = false,
-      },
-    }
+    local opencode_commands = vim.json.encode(vim.tbl_map(function(action) return action[2] end, opencode_actions))
+    -- Keep one terminal per editor. Snacks keys terminals by cwd, count and env.
+    local opencode_terminal
+    local function opencode_get_terminal()
+      if opencode_terminal and opencode_terminal:buf_valid() then
+        local channel = vim.bo[opencode_terminal.buf].channel
+        if channel > 0 and vim.fn.jobwait({ channel }, 0)[1] == -1 then
+          return opencode_terminal, channel
+        end
+      end
+    end
+
     local opencode_toggle = function()
+      local terminal = opencode_get_terminal()
+      if terminal then
+        terminal:toggle()
+        return
+      end
+      if opencode_terminal and opencode_terminal:buf_valid() then
+        opencode_terminal:close()
+      end
+      opencode_terminal = nil
+
+      local editor = require("opencode.editor")
+      local ok, started = pcall(editor.start)
+      if not ok or not started or not editor.lock_path then
+        local reason = ok and (editor.last_error or "editor lock unavailable") or tostring(started)
+        vim.notify("Cannot start managed OpenCode: " .. reason, vim.log.levels.ERROR)
+        return
+      end
+
       opencode_prepare_plugin()
-      require("snacks.terminal").toggle(opencode_cmd, opencode_terminal_opts)
+      opencode_terminal = require("snacks.terminal").open(opencode_cmd, {
+        cwd = vim.fn.getcwd(0),
+        env = {
+          NVIM_OPENCODE_COMMANDS = opencode_commands,
+          OPENCODE_EDITOR_LOCK_PATH = editor.lock_path,
+          OPENCODE_EDITOR_LOCK_PID = tostring(vim.fn.getpid()),
+        },
+        win = {
+          position = "right",
+          enter = false,
+        },
+      })
     end
 
     vim.keymap.set("n", "<leader>ot", opencode_toggle, { desc = "OpenCode: Toggle terminal", silent = true })
@@ -439,13 +477,12 @@ let
     -- Route actions to this terminal's selected session and draft.
     for index, action in ipairs(opencode_actions) do
       vim.keymap.set("n", "<leader>" .. action[1], function()
-        local terminal = require("snacks.terminal").get(opencode_cmd, vim.tbl_extend("force", opencode_terminal_opts, { create = false }))
+        local terminal, channel = opencode_get_terminal()
         if not terminal then
           vim.notify("Open OpenCode with <leader>ot first", vim.log.levels.ERROR)
           return
         end
-        local channel = vim.bo[terminal.buf].channel
-        if not vim.b[terminal.buf].opencode_ready or vim.fn.jobwait({ channel }, 0)[1] ~= -1 then
+        if not vim.b[terminal.buf].opencode_ready then
           vim.notify("OpenCode terminal is not ready", vim.log.levels.ERROR)
           return
         end
@@ -543,8 +580,12 @@ in
         message = "neovim: theme family '${theme.family}' not found. Available: ${builtins.concatStringsSep ", " (builtins.attrNames nvimThemePlugins)}";
       }
       {
-        assertion = cfg.plugins.opencode.enable -> config.modules.development.opencode.enable;
+        assertion = cfg.plugins.opencode.enable -> opencode.enable;
         message = "neovim: opencode module must be enabled (set modules.development.opencode.enable = true)";
+      }
+      {
+        assertion = cfg.plugins.opencode.enable -> opencode.neovimPackage != null;
+        message = "neovim: the pinned OpenCode package required for managed editor pairing is unavailable";
       }
     ];
 
@@ -580,10 +621,7 @@ in
       ]
       ++ lib.optionals cfg.plugins.opencode.enable (
         # The plugin uses curl for HTTP requests and SSE events.
-        [ pkgs.curl ]
-        ++ lib.optional (
-          config.modules.development.opencode.opencodePackage != null
-        ) config.modules.development.opencode.opencodePackage
+        [ pkgs.curl ] ++ lib.optional (opencode.opencodePackage != null) opencode.opencodePackage
       );
 
       initLua = nvimLuaConfig;

@@ -1,0 +1,135 @@
+# base: anomalyco/opencode 11c56528996f4b74705e9bcaf8dae9c6f9f32a80
+# intent: pair a managed Neovim TUI with its own authenticated editor lock, not the newest workspace lock.
+# removal: replace the Neovim launch environment and drop this patch when OpenCode can pin an authenticated editor lock without discovery fallback.
+--- a/packages/tui/src/context/editor.ts
++++ b/packages/tui/src/context/editor.ts
+@@ -5,6 +5,8 @@
+ import { useTuiPaths } from "./runtime"
+ import { createSimpleContext } from "./helper"
+ import { editorIntegration } from "../editor"
++import { readEditorLock } from "../editor-lock"
++import { useToast } from "../ui/toast"
+ 
+ const MCP_PROTOCOL_VERSION = "2025-11-25"
+ 
+@@ -118,7 +120,22 @@
+     const parsedPort = value ? Number.parseInt(value, 10) : undefined
+     const port =
+       parsedPort && Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : undefined
+-    const zedTerminal = process.env.ZED_TERM === "true" || process.env.TERM_PROGRAM?.toLowerCase() === "zed"
++    const lockPath = process.env.OPENCODE_EDITOR_LOCK_PATH
++    const lockPid = process.env.OPENCODE_EDITOR_LOCK_PID
++    const managed = lockPath !== undefined || lockPid !== undefined
++    const toast = managed ? useToast() : undefined
++    let managedConnection: EditorConnection | undefined
++    let managedError: unknown
++    if (managed) {
++      try {
++        managedConnection = readEditorLock(lockPath ?? "", Number(lockPid))
++      } catch (error) {
++        managedError = error
++      }
++    }
++    const zedTerminal =
++      !managed && (process.env.ZED_TERM === "true" || process.env.TERM_PROGRAM?.toLowerCase() === "zed")
++    let reportedDisconnect = false
+     const mentionListeners = new Set<(mention: EditorMention) => void>()
+     const WebSocketImpl = props.WebSocketImpl ?? WebSocket
+     const [store, setStore] = createStore<{
+@@ -170,11 +187,15 @@
+       send({ id: requestID, method, params })
+     }
+ 
++    const resolveConnection = () =>
++      managed ? managedConnection : resolveEditorConnection(directory, port, editor.connection)
++
+     const connect = () => {
+       if (closed) return
+ 
+-      const connection = resolveEditorConnection(directory, port, editor.connection)
++      const connection = resolveConnection()
+       if (!connection) {
++        if (managed) return
+         if (!zedTerminal) {
+           setStore("status", "disabled")
+           scheduleReconnect()
+@@ -221,6 +242,7 @@
+         }
+ 
+         attempt = 0
++        reportedDisconnect = false
+         setStore("status", "connected")
+         request("initialize", {
+           protocolVersion: MCP_PROTOCOL_VERSION,
+@@ -268,6 +290,13 @@
+         pending.clear()
+         if (closed) return
+ 
++        if (toast && !reportedDisconnect) {
++          reportedDisconnect = true
++          toast.show({
++            variant: "error",
++            message: "Cannot connect to the paired Neovim editor.",
++          })
++        }
+         setStore("status", "connecting")
+         scheduleReconnect()
+       })
+@@ -309,6 +338,7 @@
+     }
+ 
+     onMount(() => {
++      if (managedError) toast?.error(managedError)
+       connect()
+ 
+       onCleanup(() => {
+@@ -320,7 +350,7 @@
+ 
+     return {
+       enabled() {
+-        return Boolean(resolveEditorConnection(directory, port, editor.connection) || (zedTerminal && editor.selection))
++        return Boolean(resolveConnection() || (zedTerminal && editor.selection))
+       },
+       connected() {
+         return store.status === "connected"
+--- /dev/null
++++ b/packages/tui/src/editor-lock.ts
+@@ -0,0 +1,38 @@
++import { readFileSync } from "node:fs"
++import path from "node:path"
++
++/** Read the launching Neovim's lock once, so reconnects cannot adopt a replacement at the same port. */
++export function readEditorLock(file: string, pid: number) {
++  const name = path.basename(file)
++  const port = Number(name.slice(0, -5))
++  if (
++    !path.isAbsolute(file) ||
++    !Number.isInteger(port) ||
++    port < 1 ||
++    port > 65535 ||
++    name !== `${port}.lock` ||
++    !Number.isSafeInteger(pid) ||
++    pid <= 0
++  ) {
++    throw new Error("Cannot pair OpenCode with Neovim: invalid editor lock path or owner.")
++  }
++
++  let value: Record<string, unknown> | null
++  try {
++    value = JSON.parse(readFileSync(file, "utf8"))
++  } catch {
++    throw new Error("Cannot pair OpenCode with Neovim: editor lock is missing, unreadable, or malformed.")
++  }
++  if (
++    value?.pid !== pid ||
++    value.ideName !== "neovim" ||
++    value.transport !== "ws" ||
++    typeof value.authToken !== "string" ||
++    value.authToken.length === 0 ||
++    /[^!-~]/.test(value.authToken)
++  ) {
++    throw new Error("Cannot pair OpenCode with Neovim: editor lock does not match the launching editor.")
++  }
++
++  return { url: `ws://127.0.0.1:${port}`, authToken: value.authToken, source: `lock:${port}` }
++}

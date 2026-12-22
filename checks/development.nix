@@ -170,6 +170,23 @@ let
       // settings;
     }).config;
   opencodePackages = (desktop { }).modules.development.opencode;
+  opencodeEditorLock =
+    pkgs.runCommand "check-opencode-editor-lock"
+      {
+        nativeBuildInputs = [
+          pkgs.bun
+          pkgs.patch
+        ];
+      }
+      ''
+        mkdir -p packages/tui
+        cp -R ${inputs.opencode}/packages/tui/src packages/tui/
+        chmod -R u+w packages/tui/src
+        patch -p1 --fuzz=0 < ${../patches/opencode-neovim-editor-lock.patch}
+        cp ${./opencode-editor-lock.ts} regression.ts
+        bun ./regression.ts
+        touch "$out"
+      '';
   opencodeStages =
     let
       src = "${inputs.opencode}/packages/desktop";
@@ -365,7 +382,10 @@ assert
 pkgs.runCommand "check-development-integrations"
   {
     nativeBuildInputs = [ pkgs.python3 ];
-    buildInputs = [ opencodeStages ];
+    buildInputs = [
+      opencodeEditorLock
+      opencodeStages
+    ];
     passthru.tests.opencode-stages = opencodeStages;
     passthru.tests.opencode-desktop =
       let

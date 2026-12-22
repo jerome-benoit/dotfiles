@@ -468,12 +468,12 @@ Full IDE configuration (~500 lines):
 **OpenCode Integration** (when enabled):
 
 - Keymaps: `<leader>o*` prefix
-- Compose prompts in the OpenCode TUI. `go` and `goo` mention a motion or line; `<a-a>` in Snacks adds selected file references to the draft.
+- Compose prompts in the OpenCode TUI. `go` and `goo` mention a motion or line; `<a-a>` in Snacks adds selected file references to the draft. The managed terminal pairs with the Neovim instance that opened it.
 - Session and navigation actions dispatch to the visible TUI through an opt-in local plugin and private OSC input.
 - The bridge package exposes a stable profile path; terminal preflight registers it in OpenCode's effective config root without replacing user files or overriding `OPENCODE_CONFIG_DIR`.
 - Session sharing is unavailable in OpenCode V2.
 - The statusline consumes native `session.execution.started/succeeded/interrupted/failed` events.
-- Event-driven file reloads and permission handling
+- Neovim reloads unmodified buffers after OpenCode edits their files when `autoread` is enabled. Review and approve permission requests in the OpenCode TUI.
 - HTTP requests and SSE events use `curl`
 
 **Requires**: opencode module enabled if opencode plugin enabled

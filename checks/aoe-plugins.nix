@@ -191,6 +191,7 @@ let
             update_check_uses_refreshed_embedded_registry discovery_uses_refreshed_embedded_registry \
             telemetry::plugins::tests server::plugin_status::tests \
             provider_call_endpoint_serves_only_active_declared_calls \
+            a_new_pid_is_not_published_if_the_old_address_cannot_be_removed \
             --test-threads=1
           cargoWithProfile test --locked --package agent-of-empires --test integration -- \
             plugin_install::sweep_notifies_then_respects_a_dismissal --exact

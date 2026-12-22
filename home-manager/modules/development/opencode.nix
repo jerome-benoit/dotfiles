@@ -10,6 +10,13 @@ let
   system = pkgs.stdenv.hostPlatform.system;
   upstreamPackages = inputs.opencode.packages.${system} or { };
   upstreamCli = upstreamPackages.default or null;
+  patchedCli =
+    if upstreamCli == null then
+      null
+    else
+      upstreamCli.overrideAttrs (previousAttrs: {
+        patches = (previousAttrs.patches or [ ]) ++ [ ../../../patches/opencode-neovim-editor-lock.patch ];
+      });
   mkDesktopPackage =
     let
       desktop = upstreamPackages.opencode-desktop or null;
@@ -90,10 +97,18 @@ in
     };
 
     opencodePackage = config.modules.core.lib.mkOptionalPackageOption {
-      default = upstreamCli;
-      defaultText = lib.literalExpression "inputs.opencode.packages.\${system}.default";
+      default = patchedCli;
+      defaultText = lib.literalExpression "inputs.opencode.packages.\${system}.default # patched for Neovim pairing";
       description = "OpenCode v2 TUI and CLI package";
       example = lib.literalExpression "inputs.opencode.packages.\${system}.default";
+    };
+
+    neovimPackage = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      internal = true;
+      readOnly = true;
+      default = patchedCli;
+      description = "Pinned OpenCode package for the managed Neovim terminal.";
     };
 
     desktopPackage = config.modules.core.lib.mkOptionalPackageOption {

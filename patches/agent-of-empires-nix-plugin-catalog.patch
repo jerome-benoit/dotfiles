@@ -421,7 +421,7 @@ index 0aafae1f64cba9941081ed44ac6951c921d93595..fc9a342ee17f7bb6b38358aee19c2bb3
          return agent_of_empires::process::exec_frozen_environment();
      }
 diff --git a/src/plugin/agent_integration.rs b/src/plugin/agent_integration.rs
-index d08a44584876f361da300a27982dda19e932a560..8370a91b2394611583e01c3a1079ea28d13d03d2 100644
+index d08a44584876f361da300a27982dda19e932a560..2be2864d1d947b5c09c11388b8978171e462172e 100644
 --- a/src/plugin/agent_integration.rs
 +++ b/src/plugin/agent_integration.rs
 @@ -27,7 +27,14 @@ fn provider<'a>(
@@ -670,17 +670,22 @@ index d08a44584876f361da300a27982dda19e932a560..8370a91b2394611583e01c3a1079ea28
      for plugin in registry.active() {
          for entry in &plugin.manifest.agent_integrations {
              if entry.command.is_none()
-@@ -1846,7 +1893,8 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
+@@ -1846,7 +1893,13 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
              {
                  continue;
              }
 -            *claims.entry(entry.tool.as_str()).or_default() += 1;
 +            let tier = usize::from(plugin.nix_managed());
 +            claims.entry(entry.tool.as_str()).or_default()[tier] += 1;
++            // Keep the built-in OMP detector's title and pane ownership signals
++            // when the catalog companion has no fresh report.
++            if plugin.nix_managed() && plugin.id() == "agent-of-empires.omp" && entry.tool == "omp" {
++                continue;
++            }
              let Some(pane) = entry
                  .detection
                  .as_ref()
-@@ -1855,14 +1903,18 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
+@@ -1855,14 +1908,18 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
                  continue;
              };
              let rules = pane.iter().filter_map(pane_rule).collect();
@@ -702,7 +707,7 @@ index d08a44584876f361da300a27982dda19e932a560..8370a91b2394611583e01c3a1079ea28
              .collect(),
      );
  }
-@@ -1925,9 +1977,10 @@ pub(crate) fn owns_status(
+@@ -1925,9 +1982,10 @@ pub(crate) fn owns_status(
          return false;
      }
      let registry = super::registry();
@@ -715,7 +720,7 @@ index d08a44584876f361da300a27982dda19e932a560..8370a91b2394611583e01c3a1079ea28
              Ok(None) => false,
              Ok(Some(_)) => true,
              // Two claims on a custom wrapper's alias leave nothing to read.
-@@ -2049,22 +2102,174 @@ fn config_for_profile(profile: &str) -> Result<std::sync::Arc<crate::session::Co
+@@ -2049,22 +2107,174 @@ fn config_for_profile(profile: &str) -> Result<std::sync::Arc<crate::session::Co
  /// that leaves the name to the plugin grants them: with an unreadable profile a
  /// same-name custom wrapper must keep its terminal approval keys.
  fn configured_for(instance: &Instance, replies: bool) -> bool {
@@ -905,7 +910,7 @@ index d08a44584876f361da300a27982dda19e932a560..8370a91b2394611583e01c3a1079ea28
  }
  
  /// Return a fresh verified provider snapshot when available.
-@@ -2141,9 +2346,21 @@ fn in_launch_gap(instance: &Instance) -> bool {
+@@ -2141,9 +2351,21 @@ fn in_launch_gap(instance: &Instance) -> bool {
          .is_some_and(|started| started.elapsed().is_ok_and(|age| age < REPORT_MAX_AGE))
  }
  
@@ -927,7 +932,7 @@ index d08a44584876f361da300a27982dda19e932a560..8370a91b2394611583e01c3a1079ea28
      plugin.manifest.agent_integrations.iter().any(|entry| {
          entry.tool == tool
              && entry
-@@ -2162,16 +2379,12 @@ pub(crate) fn owned_status(
+@@ -2162,16 +2384,12 @@ pub(crate) fn owned_status(
          return None;
      }
      let registry = super::registry();
@@ -945,7 +950,7 @@ index d08a44584876f361da300a27982dda19e932a560..8370a91b2394611583e01c3a1079ea28
      // Report each ambiguous name once, whichever branch consumes it.
      if let Err(error) = &own_claim {
          warn_ambiguous(&instance.tool, error);
-@@ -2227,12 +2440,15 @@ pub(crate) fn owned_status(
+@@ -2227,12 +2445,15 @@ pub(crate) fn owned_status(
          None
      } else {
          let read = plugin.and_then(|plugin| {
@@ -962,7 +967,7 @@ index d08a44584876f361da300a27982dda19e932a560..8370a91b2394611583e01c3a1079ea28
              ) {
                  Ok(read) => Some(read),
                  Err(failure) => {
-@@ -2252,7 +2468,9 @@ pub(crate) fn owned_status(
+@@ -2252,7 +2473,9 @@ pub(crate) fn owned_status(
              Some(ReportRead::Absent) => {
                  // A provider publishes just after its launch, so this gap is the
                  // normal state and not something to warn about.
@@ -973,7 +978,7 @@ index d08a44584876f361da300a27982dda19e932a560..8370a91b2394611583e01c3a1079ea28
                      warn_unusable_report(
                          &instance.id,
                          tool,
-@@ -2424,6 +2642,17 @@ fn read_report(
+@@ -2424,6 +2647,17 @@ fn read_report(
      plugin: &super::LoadedPlugin,
      sandboxed: bool,
      launch: Option<&str>,
@@ -991,7 +996,7 @@ index d08a44584876f361da300a27982dda19e932a560..8370a91b2394611583e01c3a1079ea28
  ) -> std::result::Result<ReportRead, ReportFailure> {
      let Some(dir) =
          dir_guard::open_instance_dir_read_only(instance_id).map_err(ReportFailure::rejected)?
-@@ -2447,7 +2676,19 @@ fn read_report(
+@@ -2447,7 +2681,19 @@ fn read_report(
              false => Ok(ReportRead::Absent),
          };
      };
@@ -1012,7 +1017,7 @@ index d08a44584876f361da300a27982dda19e932a560..8370a91b2394611583e01c3a1079ea28
      if bytes.len() > MAX_REPORT_BYTES {
          return Err(ReportFailure::rejected(
              "integration report exceeds size limit",
-@@ -2772,6 +3013,27 @@ sandbox = "{sandbox}"
+@@ -2772,6 +3018,27 @@ sandbox = "{sandbox}"
          declared_agent(registry, "example-helper", std::iter::empty()).unwrap()
      }
  
@@ -1040,7 +1045,7 @@ index d08a44584876f361da300a27982dda19e932a560..8370a91b2394611583e01c3a1079ea28
      fn pane_rule_plugins(declarations: &[(&str, &str)]) -> Vec<super::super::LoadedPlugin> {
          declarations
              .iter()
-@@ -5252,6 +5514,214 @@ api_version = 36
+@@ -5252,6 +5519,286 @@ api_version = 36
          }
      }
  
@@ -1056,6 +1061,78 @@ index d08a44584876f361da300a27982dda19e932a560..8370a91b2394611583e01c3a1079ea28
 +        plugin.manifest.id = aoe_plugin_api::PluginId::new("agent-of-empires.omp").unwrap();
 +        plugin.manifest.agent_integrations[0].tool = "omp".into();
 +        assert!(declares_pane_fallback(&plugin, "omp"));
++    }
++
++    #[test]
++    #[serial_test::serial(hook_base)]
++    fn nix_catalog_omp_status_uses_bundled_detector_without_fresh_report() {
++        use crate::session::Status;
++
++        let temp = tempfile::tempdir().unwrap();
++        let _app = crate::session::test_support::isolate_app_dir_at(temp.path());
++        let (_hooks, base, _hook_dir) = crate::hooks::test_support::BaseGuard::ready();
++        use super::super::registry::ValidationState;
++        let plugin_id = "agent-of-empires.omp";
++        let plugins = |validation| {
++            let mut plugins = takeover_plugin(plugin_id, "omp", true, true);
++            plugins[0].manifest.agent_integrations[0].command = Some("omp".into());
++            plugins[0].validation = validation;
++            plugins
++        };
++        let mut instance = Instance::new("omp-status", "/tmp");
++        instance.tool = "omp".into();
++        instance.command = "omp".into();
++        instance.status = Status::Running;
++        instance.launch_declaration = Some(crate::session::LaunchDeclaration {
++            plugin: plugin_id.into(),
++            command: instance.command.clone(),
++        });
++        let pane_status = |screen: &str, title: &str, owned: bool| {
++            crate::tmux::DetectionPlan::for_instance(
++                &instance,
++                &instance.source_profile,
++                "omp",
++                "omp",
++            )
++            .unwrap()
++            .detect(screen, &crate::tmux::Observation::new(title, None, owned))
++            .status
++        };
++
++        {
++            let _registry = super::super::install_test_registry(plugins(ValidationState::NixFeatured));
++            assert_eq!(owned_status(&instance, false), None);
++            assert_eq!(pane_status("$ ", "π / Task", true), Some(Status::Running));
++            assert_eq!(pane_status("$ ", "π: Task", true), Some(Status::Idle));
++            assert_eq!(pane_status("$ ", "π / Task", false), Some(Status::Idle));
++
++            let dir = dir_guard::open_instance_dir(&instance.id).unwrap();
++            let leaf = "integration-agent-of-empires.omp.json";
++            let mut report = snapshot();
++            report.instance_id.clone_from(&instance.id);
++            dir_guard::write_atomic(dir.as_fd(), leaf, &serde_json::to_vec(&report).unwrap())
++                .unwrap();
++            assert_eq!(owned_status(&instance, false), Some((Status::Waiting, true)));
++
++            std::fs::OpenOptions::new()
++                .write(true)
++                .open(base.join(&instance.id).join(leaf))
++                .unwrap()
++                .set_modified(
++                    std::time::SystemTime::now() - REPORT_MAX_AGE - std::time::Duration::from_secs(60),
++                )
++                .unwrap();
++            assert_eq!(owned_status(&instance, false), None);
++            assert_eq!(pane_status("$ ", "π / Task", true), Some(Status::Running));
++        }
++
++        let _registry = super::super::install_test_registry(plugins(ValidationState::Local));
++        assert_eq!(owned_status(&instance, false), None);
++        assert_eq!(
++            pane_status("plugin-says-busy", "", true),
++            Some(Status::Running),
++            "the manually installed OMP plugin still reads its declared pane rules"
++        );
 +    }
 +
 +    #[test]
