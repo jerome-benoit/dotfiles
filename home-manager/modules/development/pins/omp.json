@@ -1,6 +1,6 @@
 {
   "renovate": "datasource=github-releases depName=can1357/oh-my-pi",
-  "version": "19.8.6",
+  "version": "19.8.9",
   "urlTemplate": "https://github.com/can1357/oh-my-pi/releases/download/v{version}/omp-{key}",
   "hashes": {
     "darwin-arm64": "sha256-3k+iAD4zTc+C6u8JNJpiEX+w2CLk0oC3hd+nVg9S4m8=",
