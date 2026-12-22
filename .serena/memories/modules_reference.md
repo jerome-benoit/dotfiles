@@ -468,11 +468,11 @@ Full IDE configuration (~500 lines):
 **OpenCode Integration** (when enabled):
 
 - Keymaps: `<leader>o*` prefix
-- Terminal toggle, context prompts and command mappings
-- Session, navigation and prompt actions dispatch to the visible TUI through an opt-in local plugin and private OSC input, without changing user keybinds.
+- Compose prompts in the OpenCode TUI. `go` and `goo` mention a motion or line; `<a-a>` in Snacks adds selected file references to the draft.
+- Session and navigation actions dispatch to the visible TUI through an opt-in local plugin and private OSC input.
 - The bridge package exposes a stable profile path; terminal preflight registers it in OpenCode's effective config root without replacing user files or overriding `OPENCODE_CONFIG_DIR`.
 - Session sharing is unavailable in OpenCode V2.
-- Notifications and statusline consume native `session.execution.started/succeeded/interrupted/failed` events; completed/interrupted runs restore idle status, and failures retain error notifications.
+- The statusline consumes native `session.execution.started/succeeded/interrupted/failed` events.
 - Event-driven file reloads and permission handling
 - HTTP requests and SSE events use `curl`
 

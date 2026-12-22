@@ -19,9 +19,6 @@ let
     pname = "opencode-nvim";
     version = config.modules.core.lib.mkUnstableVersion inputs.opencode-nvim;
     src = inputs.opencode-nvim;
-    # Workaround: pinned OpenCode emits execution lifecycle events, not session.status.
-    # Remove when opencode.nvim consumes the current execution lifecycle.
-    patches = [ ../../../patches/opencode-nvim-execution-lifecycle.patch ];
     meta = with lib; {
       homepage = "https://github.com/NickvanDyke/opencode.nvim";
       description = "OpenCode integration for Neovim";
@@ -102,19 +99,27 @@ let
     lib.concatStringsSep "\n" [
       "    actions = {"
       "      ---@param picker snacks.Picker"
-      "      opencode_send = function(picker)"
-      "        local items = vim.tbl_map(function(item) ---@param item snacks.picker.Item"
-      "          return item.file"
-      "            and require(\"opencode\").format({ path = item.file, from = item.pos, to = item.end_pos })"
-      "            or item.text"
-      "        end, picker:selected({ fallback = true }))"
-      "        require(\"opencode\").prompt(table.concat(items, \", \") .. \" \")"
+      "      opencode_mention = function(picker)"
+      "        local mention = require(\"opencode\").mention"
+      "        local item_path = require(\"snacks.picker.util\").path"
+      "        for _, item in ipairs(picker:selected({ fallback = true })) do"
+      "          local path = item_path(item)"
+      "          if path then"
+      "            local first = item.pos and item.pos[1]"
+      "            if first and first > 0 then"
+      "              local last = item.end_pos and item.end_pos[1]"
+      "              mention(path, first, last and last > 0 and last or first)"
+      "            else"
+      "              mention(path)"
+      "            end"
+      "          end"
+      "        end"
       "      end,"
       "    },"
       "    win = {"
       "      input = {"
       "        keys = {"
-      "          [\"<a-a>\"] = { \"opencode_send\", mode = { \"n\", \"i\" } },"
+      "          [\"<a-a>\"] = { \"opencode_mention\", mode = { \"n\", \"i\" } },"
       "        },"
       "      },"
       "    },"
@@ -426,40 +431,10 @@ let
       require("snacks.terminal").toggle(opencode_cmd, opencode_terminal_opts)
     end
 
-    vim.g.opencode_opts = {
-      server = {
-        start = function()
-          opencode_prepare_plugin()
-          require("snacks.terminal").open(opencode_cmd, opencode_terminal_opts)
-        end,
-      },
-      ask = {
-        prompt = "Ask opencode: ",
-      },
-      select = {
-        prompts = {
-          ask_this = "@this: ...",
-          diagnostics = "Explain @diagnostics",
-          document = "Add comments documenting @this",
-          explain = "Explain @this and its context",
-          fix = "Fix @diagnostics",
-          implement = "Implement @this",
-          optimize = "Optimize @this for performance and readability",
-          review = "Review @this for correctness and readability",
-          test = "Add tests for @this",
-          nix = "Review @this for Nix best practices",
-          security = "Review @this for security vulnerabilities",
-          marks = "List @marks with locations",
-        },
-      },
-    }
-
-    vim.keymap.set({ "n", "x" }, "<leader>oa", function() require("opencode").ask("@this: ") end, { desc = "OpenCode: Ask question", silent = true })
-    vim.keymap.set({ "n", "x" }, "<leader>om", function() require("opencode").select() end, { desc = "OpenCode: Menu", silent = true })
     vim.keymap.set("n", "<leader>ot", opencode_toggle, { desc = "OpenCode: Toggle terminal", silent = true })
     vim.keymap.set("t", "<C-.>", opencode_toggle, { desc = "OpenCode: Toggle terminal", silent = true })
-    vim.keymap.set({ "n", "x" }, "go", function() return require("opencode").operator("@this ") end, { expr = true, desc = "OpenCode: Add range to prompt" })
-    vim.keymap.set("n", "goo", function() return require("opencode").operator("@this ") .. "_" end, { expr = true, desc = "OpenCode: Add line to prompt" })
+    vim.keymap.set({ "n", "x" }, "go", function() return require("opencode").operator() end, { expr = true, desc = "OpenCode: Add range to prompt" })
+    vim.keymap.set("n", "goo", function() return require("opencode").operator() .. "_" end, { expr = true, desc = "OpenCode: Add line to prompt" })
 
     -- Route actions to this terminal's selected session and draft.
     for index, action in ipairs(opencode_actions) do

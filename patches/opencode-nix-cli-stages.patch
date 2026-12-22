@@ -1,4 +1,4 @@
-# base: anomalyco/opencode 31de42deeee6f506fd221b730a59aa327bd6bdfa
+# base: anomalyco/opencode 11c56528996f4b74705e9bcaf8dae9c6f9f32a80
 # prerequisites: set OPENCODE_NIX_STORE_DIR at compile time for Nix-managed Linux bundles.
 # intent: retain the stage of an adopted CLI when its wrapper execs into the Nix store.
 # upstream: PR #71673 (90eb86e0) is in 31de42de for stage fingerprinting; adopted-wrapper cleanup remains local.
