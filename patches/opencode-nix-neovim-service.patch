@@ -1,0 +1,72 @@
+# base: anomalyco/opencode 11c56528996f4b74705e9bcaf8dae9c6f9f32a80
+# intent: isolate the registered Neovim service without splitting ownership of its session database.
+# removal: drop when OpenCode can select an isolated service and database together.
+--- a/packages/cli/src/version.ts
++++ b/packages/cli/src/version.ts
+@@ -26,3 +26,4 @@
+   highlights as OPENCODE_HIGHLIGHTS,
+ }
+ export const OPENCODE_LOCAL = channel === "local"
++export const OPENCODE_NEOVIM_SERVICE = channel === `neovim-${version}`
+--- a/packages/cli/src/database-path.ts
++++ b/packages/cli/src/database-path.ts
+@@ -1,7 +1,10 @@
+ import path from "node:path"
+-import { OPENCODE_CHANNEL } from "./version"
++import { OPENCODE_CHANNEL, OPENCODE_NEOVIM_SERVICE } from "./version"
+ 
+ export function databasePath(data: string) {
++  // A registered Neovim service must not adopt a database owned by another channel.
++  if (OPENCODE_NEOVIM_SERVICE)
++    return path.resolve(data, `opencode-${OPENCODE_CHANNEL.replace(/[^a-zA-Z0-9._-]/g, "-")}.db`)
+   const filename =
+     process.env.OPENCODE_DB ??
+     (["latest", "dev", "beta", "next", "prod"].includes(OPENCODE_CHANNEL) ||
+--- a/packages/cli/src/services/service-config.ts
++++ b/packages/cli/src/services/service-config.ts
+@@ -1,5 +1,5 @@
+ import { Global } from "@opencode/util/global"
+-import { OPENCODE_CHANNEL, OPENCODE_VERSION } from "../version"
++import { OPENCODE_CHANNEL, OPENCODE_NEOVIM_SERVICE, OPENCODE_VERSION } from "../version"
+ import { Hash } from "@opencode/util/hash"
+ import { Service } from "@opencode/client/effect/service"
+ import { OpenCode } from "@opencode/client/promise"
+@@ -132,7 +132,7 @@
+   const fs = yield* FileSystem.FileSystem
+   const global = yield* Global.Service
+   const name = filename()
+-  const legacy = legacyFilename()
++  const legacy = OPENCODE_NEOVIM_SERVICE ? undefined : legacyFilename()
+   const file = path.join(global.state, name)
+   return {
+     fs,
+@@ -140,7 +140,9 @@
+     legacyConfigFile: legacy ? path.join(global.config, legacy) : undefined,
+     legacyRegistrationFiles: [
+       ...(legacy ? [path.join(global.state, legacy)] : []),
+-      ...(name !== "service.json" && OPENCODE_CHANNEL !== "local" ? [path.join(global.state, "service.json")] : []),
++      ...(!OPENCODE_NEOVIM_SERVICE && name !== "service.json" && OPENCODE_CHANNEL !== "local"
++        ? [path.join(global.state, "service.json")]
++        : []),
+     ],
+     configFile: path.join(global.config, name),
+   }
+@@ -207,12 +209,17 @@
+   )
+   if (text === undefined) return {} satisfies Info
+   const info = decodeInfo(text, { errors: "all" })
+-  if (Result.isSuccess(info)) return info.success
++  if (Result.isSuccess(info)) {
++    // Managed editors share the loopback daemon even when another service is disabled.
++    // Only its persisted authentication credential is configurable in this channel.
++    return OPENCODE_NEOVIM_SERVICE ? { password: info.success.password } : info.success
++  }
+   const legacy = decodeLegacy(text)
+   if (Option.isNone(legacy)) {
+     return yield* new InvalidError({ path: configFile, issue: info.failure.message })
+   }
+   // Repair the file in place so every reader sees the same route.
++  if (OPENCODE_NEOVIM_SERVICE) return { password: legacy.value.password }
+   const { remote: enabled, ...rest } = legacy.value
+   const repaired: Info = enabled ? { ...rest, remote: { route: route() } } : rest
+   yield* write(repaired)

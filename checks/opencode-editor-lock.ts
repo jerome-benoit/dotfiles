@@ -7,10 +7,12 @@ import {
   managedCommandHandler,
   managedEditorScope,
   managedEndpoint,
+  managedHomeLocation,
   managedSessionLocation,
   readEditorLock,
   type ManagedLocation,
 } from "./packages/tui/src/editor-lock"
+import type { WorkspaceSelection } from "./packages/tui/src/component/dialog-workspaces"
 import type { Route } from "./packages/tui/src/context/route"
 
 const dir = mkdtempSync(join(tmpdir(), "opencode-editor-lock-"))
@@ -42,7 +44,9 @@ function service(name: string, hostname = "127.0.0.1") {
   const headers = { authorization: `Basic ${btoa(`opencode:${name}`)}` }
   const requests: { path: string; directory: string; authorized: boolean }[] = []
   const locations = new Map<string, { directory: string; scope?: string }>()
+  const lookups = new Map<string, () => Response | Promise<Response>>()
   const streams = new Set<ReadableStreamDefaultController<Uint8Array>>()
+  let infoStatus = 200
   const encode = (event: unknown) => new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`)
   const server = Bun.serve({
     hostname,
@@ -54,7 +58,7 @@ function service(name: string, hostname = "127.0.0.1") {
       const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? "")
       requests.push({ path, directory, authorized })
       if (!authorized) return new Response("Unauthorized", { status: 401 })
-      if (path === "/api/info") return Response.json({ version: "test" })
+      if (path === "/api/info") return Response.json({ version: "test" }, { status: infoStatus })
       if (path === "/api/event") {
         let subscription: ReadableStreamDefaultController<Uint8Array>
         return new Response(
@@ -74,11 +78,14 @@ function service(name: string, hostname = "127.0.0.1") {
       const privateLookup = path.startsWith(scopePath)
       const prefix = privateLookup ? scopePath : "/api/session/"
       const id = path.slice(prefix.length)
-      const location = locations.get(id)
-      if (!path.startsWith(prefix) || !location) return new Response(null, { status: 404 })
-      if (privateLookup && request.headers.get("x-opencode-neovim") !== "1") {
-        return new Response(null, { status: 404 })
+      if (!path.startsWith(prefix)) return new Response(null, { status: 404 })
+      if (privateLookup) {
+        if (request.headers.get("x-opencode-neovim") !== "1") return new Response(null, { status: 404 })
+        const override = lookups.get(id)
+        if (override) return override()
       }
+      const location = locations.get(id)
+      if (!location) return new Response(null, { status: 404 })
       // Public Session.Info uses Location.PublicRef, which strips workspace identity even for nonlocal sessions.
       if (!privateLookup || id === "ses_rest_shape") {
         return Response.json({ data: { id, location: { directory: location.directory } } })
@@ -90,6 +97,10 @@ function service(name: string, hostname = "127.0.0.1") {
     server,
     requests,
     locations,
+    lookups,
+    set infoStatus(status: number) {
+      infoStatus = status
+    },
     headers,
     url: server.url.origin,
     emit(event: unknown) {
@@ -171,7 +182,8 @@ try {
   first.locations.set("ses_unrecognized", { directory: project, scope: "unknown" })
 
   let route: Route = { type: "home" }
-  let home: ManagedLocation = { directory: project, scope: "local" }
+  const home: { directory: string; workspaceID?: string } = { directory: project }
+  let destination: WorkspaceSelection | undefined
   const sessions = new Map<string, ManagedLocation>([["ses_other_inside", { directory: project, scope: "local" }]])
   for (const [id, location] of first.locations) {
     const resolved = await managedSessionLocation(firstEndpoint, id, new AbortController().signal)
@@ -182,31 +194,99 @@ try {
       id,
     )
   }
-  const scope = managedEditorScope(project, () => route, () => home, (id) => sessions.get(id))
+  const scope = managedEditorScope(
+    project,
+    () => route,
+    () => managedHomeLocation(destination, () => home),
+    (id) => sessions.get(id),
+  )
   const actions: string[] = []
   const failures: string[] = []
   const input = managedCommandHandler(
     ["prompt.submit"],
-    scope.allows,
+    scope.check,
     (command) => actions.push(command),
     (error) => failures.push(error),
   )
   assert.equal(input(oscSubmit), true)
-  for (const sessionID of ["ses_outside", "ses_remote", "ses_rest_shape", "ses_unmarked", "ses_unrecognized", "ses_unknown"]) {
-    route = { type: "session", sessionID }
+  function refuses(reason: RegExp) {
+    const dispatched = actions.length
     assert.equal(input(oscSubmit), true)
+    assert.equal(actions.length, dispatched)
+    assert.match(failures.pop() ?? "", reason)
   }
+
+  for (const sessionID of ["ses_outside", "ses_remote"]) {
+    route = { type: "session", sessionID }
+    refuses(/outside the managed terminal/)
+  }
+  for (const sessionID of ["ses_rest_shape", "ses_unmarked", "ses_unrecognized", "ses_unknown"]) {
+    route = { type: "session", sessionID }
+    refuses(/cannot verify the current workspace/)
+  }
+
   route = { type: "home" }
-  home = { directory: join(project, "outside-link"), scope: "local" }
+  home.directory = join(project, "outside-link")
+  refuses(/outside the managed terminal/)
+  destination = { type: "directory", directory: join(project, "child"), subdirectory: true }
   assert.equal(input(oscSubmit), true)
-  home = { directory: join(project, "worktree"), scope: "local" }
-  assert.equal(input(oscSubmit), true)
-  home = { directory: project, scope: "nonlocal" }
-  assert.equal(input(oscSubmit), true)
+
+  home.directory = project
+  destination = { type: "directory", directory: join(project, "worktree"), subdirectory: false }
+  refuses(/outside the managed terminal/)
+  destination = { type: "new", name: "fresh" }
+  refuses(/Use the OpenCode terminal to create the selected worktree/)
+  assert.match(deliverManagedMention({ filePath: note }, scope.check, []) ?? "", /create the selected worktree/)
+
+  destination = undefined
+  home.workspaceID = "remote"
+  refuses(/outside the managed terminal/)
   route = { type: "session", sessionID: "ses_inside" }
   assert.equal(input(oscSubmit), true)
-  assert.deepEqual(actions, ["prompt.submit", "prompt.submit"])
-  assert.equal(failures.length, 9)
+  assert.deepEqual(actions, ["prompt.submit", "prompt.submit", "prompt.submit"])
+  assert.deepEqual(failures, [])
+
+  const retryID = "ses_optimistic"
+  const lookupCount = (id: string) => first.requests.filter(({ path }) => path === scopePath + id).length
+  const recovering = Promise.withResolvers<Response>()
+  first.lookups.set(retryID, () => {
+    const count = lookupCount(retryID)
+    if (count < 3) return new Response(null, { status: count === 1 ? 404 : 503 })
+    return recovering.promise
+  })
+  route = { type: "session", sessionID: retryID }
+  const lookup = managedSessionLocation(firstEndpoint, retryID, new AbortController().signal)
+  await until("optimistic session retry", () => lookupCount(retryID) === 3)
+  refuses(/cannot verify the current workspace/)
+  assert.match(deliverManagedMention({ filePath: note }, scope.check, []) ?? "", /cannot verify/)
+  const local = { directory: project, scope: "local" } as const
+  recovering.resolve(Response.json({ id: retryID, location: local }))
+  const recovered = await lookup
+  assert.ok(recovered)
+  assert.deepEqual(recovered, local)
+  sessions.set(retryID, recovered)
+  assert.equal(input(oscSubmit), true)
+  assert.equal(actions.length, 4)
+
+  const unavailable = "ses_unavailable"
+  first.lookups.set(unavailable, () => new Response(null, { status: 503 }))
+  assert.equal(await managedSessionLocation(firstEndpoint, unavailable, new AbortController().signal), undefined)
+  assert.equal(lookupCount(unavailable), 3, "transient lookup failures must not retry forever")
+
+  const obsolete = "ses_obsolete"
+  const held = Promise.withResolvers<Response>()
+  first.lookups.set(obsolete, () => {
+    if (lookupCount(obsolete) === 1) return new Response(null, { status: 503 })
+    return held.promise
+  })
+  const cancel = new AbortController()
+  const obsoleteLookup = managedSessionLocation(firstEndpoint, obsolete, cancel.signal)
+  await until("obsolete lookup retry in flight", () => lookupCount(obsolete) === 2)
+  cancel.abort()
+  held.resolve(Response.json({ id: obsolete, location: local }))
+  assert.equal(await obsoleteLookup, undefined, "a canceled lookup must not publish the old location")
+  assert.equal(lookupCount(obsolete), 2)
+  route = { type: "session", sessionID: "ses_inside" }
 
   let composer: string | undefined
   const drafts = new Map<string, string>()
@@ -215,15 +295,15 @@ try {
     drafts.set(composer, mention.filePath)
     return true
   }
-  assert.match(deliverManagedMention({ filePath: note }, scope.allows, [insertMention]) ?? "", /no active composer/)
+  assert.match(deliverManagedMention({ filePath: note }, scope.check, [insertMention]) ?? "", /no active composer/)
   composer = "ses_inside"
   route = { type: "session", sessionID: "ses_outside" }
-  assert.match(deliverManagedMention({ filePath: note }, scope.allows, [insertMention]) ?? "", /outside/)
+  assert.match(deliverManagedMention({ filePath: note }, scope.check, [insertMention]) ?? "", /outside/)
   route = { type: "session", sessionID: "ses_other_inside" }
-  assert.match(deliverManagedMention({ filePath: note }, scope.allows, [insertMention]) ?? "", /no active composer/)
+  assert.match(deliverManagedMention({ filePath: note }, scope.check, [insertMention]) ?? "", /no active composer/)
   assert.equal(drafts.has("ses_inside"), false)
   route = { type: "session", sessionID: "ses_inside" }
-  assert.equal(deliverManagedMention({ filePath: note }, scope.allows, [insertMention]), undefined)
+  assert.equal(deliverManagedMention({ filePath: note }, scope.check, [insertMention]), undefined)
   assert.equal(drafts.get("ses_inside"), note)
   drafts.clear()
   composer = undefined
@@ -239,7 +319,7 @@ try {
       const message = JSON.parse(event.data)
       messages.push(message)
       if (message.method !== "neovim/mention") return
-      const rejection = deliverManagedMention(message.params, scope.allows, [insertMention])
+      const rejection = deliverManagedMention(message.params, scope.check, [insertMention])
       socket.send(
         JSON.stringify({
           jsonrpc: "2.0",
@@ -301,13 +381,19 @@ try {
   }
   const editorLookups = () => first.requests.filter(({ path, directory }) => path.startsWith(scopePath) && directory !== "")
   await until("scoped SSE and per-session lookups", () => existsSync(join(root, "scoped")) && editorLookups().length === 7)
+  first.locations.set("ses_inside", { directory: project, scope: "local" })
+  first.emit({ type: "session.moved", data: { sessionID: "ses_inside", location: { directory: project } } })
+  await until("local move with classified location", () => existsSync(join(root, "moved-inside")) && editorLookups().length === 8)
   // The public event can describe the same path even after a session moves to a nonlocal workspace.
   first.locations.set("ses_inside", { directory: join(project, "child"), scope: "nonlocal" })
   first.emit({ type: "session.moved", data: { sessionID: "ses_inside", location: { directory: join(project, "child") } } })
   first.emit({ type: "session.execution.failed", data: { sessionID: "ses_inside" } })
   first.emit({ type: "fixture.barrier" })
-  await until("moved session SSE guard", () => existsSync(join(root, "guarded")) && editorLookups().length === 8)
+  await until("moved session SSE guard", () => existsSync(join(root, "guarded")) && editorLookups().length === 9)
 
+  first.locations.set("ses_stale", { directory: project, scope: "local" })
+  first.emit({ type: "session.execution.started", data: { sessionID: "ses_stale" } })
+  await until("old stream lookup held", () => existsSync(join(root, "held-stale")) && editorLookups().length === 10)
   const wildcard = second.url.replace("127.0.0.1", "0.0.0.0")
   managed.announce({ url: wildcard, authorization: second.headers.authorization })
   await until("pinned SSE retry", () => existsSync(join(root, "retried")))
@@ -322,6 +408,13 @@ try {
   await managed.ping()
   managed.socket.close()
   writeFileSync(join(root, "replacement"), "")
+  await until("replacement ready for retry exhaustion", () => existsSync(join(root, "ready-to-exhaust")))
+  second.infoStatus = 503
+  second.emit({ type: "global.disposed" })
+  await until("managed retry exhaustion", () => existsSync(join(root, "exhausted")))
+  second.infoStatus = 200
+  replacement.announce(managedEndpoint(launch.token, wildcard, second.headers))
+  await until("reconnect after identical handoff", () => existsSync(join(root, "recovered")))
   await until("replacement mention", () => existsSync(join(root, "finished")) && replacement.mentions().length > 0)
   assert.deepEqual(managed.mentions().map((message) => message.params?.filePath), [note, note])
   assert.deepEqual(replacement.mentions().map((message) => message.params?.filePath), [note])

@@ -43,10 +43,34 @@ local function run()
   assert(editor.status().error:find(claude_port, 1, true), "unmanaged editor must report the fixed port conflict")
   editor.stop()
   vim.g.opencode_neovim_managed = true
+  local retry = require("opencode.server.retry")
+  retry.INTERVAL_MS, retry.MAX_ATTEMPTS = 10, 2
   vim.cmd.runtime("plugin/editor.lua")
+  vim.cmd.runtime("plugin/status.lua")
   local managed = require("opencode.managed")
   local connection = require("opencode.server.connection")
+  local status = require("opencode.status")
   local mention = require("opencode").mention
+
+  -- Delay delivery of one real session lookup until its stream has been replaced.
+  local Server = require("opencode.server")
+  local Promise = require("opencode.promise")
+  local request = Server.request
+  local release_stale
+  function Server:request(path, ...)
+    local response = request(self, path, ...)
+    if path ~= "/__opencode-neovim/session/ses_stale" then
+      return response
+    end
+    return response:next(function(result)
+      return Promise.new(function(resolve)
+        release_stale = function()
+          resolve(result)
+        end
+        publish("held-stale", true)
+      end)
+    end)
+  end
   until_true("editor did not write the lock", function()
     return editor.lock_path ~= nil
   end)
@@ -84,6 +108,7 @@ local function run()
   until_true("SSE did not attach to the first managed endpoint", function()
     return attached(first)
   end)
+  local idle_status = status.statusline()
   vim.api.nvim_set_current_dir(project .. "/child")
   assert(managed.allows_command(), "launch checkout child must stay in scope")
   vim.api.nvim_set_current_dir(project .. "/worktree")
@@ -107,7 +132,16 @@ local function run()
     end, events) == 2
   end)
   publish("scoped", true)
-  until_true("driver did not send session move", function()
+  until_true("in-workspace move did not reach listeners", function()
+    return events[#events].type == "session.moved"
+  end)
+  assert(events[#events].location.directory == project, "in-workspace move must use the new session directory")
+  assert(status.statusline() == "󱜙", "an in-workspace move must keep the session busy")
+  publish("moved-inside", true)
+  until_true("move out of the workspace did not clear the session status", function()
+    return status.statusline() == idle_status
+  end)
+  until_true("driver did not send move barrier", function()
     return vim.tbl_contains(vim.tbl_map(function(event) return event.type end, events), "fixture.barrier")
   end)
   local types = {}
@@ -119,7 +153,13 @@ local function run()
     end
   end
   assert(
-    vim.deep_equal(types, { "server.connected", "session.execution.started", "session.execution.started", "fixture.barrier" }),
+    vim.deep_equal(types, {
+      "server.connected",
+      "session.execution.started",
+      "session.execution.started",
+      "session.moved",
+      "fixture.barrier",
+    }),
     vim.inspect(types)
   )
   publish("guarded", true)
@@ -128,6 +168,10 @@ local function run()
   until_true("SSE did not switch to the new managed endpoint", function()
     return attached(second)
   end)
+  local before_stale = #events
+  assert(release_stale)()
+  assert(#events == before_stale, "a session lookup from an old stream must not dispatch")
+  assert(status.statusline() == idle_status, "a session lookup from an old stream must not set status")
   local before_retry = connection.current()
   connection.retry_now()
   until_true("SSE retry did not reuse the new endpoint", function()
@@ -141,14 +185,22 @@ local function run()
   until_true("disposal did not reconnect to the managed endpoint", function()
     return attached(second) and connection.current() ~= before_disposal
   end)
+  local after_disposal = connection.current()
   publish("disposed", true)
   until_true("replacement websocket did not bind", function()
     return vim.uv.fs_stat(root .. "/replacement") ~= nil and editor.status().clients == 2
   end)
-  assert(attached(second), "stale socket disconnect must not clear the newer binding")
-  for _, event in ipairs(events) do
-    assert(event.type ~= "session.moved" and event.type ~= "session.execution.failed", "nonlocal move leaked")
-  end
+  assert(connection.current() == after_disposal, "the same endpoint must keep a healthy stream")
+  publish("ready-to-exhaust", true)
+  until_true("SSE retry budget did not exhaust", function()
+    return connection.info().retry_exhausted
+  end)
+  assert(not connection.current(), "the endpoint must be disconnected after exhausting retries")
+  publish("exhausted", true)
+  until_true("same endpoint announcement did not recover exhausted SSE", function()
+    return attached(second)
+  end)
+  publish("recovered", true)
   vim.api.nvim_set_current_dir(project)
   assert(mention(file), "replacement managed client must receive mentions")
   publish("finished", true)

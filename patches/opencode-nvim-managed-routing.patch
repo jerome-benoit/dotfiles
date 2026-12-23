@@ -72,7 +72,7 @@
    elseif method == "tools/list" then
 --- /dev/null
 +++ w/lua/opencode/managed.lua
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,176 @@
 +---Routing for Neovim-owned OpenCode terminals, independent of discovery registrations.
 +local M = {}
 +
@@ -181,6 +181,7 @@
 +  end
 +  launch.endpoint_error = nil
 +  if launch.url == url and launch.authorization == authorization then
++    connection.retry_if_exhausted()
 +    return
 +  end
 +  launch.url, launch.authorization = url, authorization
@@ -289,7 +290,7 @@
    local id = request_id
 --- i/lua/opencode/server/connection.lua
 +++ w/lua/opencode/server/connection.lua
-@@ -185,6 +185,103 @@ local function emit(response, srv)
+@@ -185,6 +185,118 @@ local function emit(response, srv)
    })
  end
  
@@ -301,17 +302,23 @@
 +  local sessions = {}
 +  local pending = {}
 +
++  local function is_current()
++    return not stream.closed and active_stream == stream
++  end
++
 +  local function location(value)
 +    if type(value) == "table" and type(value.directory) == "string" and is_absolute(value.directory) then
 +      return value
 +    end
 +  end
 +
++  local function in_workspace(target)
++    return target.scope == "local" and managed.owns(target.directory)
++  end
++
 +  local function emit_at(response, target)
-+    if target.scope == "local" and managed.owns(target.directory) then
-+      response.location = { directory = target.directory }
-+      emit(response, srv)
-+    end
++    response.location = { directory = target.directory }
++    emit(response, srv)
 +  end
 +
 +  return function(response)
@@ -337,21 +344,22 @@
 +      return
 +    end
 +
-+    if kind == "session.created" or kind == "session.moved" then
++    local moving = kind == "session.moved"
++    if kind == "session.created" or moving then
 +      sessions[id], pending[id] = nil, nil
-+      if kind == "session.moved" then
-+        require("opencode.status").forget(id)
-+      end
 +    end
 +    local target = sessions[id]
 +    if kind == "session.deleted" then
 +      sessions[id], pending[id] = nil, nil
 +      if not target then
++        require("opencode.status").forget(id)
 +        return
 +      end
 +    end
 +    if target then
-+      emit_at(response, target)
++      if in_workspace(target) then
++        emit_at(response, target)
++      end
 +      return
 +    end
 +
@@ -366,25 +374,33 @@
 +    srv
 +      :request("/__opencode-neovim/session/" .. vim.uri_encode(id), "GET")
 +      :next(function(result)
-+        if stream.closed or active_stream ~= stream or pending[id] ~= queue then
++        if not is_current() or pending[id] ~= queue then
 +          return
 +        end
 +        pending[id] = nil
 +        local resolved = type(result) == "table" and result.id == id and location(result.location) or nil
-+        if not resolved or (resolved.scope ~= "local" and resolved.scope ~= "nonlocal") then
-+          return
-+        end
-+        sessions[id] = resolved
-+        for _, event in ipairs(queue) do
-+          if stream.closed then
++        if resolved and (resolved.scope == "local" or resolved.scope == "nonlocal") then
++          sessions[id] = resolved
++          if in_workspace(resolved) then
++            for _, event in ipairs(queue) do
++              if not is_current() or sessions[id] ~= resolved then
++                return
++              end
++              emit_at(event, resolved)
++            end
 +            return
 +          end
-+          emit_at(event, resolved)
++        end
++        if moving then
++          require("opencode.status").forget(id)
 +        end
 +      end)
 +      :catch(function()
-+        if pending[id] == queue then
++        if is_current() and pending[id] == queue then
 +          pending[id] = nil
++          if moving then
++            require("opencode.status").forget(id)
++          end
 +        end
 +      end)
 +  end
@@ -393,7 +409,7 @@
  ---Subscribe to a server's SSE stream and dispatch autocmds for received events.
  ---@param srv opencode.server.Server
  ---@return Promise<opencode.server.Server> resolves on the `server.connected` event.
-@@ -206,6 +303,7 @@ local function open_stream(srv)
+@@ -206,6 +318,7 @@ local function open_stream(srv)
        job_id = nil,
      }
      active_stream = stream
@@ -401,7 +417,7 @@
      arm_heartbeat(stream)
  
      stream.job_id = srv:curl(
-@@ -231,7 +329,9 @@ local function open_stream(srv)
+@@ -231,7 +344,9 @@ local function open_stream(srv)
            handle_stream_loss(stream, response.type)
          end
  
@@ -412,7 +428,7 @@
            emit(response, srv)
          end
        end,
-@@ -306,8 +406,13 @@ attempt = function()
+@@ -306,8 +421,13 @@ attempt = function()
      schedule_retry()
    end
  
@@ -428,6 +444,20 @@
      :next(function(srv)
        if not is_current() or not active then
          fail()
+@@ -394,6 +509,13 @@ function M.retry_now()
+   reattach("OpenCode SSE reconnected")
+ end
+ 
++---Resume an exhausted subscription after the managed endpoint is announced again.
++function M.retry_if_exhausted()
++  if retry:exhausted() then
++    M.retry_now()
++  end
++end
++
+ ---Explicitly disconnect and stop retrying.
+ function M.disconnect()
+   active = false
 --- i/lua/opencode/server/init.lua
 +++ w/lua/opencode/server/init.lua
 @@ -4,6 +4,7 @@
@@ -547,7 +577,7 @@
    end
  end
  
-+---Forget a session that moved outside the managed workspace.
++---Clear the status of a session no longer in scope.
 +function M.forget(session_id)
 +  statuses[session_id] = nil
 +end

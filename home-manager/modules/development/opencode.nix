@@ -17,6 +17,21 @@ let
       upstreamCli.overrideAttrs (previousAttrs: {
         patches = (previousAttrs.patches or [ ]) ++ [ ../../../patches/opencode-neovim-editor-lock.patch ];
       });
+  neovimCli =
+    if
+      patchedCli == null
+      || (cfg.opencodePackage != null && cfg.opencodePackage.outPath == patchedCli.outPath)
+    then
+      patchedCli
+    else
+      # OpenCode elects one daemon per channel. The fallback needs its own
+      # registration and database, not one standalone process per editor.
+      patchedCli.overrideAttrs (previousAttrs: {
+        patches = previousAttrs.patches ++ [ ../../../patches/opencode-nix-neovim-service.patch ];
+        env = previousAttrs.env // {
+          OPENCODE_CHANNEL = "neovim-${previousAttrs.env.OPENCODE_VERSION}";
+        };
+      });
   mkDesktopPackage =
     let
       desktop = upstreamPackages.opencode-desktop or null;
@@ -107,25 +122,8 @@ in
       type = lib.types.nullOr lib.types.package;
       internal = true;
       readOnly = true;
-      default = patchedCli;
-      description = "Pinned OpenCode package for the managed Neovim terminal.";
-    };
-
-    neovimPrivateDatabase = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      internal = true;
-      readOnly = true;
-      # The editor scope endpoint is only guaranteed in the pinned, patched CLI.
-      # Keep the fallback's execution claims separate from those of the ordinary daemon.
-      default =
-        if
-          cfg.neovimPackage != null
-          && (cfg.opencodePackage == null || cfg.opencodePackage.outPath != cfg.neovimPackage.outPath)
-        then
-          "opencode-neovim-${cfg.neovimPackage.env.OPENCODE_VERSION}.db"
-        else
-          null;
-      description = "Versioned database for the private Neovim daemon, or null to use the ordinary daemon.";
+      default = neovimCli;
+      description = "Pinned OpenCode package and daemon channel for the managed Neovim terminal.";
     };
 
     desktopPackage = config.modules.core.lib.mkOptionalPackageOption {

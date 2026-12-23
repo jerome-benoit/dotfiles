@@ -270,13 +270,14 @@ let
   };
   optedOut = desktop { desktopPackage = null; };
   disabled = desktop { enableDesktop = false; };
-  neovimDatabaseFor =
+  neovimCliFor =
     opencodePackage:
     (desktop {
       inherit opencodePackage;
       enableDesktop = false;
-    }).modules.development.opencode.neovimPrivateDatabase;
-  privateDatabase = "opencode-neovim-${opencodePackages.neovimPackage.env.OPENCODE_VERSION}.db";
+    }).modules.development.opencode.neovimPackage;
+  neovimChannelFor = opencodePackage: (neovimCliFor opencodePackage).env.OPENCODE_CHANNEL;
+  privateChannel = "neovim-${opencodePackages.neovimPackage.env.OPENCODE_VERSION}";
   differentVersionCli = opencodePackages.opencodePackage.overrideAttrs (previousAttrs: {
     env = previousAttrs.env // {
       OPENCODE_VERSION = "0.0.0-consumer-check";
@@ -361,14 +362,14 @@ assert overridden.modules.development.opencode.desktopPackage == pkgs.hello;
 assert builtins.elem pkgs.hello overridden.home.packages;
 assert optedOut.modules.development.opencode.desktopPackage == null;
 assert map toString optedOut.home.packages == map toString disabled.home.packages;
-assert opencodePackages.neovimPrivateDatabase == null;
+assert opencodePackages.neovimPackage.outPath == opencodePackages.opencodePackage.outPath;
 assert
-  neovimDatabaseFor inputs.opencode.packages.${pkgs.stdenv.hostPlatform.system}.default
-  == privateDatabase;
-assert neovimDatabaseFor alternateChannelCli == privateDatabase;
-assert neovimDatabaseFor differentVersionCli == privateDatabase;
-assert neovimDatabaseFor pkgs.hello == privateDatabase;
-assert neovimDatabaseFor null == privateDatabase;
+  neovimChannelFor inputs.opencode.packages.${pkgs.stdenv.hostPlatform.system}.default
+  == privateChannel;
+assert neovimChannelFor alternateChannelCli == privateChannel;
+assert neovimChannelFor differentVersionCli == privateChannel;
+assert neovimChannelFor pkgs.hello == privateChannel;
+assert (neovimCliFor pkgs.hello).outPath == (neovimCliFor null).outPath;
 assert
   if pkgs.stdenv.hostPlatform.isLinux then
     ollamaVulkanHost.modules.core.gpu.acceleration == "vulkan"
@@ -415,50 +416,52 @@ pkgs.runCommand "check-development-integrations"
       opencodeEditorLock
       opencodeStages
     ];
-    passthru.tests.opencode-editor-lock = opencodeEditorLock;
-    passthru.tests.opencode-stages = opencodeStages;
-    passthru.tests.opencode-desktop =
-      let
-        cli = opencodePackages.opencodePackage;
-        package = opencodePackages.desktopPackage;
-        resources =
-          if pkgs.stdenv.hostPlatform.isDarwin then
-            "${package}/Applications/OpenCode.app/Contents/Resources"
-          else
-            "${package}/share/opencode";
-      in
-      pkgs.runCommand "check-opencode-desktop-bundle" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-        export HOME="$TMPDIR/home"
-        export XDG_CONFIG_HOME="$HOME/.config"
-        export XDG_DATA_HOME="$HOME/.local/share"
-        export XDG_STATE_HOME="$HOME/.local/state"
-        export XDG_CACHE_HOME="$HOME/.cache"
-        mkdir -p "$HOME"
-        python3 - ${lib.getExe cli} ${resources}/opencode-cli ${lib.escapeShellArg cli.version} <<'PY'
-        from pathlib import Path
-        import shutil
-        import subprocess
-        import sys
-        import tempfile
+    passthru.tests = {
+      opencode-editor-lock = opencodeEditorLock;
+      opencode-stages = opencodeStages;
+      opencode-desktop =
+        let
+          cli = opencodePackages.opencodePackage;
+          package = opencodePackages.desktopPackage;
+          resources =
+            if pkgs.stdenv.hostPlatform.isDarwin then
+              "${package}/Applications/OpenCode.app/Contents/Resources"
+            else
+              "${package}/share/opencode";
+        in
+        pkgs.runCommand "check-opencode-desktop-bundle" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+          export HOME="$TMPDIR/home"
+          export XDG_CONFIG_HOME="$HOME/.config"
+          export XDG_DATA_HOME="$HOME/.local/share"
+          export XDG_STATE_HOME="$HOME/.local/state"
+          export XDG_CACHE_HOME="$HOME/.cache"
+          mkdir -p "$HOME"
+          python3 - ${lib.getExe cli} ${resources}/opencode-cli ${lib.escapeShellArg cli.version} <<'PY'
+          from pathlib import Path
+          import shutil
+          import subprocess
+          import sys
+          import tempfile
 
-        selected, bundled, expected = sys.argv[1:]
-        manifest = Path(bundled).with_name("opencode-cli.version")
-        assert manifest.read_text().strip() == expected, manifest.read_text()
+          selected, bundled, expected = sys.argv[1:]
+          manifest = Path(bundled).with_name("opencode-cli.version")
+          assert manifest.read_text().strip() == expected, manifest.read_text()
 
-        def version(executable):
-            return subprocess.check_output([executable, "--version"], text=True, timeout=30).strip()
+          def version(executable):
+              return subprocess.check_output([executable, "--version"], text=True, timeout=30).strip()
 
-        selected_version = version(selected)
-        assert expected in selected_version, selected_version
-        assert version(bundled) == selected_version, "Desktop bundled a different CLI version"
-        with tempfile.TemporaryDirectory() as directory:
-            staged = Path(directory) / "opencode"
-            shutil.copy2(bundled, staged)
-            assert version(staged) == selected_version, "Desktop's staged CLI cannot run independently"
-        print("opencode: bundled CLI, version manifest and copied runtime agree")
-        PY
-        touch "$out"
-      '';
+          selected_version = version(selected)
+          assert expected in selected_version, selected_version
+          assert version(bundled) == selected_version, "Desktop bundled a different CLI version"
+          with tempfile.TemporaryDirectory() as directory:
+              staged = Path(directory) / "opencode"
+              shutil.copy2(bundled, staged)
+              assert version(staged) == selected_version, "Desktop's staged CLI cannot run independently"
+          print("opencode: bundled CLI, version manifest and copied runtime agree")
+          PY
+          touch "$out"
+        '';
+    };
   }
   ''
     python3 - ${scripts} <<'PY'
