@@ -16,7 +16,16 @@ local function run()
     assert(vim.wait(5000, predicate, 10), label)
   end
 
-  vim.notify = function() end
+  local notices, events = {}, {}
+  vim.notify = function(message)
+    notices[#notices + 1] = message
+  end
+  vim.api.nvim_create_autocmd("User", {
+    pattern = "OpencodeEvent:*",
+    callback = function(args)
+      events[#events + 1] = args.data.event
+    end,
+  })
   vim.fn.mkdir(project .. "/.git", "p")
   vim.fn.mkdir(project .. "/child", "p")
   vim.fn.mkdir(project .. "/worktree", "p")
@@ -50,6 +59,16 @@ local function run()
   assert(not connection.info().active, "standalone initialize must not start discovery")
   publish("allow-managed", true)
 
+  until_true("driver did not bind the WS-only managed client", function()
+    return vim.uv.fs_stat(root .. "/ws-bound") ~= nil
+  end)
+  assert(not connection.info().active, "invalid HTTP endpoint must not start SSE")
+  assert(mention(file), "invalid HTTP endpoint must not block sending a mention to the paired TUI")
+  until_true("missing composer rejection did not reach Neovim", function()
+    return vim.tbl_contains(notices, "OpenCode mention was not inserted: no active composer is available.")
+  end)
+  publish("ws-only", true)
+
   local first = assert(vim.env.OPENCODE_TEST_FIRST)
   local second = assert(vim.env.OPENCODE_TEST_SECOND)
   until_true("SSE did not attach to the first managed endpoint", function()
@@ -71,6 +90,29 @@ local function run()
   vim.cmd.edit(file)
   assert(managed.allows_command(), "returning to the launch workspace must re-enable actions")
   assert(mention(file), "same terminal must receive mentions after returning")
+  publish("watching", true)
+  until_true("launch workspace SSE did not dispatch", function()
+    return #vim.tbl_filter(function(event)
+      return event.type == "session.execution.started" and event.data.sessionID == "ses_inside"
+    end, events) == 2
+  end)
+  publish("scoped", true)
+  until_true("driver did not send session move", function()
+    return vim.tbl_contains(vim.tbl_map(function(event) return event.type end, events), "fixture.barrier")
+  end)
+  local types = {}
+  for _, event in ipairs(events) do
+    types[#types + 1] = event.type
+    if event.type == "session.execution.started" then
+      assert(event.data.sessionID == "ses_inside", "other workspace's locationless session event leaked")
+      assert(event.location.directory == project .. "/child", "session directory must reach downstream consumers")
+    end
+  end
+  assert(
+    vim.deep_equal(types, { "server.connected", "session.execution.started", "session.execution.started", "fixture.barrier" }),
+    vim.inspect(types)
+  )
+  publish("guarded", true)
 
   vim.api.nvim_set_current_dir(outside)
   until_true("SSE did not switch to the new managed endpoint", function()
@@ -81,7 +123,15 @@ local function run()
   until_true("SSE retry did not reuse the new endpoint", function()
     return attached(second) and connection.current() ~= before_retry
   end)
+  local before_disposal = connection.current()
   publish("retried", true)
+  until_true("global disposal did not reach listeners", function()
+    return vim.tbl_contains(vim.tbl_map(function(event) return event.type end, events), "global.disposed")
+  end)
+  until_true("disposal did not reconnect to the managed endpoint", function()
+    return attached(second) and connection.current() ~= before_disposal
+  end)
+  publish("disposed", true)
   until_true("replacement websocket did not bind", function()
     return vim.uv.fs_stat(root .. "/replacement") ~= nil and editor.status().clients == 2
   end)

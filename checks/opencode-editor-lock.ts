@@ -2,7 +2,15 @@ import assert from "node:assert/strict"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { managedEndpoint, readEditorLock } from "./packages/tui/src/editor-lock"
+import {
+  deliverManagedMention,
+  managedCommandHandler,
+  managedEditorScope,
+  managedEndpoint,
+  readEditorLock,
+  type ManagedLocation,
+} from "./packages/tui/src/editor-lock"
+import type { Route } from "./packages/tui/src/context/route"
 
 const dir = mkdtempSync(join(tmpdir(), "opencode-editor-lock-"))
 try {
@@ -28,11 +36,14 @@ try {
   rmSync(dir, { recursive: true, force: true })
 }
 
-function service(name: string) {
+function service(name: string, hostname = "127.0.0.1") {
   const headers = { authorization: `Basic ${btoa(`opencode:${name}`)}` }
   const requests: { path: string; directory: string; authorized: boolean }[] = []
+  const locations = new Map<string, ManagedLocation>()
+  const streams = new Set<ReadableStreamDefaultController<Uint8Array>>()
+  const encode = (event: unknown) => new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`)
   const server = Bun.serve({
-    hostname: "127.0.0.1",
+    hostname,
     port: 0,
     idleTimeout: 0,
     fetch(request) {
@@ -43,23 +54,42 @@ function service(name: string) {
       if (!authorized) return new Response("Unauthorized", { status: 401 })
       if (path === "/api/info") return Response.json({ version: "test" })
       if (path === "/api/event") {
+        let subscription: ReadableStreamDefaultController<Uint8Array>
         return new Response(
-          new ReadableStream({
+          new ReadableStream<Uint8Array>({
             start(controller) {
-              controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected"}\n\n'))
+              subscription = controller
+              streams.add(controller)
+              controller.enqueue(encode({ type: "server.connected" }))
+            },
+            cancel() {
+              streams.delete(subscription)
             },
           }),
           { headers: { "content-type": "text/event-stream" } },
         )
       }
+      const id = path.slice("/api/session/".length)
+      const location = locations.get(id)
+      if (path.startsWith("/api/session/") && location) return Response.json({ data: { id, location } })
       return new Response(null, { status: 404 })
     },
   })
-  return { server, requests, headers, url: server.url.origin }
+  return {
+    server,
+    requests,
+    locations,
+    headers,
+    url: server.url.origin,
+    emit(event: unknown) {
+      for (const stream of streams) stream.enqueue(encode(event))
+    },
+  }
 }
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "opencode-managed-routing-")))
-const first = service("first-fixture")
+// Linux exposes all of 127/8 on loopback; Darwin may require an explicit alias.
+const first = service("first-fixture", process.platform === "linux" ? "127.42.0.2" : "127.0.0.1")
 const second = service("second-fixture")
 const unrelated = service("unrelated-fixture")
 mkdirSync(join(root, "opencode"))
@@ -96,6 +126,66 @@ try {
   await until("editor lock", () => existsSync(launchPath))
   const launch = JSON.parse(readFileSync(launchPath, "utf8")) as { lock: string; pid: number; token: string }
   const lock = readEditorLock(launch.lock, launch.pid)
+  const project = join(root, "project")
+  const outside = join(root, "project-neighbor")
+  const note = join(project, "note")
+  const oscSubmit = "\x1b]777;opencode-neovim-command;1\x07"
+  let route: Route = { type: "home" }
+  let home: ManagedLocation = { directory: project }
+  const sessions: Record<string, ManagedLocation> = {
+    ses_inside: { directory: join(project, "child") },
+    ses_other_inside: { directory: project },
+    ses_outside: { directory: outside },
+  }
+  const scope = managedEditorScope(project, () => route, () => home, (id) => sessions[id])
+  const actions: string[] = []
+  const failures: string[] = []
+  const input = managedCommandHandler(
+    ["prompt.submit"],
+    scope.allows,
+    (command) => actions.push(command),
+    (error) => failures.push(error),
+  )
+  assert.equal(input(oscSubmit), true)
+  route = { type: "session", sessionID: "ses_outside" }
+  assert.equal(input(oscSubmit), true)
+  route = { type: "session", sessionID: "ses_unknown" }
+  assert.equal(input(oscSubmit), true)
+  route = { type: "home" }
+  home = { directory: join(project, "outside-link") }
+  assert.equal(input(oscSubmit), true)
+  home = { directory: join(project, "worktree") }
+  assert.equal(input(oscSubmit), true)
+  home = { directory: project, workspaceID: "remote" }
+  assert.equal(input(oscSubmit), true)
+  route = { type: "session", sessionID: "ses_inside" }
+  assert.equal(input(oscSubmit), true)
+  assert.deepEqual(actions, ["prompt.submit", "prompt.submit"])
+  assert.equal(failures.length, 5)
+
+  let composer: string | undefined
+  const drafts = new Map<string, string>()
+  function insertMention(mention: { filePath: string }) {
+    if (!composer || !scope.isActiveComposer(composer)) return false
+    drafts.set(composer, mention.filePath)
+    return true
+  }
+  assert.match(deliverManagedMention({ filePath: note }, scope.allows, [insertMention]) ?? "", /no active composer/)
+  composer = "ses_inside"
+  route = { type: "session", sessionID: "ses_outside" }
+  assert.match(deliverManagedMention({ filePath: note }, scope.allows, [insertMention]) ?? "", /outside/)
+  route = { type: "session", sessionID: "ses_other_inside" }
+  assert.match(deliverManagedMention({ filePath: note }, scope.allows, [insertMention]) ?? "", /no active composer/)
+  assert.equal(drafts.has("ses_inside"), false)
+  route = { type: "session", sessionID: "ses_inside" }
+  assert.equal(deliverManagedMention({ filePath: note }, scope.allows, [insertMention]), undefined)
+  assert.equal(drafts.get("ses_inside"), note)
+  drafts.clear()
+  composer = undefined
+
+  first.locations.set("ses_inside", { directory: join(project, "child") })
+  first.locations.set("ses_outside", { directory: outside })
+  first.locations.set("ses_remote", { directory: project, workspaceID: "remote" })
 
   async function connect() {
     // Match the TUI's real authenticated editor WebSocket transport.
@@ -104,18 +194,32 @@ try {
     })
     sockets.push(socket)
     const messages: { id?: number; method?: string; params?: { filePath: string } }[] = []
-    socket.addEventListener("message", (event) => messages.push(JSON.parse(event.data)))
+    socket.addEventListener("message", (event) => {
+      const message = JSON.parse(event.data)
+      messages.push(message)
+      if (message.method !== "neovim/mention") return
+      const rejection = deliverManagedMention(message.params, scope.allows, [insertMention])
+      socket.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: message.id,
+          ...(rejection ? { error: { code: -32000, message: rejection } } : { result: true }),
+        }),
+      )
+    })
     await until("authenticated WebSocket", () => socket.readyState === WebSocket.OPEN)
     socket.send(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }))
-    await until("editor initialize response", () => messages.some((message) => message.id === 1))
+    await until("editor initialize response", () => messages.some((message) => message.id === 1 && !message.method))
+    let nextID = 1
     return {
       socket,
       async ping() {
-        socket.send(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }))
-        await until("editor acknowledgment", () => messages.some((message) => message.id === 2))
+        const id = ++nextID
+        socket.send(JSON.stringify({ jsonrpc: "2.0", id, method: "ping" }))
+        await until("editor acknowledgment", () => messages.some((message) => message.id === id && !message.method))
       },
-      mentions: () => messages.filter((message) => message.method === "at_mentioned"),
-      announce(endpoint: typeof first) {
+      mentions: () => messages.filter((message) => message.method === "neovim/mention" || message.method === "at_mentioned"),
+      announce(endpoint: { url: string; headers?: Record<string, string> }) {
         socket.send(
           JSON.stringify({
             jsonrpc: "2.0",
@@ -132,12 +236,35 @@ try {
   await until("standalone routing check", () => existsSync(join(root, "allow-managed")))
 
   const managed = await connect()
+  managed.announce({ url: "http://127.0.0.256:43101" })
+  await managed.ping()
+  writeFileSync(join(root, "ws-bound"), "")
+  await until("rejected mention despite authenticated WS binding", () => existsSync(join(root, "ws-only")))
+  assert.deepEqual(managed.mentions().map((message) => message.params?.filePath), [note])
+  composer = "ses_inside"
   managed.announce(first)
-  await until("managed mention", () => managed.mentions().length > 0)
-  assert.deepEqual(managed.mentions().map((message) => message.params?.filePath), [join(root, "project", "note")])
+  await until("managed mention and SSE listener", () => existsSync(join(root, "watching")) && managed.mentions().length === 2)
+
+  first.emit({ type: "session.execution.started" })
+  for (const id of ["ses_outside", "ses_remote", "ses_missing", "ses_inside", "ses_inside"]) {
+    first.emit({ type: "session.execution.started", data: { sessionID: id } })
+  }
+  await until(
+    "scoped SSE and per-session lookups",
+    () =>
+      existsSync(join(root, "scoped")) &&
+      first.requests.filter(({ path }) => path.startsWith("/api/session/")).length === 4,
+  )
+  // The next locationless event must use the moved session's new scope, not the cached checkout.
+  first.emit({ type: "session.moved", data: { sessionID: "ses_inside", location: { directory: outside } } })
+  first.emit({ type: "session.execution.failed", data: { sessionID: "ses_inside" } })
+  first.emit({ type: "fixture.barrier" })
+  await until("moved session SSE guard", () => existsSync(join(root, "guarded")))
 
   managed.announce(second)
   await until("pinned SSE retry", () => existsSync(join(root, "retried")))
+  second.emit({ type: "global.disposed" })
+  await until("SSE disposal and reconnect", () => existsSync(join(root, "disposed")))
   const replacement = await connect()
   replacement.announce(second)
   // Process the replacement before closing the original socket: a round trip on
@@ -148,7 +275,9 @@ try {
   managed.socket.close()
   writeFileSync(join(root, "replacement"), "")
   await until("replacement mention", () => existsSync(join(root, "finished")) && replacement.mentions().length > 0)
-  assert.deepEqual(replacement.mentions().map((message) => message.params?.filePath), [join(root, "project", "note")])
+  assert.deepEqual(managed.mentions().map((message) => message.params?.filePath), [note, note])
+  assert.deepEqual(replacement.mentions().map((message) => message.params?.filePath), [note])
+  assert.equal(drafts.get("ses_inside"), note)
   assert.deepEqual(standalone.mentions(), [])
 
   assert.equal(first.requests.filter(({ path }) => path === "/api/event").length, 1)

@@ -3,7 +3,7 @@
 # removal: drop when opencode.nvim supports explicit client and endpoint routing scoped to a launch workspace.
 --- a/lua/opencode/editor/init.lua
 +++ b/lua/opencode/editor/init.lua
-@@ -193,12 +193,14 @@
+@@ -193,12 +193,18 @@
      end,
      on_message = function(client, text)
        local rpc = require("opencode.editor.rpc")
@@ -14,8 +14,12 @@
        end
        if event == "initialize" then
          emit("initialize", client)
-+      elseif event == "neovim/endpoint" and vim.g.opencode_neovim_managed then
-+        require("opencode.managed").bind(client, params)
++      elseif vim.g.opencode_neovim_managed then
++        if event == "neovim/endpoint" then
++          require("opencode.managed").bind(client, params)
++        elseif event == "neovim/mention_result" then
++          require("opencode.managed").acknowledge_mention(client, params)
++        end
        end
      end,
    })
@@ -26,12 +30,22 @@
  ---@param text string
  ---@return table? response JSON-RPC response, if the message is a request.
 ----@return "initialize"? event Event name: `"initialize"` on an initialize request.
-+---@return ("initialize" | "neovim/endpoint")? event
++---@return ("initialize" | "neovim/endpoint" | "neovim/mention_result")? event
 +---@return table? params
  function M.handle(text)
    local ok, message = pcall(vim.json.decode, text)
    if not ok or type(message) ~= "table" then
-@@ -37,6 +38,8 @@
+@@ -20,6 +21,9 @@
+   local id = message.id
+   local method = message.method
+   if type(method) ~= "string" then
++    if message.jsonrpc == "2.0" and type(id) == "number" and (message.result == true or type(message.error) == "table") then
++      return nil, "neovim/mention_result", message
++    end
+     return nil, nil
+   end
+ 
+@@ -37,6 +41,8 @@
        },
      },
        "initialize"
@@ -42,13 +56,26 @@
    elseif method == "tools/list" then
 --- /dev/null
 +++ b/lua/opencode/managed.lua
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,162 @@
 +---Routing for Neovim-owned OpenCode terminals, independent of discovery registrations.
 +local M = {}
 +
 +local launch
++local mention_id = 0
++
++local function mention_error(message)
++  vim.notify(message, vim.log.levels.ERROR, { title = "opencode" })
++end
++
++local function clear_mentions()
++  if launch and next(launch.pending_mentions) then
++    launch.pending_mentions = {}
++    mention_error("Managed OpenCode disconnected before confirming mention insertion.")
++  end
++end
 +
 +function M.reset()
++  clear_mentions()
 +  launch = nil
 +  require("opencode.server.connection").disconnect()
 +end
@@ -67,6 +94,7 @@
 +    directory = directory,
 +    folders = require("opencode.editor.lockfile").workspace_folders(directory),
 +    retired = setmetatable({}, { __mode = "k" }),
++    pending_mentions = {},
 +  }
 +  return token
 +end
@@ -89,7 +117,17 @@
 +  end
 +  local host, port = url:match("^http://([^/]+):(%d+)/?$")
 +  port = tonumber(port)
-+  return (host == "127.0.0.1" or host == "localhost" or host == "[::1]") and port ~= nil and port > 0 and port <= 65535
++  if not host or not port or port < 1 or port > 65535 then
++    return false
++  end
++  if host == "localhost" or host == "[::1]" then
++    return true
++  end
++  local b, c, d = host:match("^127%.(%d+)%.(%d+)%.(%d+)$")
++  local function ipv4_octet(value)
++    return value and #value <= 3 and tonumber(value) <= 255 and tostring(tonumber(value)) == value
++  end
++  return ipv4_octet(b) and ipv4_octet(c) and ipv4_octet(d)
 +end
 +
 +---Bind the authenticated editor socket carrying this launch's private token.
@@ -98,6 +136,7 @@
 +    return
 +  end
 +  if launch.client and launch.client ~= client then
++    clear_mentions()
 +    launch.retired[launch.client] = true
 +  end
 +  launch.client = client
@@ -121,6 +160,7 @@
 +
 +function M.unbind(client)
 +  if launch and launch.client == client then
++    clear_mentions()
 +    launch.client, launch.url, launch.authorization = nil, nil, nil
 +    require("opencode.server.connection").disconnect()
 +  end
@@ -144,22 +184,49 @@
 +    return false, "OpenCode mention is outside the managed terminal's launch workspace."
 +  end
 +  local editor = require("opencode.editor")
-+  if
-+    launch.url and launch.client and editor.server and editor.server:send_json(launch.client, editor.at_mentioned(mention))
-+  then
-+    return true
++  if not launch.client or not editor.server then
++    return false, "Managed OpenCode has not connected to this editor yet."
 +  end
-+  return false, "Managed OpenCode has not connected to this editor yet."
++
++  mention_id = mention_id + 1
++  local id = mention_id
++  local pending = launch.pending_mentions
++  local message = editor.at_mentioned(mention)
++  message.method = "neovim/mention"
++  message.id = id
++  if not editor.server:send_json(launch.client, message) then
++    return false, "Managed OpenCode has not connected to this editor yet."
++  end
++  pending[id] = true
++  vim.defer_fn(function()
++    if launch and launch.pending_mentions == pending and pending[id] then
++      pending[id] = nil
++      mention_error("Managed OpenCode did not confirm mention insertion.")
++    end
++  end, 2000)
++  return true
++end
++
++function M.acknowledge_mention(client, message)
++  if not launch or launch.client ~= client or not launch.pending_mentions[message.id] then
++    return
++  end
++  launch.pending_mentions[message.id] = nil
++  if message.result ~= true then
++    local reason = message.error.message
++    mention_error(type(reason) == "string" and reason or "Managed OpenCode did not insert the mention.")
++  end
 +end
 +
 +return M
 --- a/lua/opencode/mention.lua
 +++ b/lua/opencode/mention.lua
-@@ -120,6 +120,14 @@
+@@ -120,6 +120,15 @@
      end
      return nil
    end
 +  if vim.g.opencode_neovim_managed then
++    -- The return value describes the sent request. The TUI reports insertion asynchronously.
 +    local sent, reason = require("opencode.managed").send_mention(mention)
 +    if not sent then
 +      vim.notify(reason, vim.log.levels.ERROR, { title = "opencode" })
@@ -193,17 +260,133 @@
    local id = request_id
 --- a/lua/opencode/server/connection.lua
 +++ b/lua/opencode/server/connection.lua
-@@ -166,6 +166,9 @@
-       return true
-     end
-   end
-+  if vim.g.opencode_neovim_managed then
-+    return require("opencode.managed").owns(directory)
-+  end
-   return require("opencode.editor").owns_directory(directory)
+@@ -185,6 +185,106 @@
+   })
  end
  
-@@ -306,8 +309,13 @@
++---Resolve locationless session events once per session on this stream. No lookup
++---may dispatch into a new stream, and a session move invalidates its old scope.
++local function managed_dispatch(stream)
++  local srv = stream.server
++  local managed = require("opencode.managed")
++  local sessions = {}
++  local pending = {}
++
++  local function location(value)
++    if type(value) == "table" and type(value.directory) == "string" and is_absolute(value.directory) then
++      return value
++    end
++  end
++
++  local function owns_location(target)
++    return target.workspaceID == nil and managed.owns(target.directory)
++  end
++
++  local function emit_at(response, target)
++    if owns_location(target) then
++      response.location = target
++      emit(response, srv)
++    end
++  end
++
++  return function(response)
++    local kind = response.type
++    if kind == "server.connected" or kind == "global.disposed" or kind == "server.instance.disposed" then
++      emit(response, srv)
++      return
++    end
++    local data = type(response.data) == "table" and response.data or {}
++    local id = data.sessionID
++    local target = location(response.location)
++
++    if type(id) ~= "string" or id == "" then
++      local file = data.file
++      if target then
++        emit_at(response, target)
++      elseif not kind:match("^session%.") and (type(file) ~= "string" or not is_absolute(file) or managed.owns(file)) then
++        emit(response, srv)
++      end
++      return
++    end
++
++    if kind == "session.created" or kind == "session.moved" then
++      target = location(data.location) or target
++      sessions[id], pending[id] = target, nil
++      if kind == "session.moved" and (not target or not owns_location(target)) then
++        require("opencode.status").forget(id)
++      end
++    end
++    target = target or sessions[id]
++    if kind == "session.deleted" then
++      sessions[id], pending[id] = nil, nil
++      if not target then
++        return
++      end
++    end
++    if target then
++      emit_at(response, target)
++      return
++    end
++
++    local queue = pending[id]
++    if queue then
++      queue[#queue + 1] = response
++      return
++    end
++    queue = { response }
++    pending[id] = queue
++    ---@diagnostic disable-next-line: deprecated
++    srv
++      :request("/api/session/" .. vim.uri_encode(id), "GET")
++      :next(function(result)
++        if stream.closed or active_stream ~= stream or pending[id] ~= queue then
++          return
++        end
++        pending[id] = nil
++        local session = type(result) == "table" and result.data or nil
++        local resolved = type(session) == "table" and session.id == id and location(session.location) or nil
++        if not resolved then
++          return
++        end
++        sessions[id] = resolved
++        for _, event in ipairs(queue) do
++          if stream.closed then
++            return
++          end
++          emit_at(event, resolved)
++        end
++      end)
++      :catch(function()
++        if pending[id] == queue then
++          pending[id] = nil
++        end
++      end)
++  end
++end
++
+ ---Subscribe to a server's SSE stream and dispatch autocmds for received events.
+ ---@param srv opencode.server.Server
+ ---@return Promise<opencode.server.Server> resolves on the `server.connected` event.
+@@ -206,6 +306,7 @@
+       job_id = nil,
+     }
+     active_stream = stream
++    local dispatch = srv.private_endpoint and managed_dispatch(stream) or nil
+     arm_heartbeat(stream)
+ 
+     stream.job_id = srv:curl(
+@@ -231,7 +332,9 @@
+           handle_stream_loss(stream, response.type)
+         end
+ 
+-        if in_scope(response) then
++        if dispatch then
++          dispatch(response)
++        elseif in_scope(response) then
+           emit(response, srv)
+         end
+       end,
+@@ -306,8 +409,13 @@
      schedule_retry()
    end
  
@@ -332,6 +515,20 @@
  end
  
  ---Issue a request and resolve with the decoded response body.
+--- a/lua/opencode/status.lua
++++ b/lua/opencode/status.lua
+@@ -69,6 +69,11 @@
+   end
+ end
+ 
++---Forget a session that moved outside the managed workspace.
++function M.forget(session_id)
++  statuses[session_id] = nil
++end
++
+ ---Clear all known session statuses.
+ function M.reset()
+   statuses = {}
 --- a/plugin/editor.lua
 +++ b/plugin/editor.lua
 @@ -28,10 +28,14 @@

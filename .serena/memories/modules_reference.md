@@ -469,8 +469,9 @@ Full IDE configuration (~500 lines):
 
 - Keymaps: `<leader>o*` prefix
 - Compose prompts in the managed OpenCode TUI. `go` and `goo` mention a motion or line; `<a-a>` in Snacks adds selected file references to that TUI's draft, not to standalone clients.
-- Session and navigation actions stay within the managed terminal's launch workspace. Outside that workspace, return to it to use the terminal without discarding its draft.
-- The bridge package exposes a stable profile path; terminal preflight registers it in OpenCode's effective config root without replacing user files or overriding `OPENCODE_CONFIG_DIR`.
+- Session actions and mentions require Neovim and the managed TUI to be in the launch workspace. Return both to that workspace to resume without discarding the draft.
+- If the configured CLI has a different or unknown version, the managed TUI starts a separate local daemon rather than replacing the CLI's daemon.
+- The managed terminal sends editor actions over its authenticated connection. It does not install a user OpenCode plugin or override `OPENCODE_CONFIG_DIR`.
 - Session sharing is unavailable in OpenCode V2.
 - The statusline consumes native `session.execution.started/succeeded/interrupted/failed` events from the managed TUI's local daemon. It does not discover another daemon if that connection is unavailable.
 - Neovim reloads unmodified buffers after OpenCode edits their files when `autoread` is enabled. Review and approve permission requests in the OpenCode TUI.

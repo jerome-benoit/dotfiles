@@ -3423,7 +3423,7 @@ index 23a4801820f9bbb5dfc0b641e971f8f5a5f4e679..6862bac8bc93952a6d57ef0ff4b8395a
 +  await page.route("**/api/plugins", (route) => route.fulfill({ json: { plugins: [], load_errors: [] } }));
 +  await page.goBack();
 +  await expect(page).toHaveURL(/\/settings$/);
-+  await expect(page.getByText("No plugins detected.")).toBeVisible();
++  await expect(page.getByTestId("plugins-empty")).toBeVisible();
 +  await expect(page.getByRole("switch", { name: "Enable Example" })).toHaveCount(0);
 +});
 +

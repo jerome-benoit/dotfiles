@@ -269,6 +269,17 @@ let
   };
   optedOut = desktop { desktopPackage = null; };
   disabled = desktop { enableDesktop = false; };
+  neovimStandaloneFor =
+    opencodePackage:
+    (desktop {
+      inherit opencodePackage;
+      enableDesktop = false;
+    }).modules.development.opencode.neovimStandalone;
+  differentVersionCli = opencodePackages.opencodePackage.overrideAttrs (previousAttrs: {
+    env = previousAttrs.env // {
+      OPENCODE_VERSION = "0.0.0-consumer-check";
+    };
+  });
   scripts = pkgs.writeText "development-activation-fixtures.json" (
     builtins.toJSON {
       inherit fixtureHome;
@@ -348,6 +359,11 @@ assert overridden.modules.development.opencode.desktopPackage == pkgs.hello;
 assert builtins.elem pkgs.hello overridden.home.packages;
 assert optedOut.modules.development.opencode.desktopPackage == null;
 assert map toString optedOut.home.packages == map toString disabled.home.packages;
+assert !opencodePackages.neovimStandalone;
+assert !(neovimStandaloneFor alternateChannelCli);
+assert neovimStandaloneFor differentVersionCli;
+assert neovimStandaloneFor pkgs.hello;
+assert neovimStandaloneFor null;
 assert
   if pkgs.stdenv.hostPlatform.isLinux then
     ollamaVulkanHost.modules.core.gpu.acceleration == "vulkan"

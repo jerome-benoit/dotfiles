@@ -111,6 +111,18 @@ in
       description = "Pinned OpenCode package for the managed Neovim terminal.";
     };
 
+    neovimStandalone = lib.mkOption {
+      type = lib.types.bool;
+      internal = true;
+      readOnly = true;
+      # The CLI replaces its channel's daemon on version mismatch. Treat missing version
+      # metadata (including an external CLI) as unknown, without assuming channels are distinct.
+      default =
+        cfg.neovimPackage != null
+        && (cfg.opencodePackage.env.OPENCODE_VERSION or null) != cfg.neovimPackage.env.OPENCODE_VERSION;
+      description = "Whether the managed Neovim terminal must start a private OpenCode server.";
+    };
+
     desktopPackage = config.modules.core.lib.mkOptionalPackageOption {
       default = null;
       defaultText = lib.literalExpression "null";

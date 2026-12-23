@@ -3,24 +3,27 @@
 # removal: drop when OpenCode supports explicit editor pairing and endpoint handoff on reconnect.
 --- a/packages/cli/src/commands/handlers/default.ts
 +++ b/packages/cli/src/commands/handlers/default.ts
-@@ -19,6 +19,16 @@
+@@ -19,6 +19,19 @@
  
  export default Runtime.handler(Commands, (input) =>
    Effect.gen(function* () {
 +    const file = process.env.OPENCODE_EDITOR_LOCK_PATH
 +    const pid = process.env.OPENCODE_EDITOR_LOCK_PID
 +    const launch = process.env.NVIM_OPENCODE_MANAGED_LAUNCH
-+    const editorLock = file !== undefined || pid !== undefined || launch !== undefined ? { file, pid, launch } : undefined
++    const commands = launch ? process.env.NVIM_OPENCODE_COMMANDS : undefined
++    const editorLock =
++      file !== undefined || pid !== undefined || launch !== undefined ? { file, pid, launch, commands } : undefined
 +    if (editorLock) {
 +      // Only this client owns the pairing. Background servers and tools must not inherit it.
 +      delete process.env.OPENCODE_EDITOR_LOCK_PATH
 +      delete process.env.OPENCODE_EDITOR_LOCK_PID
 +      delete process.env.NVIM_OPENCODE_MANAGED_LAUNCH
++      delete process.env.NVIM_OPENCODE_COMMANDS
 +    }
      const requestedDirectory = Option.getOrUndefined(input.directory)
      const requestedServer = Option.getOrUndefined(input.server)
      if (requestedDirectory !== undefined) {
-@@ -116,6 +126,7 @@
+@@ -116,6 +129,7 @@
          channel,
          highlights: OPENCODE_HIGHLIGHTS,
        },
@@ -30,16 +33,17 @@
          storageKey:
 --- a/packages/tui/src/app.tsx
 +++ b/packages/tui/src/app.tsx
-@@ -53,7 +53,7 @@
+@@ -53,7 +53,8 @@
  import { DialogIntegration } from "./component/dialog-integration"
  import { ErrorComponent } from "./component/error-component"
  import { PluginRouteMissing } from "./component/plugin-route-missing"
 -import { EditorContextProvider } from "./context/editor"
-+import { EditorContextProvider, type ManagedEditorLock } from "./context/editor"
++import { EditorContextProvider, useEditorContext, type ManagedEditorLock } from "./context/editor"
++import { managedCommandHandler } from "./editor-lock"
  import { useEvent } from "./context/event"
  import { ClientProvider, useClient } from "./context/client"
  import { StartupLoading } from "./component/startup-loading"
-@@ -191,6 +191,7 @@
+@@ -191,6 +192,7 @@
  
  export type TuiInput = {
    app: TuiApp
@@ -47,7 +51,7 @@
    server: {
      endpoint: Endpoint
      storageKey?: string
-@@ -427,7 +428,7 @@
+@@ -427,7 +429,7 @@
                                                                  <FrecencyProvider>
                                                                    <PromptHistoryProvider>
                                                                      <PromptRefProvider>
@@ -56,6 +60,97 @@
                                                                          <AttentionProvider>
                                                                            <UpdateNotificationProvider
                                                                              updater={input.updater}
+@@ -438,7 +440,11 @@
+                                                                                   packages={input.packages}
+                                                                                   directories={pluginDirectories}
+                                                                                 >
+-                                                                                  <App />
++                                                                                  <App
++                                                                                    managedCommands={
++                                                                                      input.editorLock?.commands
++                                                                                    }
++                                                                                  />
+                                                                                 </PluginProvider>
+                                                                               </MediaProvider>
+                                                                             </PanelProvider>
+@@ -493,7 +499,7 @@
+   })
+ })
+ 
+-function App() {
++function App(props: { managedCommands?: string }) {
+   const app = useTuiApp()
+   const startup = useTuiStartup()
+   const config = useConfig()
+@@ -520,6 +526,38 @@
+   const plugins = usePlugin()
+   const clipboard = useClipboard()
+   const terminalEnvironment = useTuiTerminalEnvironment()
++  const allowsManagedCommand = useEditorContext().allowsManagedCommand
++  if (props.managedCommands && allowsManagedCommand) {
++    const commands: string[] = JSON.parse(props.managedCommands)
++    const availableCommands = Keymap.useCommands()
++    const reject = (message: string) => toast.show({ message, variant: "error" })
++    const handle = managedCommandHandler(
++      commands,
++      allowsManagedCommand,
++      (command) => {
++        const target = availableCommands().find((item) => item.id === command)
++        const enabled = typeof target?.enabled === "function" ? target.enabled() : target?.enabled
++        if (!target || enabled === false) {
++          reject(`OpenCode action unavailable here: ${command}`)
++          return
++        }
++        try {
++          keymap.dispatch(command)
++        } catch (error) {
++          reject(String(error))
++        }
++      },
++      reject,
++    )
++    onMount(() => {
++      renderer.prependInputHandler(handle)
++      process.stdout.write("\x1b]777;opencode-neovim-ready\x07")
++      onCleanup(() => {
++        renderer.removeInputHandler(handle)
++        process.stdout.write("\x1b]777;opencode-neovim-stop\x07")
++      })
++    })
++  }
+   let paletteTimer: ReturnType<typeof setTimeout> | undefined
+   let disposed = false
+   // OpenTUI draws Markdown prose natively, so the first thought or code fence would start the tree-sitter worker
+--- a/packages/tui/src/component/prompt/autocomplete.tsx
++++ b/packages/tui/src/component/prompt/autocomplete.tsx
+@@ -92,6 +92,7 @@
+ export function Autocomplete(props: {
+   value: string
+   sessionID?: string
++  acceptsEditorMention: () => boolean
+   argumentAutocomplete?: (command: KeymapCommand) => "directory" | undefined
+   directoryOptions?: (query: string) => AutocompleteOption[]
+   setPrompt: (input: (prompt: PromptInfo) => void) => void
+@@ -914,7 +915,9 @@
+ 
+   onMount(() => {
+     const unsubscribeMention = editor.onMention((mention) => {
++      if (!editor.allowsMentionInComposer(props.sessionID, props.acceptsEditorMention)) return false
+       insertFileMention(mention)
++      return true
+     })
+ 
+     onCleanup(() => {
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -2196,6 +2196,7 @@
+       </box>
+       <Autocomplete
+         sessionID={props.sessionID}
++        acceptsEditorMention={() => !!input && !input.isDestroyed && !disabled() && props.visible !== false}
+         argumentAutocomplete={(command) => (command.id === "session.cd" ? "directory" : undefined)}
+         directoryOptions={(query): AutocompleteOption[] => {
+           if (query !== "") return []
 --- a/packages/tui/src/context/client.tsx
 +++ b/packages/tui/src/context/client.tsx
 @@ -1,7 +1,7 @@
@@ -107,7 +202,7 @@
          if (!persistentPty) throw new Error("Persistent terminal server endpoint is unavailable")
 --- a/packages/tui/src/context/editor.ts
 +++ b/packages/tui/src/context/editor.ts
-@@ -1,10 +1,13 @@
+@@ -1,10 +1,16 @@
 -import { onCleanup, onMount } from "solid-js"
 +import { createEffect, onCleanup, onMount } from "solid-js"
  import { createStore } from "solid-js/store"
@@ -116,17 +211,20 @@
  import { useTuiPaths } from "./runtime"
  import { createSimpleContext } from "./helper"
  import { editorIntegration } from "../editor"
-+import { managedEndpoint, readEditorLock } from "../editor-lock"
++import { deliverManagedMention, managedEditorScope, managedEndpoint, readEditorLock } from "../editor-lock"
 +import { useToast } from "../ui/toast"
 +import { useClient } from "./client"
++import { useData } from "./data"
++import { useLocation } from "./location"
++import { useRoute } from "./route"
  
  const MCP_PROTOCOL_VERSION = "2025-11-25"
  
-@@ -109,16 +112,33 @@
+@@ -109,17 +115,47 @@
    selection?(directory: string): Promise<unknown>
  }>
  
-+export type ManagedEditorLock = Readonly<{ file?: string; pid?: string; launch?: string }>
++export type ManagedEditorLock = Readonly<{ file?: string; pid?: string; launch?: string; commands?: string }>
 +
  export const { use: useEditorContext, provider: EditorContextProvider } = createSimpleContext({
    name: "EditorContext",
@@ -139,10 +237,24 @@
      const port =
        parsedPort && Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : undefined
 -    const zedTerminal = process.env.ZED_TERM === "true" || process.env.TERM_PROGRAM?.toLowerCase() === "zed"
+-    const mentionListeners = new Set<(mention: EditorMention) => void>()
 +    const launch = props.lock?.launch
 +    const managed = props.lock !== undefined
 +    const toast = managed ? useToast() : undefined
 +    const client = launch ? useClient() : undefined
++    const route = launch ? useRoute() : undefined
++    const location = launch ? useLocation() : undefined
++    const data = launch ? useData() : undefined
++    const scope =
++      launch && route && location && data
++        ? managedEditorScope(
++            paths.cwd,
++            () => route.data,
++            () =>
++              location.ref ?? (route.data.type === "home" ? route.data.location : undefined) ?? data.location.default(),
++            (id) => data.session.get(id)?.location,
++          )
++        : undefined
 +    let managedConnection: EditorConnection | undefined
 +    let managedError: unknown
 +    if (managed) {
@@ -155,10 +267,11 @@
 +    const zedTerminal =
 +      !managed && (process.env.ZED_TERM === "true" || process.env.TERM_PROGRAM?.toLowerCase() === "zed")
 +    let reportedDisconnect = false
-     const mentionListeners = new Set<(mention: EditorMention) => void>()
++    const mentionListeners = new Set<(mention: EditorMention) => boolean | void>()
      const WebSocketImpl = props.WebSocketImpl ?? WebSocket
      const [store, setStore] = createStore<{
-@@ -164,17 +184,31 @@
+       status: "disabled" | "connecting" | "connected"
+@@ -164,17 +200,31 @@
        socket.send(JSON.stringify({ jsonrpc: "2.0", ...payload }))
      }
  
@@ -191,7 +304,7 @@
          if (!zedTerminal) {
            setStore("status", "disabled")
            scheduleReconnect()
-@@ -221,15 +255,18 @@
+@@ -221,15 +271,18 @@
          }
  
          attempt = 0
@@ -210,7 +323,34 @@
          const message = parseMessage(event.data)
          if (!message) return
  
-@@ -268,6 +305,13 @@
+@@ -239,7 +292,25 @@
+           return
+         }
+ 
+-        const mention = message.method === "at_mentioned" ? decodeEditorMention(message.params) : Option.none()
++        if (message.method === "neovim/mention" && scope && typeof message.id === "number") {
++          const mention = decodeEditorMention(message.params)
++          let rejection: string | undefined
++          try {
++            rejection = Option.isSome(mention)
++              ? deliverManagedMention(mention.value, scope.allows, mentionListeners)
++              : "Invalid OpenCode mention."
++          } catch {
++            rejection = "OpenCode could not insert the mention."
++          }
++          send(
++            rejection
++              ? { id: message.id, error: { code: -32000, message: rejection } }
++              : { id: message.id, result: true },
++          )
++          return
++        }
++
++        const mention = !managed && message.method === "at_mentioned" ? decodeEditorMention(message.params) : Option.none()
+         if (Option.isSome(mention)) {
+           mentionListeners.forEach((listener) => listener(mention.value))
+           return
+@@ -268,6 +339,13 @@
          pending.clear()
          if (closed) return
  
@@ -224,7 +364,7 @@
          setStore("status", "connecting")
          scheduleReconnect()
        })
-@@ -291,7 +335,7 @@
+@@ -291,7 +369,7 @@
        const resolved = nextDirectory || paths.cwd
        const sameDirectory = directory === resolved
        clearSelectionForReconnect({ resetZedSelectionKey: !sameDirectory })
@@ -233,7 +373,7 @@
  
        directory = resolved
        attempt = 0
-@@ -309,6 +353,7 @@
+@@ -309,6 +387,7 @@
      }
  
      onMount(() => {
@@ -241,20 +381,127 @@
        connect()
  
        onCleanup(() => {
-@@ -320,7 +365,7 @@
+@@ -319,8 +398,12 @@
+     })
  
      return {
++      allowsManagedCommand: scope ? () => Boolean(managedConnection) && scope.allows() : undefined,
++      allowsMentionInComposer(sessionID: string | undefined, ready: () => boolean) {
++        return !managed || Boolean(scope?.isActiveComposer(sessionID) && ready())
++      },
        enabled() {
 -        return Boolean(resolveEditorConnection(directory, port, editor.connection) || (zedTerminal && editor.selection))
 +        return Boolean(resolveConnection() || (zedTerminal && editor.selection))
        },
        connected() {
          return store.status === "connected"
+@@ -344,7 +427,7 @@
+         if (!store.selection) return "none"
+         return store.selectionSent ? "sent" : "pending"
+       },
+-      onMention(listener: (mention: EditorMention) => void) {
++      onMention(listener: (mention: EditorMention) => boolean | void) {
+         mentionListeners.add(listener)
+         return () => mentionListeners.delete(listener)
+       },
 --- /dev/null
 +++ b/packages/tui/src/editor-lock.ts
-@@ -0,0 +1,43 @@
-+import { readFileSync } from "node:fs"
+@@ -0,0 +1,136 @@
++import { existsSync, readFileSync, realpathSync } from "node:fs"
 +import path from "node:path"
++import type { Route } from "./context/route"
++
++export type ManagedLocation = Readonly<{ directory: string; workspaceID?: string }>
++
++function gitRoot(directory: string): string | undefined {
++  for (;;) {
++    if (existsSync(path.join(directory, ".git"))) return directory
++    const parent = path.dirname(directory)
++    if (parent === directory) return
++    directory = parent
++  }
++}
++
++/** Resolve symlinks before checking checkout boundaries, including nested worktrees. */
++function managedWorkspace(cwd: string) {
++  const checkout = realpathSync(cwd)
++  const root = gitRoot(checkout)
++  const scope = root ?? checkout
++
++  return (entry: string) => {
++    if (!path.isAbsolute(entry)) return false
++    try {
++      const target = realpathSync(entry)
++      const relative = path.relative(scope, target)
++      return (
++        relative !== ".." &&
++        !relative.startsWith(".." + path.sep) &&
++        !path.isAbsolute(relative) &&
++        gitRoot(target) === root
++      )
++    } catch {
++      return false
++    }
++  }
++}
++
++export function managedEditorScope(
++  cwd: string,
++  route: () => Route,
++  homeLocation: () => ManagedLocation,
++  sessionLocation: (id: string) => ManagedLocation | undefined,
++) {
++  const owns = managedWorkspace(cwd)
++  return {
++    allows(file?: string) {
++      const current = route()
++      const active =
++        current.type === "session" ? sessionLocation(current.sessionID) : current.type === "home" ? homeLocation() : undefined
++      return (
++        active !== undefined &&
++        active.workspaceID === undefined &&
++        owns(active.directory) &&
++        (file === undefined || owns(file))
++      )
++    },
++    isActiveComposer(sessionID: string | undefined) {
++      const current = route()
++      if (current.type === "session") return current.sessionID === sessionID
++      return current.type === "home" && sessionID === undefined
++    },
++  }
++}
++
++export function managedCommandHandler(
++  commands: readonly string[],
++  allows: () => boolean,
++  dispatch: (command: string) => void,
++  reject: (message: string) => void,
++) {
++  return (sequence: string) => {
++    const match = /^\x1b\]777;opencode-neovim-command;(\d+)(?:\x07|\x1b\\)$/.exec(sequence)
++    if (!match) return false
++    if (!allows()) {
++      reject("OpenCode action is outside the managed terminal's launch workspace.")
++      return true
++    }
++    const command = commands[Number(match[1]) - 1]
++    if (command) dispatch(command)
++    return true
++  }
++}
++
++export function deliverManagedMention<M extends { filePath: string }>(
++  mention: M,
++  allows: (file: string) => boolean,
++  listeners: Iterable<(mention: M) => boolean | void>,
++) {
++  if (!allows(mention.filePath)) return "OpenCode mention is outside the managed terminal's launch workspace."
++  for (const listener of listeners) {
++    if (listener(mention)) return
++  }
++  return "OpenCode mention was not inserted: no active composer is available."
++}
 +
 +/** Forward only endpoint authentication, not unrelated SDK headers. */
 +export function managedEndpoint(launch: string, url?: string, headers?: Record<string, string>) {

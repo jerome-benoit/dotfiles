@@ -10,10 +10,6 @@ let
   cfg = config.modules.editors.neovim;
 
   opencode = config.modules.development.opencode;
-  opencodeBridgeDirectory = "${config.home.profileDirectory}/share/opencode-neovim";
-  opencodeBridgePackage = pkgs.writeTextDir "share/opencode-neovim/tui.js" (
-    builtins.readFile ./opencode-neovim/tui.js
-  );
 
   theme = config.modules.themes.current;
   nvimAiPluginOpencode = pkgs.vimUtils.buildVimPlugin {
@@ -393,22 +389,7 @@ let
         "nil"
       else
         builtins.toJSON (lib.getExe opencode.neovimPackage)
-    } }
-    local function opencode_prepare_plugin()
-      local root = vim.env.OPENCODE_CONFIG_DIR
-      if not root or root == "" then
-        local xdg = vim.env.XDG_CONFIG_HOME
-        root = (xdg and xdg ~= "" and xdg or vim.uv.os_homedir() .. "/.config") .. "/opencode"
-      end
-      local directory = root .. "/plugins"
-      local target = ${builtins.toJSON opencodeBridgeDirectory}
-      local link = directory .. "/neovim-terminal-managed"
-      vim.fn.mkdir(directory, "p")
-      local ok, err = vim.uv.fs_symlink(target, link)
-      if not ok and vim.uv.fs_readlink(link) ~= target then
-        error("Cannot register OpenCode Neovim plugin at " .. link .. ": " .. tostring(err))
-      end
-    end
+    }${lib.optionalString opencode.neovimStandalone ", \"--standalone\""} }
 
     local opencode_actions = {
       { "osl", "session.list", "Session: List" },
@@ -462,7 +443,6 @@ let
         return
       end
 
-      opencode_prepare_plugin()
       local cwd = vim.fn.getcwd()
       local launch = managed.begin(cwd)
       local opened, window = pcall(require("snacks.terminal").open, opencode_cmd, {
@@ -617,8 +597,6 @@ in
         message = "neovim: the pinned OpenCode package required for managed editor pairing is unavailable";
       }
     ];
-
-    home.packages = lib.optional cfg.plugins.opencode.enable opencodeBridgePackage;
 
     programs.neovim = {
       enable = true;
