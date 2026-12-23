@@ -99,3 +99,27 @@
    const { remote: enabled, ...rest } = legacy.value
    const repaired: Info = enabled ? { ...rest, remote: { route: route() } } : rest
    yield* write(repaired)
+@@ -299,6 +304,13 @@
+ })
+ 
++function writableConfigKey(key: string): Key {
++  const selected = configKey(key)
++  if (OPENCODE_NEOVIM_SERVICE && selected !== "port" && selected !== "password")
++    throw new Error(`The private Neovim service only supports setting port and password, not ${selected}.`)
++  return selected
++}
++
+ export const set = Effect.fn("cli.service-config.set")(function* (key: string, value: string, nestedValue?: string) {
+-  const selected = configKey(key)
++  const selected = writableConfigKey(key)
+   if (selected !== "env" && nestedValue !== undefined)
+     throw new Error(`Usage: opencode service set ${selected} <value>`)
+@@ -363,7 +375,7 @@
+ })
+ 
+ export const unset = Effect.fn("cli.service-config.unset")(function* (key: string, name?: string) {
+-  const selected = configKey(key)
++  const selected = writableConfigKey(key)
+   if (selected !== "env" && name !== undefined) throw new Error(`Usage: opencode service unset ${selected}`)
+   switch (selected) {
+     case "disabled": {

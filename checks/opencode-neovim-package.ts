@@ -122,6 +122,24 @@ vim.cmd('qa!')
   assert.equal(registration.url, url);
   const authorization = `Basic ${btoa(`opencode:${registration.password}`)}`;
   const headers = { authorization, "content-type": "application/json" };
+  const configPath = join(env.XDG_CONFIG_HOME, "opencode", registrations[0]!);
+  const savedConfig = readFileSync(configPath, "utf8");
+  for (const args of [
+    ["set", "disabled", "true"],
+    ["set", "hostname", "localhost"],
+    ["unset", "hostname"],
+  ]) {
+    const refused = Bun.spawnSync([cli, "service", ...args], options);
+    assert.notEqual(refused.exitCode, 0);
+    assert.match(
+      refused.stderr.toString(),
+      /only supports setting port and password/,
+    );
+    assert.equal(readFileSync(configPath, "utf8"), savedConfig);
+    const info = await fetch(`${url}/api/info`, { headers });
+    assert.equal(info.status, 200);
+    assert.equal((await info.json()).pid, registration.pid);
+  }
   const capability = await fetch(`${url}/api/__opencode-neovim/capability`, {
     headers: { authorization, "x-opencode-neovim": "1" },
   });

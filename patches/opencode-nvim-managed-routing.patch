@@ -72,7 +72,7 @@
    elseif method == "tools/list" then
 --- /dev/null
 +++ w/lua/opencode/managed.lua
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,181 @@
 +---Routing for Neovim-owned OpenCode terminals, independent of discovery registrations.
 +local M = {}
 +
@@ -167,6 +167,11 @@
 +  launch.client = client
 +
 +  local connection = require("opencode.server.connection")
++  if params.revoked == true then
++    launch.url, launch.authorization = nil, nil
++    connection.disconnect()
++    return
++  end
 +  local url, authorization = local_url(params.url), params.authorization
 +  if not url
 +    or (authorization ~= nil and (type(authorization) ~= "string" or not authorization:match("^Basic [A-Za-z0-9+/]+=*$")))
@@ -311,7 +316,7 @@
      end)
 --- i/lua/opencode/server/connection.lua
 +++ w/lua/opencode/server/connection.lua
-@@ -185,6 +185,118 @@ local function emit(response, srv)
+@@ -185,6 +185,131 @@
    })
  end
  
@@ -366,8 +371,10 @@
 +    end
 +
 +    local moving = kind == "session.moved"
-+    if kind == "session.created" or moving then
++    if kind == "session.created" then
 +      sessions[id], pending[id] = nil, nil
++    elseif moving then
++      sessions[id] = nil
 +    end
 +    local target = sessions[id]
 +    if kind == "session.deleted" then
@@ -384,12 +391,16 @@
 +      return
 +    end
 +
-+    local queue = pending[id]
-+    if queue then
-+      queue[#queue + 1] = response
++    local previous = pending[id]
++    if previous and not moving then
++      previous.events[#previous.events + 1] = response
 +      return
 +    end
-+    queue = { response }
++    local events = previous and previous.events or {}
++    local before_move = #events
++    events[before_move + 1] = response
++    -- A move starts a fresh classification, invalidating any earlier result.
++    local queue = { events = events }
 +    pending[id] = queue
 +    ---@diagnostic disable-next-line: deprecated
 +    srv
@@ -403,11 +414,18 @@
 +        if resolved and (resolved.scope == "local" or resolved.scope == "nonlocal") then
 +          sessions[id] = resolved
 +          if in_workspace(resolved) then
-+            for _, event in ipairs(queue) do
++            -- Preserve held execution transitions without replaying old-location events to consumers.
++            if before_move > 0 then
++              local status = require("opencode.status")
++              for i = 1, before_move do
++                status.update(events[i])
++              end
++            end
++            for i = before_move + 1, #events do
 +              if not is_current() or sessions[id] ~= resolved then
 +                return
 +              end
-+              emit_at(event, resolved)
++              emit_at(events[i], resolved)
 +            end
 +            return
 +          end
@@ -430,7 +448,7 @@
  ---Subscribe to a server's SSE stream and dispatch autocmds for received events.
  ---@param srv opencode.server.Server
  ---@return Promise<opencode.server.Server> resolves on the `server.connected` event.
-@@ -206,6 +318,7 @@ local function open_stream(srv)
+@@ -206,6 +331,7 @@
        job_id = nil,
      }
      active_stream = stream
@@ -438,7 +456,7 @@
      arm_heartbeat(stream)
  
      stream.job_id = srv:curl(
-@@ -231,7 +344,9 @@ local function open_stream(srv)
+@@ -231,7 +357,9 @@
            handle_stream_loss(stream, response.type)
          end
  
@@ -449,7 +467,7 @@
            emit(response, srv)
          end
        end,
-@@ -306,8 +421,13 @@ attempt = function()
+@@ -306,8 +434,13 @@
      schedule_retry()
    end
  
@@ -465,7 +483,7 @@
      :next(function(srv)
        if not is_current() or not active then
          fail()
-@@ -394,6 +509,13 @@ function M.retry_now()
+@@ -394,6 +527,13 @@
    reattach("OpenCode SSE reconnected")
  end
  
@@ -489,7 +507,7 @@
  ---@field version string
  local Server = {}
  Server.__index = Server
-@@ -39,13 +40,15 @@ Server.__index = Server
+@@ -39,18 +40,29 @@
  ---
  ---@param url string
  ---@param password? string
@@ -506,7 +524,30 @@
  
    local Promise = require("opencode.promise")
    return self:get_info():next(function(info)
-@@ -71,6 +74,7 @@ end
+     self.version = info.version
+-    return Promise.resolve(self)
++    if not private_endpoint then
++      return Promise.resolve(self)
++    end
++    local probe = self:request("/api/__opencode-neovim/capability", "GET", nil, { require_ok = true })
++    return probe:next(function(capability)
++      if type(capability) ~= "table" or capability.editorPairing ~= 1 then
++        return Promise.reject("OpenCode endpoint does not support Neovim pairing")
++      end
++      return Promise.resolve(self)
++    end)
+   end)
+ end
+ 
+@@ -61,6 +73,7 @@
+ ---@field directory? string
+ ---@field persistent? boolean
+ ---@field on_heartbeat? fun()
++---@field require_ok? boolean Reject responses whose HTTP status is not 200.
+ 
+ ---@param path string
+ ---@param method opencode.server.HttpMethod
+@@ -71,6 +84,7 @@
  ---@return number job_id
  function Server:curl(path, method, body, on_success, on_error, opts)
    local url = self.url .. path
@@ -514,7 +555,7 @@
    opts = opts or {}
  
    local cmd = {
-@@ -89,7 +93,15 @@ function Server:curl(path, method, body, on_success, on_error, opts)
+@@ -89,7 +103,15 @@
      "-N",
    }
  
@@ -531,7 +572,7 @@
      -- We can always send credentials; servers with no auth set just ignore them
      table.insert(cmd, "--user")
      table.insert(cmd, "opencode:" .. self.password)
-@@ -98,7 +110,7 @@ function Server:curl(path, method, body, on_success, on_error, opts)
+@@ -98,7 +120,7 @@
    -- OpenCode v2 routes instance requests by directory. Without it, a shared
    -- service answers for its own ambient cwd instead of Neovim's project.
    -- Note OpenCode will resolve closest matches, like walking up parent directories.
@@ -540,7 +581,18 @@
    if directory and directory ~= "" then
      table.insert(cmd, "-H")
      ---@diagnostic disable-next-line: deprecated
-@@ -130,6 +142,10 @@ function Server:curl(path, method, body, on_success, on_error, opts)
+@@ -110,6 +132,10 @@
+     table.insert(cmd, opts.max_time or 2)
+   end
+ 
++  if opts.require_ok then
++    vim.list_extend(cmd, { "--write-out", "\n%{http_code}" })
++  end
++
+   if body ~= nil then
+     -- `vim.fn.json_encode({})` encodes an empty table as `[]`, but the API expects `{}`.
+     table.insert(cmd, "-d")
+@@ -130,6 +156,10 @@
              on_success(result)
            end
          else
@@ -551,7 +603,7 @@
            local error_message = "Failed to decode response from "
              .. url
              .. "\nResponse: "
-@@ -143,7 +159,7 @@ function Server:curl(path, method, body, on_success, on_error, opts)
+@@ -143,7 +173,7 @@
    end
  
    local stderr_lines = {}
@@ -560,7 +612,7 @@
      on_stdout = function(_, data)
        if not data then
          return
-@@ -166,7 +182,7 @@ function Server:curl(path, method, body, on_success, on_error, opts)
+@@ -166,7 +196,7 @@
        end
      end,
      on_stderr = function(_, data)
@@ -569,7 +621,18 @@
          for _, line in ipairs(data) do
            if line ~= "" then
              table.insert(stderr_lines, line)
-@@ -185,6 +201,10 @@ function Server:curl(path, method, body, on_success, on_error, opts)
+@@ -176,6 +206,10 @@
+     end,
+     on_exit = function(_, code)
+       if code == 0 then
++        if opts.require_ok and table.remove(response_buffer) ~= "200" then
++          on_error("Managed OpenCode capability request did not return HTTP 200", -1)
++          return
++        end
+         if #response_buffer > 0 then
+           process_response_buffer()
+         elseif on_success then
+@@ -185,6 +219,10 @@
            end)
          end
        else
@@ -580,7 +643,7 @@
          local response_message = #response_buffer > 0 and table.concat(response_buffer, "\n") or nil
          local stderr_message = #stderr_lines > 0 and table.concat(stderr_lines, "") or nil
          local status
-@@ -205,6 +225,11 @@ function Server:curl(path, method, body, on_success, on_error, opts)
+@@ -205,6 +243,11 @@
        end
      end,
    })

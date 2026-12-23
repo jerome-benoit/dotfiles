@@ -549,7 +549,7 @@
            if (query !== "") return []
 --- i/packages/tui/src/context/client.tsx
 +++ w/packages/tui/src/context/client.tsx
-@@ -1,7 +1,7 @@
+@@ -1,14 +1,14 @@
  import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client"
  import { createClientConnection, createPersistentPtyClient } from "@opencode/client/solid"
  import { createGlobalEmitter } from "@solid-primitives/event-bus"
@@ -558,7 +558,6 @@
  import { createSimpleContext } from "./helper"
  import { createMediaCache } from "../util/media"
  import { useLog } from "./log"
-@@ -8,7 +8,7 @@
  
  type ManagedService = {
    reconnect: (signal: AbortSignal) => Promise<{ api: OpenCodeClient; url?: string; headers?: Record<string, string> }>
@@ -567,7 +566,7 @@
  }
  
  type ClientEventMap = { [Type in OpenCodeEvent["type"]]: Extract<OpenCodeEvent, { type: Type }> }
-@@ -24,6 +24,7 @@
+@@ -24,25 +24,30 @@
      url?: string
      headers?: Record<string, string>
      service?: ManagedService
@@ -575,14 +574,13 @@
      reconnectDelay?: number
    }) => {
      const log = useLog({ component: "client" })
-@@ -30,19 +31,19 @@
      const service = props.service
      const events = createGlobalEmitter<ClientEventMap>()
      let api = props.api
 -    let url = props.url
 -    let headers = props.headers
 -    let persistentPty = url ? createPersistentPtyClient(api, { url }) : undefined
-+    const [endpoint, setEndpoint] = createSignal({ url: props.url, headers: props.headers })
++    const [endpoint, setEndpoint] = createSignal({ url: props.url, headers: props.headers, verified: true })
 +    let persistentPty = props.url ? createPersistentPtyClient(api, { url: props.url }) : undefined
      const media = createMediaCache(() => api)
  
@@ -591,16 +589,20 @@
        reconnectDelay: props.reconnectDelay,
        reconnect: service
          ? async (signal) => {
++            // The editor must not retry the last address while the TUI verifies its replacement.
++            if (props.requireReconnect)
++              setEndpoint((current) => (current.verified ? { ...current, verified: false } : current))
              const next = await service.reconnect(signal)
++            signal.throwIfAborted()
              api = next.api
 -            if (next.url) url = next.url
 -            headers = next.headers
 +            const url = next.url ?? endpoint().url
-+            setEndpoint({ url, headers: next.headers })
++            setEndpoint({ url, headers: next.headers, verified: true })
              if (url) persistentPty = createPersistentPtyClient(api, { url })
              return api
            }
-@@ -61,11 +62,12 @@
+@@ -61,11 +66,12 @@
        get api() {
          return api
        },
@@ -669,9 +671,9 @@
 +    const prompt = launch ? usePromptRef() : undefined
 +    const handoff =
 +      launch && client
-+        ? createMemo(() => {
-+            const { url, headers } = client.endpoint()
-+            return managedEndpoint(launch, url, headers)
++        ? createMemo<ManagedEndpoint>(() => {
++            const { url, headers, verified } = client.endpoint()
++            return verified ? managedEndpoint(launch, url, headers) : { launch, revoked: true }
 +          })
 +        : undefined
 +    const scope =
@@ -906,7 +908,7 @@
 +
 +export type ManagedLocation = Readonly<{ directory: string; scope: "local" | "nonlocal" }>
 +export type ManagedHomeLocation = ManagedLocation | "new-worktree"
-+export type ManagedEndpoint = Readonly<{ launch: string; url?: string; authorization?: string }>
++export type ManagedEndpoint = Readonly<{ launch: string; url?: string; authorization?: string; revoked?: true }>
 +type ScopeCheck = "allowed" | "outside" | "unavailable" | "new-worktree"
 +const lookupBackoff = [0, 100, 200]
 +

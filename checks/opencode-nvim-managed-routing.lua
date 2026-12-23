@@ -52,22 +52,28 @@ local function run()
   local status = require("opencode.status")
   local mention = require("opencode").mention
 
-  -- Delay delivery of one real session lookup until its stream has been replaced.
+  -- Hold real lookup results until their stream or scope has changed.
   local Server = require("opencode.server")
   local Promise = require("opencode.promise")
   local request = Server.request
-  local release_stale
+  local holds = {
+    ["/api/__opencode-neovim/session/ses_stale"] = "held-stale",
+    ["/api/__opencode-neovim/session/ses_held_move"] = "held-move",
+  }
+  local release = {}
   function Server:request(path, ...)
     local response = request(self, path, ...)
-    if path ~= "/api/__opencode-neovim/session/ses_stale" then
+    local hold = holds[path]
+    if not hold then
       return response
     end
+    holds[path] = nil
     return response:next(function(result)
       return Promise.new(function(resolve)
-        release_stale = function()
+        release[hold] = function()
           resolve(result)
         end
-        publish("held-stale", true)
+        publish(hold, true)
       end)
     end)
   end
@@ -163,13 +169,27 @@ local function run()
     vim.inspect(types)
   )
   publish("guarded", true)
+  until_true("move did not classify the held session at its destination", function()
+    local event = events[#events]
+    return event.type == "session.moved" and event.data.sessionID == "ses_held_move"
+  end)
+  assert(events[#events].location.directory == project, "held move must publish only the verified destination")
+  assert(status.statusline() == "󱜙", "a pending start must make the session busy after an in-scope move")
+  local before_move_release = #events
+  assert(release["held-move"])()
+  assert(#events == before_move_release, "the old location lookup must not publish the held start")
+  publish("classified-move", true)
+  until_true("interruption did not clear the held session's busy state", function()
+    return status.statusline() == idle_status
+  end)
+  publish("idle-after-move", true)
 
   vim.api.nvim_set_current_dir(outside)
   until_true("SSE did not switch to the new managed endpoint", function()
     return attached(second)
   end)
   local before_stale = #events
-  assert(release_stale)()
+  assert(release["held-stale"])()
   assert(#events == before_stale, "a session lookup from an old stream must not dispatch")
   assert(status.statusline() == idle_status, "a session lookup from an old stream must not set status")
   local before_retry = connection.current()
@@ -201,6 +221,27 @@ local function run()
     return attached(second)
   end)
   publish("recovered", true)
+  until_true("unverified replacement did not exhaust retries", function()
+    return connection.info().retry_exhausted
+  end)
+  assert(not connection.current(), "unverified replacement must not open SSE")
+  publish("capability-exhausted", true)
+  until_true("same address did not recover after capability verification", function()
+    return attached(second)
+  end)
+  publish("capability-recovered", true)
+  local notices_before_revoke = #notices
+  until_true("revoked handoff did not disconnect", function()
+    return not connection.info().active
+  end)
+  assert(not connection.current(), "revocation must close a healthy SSE stream")
+  connection.retry_now()
+  assert(not connection.info().attempting, "manual retry must not use a revoked endpoint")
+  assert(#notices == notices_before_revoke, "reconnect revocation is not an endpoint error")
+  publish("revoked", true)
+  until_true("verified handoff did not restore the same endpoint", function()
+    return attached(second)
+  end)
   vim.api.nvim_set_current_dir(project)
   assert(mention(file), "replacement managed client must receive mentions")
   publish("finished", true)

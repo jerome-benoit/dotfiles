@@ -1352,7 +1352,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
              tone="danger"
            >
 diff --git a/src/components/settings/__tests__/PluginsSettings.test.tsx b/src/components/settings/__tests__/PluginsSettings.test.tsx
-index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..839dc8a066149bfda932375ffc52868c43edcd07 100644
+index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..1bfb4d2bce1d794bf9d1d67a57da1563e77cd755 100644
 --- a/src/components/settings/__tests__/PluginsSettings.test.tsx
 +++ b/src/components/settings/__tests__/PluginsSettings.test.tsx
 @@ -1,13 +1,17 @@
@@ -1374,7 +1374,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..839dc8a066149bfda932375ffc52868c
    PluginUpdateChangelog,
    PluginUpdatePreviewResult,
    PluginUpdateStatus,
-@@ -25,11 +29,14 @@ const api = vi.hoisted(() => ({
+@@ -25,14 +29,18 @@ const api = vi.hoisted(() => ({
    dismissPluginUpdate: vi.fn(),
    previewPluginInstall: vi.fn(),
    startPluginInstall: vi.fn(),
@@ -1389,7 +1389,11 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..839dc8a066149bfda932375ffc52868c
  vi.mock("../../../lib/toastBus", () => ({ reportInfo }));
  
  import { PluginsSettings } from "../PluginsSettings";
-@@ -74,7 +81,13 @@ const EXAMPLE: PluginView = {
++import { loadUpdateCheck, saveUpdateCheck } from "../installedPlugins";
+ import { usePluginList } from "../pluginFlows";
+ 
+ const changelog = (over: Partial<PluginUpdateChangelog> = {}): PluginUpdateChangelog => ({
+@@ -74,7 +82,13 @@ const EXAMPLE: PluginView = {
    ],
  };
  
@@ -1404,7 +1408,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..839dc8a066149bfda932375ffc52868c
  
  const jobResult = (state: "succeeded", tail: string): PluginJobResult =>
    ({
-@@ -110,7 +123,7 @@ const details = (over: Record<string, unknown> = {}) =>
+@@ -110,7 +124,7 @@ const details = (over: Record<string, unknown> = {}) =>
      detail: { source: "gh:acme/widget", manifest: manifest(), manifest_error: null, release_tags: [], ...over },
    });
  
@@ -1413,7 +1417,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..839dc8a066149bfda932375ffc52868c
    slug: "gh:acme/widget",
    html_url: "https://github.com/acme/widget",
    description: "A widget plugin.",
-@@ -118,12 +131,21 @@ const WIDGET = {
+@@ -118,12 +132,21 @@ const WIDGET = {
    badge: "unvetted",
    suggestions: false,
    install_command: "aoe plugin install gh:acme/widget",
@@ -1435,7 +1439,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..839dc8a066149bfda932375ffc52868c
    api.fetchPlugins.mockResolvedValue(list());
    api.fetchPluginUpdates.mockResolvedValue({ kind: "ok", updates: [] });
    api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [WIDGET] });
-@@ -133,31 +155,60 @@ beforeEach(() => {
+@@ -133,31 +156,60 @@ beforeEach(() => {
    });
    api.applyPluginUpdate.mockResolvedValue({ kind: "ok", jobId: "job1" });
    api.startPluginInstall.mockResolvedValue({ kind: "ok", jobId: "job1" });
@@ -1509,7 +1513,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..839dc8a066149bfda932375ffc52868c
    );
  }
  
-@@ -196,13 +247,16 @@ describe("installed plugins", () => {
+@@ -196,13 +248,16 @@ describe("installed plugins", () => {
  
    it("a read still on its way when a toggle lands does not bring back the old list", async () => {
      api.fetchPlugins.mockResolvedValueOnce(list([EXAMPLE]));
@@ -1528,7 +1532,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..839dc8a066149bfda932375ffc52868c
      await act(async () => {
        old.resolve(list([EXAMPLE]));
        await read;
-@@ -233,6 +287,56 @@ describe("installed plugins", () => {
+@@ -233,6 +288,56 @@ describe("installed plugins", () => {
      expect(screen.getByTestId("plugin-aoe.status")).toBeTruthy();
    });
  
@@ -1585,7 +1589,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..839dc8a066149bfda932375ffc52868c
    it("disabling the Web dashboard plugin asks first; only Turn off sends the request", async () => {
      const web = { ...STATUS, id: "aoe.web", name: "Web Dashboard" };
      renderWith([web]);
-@@ -268,6 +372,30 @@ describe("installed plugins", () => {
+@@ -268,6 +373,30 @@ describe("installed plugins", () => {
      await waitFor(() => expect(on()).toBe(true));
      expect(api.setPluginEnabled).toHaveBeenLastCalledWith("aoe.web", true);
    });
@@ -1616,7 +1620,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..839dc8a066149bfda932375ffc52868c
  });
  
  describe("detail modal", () => {
-@@ -287,21 +415,26 @@ describe("detail modal", () => {
+@@ -287,21 +416,26 @@ describe("detail modal", () => {
  });
  
  describe("updates", () => {
@@ -1657,7 +1661,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..839dc8a066149bfda932375ffc52868c
    const consentPreview = (over: Record<string, unknown> = {}): PluginUpdatePreviewResult =>
      ({
        kind: "ok",
-@@ -339,10 +472,56 @@ describe("updates", () => {
+@@ -339,10 +473,105 @@ describe("updates", () => {
      outdated({});
      api.previewPluginUpdate.mockResolvedValue(preview);
      renderWith();
@@ -1684,6 +1688,55 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..839dc8a066149bfda932375ffc52868c
 +
 +    await adoptOwnership(EXAMPLE);
 +    expect(screen.queryByTestId(`plugin-update-${EXAMPLE.id}`)).toBeNull();
++  });
++
++  const otherPlugin = { ...EXAMPLE, id: "other.plugin", name: "Other", source: "gh:other/plugin" };
++
++  function seedOlderCheck() {
++    const updates = { [EXAMPLE.id]: { ...updateStatus(), installed: EXAMPLE.version } };
++    saveUpdateCheck({ at: 1, updates });
++    return {
++      at: 2,
++      updates: {
++        ...updates,
++        [otherPlugin.id]: {
++          ...updateStatus({ id: otherPlugin.id, source: otherPlugin.source }),
++          installed: otherPlugin.version,
++        },
++      },
++    };
++  }
++
++  it("prunes an older tab's badge locally without replacing a newer cached check", async () => {
++    const newerCheck = seedOlderCheck();
++    const oldTab = renderWith();
++    await screen.findByTestId(`plugin-update-${EXAMPLE.id}`);
++
++    // Another tab checks more recently while this tab still shows its own result.
++    saveUpdateCheck(newerCheck);
++    await adoptOwnership(managed);
++    await adoptOwnership(EXAMPLE);
++    expect(screen.queryByTestId(`plugin-update-${EXAMPLE.id}`)).toBeNull();
++    expect(loadUpdateCheck()).toEqual(newerCheck);
++
++    oldTab.unmount();
++    renderWith([STATUS, managed, otherPlugin]);
++    expect((await screen.findByTestId(`plugin-update-${otherPlugin.id}`)).textContent).toBe("Update to def5678");
++  });
++
++  it("clears an explicit badge without reverting another tab's check", async () => {
++    const newerCheck = seedOlderCheck();
++    api.previewPluginUpdate.mockResolvedValue({ kind: "ok", preview: { kind: "no_update" } });
++    renderWith();
++    await screen.findByTestId(`plugin-update-${EXAMPLE.id}`);
++
++    saveUpdateCheck(newerCheck);
++    await click(`plugin-update-${EXAMPLE.id}`);
++    await waitFor(() => expect(screen.queryByTestId(`plugin-update-${EXAMPLE.id}`)).toBeNull());
++    expect(loadUpdateCheck()).toEqual({
++      at: newerCheck.at,
++      updates: { [otherPlugin.id]: newerCheck.updates[otherPlugin.id] },
++    });
 +  });
 +
 +  it("an old check cannot badge a plugin after a manual-to-Nix ownership change", async () => {
@@ -1715,7 +1768,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..839dc8a066149bfda932375ffc52868c
    it("a consent-required update discloses the new access and changelog, then applies pinned to its fingerprint", async () => {
      await openReview(consentPreview());
      await waitFor(() => expect(api.previewPluginUpdate).toHaveBeenCalledWith("example.plugin"));
-@@ -412,7 +591,7 @@ describe("updates", () => {
+@@ -412,7 +641,7 @@ describe("updates", () => {
    it("lists your plugins apart from built-in ones, and keeps the last check for the next visit", async () => {
      outdated({});
      const first = renderWith();
@@ -1724,7 +1777,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..839dc8a066149bfda932375ffc52868c
      const yours = await screen.findByTestId("plugins-yours");
      await waitFor(() => expect(yours.textContent).toContain("1 update available"));
      expect(within(yours).getByTestId("plugin-update-example.plugin").textContent).toBe("Update to def5678");
-@@ -499,6 +678,81 @@ describe("marketplace", () => {
+@@ -499,6 +728,81 @@ describe("marketplace", () => {
      await waitFor(() => expect(screen.queryByTestId("plugin-install-consent-modal")).toBeNull());
      await screen.findByTestId("plugin-job-modal");
    });
@@ -1806,7 +1859,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..839dc8a066149bfda932375ffc52868c
    it("discloses plugin agent commands when they are the only install access", async () => {
      if (installConsent.kind !== "ok") throw new Error("expected an install consent fixture");
      api.previewPluginInstall.mockResolvedValue({
-@@ -527,29 +781,492 @@ describe("marketplace", () => {
+@@ -527,29 +831,492 @@ describe("marketplace", () => {
    });
  });
  
@@ -2309,7 +2362,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..839dc8a066149bfda932375ffc52868c
    });
  
    it("a row's ⋯ offers Uninstall, with the same confirm, and the plugin's GitHub page", async () => {
-@@ -561,9 +1278,10 @@ describe("uninstall and job progress", () => {
+@@ -561,9 +1328,10 @@ describe("uninstall and job progress", () => {
      expect(open).toHaveBeenCalledWith("https://github.com/example/plugin", "_blank", "noopener");
      fireEvent.click(screen.getByRole("button", { name: "More for Example" }));
      fireEvent.click(screen.getByRole("menuitem", { name: "Uninstall" }));
@@ -2322,7 +2375,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..839dc8a066149bfda932375ffc52868c
      expect(screen.queryByRole("button", { name: "More for Agent Status Detection" })).toBeNull();
      expect(screen.queryByRole("button", { name: "More for Local" })).toBeNull();
      open.mockRestore();
-@@ -571,14 +1289,318 @@ describe("uninstall and job progress", () => {
+@@ -571,14 +1339,318 @@ describe("uninstall and job progress", () => {
  
    it("leaves the user where they went while the list was still refreshing", async () => {
      onClosePlugin.mockReset();
@@ -2662,7 +2715,7 @@ index c4bf5645af65af71f2f053a372b1af83ed1fb203..09a8874b53a88d0d47e10dd937d414f2
  
  /** Splits the installed plugins into the user's own and AoE's built-in ones, and counts the updates for the user's. */
 diff --git a/src/components/settings/pluginFlows.ts b/src/components/settings/pluginFlows.ts
-index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab3224e72f21d 100644
+index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..2d9752a60d0a1eacfc2e0d6d3a6857b7716bf940 100644
 --- a/src/components/settings/pluginFlows.ts
 +++ b/src/components/settings/pluginFlows.ts
 @@ -1,4 +1,4 @@
@@ -2676,7 +2729,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
  } from "../../lib/api";
  import { reportInfo } from "../../lib/toastBus";
 -import { loadUpdateCheck, saveUpdateCheck } from "./installedPlugins";
-+import { loadUpdateCheck, saveUpdateCheck, updateFor } from "./installedPlugins";
++import { loadUpdateCheck, saveUpdateCheck, updateFor, type UpdateCheck } from "./installedPlugins";
  
  export interface PluginJobRef {
    id: string;
@@ -2692,7 +2745,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
    plugin: PluginView;
    fromVersion: string;
    toVersion: string;
-@@ -34,53 +39,177 @@ interface UpdateReview {
+@@ -34,80 +39,207 @@ interface UpdateReview {
    fingerprint: string;
  }
  
@@ -2719,14 +2772,6 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
 -  const asked = useRef(false);
 -  // Moved on by each read and each write, so an answer older than either is dropped.
 -  const latest = useRef(0);
--
--  const reload = useCallback(async () => {
--    const read = ++latest.current;
--    const next = await fetchPlugins();
--    if (read !== latest.current) return next;
--    if (next) setData(next);
--    setError(next ? null : "Failed to load plugins.");
--    return next;
 +  const [visible, setVisible] = useState(pluginsVisible);
 +  const [generation, setGeneration] = useState(0);
 +  const [validatedGeneration, setValidatedGeneration] = useState(-1);
@@ -2743,7 +2788,14 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
 +  const observers = useRef(new Set<ListObserver>());
 +  const requests = useRef({ started: 0, latestRead: 0, adopted: 0, invalidatedReadsThrough: 0, pendingReads: 0 });
 +  const reconciliation = useRef<{ pending: Promise<void> | null; queued: boolean }>({ pending: null, queued: false });
-+
+ 
+-  const reload = useCallback(async () => {
+-    const read = ++latest.current;
+-    const next = await fetchPlugins();
+-    if (read !== latest.current) return next;
+-    if (next) setData(next);
+-    setError(next ? null : "Failed to load plugins.");
+-    return next;
 +  const adopt = useCallback((next: PluginListResponse, request: number, fromJob = false) => {
 +    if (request < requests.current.adopted) return false;
 +    requests.current.adopted = request;
@@ -2864,6 +2916,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
    const [busy, setBusy] = useState(false);
    const [reviewError, setReviewError] = useState<string | null>(null);
  
+-  const clearBadge = (id: string) =>
 +  const syncPlugins = useCallback((plugins: PluginView[]) => {
 +    const previous = targets.current;
 +    const next = new Map<string, UpdateTarget>();
@@ -2874,7 +2927,12 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
 +      next.set(plugin.id, sameUpdateTarget(current, plugin) ? current : { plugin });
 +    }
 +    targets.current = next;
-+    setLastCheck((last) => {
+     setLastCheck((last) => {
+-      if (!last?.updates[id]) return last;
+-      const next = { ...last, updates: { ...last.updates } };
+-      delete next.updates[id];
+-      saveUpdateCheck(next);
+-      return next;
 +      if (!last) return last;
 +      let retained = last.updates;
 +      for (const [id, status] of Object.entries(last.updates)) {
@@ -2885,24 +2943,28 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
 +        if (retained === last.updates) retained = { ...retained };
 +        delete retained[id];
 +      }
-+      if (retained === last.updates) return last;
-+      const check = { ...last, updates: retained };
-+      saveUpdateCheck(check);
-+      return check;
-+    });
++      return retained === last.updates ? last : { ...last, updates: retained };
+     });
 +    setUpdating((target) => (target && next.get(target.plugin.id) !== target ? null : target));
 +    setReview((current) => (current && next.get(current.plugin.id) !== current.target ? null : current));
 +  }, []);
-+
-   const clearBadge = (id: string) =>
-     setLastCheck((last) => {
-       if (!last?.updates[id]) return last;
-@@ -90,24 +219,25 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
-       return next;
-     });
  
 -  /** `plugins` is the list the check ran against, so a later version change retires its result. */
 -  const check = async (plugins: PluginView[]) => {
++  const clearBadge = (plugin: PluginView) => {
++    const remove = (check: UpdateCheck | null) => {
++      if (!check || !updateFor(plugin, check.updates[plugin.id])) return check;
++      const updates = { ...check.updates };
++      delete updates[plugin.id];
++      return { ...check, updates };
++    };
++    setLastCheck(remove);
++    // Merge into the shared cache, not this tab's snapshot.
++    const stored = loadUpdateCheck();
++    const next = remove(stored);
++    if (next && next !== stored) saveUpdateCheck(next);
++  };
++
 +  const check = async () => {
      const at = Date.now();
 +    const requested = targets.current;
@@ -2930,7 +2992,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
          });
          const next = { at, updates: Object.fromEntries(updates) };
          setLastCheck(next);
-@@ -122,10 +252,13 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -122,10 +254,13 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
    };
  
    const preview = async (plugin: PluginView) => {
@@ -2945,15 +3007,19 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
        if (res.kind !== "ok") {
          setError(res.message);
          return;
-@@ -137,6 +270,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
-         clearBadge(plugin.id);
+@@ -134,9 +269,10 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+       setReviewError(null);
+       if (p.kind === "no_update") {
+         reportInfo(`${plugin.name} is already up to date.`);
+-        clearBadge(plugin.id);
++        clearBadge(plugin);
        } else if (p.kind === "safe_update") {
          setReview({
 +          target,
            plugin,
            fromVersion: plugin.version,
            toVersion: p.to_version,
-@@ -146,6 +280,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -146,6 +282,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
          });
        } else {
          setReview({
@@ -2961,7 +3027,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
            plugin,
            fromVersion: p.consent.from_version,
            toVersion: p.consent.to_version,
-@@ -155,7 +290,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -155,7 +292,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
          });
        }
      } finally {
@@ -2970,7 +3036,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
      }
    };
  
-@@ -169,34 +304,40 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -169,34 +306,40 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
      }
    };
  
@@ -2987,7 +3053,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
 -      startJob({ id: res.jobId, title: `Updating ${review.plugin.name}` });
 +      if (targets.current.get(review.plugin.id) === review.target) {
 +        if (res.kind !== "ok") return setReviewError(res.message);
-+        clearBadge(review.plugin.id);
++        clearBadge(review.plugin);
 +        setReview(null);
 +      }
 +      if (res.kind === "ok") startJob({ id: res.jobId, title: `Updating ${review.plugin.name}` });
@@ -3005,7 +3071,8 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
 +      const res = await dismissPluginUpdate(review.plugin.id, review.fingerprint);
 +      if (targets.current.get(review.plugin.id) !== review.target) return;
        if (res.kind !== "ok") return setReviewError(res.message);
-       clearBadge(review.plugin.id);
+-      clearBadge(review.plugin.id);
++      clearBadge(review.plugin);
        setReview(null);
      });
 +  };
@@ -3023,7 +3090,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
      check,
      preview,
      approve,
-@@ -208,8 +349,47 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -208,8 +351,47 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
  /** The `gh:owner/repo` source taken from a discovery row's install command. */
  export const sourceFromCommand = (command: string) => command.replace(/^.*\binstall\s+/, "").trim();
  
@@ -3072,7 +3139,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
    const [query, setQuery] = useState("");
    const [suggestionsOnly, setSuggestionsOnly] = useState(initialSuggestionsOnly);
    const [results, setResults] = useState<PluginDiscoveryResult[] | null>(null);
-@@ -220,21 +400,74 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+@@ -220,21 +402,74 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
    const [installBusy, setInstallBusy] = useState(false);
    const [installError, setInstallError] = useState<string | null>(null);
  
@@ -3090,6 +3157,9 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
 -    if (id !== latestDiscover.current) return;
 -    if (res.kind === "ok") {
 -      setResults(res.results);
+-    } else {
+-      setResults(null);
+-      setError(res.message);
 +    for (;;) {
 +      const res = await discoverPlugins(submittedQuery);
 +      if (lastSearch.current !== request || request.stale) return;
@@ -3110,7 +3180,9 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
 +      }
 +      setDiscovering(false);
 +      return;
-+    }
+     }
+-    setDiscovering(false);
+-  };
 +  }, []);
 +
 +  const discoverInitially = useCallback(() => {
@@ -3135,14 +3207,10 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
 +    setResults(null);
 +    if (discoveryActive.current) {
 +      void search(previous.query);
-     } else {
--      setResults(null);
--      setError(res.message);
++    } else {
 +      setDiscovering(false);
 +      setError(null);
-     }
--    setDiscovering(false);
--  };
++    }
 +  }, [search]);
 +
 +  const reconcileInitialList = useCallback((plugins: Iterable<PluginView>) => {
@@ -3158,7 +3226,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..0cff92f5f8206a56704772bd88aab322
  
    /** Resolves `true` when the preview opened a consent. */
    const install = async (source: string): Promise<boolean> => {
-@@ -280,7 +513,10 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+@@ -280,7 +515,10 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
      consent,
      installBusy,
      installError,

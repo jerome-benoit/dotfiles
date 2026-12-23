@@ -12,6 +12,7 @@ import {
   managedSessionLocation,
   readEditorLock,
   requireManagedEditorPairing,
+  type ManagedEndpoint,
   type ManagedLocation,
 } from "./packages/tui/src/editor-lock"
 import type { WorkspaceSelection } from "./packages/tui/src/component/dialog-workspaces"
@@ -192,6 +193,8 @@ const root = realpathSync(mkdtempSync(join(tmpdir(), "opencode-managed-routing-"
 const first = service("first-fixture", process.platform === "linux" ? "127.42.0.2" : "127.0.0.1")
 const second = service("second-fixture")
 const unrelated = service("unrelated-fixture")
+const supportedPairing = () => Response.json({ editorPairing: 1 })
+first.capability = second.capability = supportedPairing
 mkdirSync(join(root, "opencode"))
 writeFileSync(join(root, "opencode", "service-newest.json"), JSON.stringify({ url: unrelated.url }))
 const child = Bun.spawn(["nvim", "--headless", "-u", "NONE", "-i", "NONE", "-l", "neovim-routing.lua"], {
@@ -426,7 +429,7 @@ try {
         await until("editor acknowledgment", () => messages.some((message) => message.id === id && !message.method))
       },
       mentions: () => messages.filter((message) => message.method === "neovim/mention" || message.method === "at_mentioned"),
-      announce(endpoint: { url?: string; authorization?: string }) {
+      announce(endpoint: Omit<ManagedEndpoint, "launch">) {
         socket.send(
           JSON.stringify({
             jsonrpc: "2.0",
@@ -477,9 +480,21 @@ try {
   first.emit({ type: "fixture.barrier" })
   await until("moved session SSE guard", () => existsSync(join(root, "guarded")) && editorLookups().length === 9)
 
+  const moving = "ses_held_move"
+  first.locations.set(moving, { directory: join(project, "child"), scope: "local" })
+  first.emit({ type: "session.execution.started", data: { sessionID: moving } })
+  await until("pre-move lookup held", () => existsSync(join(root, "held-move")) && editorLookups().length === 10)
+  first.locations.set(moving, { directory: project, scope: "local" })
+  first.emit({ type: "session.moved", data: { sessionID: moving } })
+  await until(
+    "held start reconciled after move",
+    () => existsSync(join(root, "classified-move")) && editorLookups().length === 11,
+  )
+  first.emit({ type: "session.execution.interrupted", data: { sessionID: moving } })
+  await until("held move returned to idle", () => existsSync(join(root, "idle-after-move")))
   first.locations.set("ses_stale", { directory: project, scope: "local" })
   first.emit({ type: "session.execution.started", data: { sessionID: "ses_stale" } })
-  await until("old stream lookup held", () => existsSync(join(root, "held-stale")) && editorLookups().length === 10)
+  await until("old stream lookup held", () => existsSync(join(root, "held-stale")) && editorLookups().length === 12)
   const wildcard = second.url.replace("127.0.0.1", "0.0.0.0")
   managed.announce({ url: wildcard, authorization: second.headers.authorization })
   await until("pinned SSE retry", () => existsSync(join(root, "retried")))
@@ -501,6 +516,30 @@ try {
   second.infoStatus = 200
   replacement.announce(managedEndpoint(launch.token, wildcard, second.headers))
   await until("reconnect after identical handoff", () => existsSync(join(root, "recovered")))
+
+  // Simulate a replacement at the same address before Neovim gets the TUI's revocation.
+  const secondStreams = () => second.requests.filter(({ path }) => path === "/api/event").length
+  const streamsBeforeLoss = secondStreams()
+  let failedProbes = 0
+  second.capability = () => {
+    failedProbes += 1
+    if (failedProbes % 2 === 1) return Response.json({ editorPairing: "1" })
+    return Response.json({ editorPairing: 1 }, { status: 302, headers: { Location: unrelated.url + capabilityPath } })
+  }
+  second.emit({ type: "global.disposed" })
+  await until("SSE capability rejection at the same address", () => existsSync(join(root, "capability-exhausted")))
+  assert.ok(failedProbes >= 2, "SSE retries must verify capability on every attempt")
+  assert.equal(secondStreams(), streamsBeforeLoss, "Lua must not subscribe to an endpoint without verified capability")
+  second.capability = supportedPairing
+  replacement.announce(managedEndpoint(launch.token, wildcard, second.headers))
+  await until("verified capability recovery", () => existsSync(join(root, "capability-recovered")))
+
+  const requestsBeforeRevoke = second.requests.length
+  replacement.announce({ revoked: true })
+  await replacement.ping()
+  await until("reconnect handoff revoked", () => existsSync(join(root, "revoked")))
+  assert.equal(second.requests.length, requestsBeforeRevoke, "revoked endpoint must not retry even when reachable")
+  replacement.announce(managedEndpoint(launch.token, wildcard, second.headers))
   await until("replacement mention", () => existsSync(join(root, "finished")) && replacement.mentions().length > 0)
   assert.deepEqual(managed.mentions().map((message) => message.params?.filePath), [note, note])
   assert.deepEqual(replacement.mentions().map((message) => message.params?.filePath), [note])
