@@ -1,7 +1,8 @@
 # base: agent-of-empires/agent-of-empires 7ab46219107fb0ba47458356511e975f86bb0e62
 # prerequisites: apply agent-of-empires-nix-plugin-catalog.patch first.
 # intent: bind dashboard update checks to the installed copy and the baseline the daemon checked.
-# removal: drop with the dashboard update identity changes once upstream binds checks to the installed copy.
+# issues: https://github.com/agent-of-empires/agent-of-empires/issues/7898
+# removal: drop with the dashboard identity hunks when the pinned AoE no longer shows a stale badge after a same-source, same-version reinstall.
 diff --git i/src/plugin/update_check.rs w/src/plugin/update_check.rs
 index 62924d37d2f35705e7ed6e12eccafeba345c34c2..826fad24dc058d158e6e132eafc7b47100fb719b 100644
 --- i/src/plugin/update_check.rs
