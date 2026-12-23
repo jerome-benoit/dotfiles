@@ -354,7 +354,31 @@
          )
 --- i/packages/core/src/session/session.ts
 +++ w/packages/core/src/session/session.ts
-@@ -137,7 +137,7 @@
+@@ -116,7 +116,10 @@
+       session.agent ??
+       (yield* store.lastAssistantAfter({ sessionID }).pipe(Effect.orElseSucceed(() => undefined)))?.agent
+     if (current === input.agent) return
+-    yield* bus.publish(SessionEvent.AgentSelected, { sessionID, agent: input.agent, previous: session.agent })
++    yield* admission.atLocation(
++      sessionID,
++      bus.publish(SessionEvent.AgentSelected, { sessionID, agent: input.agent, previous: session.agent }),
++    )
+   })
+   const switchModel = Effect.fn("Session.switchModel")(function* (
+     sessionID: SessionSchema.ID,
+@@ -129,15 +132,18 @@
+       (session.model.variant ?? "default") === (input.model.variant ?? "default")
+     )
+       return
+-    yield* bus.publish(SessionEvent.ModelSelected, { sessionID, model: input.model, previous: session.model })
++    yield* admission.atLocation(
++      sessionID,
++      bus.publish(SessionEvent.ModelSelected, { sessionID, model: input.model, previous: session.model }),
++    )
+   })
+   const mutatePending = (
+     sessionID: SessionSchema.ID,
+     inboxID: SessionMessage.ID,
      mutation: (input: {
        readonly id: SessionMessage.ID
        readonly sessionID: SessionSchema.ID
@@ -363,7 +387,7 @@
    ) =>
      mutation({ sessionID, id: inboxID }).pipe(
        Effect.catchTag("SessionInbox.LifecycleConflict", () =>
-@@ -174,7 +174,7 @@
+@@ -174,7 +180,7 @@
      (sessionID: SessionSchema.ID, input: PromptRequest, onAccepted?: Effect.Effect<void>) =>
        Effect.uninterruptibleMask((restore) =>
          Effect.gen(function* () {
@@ -372,7 +396,7 @@
            yield* requireOpen(session)
            const messageID = input.id ?? SessionMessage.ID.create()
            const admitted = yield* Effect.gen(function* () {
-@@ -189,14 +189,19 @@
+@@ -189,14 +195,19 @@
              // services, so projections see its config whoever called prompt.
              return yield* Effect.gen(function* () {
                const item = yield* restore(SessionPrompt.prepare({ session, messageID, input }))
@@ -400,7 +424,7 @@
              }).pipe(
                instances.provide(session),
                Effect.provideService(Database.Service, database),
-@@ -216,24 +221,27 @@
+@@ -216,24 +227,27 @@
      sessionID: SessionSchema.ID,
      input: { id?: SessionMessage.ID; command: string },
    ) {
@@ -441,7 +465,7 @@
        )
        yield* bus.publish(
          SessionEvent.Shell.Started,
-@@ -290,13 +298,16 @@
+@@ -290,13 +304,16 @@
    ) {
      const session = yield* get(sessionID)
      yield* requireOpen(session)
@@ -618,11 +642,11 @@
 +              location.value.directory !== directory
 +            )
 +              return conflict()
-+            // Prompt, inbox, compaction, shell and move check location within their admission boundary.
++            // Operations with a shared write guard check location at their admission boundary.
 +            const expected = { id: id.value, directory }
 +            const lockAction =
 +              (request.method === "PATCH" && match?.[2] === undefined && url.pathname.startsWith("/api/session/")) ||
-+              /^\/(?:agent|model|interrupt|synthetic|revert(?:\/stage|\/commit)?)$/.test(match?.[2] ?? "")
++              /^\/(?:interrupt|synthetic|revert(?:\/stage|\/commit)?)$/.test(match?.[2] ?? "")
 +            const action = lockAction
 +              ? Effect.gen(function* () {
 +                  const guarded = yield* admission.atLocation(id.value, Effect.exit(effect)).pipe(Effect.option)

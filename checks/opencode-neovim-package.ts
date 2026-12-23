@@ -17,6 +17,8 @@ const plugin = process.argv[3]!;
 const root = realpathSync(mkdtempSync(join(tmpdir(), "opencode-package-")));
 const state = join(root, "state");
 const project = join(root, "project");
+const commandTemplate =
+  "!`touch .command-ready; i=0; while [ ! -e .command-go ] && [ \"$i\" -lt 400 ]; do i=$((i + 1)); sleep 0.025; done; printf check`";
 const env = {
   PATH: process.env.PATH,
   HOME: root,
@@ -30,6 +32,12 @@ const env = {
   OPENCODE_DISABLE_AUTOUPDATE: "1",
   OPENCODE_DISABLE_MODELS_FETCH: "1",
   OPENCODE_DISABLE_FFF: "1",
+  OPENCODE_CONFIG_CONTENT: JSON.stringify({
+    command: {
+      "select-agent": { agent: "plan", template: commandTemplate },
+      "select-model": { model: "openai/scope-test", template: commandTemplate },
+    },
+  }),
   CHECK_CLI: cli,
   CHECK_PLUGIN: plugin,
   CHECK_ROOT: root,
@@ -200,6 +208,50 @@ vim.cmd('qa!')
   const { data: session } = await updated.json();
   assert.equal(session.title, "Scoped rename");
   assert.equal(session.location.directory, destination);
+  for (const name of ["select-agent", "select-model"]) {
+    const ready = join(project, ".command-ready");
+    const go = join(project, ".command-go");
+    const fresh = await fetch(`${url}/api/session`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ location: { directory: project } }),
+    });
+    assert.equal(fresh.status, 200);
+    const { data: original } = await fresh.json();
+    const target = `${url}/api/session/${encodeURIComponent(original.id)}`;
+    const command = fetch(`${target}/command`, {
+      method: "POST",
+      headers: {
+        ...headers,
+        "x-opencode-neovim": "1",
+        "x-opencode-neovim-directory": encodeURIComponent(project),
+      },
+      body: JSON.stringify({ name, text: "" }),
+    });
+    try {
+      const deadline = Date.now() + 8_000;
+      while (!existsSync(ready) && Date.now() < deadline) await Bun.sleep(20);
+      assert.ok(existsSync(ready), `${name} did not reach template evaluation`);
+      const movedDuringCommand = await fetch(`${target}/move`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ directory: destination }),
+      });
+      assert.equal(movedDuringCommand.status, 204, await movedDuringCommand.text());
+    } finally {
+      writeFileSync(go, "");
+    }
+    const result = await command;
+    assert.equal((await result.json())._tag, "CommandExecutionError");
+    const after = await fetch(target, { headers });
+    assert.equal(after.status, 200);
+    const { data } = await after.json();
+    assert.equal(data.location.directory, destination);
+    assert.equal(data.agent, original.agent);
+    assert.deepEqual(data.model, original.model);
+    rmSync(ready);
+    rmSync(go);
+  }
   const active = await fetch(`${url}/api/__opencode-neovim/active`, {
     headers: { authorization, "x-opencode-neovim": "1" },
   });
