@@ -9,11 +9,11 @@ import {
   managedEndpoint,
   managedHomeLocation,
   managedMentionComposer,
+  managedMutationFetch,
   managedSessionLocation,
   readEditorLock,
   requireManagedEditorPairing,
   type ManagedEndpoint,
-  type ManagedLocation,
 } from "./packages/tui/src/editor-lock"
 import type { WorkspaceSelection } from "./packages/tui/src/component/dialog-workspaces"
 import type { Route } from "./packages/tui/src/context/route"
@@ -52,6 +52,8 @@ function service(name: string, hostname = "127.0.0.1") {
   const locations = new Map<string, { directory: string; scope?: string }>()
   const lookups = new Map<string, () => Response | Promise<Response>>()
   const active = new Set<string>()
+  const settling = new Set<string>()
+  const prompts: string[] = []
   const streams = new Set<ReadableStreamDefaultController<Uint8Array>>()
   let infoStatus = 200
   let capability: (() => Response | Promise<Response>) | undefined
@@ -73,7 +75,9 @@ function service(name: string, hostname = "127.0.0.1") {
         return capability?.() ?? new Response(null, { status: 404 })
       }
       if (path === activePath) {
-        return Response.json({ data: Object.fromEntries([...active].map((id) => [id, { type: "running" }])) })
+        return Response.json({
+          data: Object.fromEntries([...active, ...settling].map((id) => [id, { type: "running" }])),
+        })
       }
       if (path === editorActivePath) {
         if (request.headers.get("x-opencode-neovim") !== "1" || request.headers.has("origin") || search)
@@ -103,6 +107,21 @@ function service(name: string, hostname = "127.0.0.1") {
           { headers: { "content-type": "text/event-stream" } },
         )
       }
+      const mutation = /^\/api\/session\/([^/]+)\/prompt$/.exec(path)
+      if (mutation && request.method === "POST") {
+        const id = mutation[1]!
+        const location = locations.get(id)
+        const expected = request.headers.get("x-opencode-neovim-directory")
+        if (
+          request.headers.get("x-opencode-neovim") !== "1" ||
+          expected === null ||
+          location?.scope !== "local" ||
+          decodeURIComponent(expected) !== location.directory
+        )
+          return new Response(null, { status: 409 })
+        prompts.push(id)
+        return Response.json({})
+      }
       const privateLookup = path.startsWith(scopePath)
       const prefix = privateLookup ? scopePath : "/api/session/"
       const id = path.slice(prefix.length)
@@ -127,6 +146,8 @@ function service(name: string, hostname = "127.0.0.1") {
     locations,
     lookups,
     active,
+    settling,
+    prompts,
     set capability(handler: () => Response | Promise<Response>) {
       capability = handler
     },
@@ -147,7 +168,7 @@ function service(name: string, hostname = "127.0.0.1") {
   const signal = new AbortController().signal
   const verify = (fixture: typeof current, signal: AbortSignal) =>
     requireManagedEditorPairing(managedEndpoint("launch", fixture.url, fixture.headers), signal)
-  const supported = () => Response.json({ editorPairing: 1 })
+  const supported = () => Response.json({ editorPairing: 2 })
   const restart = /does not support Neovim pairing\. Restart the daemon with the updated OpenCode package/
   try {
     current.capability = supported
@@ -159,7 +180,7 @@ function service(name: string, hostname = "127.0.0.1") {
       assert.deepEqual(await health.json(), { version: "test" })
     }
     await assert.rejects(verify(replacement, signal), restart)
-    for (const body of [{ version: "test" }, { editorPairing: "1" }, { editorPairing: 2 }]) {
+    for (const body of [{ version: "test" }, { editorPairing: "2" }, { editorPairing: 1 }]) {
       replacement.capability = () => Response.json(body)
       await assert.rejects(verify(replacement, signal), restart)
     }
@@ -212,7 +233,7 @@ const root = realpathSync(mkdtempSync(join(tmpdir(), "opencode-managed-routing-"
 const first = service("first-fixture", process.platform === "linux" ? "127.42.0.2" : "127.0.0.1")
 const second = service("second-fixture")
 const unrelated = service("unrelated-fixture")
-const supportedPairing = () => Response.json({ editorPairing: 1 })
+const supportedPairing = () => Response.json({ editorPairing: 2 })
 first.capability = second.capability = supportedPairing
 mkdirSync(join(root, "opencode"))
 writeFileSync(join(root, "opencode", "service-newest.json"), JSON.stringify({ url: unrelated.url }))
@@ -284,109 +305,166 @@ try {
   let route: Route = { type: "home" }
   const home: { directory: string; workspaceID?: string } = { directory: project }
   let destination: WorkspaceSelection | undefined
-  const sessions = new Map<string, ManagedLocation>([["ses_other_inside", { directory: project, scope: "local" }]])
+  first.locations.set("ses_other_inside", { directory: project, scope: "local" })
   for (const [id, location] of first.locations) {
     const resolved = await managedSessionLocation(firstEndpoint, id, new AbortController().signal)
-    if (resolved) sessions.set(id, resolved)
     assert.deepEqual(
       resolved,
       id === "ses_rest_shape" || id === "ses_unmarked" || id === "ses_unrecognized" ? undefined : location,
       id,
     )
   }
+  let actionEndpoint = firstEndpoint
   const scope = managedEditorScope(
     project,
     () => route,
-    () => managedHomeLocation(destination, () => home),
-    (id) => sessions.get(id),
-  )
-  const actions: string[] = []
-  const failures: string[] = []
-  const input = managedCommandHandler(
-    ["prompt.submit"],
-    scope.check,
-    (command) => actions.push(command),
-    (error) => failures.push(error),
-  )
-  assert.equal(input(oscSubmit), true)
-  function refuses(reason: RegExp) {
-    const dispatched = actions.length
-    assert.equal(input(oscSubmit), true)
-    assert.equal(actions.length, dispatched)
-    assert.match(failures.pop() ?? "", reason)
-  }
+     () => managedHomeLocation(destination, () => home),
+     () => actionEndpoint,
+     new AbortController().signal,
+   )
+   const actions: string[] = []
+   let result = Promise.withResolvers<string | undefined>()
+   let beforeAdmission: Promise<void> | undefined
+   let admission: Promise<Response> | undefined
+   const send = managedMutationFetch(fetch)
+   const input = managedCommandHandler(
+     ["prompt.submit"],
+     scope.check,
+     (command) => {
+       actions.push(command)
+       if (beforeAdmission) {
+         const fixture = beforeAdmission
+         admission = (async () => {
+           await fixture
+           return send(new URL(first.url + "/api/session/ses_inside/prompt"), {
+             method: "POST",
+             headers: first.headers,
+           })
+         })()
+       }
+       result.resolve(undefined)
+     },
+     (error) => result.resolve(error),
+   )
+   function action() {
+     result = Promise.withResolvers<string | undefined>()
+     assert.equal(input(oscSubmit), true)
+     return result.promise
+   }
+   assert.equal(await action(), undefined)
+   async function refuses(reason: RegExp) {
+     const dispatched = actions.length
+     assert.match((await action()) ?? "", reason)
+     assert.equal(actions.length, dispatched)
+   }
 
-  for (const sessionID of ["ses_outside", "ses_remote"]) {
-    route = { type: "session", sessionID }
-    refuses(/outside the managed terminal/)
-  }
-  for (const sessionID of ["ses_rest_shape", "ses_unmarked", "ses_unrecognized", "ses_unknown"]) {
-    route = { type: "session", sessionID }
-    refuses(/cannot verify the current workspace/)
-  }
+   for (const sessionID of ["ses_outside", "ses_remote"]) {
+     route = { type: "session", sessionID }
+     await refuses(/outside the managed terminal/)
+   }
+   for (const sessionID of ["ses_rest_shape", "ses_unmarked", "ses_unrecognized", "ses_unknown"]) {
+     route = { type: "session", sessionID }
+     await refuses(/cannot verify the current workspace/)
+   }
 
-  route = { type: "home" }
-  home.directory = join(project, "outside-link")
-  refuses(/outside the managed terminal/)
-  destination = { type: "directory", directory: join(project, "child"), subdirectory: true }
-  assert.equal(input(oscSubmit), true)
+   route = { type: "home" }
+   home.directory = join(project, "outside-link")
+   await refuses(/outside the managed terminal/)
+   destination = { type: "directory", directory: join(project, "child"), subdirectory: true }
+   assert.equal(await action(), undefined)
 
-  home.directory = project
-  destination = { type: "directory", directory: join(project, "worktree"), subdirectory: false }
-  refuses(/outside the managed terminal/)
-  destination = { type: "new", name: "fresh" }
-  refuses(/Use the OpenCode terminal to create the selected worktree/)
-  assert.match(deliverManagedMention({ filePath: note }, scope.check, []) ?? "", /create the selected worktree/)
+   home.directory = project
+   destination = { type: "directory", directory: join(project, "worktree"), subdirectory: false }
+   await refuses(/outside the managed terminal/)
+   destination = { type: "new", name: "fresh" }
+   await refuses(/Use the OpenCode terminal to create the selected worktree/)
+   assert.match((await deliverManagedMention({ filePath: note }, scope.check, [])) ?? "", /create the selected worktree/)
 
-  destination = undefined
-  home.workspaceID = "remote"
-  refuses(/outside the managed terminal/)
-  route = { type: "session", sessionID: "ses_inside" }
-  assert.equal(input(oscSubmit), true)
-  assert.deepEqual(actions, ["prompt.submit", "prompt.submit", "prompt.submit"])
-  assert.deepEqual(failures, [])
+   destination = undefined
+   home.workspaceID = "remote"
+   await refuses(/outside the managed terminal/)
+   route = { type: "session", sessionID: "ses_inside" }
+   const inside = first.locations.get("ses_inside")!
+   const dispatchGate = Promise.withResolvers<void>()
+   beforeAdmission = dispatchGate.promise
+   assert.equal(await action(), undefined)
+   dispatchGate.resolve()
+   assert.equal((await admission!).status, 200)
+   assert.deepEqual(first.prompts, ["ses_inside"])
+   // Commit a move without publishing SSE. Every action must check the daemon again.
+   first.locations.set("ses_inside", { directory: outside, scope: "local" })
+   await refuses(/outside the managed terminal/)
+   assert.deepEqual(actions, ["prompt.submit", "prompt.submit", "prompt.submit"])
+   first.locations.set("ses_inside", inside)
 
-  const retryID = "ses_optimistic"
-  const lookupCount = (id: string) => first.requests.filter(({ path }) => path === scopePath + id).length
-  const recovering = Promise.withResolvers<Response>()
-  first.lookups.set(retryID, () => {
-    const count = lookupCount(retryID)
-    if (count < 3) return new Response(null, { status: count === 1 ? 404 : 503 })
-    return recovering.promise
-  })
-  route = { type: "session", sessionID: retryID }
-  const lookup = managedSessionLocation(firstEndpoint, retryID, new AbortController().signal)
-  await until("optimistic session retry", () => lookupCount(retryID) === 3)
-  refuses(/cannot verify the current workspace/)
-  assert.match(deliverManagedMention({ filePath: note }, scope.check, []) ?? "", /cannot verify/)
-  const local = { directory: project, scope: "local" } as const
-  recovering.resolve(Response.json({ id: retryID, location: local }))
-  const recovered = await lookup
-  assert.ok(recovered)
-  assert.deepEqual(recovered, local)
-  sessions.set(retryID, recovered)
-  assert.equal(input(oscSubmit), true)
-  assert.equal(actions.length, 4)
+   // A move after dispatch must still reject the delayed mutation at admission.
+   const admissionGate = Promise.withResolvers<void>()
+   beforeAdmission = admissionGate.promise
+   assert.equal(await action(), undefined)
+   first.locations.set("ses_inside", { directory: outside, scope: "local" })
+   admissionGate.resolve()
+   assert.equal((await admission!).status, 409)
+   assert.deepEqual(first.prompts, ["ses_inside"])
+   beforeAdmission = undefined
+   first.locations.set("ses_inside", inside)
 
-  const unavailable = "ses_unavailable"
-  first.lookups.set(unavailable, () => new Response(null, { status: 503 }))
-  assert.equal(await managedSessionLocation(firstEndpoint, unavailable, new AbortController().signal), undefined)
-  assert.equal(lookupCount(unavailable), 3, "transient lookup failures must not retry forever")
+   for (const change of ["route", "endpoint"] as const) {
+     const entered = Promise.withResolvers<void>()
+     const held = Promise.withResolvers<Response>()
+     first.lookups.set("ses_inside", () => {
+       entered.resolve()
+       return held.promise
+     })
+     const dispatched = actions.length
+     const obsolete = action()
+     await entered.promise
+     if (change === "route") route = { type: "home" }
+     else actionEndpoint = managedEndpoint(launch.token, second.url, second.headers)
+     held.resolve(Response.json({ id: "ses_inside", location: inside }))
+     assert.match((await obsolete) ?? "", /cannot verify/)
+     assert.equal(actions.length, dispatched)
+     route = { type: "session", sessionID: "ses_inside" }
+     actionEndpoint = firstEndpoint
+     first.lookups.delete("ses_inside")
+   }
 
-  const obsolete = "ses_obsolete"
-  const held = Promise.withResolvers<Response>()
-  first.lookups.set(obsolete, () => {
-    if (lookupCount(obsolete) === 1) return new Response(null, { status: 503 })
-    return held.promise
-  })
-  const cancel = new AbortController()
-  const obsoleteLookup = managedSessionLocation(firstEndpoint, obsolete, cancel.signal)
-  await until("obsolete lookup retry in flight", () => lookupCount(obsolete) === 2)
-  cancel.abort()
-  held.resolve(Response.json({ id: obsolete, location: local }))
-  assert.equal(await obsoleteLookup, undefined, "a canceled lookup must not publish the old location")
-  assert.equal(lookupCount(obsolete), 2)
-  route = { type: "session", sessionID: "ses_inside" }
+   const retryID = "ses_optimistic"
+   const lookupCount = (id: string) => first.requests.filter(({ path }) => path === scopePath + id).length
+   const recovering = Promise.withResolvers<Response>()
+   first.lookups.set(retryID, () => {
+     const count = lookupCount(retryID)
+     if (count < 3) return new Response(null, { status: count === 1 ? 404 : 503 })
+     return recovering.promise
+   })
+   route = { type: "session", sessionID: retryID }
+   const dispatched = actions.length
+   const lookup = action()
+   await until("optimistic session retry", () => lookupCount(retryID) === 3)
+   assert.equal(actions.length, dispatched, "the action must wait for an authoritative lookup")
+   const local = { directory: project, scope: "local" } as const
+   recovering.resolve(Response.json({ id: retryID, location: local }))
+   assert.equal(await lookup, undefined)
+   assert.equal(actions.length, dispatched + 1)
+
+   const unavailable = "ses_unavailable"
+   first.lookups.set(unavailable, () => new Response(null, { status: 503 }))
+   assert.equal(await managedSessionLocation(firstEndpoint, unavailable, new AbortController().signal), undefined)
+   assert.equal(lookupCount(unavailable), 3, "transient lookup failures must not retry forever")
+
+   const obsolete = "ses_obsolete"
+   const held = Promise.withResolvers<Response>()
+   first.lookups.set(obsolete, () => {
+     if (lookupCount(obsolete) === 1) return new Response(null, { status: 503 })
+     return held.promise
+   })
+   const cancel = new AbortController()
+   const obsoleteLookup = managedSessionLocation(firstEndpoint, obsolete, cancel.signal)
+   await until("obsolete lookup retry in flight", () => lookupCount(obsolete) === 2)
+   cancel.abort()
+   held.resolve(Response.json({ id: obsolete, location: local }))
+   assert.equal(await obsoleteLookup, undefined, "a canceled lookup must not publish the old location")
+   assert.equal(lookupCount(obsolete), 2)
+   route = { type: "session", sessionID: "ses_inside" }
 
   let composer: string | undefined
   let composerMode: "normal" | "shell" = "normal"
@@ -398,20 +476,20 @@ try {
     drafts.set(composer, mention.filePath)
     return true
   }
-  assert.match(deliverManagedMention({ filePath: note }, scope.check, [insertMention]) ?? "", /no active composer/)
+  assert.match((await deliverManagedMention({ filePath: note }, scope.check, [insertMention])) ?? "", /no active composer/)
   composer = "ses_inside"
   route = { type: "session", sessionID: "ses_outside" }
-  assert.match(deliverManagedMention({ filePath: note }, scope.check, [insertMention]) ?? "", /outside/)
+  assert.match((await deliverManagedMention({ filePath: note }, scope.check, [insertMention])) ?? "", /outside/)
   route = { type: "session", sessionID: "ses_other_inside" }
-  assert.match(deliverManagedMention({ filePath: note }, scope.check, [insertMention]) ?? "", /no active composer/)
+  assert.match((await deliverManagedMention({ filePath: note }, scope.check, [insertMention])) ?? "", /no active composer/)
   assert.equal(drafts.has("ses_inside"), false)
   route = { type: "session", sessionID: "ses_inside" }
   composerMode = "shell"
   drafts.set("ses_inside", "printf 'unchanged'")
-  assert.match(deliverManagedMention({ filePath: note }, scope.check, [insertMention]) ?? "", /shell mode/)
+  assert.match((await deliverManagedMention({ filePath: note }, scope.check, [insertMention])) ?? "", /shell mode/)
   assert.equal(drafts.get("ses_inside"), "printf 'unchanged'")
   composerMode = "normal"
-  assert.equal(deliverManagedMention({ filePath: note }, scope.check, [insertMention]), undefined)
+  assert.equal(await deliverManagedMention({ filePath: note }, scope.check, [insertMention]), undefined)
   assert.equal(drafts.get("ses_inside"), note)
   drafts.clear()
   composer = undefined
@@ -423,11 +501,11 @@ try {
     })
     sockets.push(socket)
     const messages: { id?: number; method?: string; params?: { filePath: string } }[] = []
-    socket.addEventListener("message", (event) => {
+    socket.addEventListener("message", async (event) => {
       const message = JSON.parse(event.data)
       messages.push(message)
       if (message.method !== "neovim/mention") return
-      const rejection = deliverManagedMention(message.params, scope.check, [insertMention])
+      const rejection = await deliverManagedMention(message.params, scope.check, [insertMention])
       socket.send(
         JSON.stringify({
           jsonrpc: "2.0",
@@ -472,7 +550,7 @@ try {
   assert.deepEqual(managed.mentions().map((message) => message.params?.filePath), [note])
   composer = "ses_inside"
   managed.announce(firstEndpoint)
-  await until("managed mention and SSE listener", () => existsSync(join(root, "watching")) && managed.mentions().length === 2)
+  await until("managed mention and SSE listener", () => existsSync(join(root, "watching")) && drafts.get("ses_inside") === note)
 
   first.emit({ type: "session.execution.started" })
   for (const id of [
@@ -489,19 +567,19 @@ try {
   }
   const editorLookups = () => first.requests.filter(({ path, directory }) => path.startsWith(scopePath) && directory !== "")
   await until("scoped SSE and per-session lookups", () => existsSync(join(root, "scoped")) && editorLookups().length === 7)
-  const move = (id: string, directory: string, workspaceID?: string) =>
+  const move = (id: string, directory: string, workspaceID?: string) => {
+    first.locations.set(id, { directory, scope: workspaceID === undefined ? "local" : "nonlocal" })
     first.emit({
       type: "session.moved",
       location: { directory: outside },
       data: { sessionID: id, location: { directory, workspaceID } },
     })
+  }
   const execute = (fixture: typeof first, id: string, type: "started" | "succeeded" | "interrupted" | "failed") =>
     fixture.emit({ type: `session.execution.${type}`, data: { sessionID: id } })
-  first.locations.set("ses_inside", { directory: project, scope: "local" })
   move("ses_inside", project)
   await until("local move with recorded location", () => existsSync(join(root, "moved-inside")))
   // A nonlocal session can use the same path as a local checkout.
-  first.locations.set("ses_inside", { directory: join(project, "child"), scope: "nonlocal" })
   move("ses_inside", join(project, "child"), "remote")
   execute(first, "ses_inside", "failed")
   first.emit({ type: "fixture.barrier" })
@@ -514,7 +592,6 @@ try {
   execute(first, moving, "started")
   await until("pre-move lookup held", () => existsSync(join(root, "held-move")))
   // Both SSE moves are already committed when a GET could run. It would only see the last destination.
-  first.locations.set(moving, { directory: join(project, "child"), scope: "local" })
   move(moving, project)
   move(moving, join(project, "child"))
   await until("consecutive historical moves and busy snapshot", () => existsSync(join(root, "classified-move")))
@@ -541,6 +618,32 @@ try {
   await until("older completion waiting for scope", () => existsSync(join(root, "held-older-turn")))
   execute(first, moving, "succeeded")
   await until("newer quickfix won", () => existsSync(join(root, "newer-quickfix")))
+
+  execute(first, moving, "succeeded")
+  await until("diff request started before the move", () => existsSync(join(root, "held-moved-diff")))
+  move(moving, outside)
+  first.emit({ type: "fixture.diff-moved" })
+  await until("moved diff rejected", () => existsSync(join(root, "moved-diff-rejected")))
+
+  const [classified, unknown] = ["ses_delete_classified", "ses_delete_unknown"]
+  first.locations.set(classified, { directory: project, scope: "local" })
+  first.locations.set(unknown, { directory: project })
+  for (const id of [classified, unknown]) execute(first, id, "interrupted")
+  await until("pre-delete results held", () =>
+    [classified, unknown].every((id) => existsSync(join(root, `held-${id}`))),
+  )
+  for (const id of [classified, unknown]) {
+    first.locations.delete(id)
+    first.emit({ type: "session.deleted", data: { sessionID: id } })
+  }
+  first.emit({ type: "fixture.deleted" })
+  await until("pre-delete events checked", () => existsSync(join(root, "deletion-checked")))
+
+  first.settling.add(moving)
+  move(moving, project)
+  first.emit({ type: "fixture.settling" })
+  await until("scope reentry did not restore coordinator cleanup", () => existsSync(join(root, "settling-checked")))
+  first.settling.delete(moving)
 
   first.locations.set("ses_stale", { directory: project, scope: "local" })
   execute(first, "ses_stale", "started")
@@ -588,8 +691,8 @@ try {
   let failedProbes = 0
   second.capability = () => {
     failedProbes += 1
-    if (failedProbes % 2 === 1) return Response.json({ editorPairing: "1" })
-    return Response.json({ editorPairing: 1 }, { status: 302, headers: { Location: unrelated.url + capabilityPath } })
+    if (failedProbes % 2 === 1) return Response.json({ editorPairing: 1 })
+    return Response.json({ editorPairing: 2 }, { status: 302, headers: { Location: unrelated.url + capabilityPath } })
   }
   second.emit({ type: "global.disposed" })
   await until("SSE capability rejection at the same address", () => existsSync(join(root, "capability-exhausted")))
@@ -599,14 +702,17 @@ try {
   replacement.announce(managedEndpoint(launch.token, wildcard, second.headers))
   await until("verified capability recovery", () => existsSync(join(root, "capability-recovered")))
 
-  const reconnectRequests = () => second.requests.filter(({ path }) => path !== activePath).length
+  const reconnectRequests = () => second.requests.filter(({ path }) => path !== editorActivePath).length
   const requestsBeforeRevoke = reconnectRequests()
   replacement.announce({ revoked: true })
   await replacement.ping()
   await until("reconnect handoff revoked", () => existsSync(join(root, "revoked")))
   assert.equal(reconnectRequests(), requestsBeforeRevoke, "revoked endpoint must not retry even when reachable")
-  replacement.announce(managedEndpoint(launch.token, wildcard, second.headers))
-  await until("replacement mention", () => existsSync(join(root, "finished")) && replacement.mentions().length > 0)
+  second.locations.set("ses_inside", inside)
+  actionEndpoint = managedEndpoint(launch.token, wildcard, second.headers)
+  drafts.delete("ses_inside")
+  replacement.announce(actionEndpoint)
+  await until("replacement mention", () => existsSync(join(root, "finished")) && drafts.get("ses_inside") === note)
   assert.deepEqual(managed.mentions().map((message) => message.params?.filePath), [note, note])
   assert.deepEqual(replacement.mentions().map((message) => message.params?.filePath), [note])
   assert.equal(drafts.get("ses_inside"), note)
@@ -618,10 +724,10 @@ try {
   for (const request of [...first.requests, ...second.requests]) {
     assert.ok(request.authorized, "managed request lacked endpoint authentication")
     assert.ok(
-      request.path === activePath || !request.path.startsWith("/api/session/"),
+      !request.path.startsWith("/api/session/") || request.path.endsWith("/prompt"),
       "public session reads cannot classify scope",
     )
-    if (request.directory === "" && request.path.startsWith(scopePath)) continue
+    if (request.directory === "" && (request.path.startsWith(scopePath) || request.path.endsWith("/prompt"))) continue
     assert.equal(request.directory, join(root, "project"))
   }
   writeFileSync(join(root, "accepted"), "")

@@ -203,9 +203,261 @@
        }
        // A deliberate resync already knows the old socket is gone; reconnect without backing off.
        if (forced) {
+--- i/packages/core/src/session/execution.ts
++++ w/packages/core/src/session/execution.ts
+@@ -24,6 +24,8 @@
+ export interface Interface {
+   /** Snapshots active execution owned by this process. */
+   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
++  /** Execution IDs with a published start and no published terminal. */
++  readonly published?: Effect.Effect<ReadonlySet<SessionSchema.ID>>
+   /** Checks process-local ownership, including interruption cleanup and terminal settlement. */
+   readonly isActive: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
+   /**
+@@ -101,6 +103,25 @@
+     const jobs = yield* Job.Service
+     const inbox = yield* SessionInbox.Service
+     const scope = yield* Effect.scope
++    const published = new Set<SessionSchema.ID>()
++    const unlisten = yield* bus.listen((event) =>
++      Effect.sync(() => {
++        const id = event.durable?.aggregateID as SessionSchema.ID | undefined
++        if (id === undefined) return
++        switch (event.type) {
++          case SessionEvent.Execution.Started.type:
++            published.add(id)
++            break
++          case SessionEvent.Execution.Succeeded.type:
++          case SessionEvent.Execution.Failed.type:
++          case SessionEvent.Execution.Interrupted.type:
++          case SessionEvent.Deleted.type:
++            published.delete(id)
++            break
++        }
++      }),
++    )
++    yield* Effect.addFinalizer(() => unlisten)
+     const db = (yield* Database.Service).db
+     const logLifecycle = <A>(sessionID: SessionSchema.ID, effect: Effect.Effect<A>) =>
+       effect.pipe(
+@@ -347,6 +368,7 @@
+     interruption = coordinator.interruption
+     return Service.of({
+       active: coordinator.active,
++      published: Effect.sync(() => new Set(published)),
+       isActive: coordinator.isActive,
+       interrupt: (sessionID, options) =>
+         Effect.gen(function* () {
+--- i/packages/core/src/session/inbox.ts
++++ w/packages/core/src/session/inbox.ts
+@@ -145,6 +145,12 @@
+ 
+ export type Interface = Effect.Success<ReturnType<typeof make>>
+ 
++/** An editor mutation is conditional on the local location it classified before dispatch. */
++export const ExpectedLocalLocation = Context.Reference<{ id: SessionSchema.ID; directory: string } | undefined>(
++  "@opencode/SessionInbox/ExpectedLocalLocation",
++  { defaultValue: () => undefined },
++)
++
+ export class Service extends Context.Service<Service, Interface>()("@opencode/SessionInbox") {}
+ 
+ export const make = Effect.fn("SessionInbox.make")(function* () {
+@@ -156,8 +162,30 @@
+   const serialized = <A, E, R>(sessionID: SessionSchema.ID, effect: Effect.Effect<A, E, R>) =>
+     locks.withLock(sessionID)(effect)
+ 
++  const checkLocation = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
++    const expected = yield* ExpectedLocalLocation
++    if (expected?.id !== sessionID) return
++    const current = yield* db
++      .select({ directory: SessionTable.directory, workspaceID: SessionTable.workspace_id })
++      .from(SessionTable)
++      .where(eq(SessionTable.id, sessionID))
++      .get()
++      .pipe(Effect.orDie)
++    if (!current || current.workspaceID != null || expected.directory !== current.directory)
++      return yield* new NotFoundError({ sessionID })
++  })
++
++  const atLocation = <A, E, R>(sessionID: SessionSchema.ID, effect: Effect.Effect<A, E, R>) =>
++    Effect.gen(function* () {
++      const expected = yield* ExpectedLocalLocation
++      // SessionMove uses the same lock for both idle and running-session moves.
++      return yield* (expected?.id === sessionID
++        ? serialized(sessionID, checkLocation(sessionID).pipe(Effect.andThen(effect)))
++        : effect)
++    })
++
+   const publishMutation = <A, E, R>(input: PendingRef, effect: Effect.Effect<A, E, R>) =>
+-    serialized(input.sessionID, effect).pipe(
++    serialized(input.sessionID, checkLocation(input.sessionID).pipe(Effect.andThen(effect))).pipe(
+       Effect.asVoid,
+       // Bus projectors abort their transaction through the defect channel.
+       Effect.catchDefect((defect) => (defect instanceof LifecycleConflict ? Effect.fail(defect) : Effect.die(defect))),
+@@ -231,6 +259,7 @@
+     readonly sessionID: SessionSchema.ID
+     readonly delivery: Delivery
+     readonly wake?: boolean
++    readonly beforeAdmit?: Effect.Effect<void>
+   }) {
+     const wake = input.wake ?? true
+     const coalesced = <A>(item: A) =>
+@@ -238,6 +267,8 @@
+     return yield* serialized(
+       input.sessionID,
+       Effect.gen(function* () {
++        yield* checkLocation(input.sessionID)
++        if (input.beforeAdmit) yield* input.beforeAdmit
+         const exact = yield* find(db, input.id)
+         if (exact) {
+           if (exact.type === "compaction" && exact.sessionID === input.sessionID) return yield* coalesced(exact)
+@@ -317,6 +348,7 @@
+   return {
+     list: (sessionID: SessionSchema.ID) => list(db, sessionID),
+     serialized,
++    atLocation,
+     promote,
+     reconcile,
+     admit,
+--- i/packages/core/src/session.ts
++++ w/packages/core/src/session.ts
+@@ -295,6 +295,7 @@
+     const db = database.db
+     const bus = yield* Bus.Service
+     const projects = yield* Project.Service
++    const admission = yield* SessionInbox.Service
+     const execution = yield* SessionExecution.Service
+     const llm = yield* AI.Service
+     const transport = yield* SessionModelTransport.Service
+@@ -543,7 +544,7 @@
+         )
+       }),
+       command: Effect.fn("Session.command")(function* (input) {
+-        const session = yield* result.get(input.sessionID)
++        const session = yield* admission.atLocation(input.sessionID, result.get(input.sessionID))
+         return yield* SessionCommand.execute({ ...input, session }).pipe(
+           Effect.provideService(Instance.Service, instances),
+         )
+--- i/packages/core/src/session/session.ts
++++ w/packages/core/src/session/session.ts
+@@ -137,7 +137,7 @@
+     mutation: (input: {
+       readonly id: SessionMessage.ID
+       readonly sessionID: SessionSchema.ID
+-    }) => Effect.Effect<void, SessionInbox.LifecycleConflict>,
++    }) => Effect.Effect<void, SessionInbox.LifecycleConflict | NotFoundError>,
+   ) =>
+     mutation({ sessionID, id: inboxID }).pipe(
+       Effect.catchTag("SessionInbox.LifecycleConflict", () =>
+@@ -174,7 +174,7 @@
+     (sessionID: SessionSchema.ID, input: PromptRequest, onAccepted?: Effect.Effect<void>) =>
+       Effect.uninterruptibleMask((restore) =>
+         Effect.gen(function* () {
+-          const session = yield* get(sessionID)
++          const session = yield* admission.atLocation(sessionID, get(sessionID))
+           yield* requireOpen(session)
+           const messageID = input.id ?? SessionMessage.ID.create()
+           const admitted = yield* Effect.gen(function* () {
+@@ -189,14 +189,19 @@
+             // services, so projections see its config whoever called prompt.
+             return yield* Effect.gen(function* () {
+               const item = yield* restore(SessionPrompt.prepare({ session, messageID, input }))
+-              // Commit a staged revert only after preparation succeeds, before admitting new work.
+-              if (session.revert) yield* SessionRevert.commit(bus, session)
+-              return yield* admission.admit({
+-                id: messageID,
+-                sessionID: session.id,
+-                item,
+-                wake: input.resume === false ? undefined : true,
+-              })
++              return yield* admission.atLocation(
++                sessionID,
++                Effect.gen(function* () {
++                  // Commit a staged revert only after preparation succeeds, before admitting new work.
++                  if (session.revert) yield* SessionRevert.commit(bus, session)
++                  return yield* admission.admit({
++                    id: messageID,
++                    sessionID: session.id,
++                    item,
++                    wake: input.resume === false ? undefined : true,
++                  })
++                }),
++              )
+             }).pipe(
+               instances.provide(session),
+               Effect.provideService(Database.Service, database),
+@@ -216,24 +221,27 @@
+     sessionID: SessionSchema.ID,
+     input: { id?: SessionMessage.ID; command: string },
+   ) {
+-    const session = yield* get(sessionID)
++    const session = yield* admission.atLocation(sessionID, get(sessionID))
+     yield* requireOpen(session)
+     // The server owns completion recording even if the submitting client disconnects.
+     const running = yield* Effect.gen(function* () {
+-      const started = yield* SessionShell.start({ session, command: input.command }).pipe(
+-        Effect.provideService(Instance.Service, instances),
+-        Effect.tapError((error) =>
+-          synthetic(sessionID, {
+-            text: `User shell command failed to start:\n${input.command}\n\n${error.message}`,
+-            description: input.command,
+-            metadata: { source: "shell", state: "error" },
+-            resume: false,
+-          }).pipe(
+-            Effect.catchTag("Session.NotFoundError", () => Effect.void),
+-            Effect.orDie,
++      const started = yield* admission.atLocation(
++        sessionID,
++        SessionShell.start({ session, command: input.command }).pipe(
++          Effect.provideService(Instance.Service, instances),
++          Effect.tapError((error) =>
++            synthetic(sessionID, {
++              text: `User shell command failed to start:\n${input.command}\n\n${error.message}`,
++              description: input.command,
++              metadata: { source: "shell", state: "error" },
++              resume: false,
++            }).pipe(
++              Effect.catchTag("Session.NotFoundError", () => Effect.void),
++              Effect.orDie,
++            ),
+           ),
++          Effect.mapError((error) => new ShellStartError({ sessionID, message: error.message })),
+         ),
+-        Effect.mapError((error) => new ShellStartError({ sessionID, message: error.message })),
+       )
+       yield* bus.publish(
+         SessionEvent.Shell.Started,
+@@ -290,13 +298,16 @@
+   ) {
+     const session = yield* get(sessionID)
+     yield* requireOpen(session)
+-    if (session.revert) yield* SessionRevert.commit(bus, session)
++    const managed = (yield* SessionInbox.ExpectedLocalLocation)?.id === sessionID
++    const revert = session.revert ? SessionRevert.commit(bus, session) : undefined
++    if (!managed && revert) yield* revert
+     const inputID = input.id ?? SessionMessage.ID.create()
+     const admitted = yield* admission
+       .admitCompaction({
+         id: inputID,
+         sessionID,
+         delivery: input.delivery ?? "steer",
++        beforeAdmit: managed ? revert : undefined,
+       })
+       .pipe(
+         Effect.catchTag("SessionInbox.LifecycleConflict", () => new CompactionConflictError({ sessionID, inputID })),
 --- i/packages/server/src/routes.ts
 +++ w/packages/server/src/routes.ts
-@@ -53,9 +53,10 @@
+@@ -22,6 +22,8 @@
+ import { VideoGeneration } from "@opencode/core/video-generation"
+ import { Worktree } from "@opencode/core/worktree"
+ import { Session } from "@opencode/core/session"
++import { SessionExecution } from "@opencode/core/session/execution"
++import { SessionInbox } from "@opencode/core/session/inbox"
+ import { Instance } from "@opencode/core/instance/service"
+ import { SessionAsset } from "@opencode/core/session/asset"
+ import { SessionTransfer } from "@opencode/core/session/transfer"
+@@ -53,9 +55,10 @@
  import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
  import { Watcher } from "@opencode/core/filesystem/watcher"
  import { FileWatch } from "@opencode/core/filesystem/file-watch"
@@ -218,7 +470,7 @@
  import { Base64 } from "effect/encoding"
  import { Api } from "./api"
  import { ServerAuth } from "./auth"
-@@ -63,7 +64,7 @@
+@@ -63,7 +66,7 @@
  import { CorsConfig } from "./cors"
  import { handlers } from "./handlers"
  import { MachinesFlag } from "./handlers/machine"
@@ -227,37 +479,51 @@
  import { schemaErrorLayer } from "./middleware/schema-error"
  import { defectResponseLayer } from "./middleware/defect-response"
  import { ServerPairing } from "./pairing"
-@@ -255,6 +256,83 @@
+@@ -98,6 +101,8 @@
+   Project.sweepNode,
+   Worktree.node,
+   Session.node,
++  SessionExecution.node,
++  SessionInbox.node,
+   Instance.node,
+   SessionTransfer.node,
+   SessionAsset.node,
+@@ -255,6 +260,132 @@
          ),
          ServerInfo.layer(serviceURLs, Context.get(context, Global.Service).tmp, options.app),
        )
 +      const session = Context.get(context, Session.Service)
++      const execution = Context.get(context, SessionExecution.Service)
++      const admission = Context.get(context, SessionInbox.Service)
 +      const isLoopback = (value: Option.Option<string>) => {
 +        const address = Option.getOrUndefined(value)?.replace(/^::ffff:/, "")
 +        return address === "::1" || (address !== undefined && isIP(address) === 4 && address.startsWith("127."))
 +      }
++      const localRequest = (request: HttpServerRequest.HttpServerRequest, config: ServerAuth.Info) =>
++        Effect.gen(function* () {
++          if (
++            !isLoopback(request.peerAddress) ||
++            !isLoopback(request.remoteAddress) ||
++            request.headers["x-opencode-neovim"] !== "1" ||
++            request.headers.origin !== undefined
++          )
++            return HttpServerResponse.empty({ status: 404 })
++          if (
++            ServerAuth.required(config) &&
++            (!(yield* authorizedRequest(request, config)) || (yield* pairedRequest(request, config)))
++          )
++            return unauthorizedResponse(request)
++        })
++      const noStore = { headers: { "Cache-Control": "no-store" } }
 +      const editorRoutes = Layer.unwrap(
 +        Effect.map(ServerAuth.Config, (config) => {
 +          const guard = (request: HttpServerRequest.HttpServerRequest) =>
-+            Effect.gen(function* () {
-+              if (
-+                !isLoopback(request.peerAddress) ||
-+                !isLoopback(request.remoteAddress) ||
-+                request.headers["x-opencode-neovim"] !== "1" ||
-+                request.headers.origin !== undefined ||
-+                request.url.includes("?")
-+              )
-+                return HttpServerResponse.empty({ status: 404 })
-+              if (
-+                ServerAuth.required(config) &&
-+                (!(yield* authorizedRequest(request, config)) || (yield* pairedRequest(request, config)))
-+              )
-+                return unauthorizedResponse(request)
-+            })
-+          const noStore = { headers: { "Cache-Control": "no-store" } }
++            request.url.includes("?")
++              ? Effect.succeed(HttpServerResponse.empty({ status: 404 }))
++              : localRequest(request, config)
 +          const capability = HttpRouter.add("GET", "/api/__opencode-neovim/capability", (request) =>
 +            Effect.map(guard(request), (rejection) =>
-+              rejection ?? HttpServerResponse.jsonUnsafe({ editorPairing: 1 }, noStore),
++              rejection ?? HttpServerResponse.jsonUnsafe({ editorPairing: 2 }, noStore),
 +            ),
 +          )
 +          // Public Session.Info omits workspace identity. Give the local editor only the classification it needs.
@@ -289,7 +555,7 @@
 +            Effect.gen(function* () {
 +              const rejection = yield* guard(request)
 +              if (rejection) return rejection
-+              const active = yield* session.active
++              const active = execution.published ? yield* execution.published : []
 +              const locations: Record<string, string> = {}
 +              yield* Effect.forEach(
 +                active,
@@ -308,14 +574,59 @@
 +          return Layer.mergeAll(capability, editorScope, editorActive)
 +        }),
 +      ).pipe(Layer.provide(auth))
++      const editorMutations = HttpRouter.middleware(
++        Effect.map(ServerAuth.Config, (config) => (effect) =>
++          Effect.gen(function* () {
++            const request = yield* HttpServerRequest.HttpServerRequest
++            const encoded = request.headers["x-opencode-neovim-directory"]
++            if (encoded === undefined) return yield* effect
++            const url = new URL(request.url, "http://localhost")
++            if (url.searchParams.has("auth_token")) return HttpServerResponse.empty({ status: 404 })
++            const rejection = yield* localRequest(request, config)
++            if (rejection) return rejection
++            const match = /^\/api\/(?:experimental\/)?session\/([^/]+)(\/.*)?$/.exec(url.pathname)
++            const id = Schema.decodeUnknownOption(Session.ID)(match?.[1])
++            if (Option.isNone(id)) return HttpServerResponse.empty({ status: 404 })
++            let directory: string
++            try {
++              directory = decodeURIComponent(encoded)
++            } catch {
++              return HttpServerResponse.empty({ status: 400 })
++            }
++            const conflict = () =>
++              HttpServerResponse.jsonUnsafe(
++                { _tag: "ConflictError", message: "Session location changed. Try the action again.", resource: id.value },
++                { ...noStore, status: 409 },
++              )
++            const location = yield* session.get(id.value).pipe(Effect.map((info) => info.location), Effect.option)
++            if (
++              Option.isNone(location) ||
++              location.value.workspaceID !== undefined ||
++              location.value.directory !== directory
++            )
++              return conflict()
++            // Prompt, inbox, compaction and shell admission take the move lock at their write/start boundary.
++            const expected = { id: id.value, directory }
++            const action = /^\/(?:agent|model|interrupt|synthetic|revert(?:\/stage|\/commit)?)$/.test(match?.[2] ?? "")
++              ? Effect.gen(function* () {
++                  const guarded = yield* admission.atLocation(id.value, Effect.exit(effect)).pipe(Effect.option)
++                  return Option.isSome(guarded) ? yield* guarded.value : conflict()
++                })
++              : effect
++            return yield* action.pipe(Effect.provideService(SessionInbox.ExpectedLocalLocation, expected))
++          }),
++        ),
++        { global: true },
++      ).pipe(Layer.provide(auth))
        const api = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(
          Layer.provide(handlers.pipe(Layer.provide(services), Layer.provide(Layer.succeed(CorsConfig, options)))),
          Layer.provide(formLocationLayer),
-@@ -266,6 +344,7 @@
+@@ -266,6 +397,8 @@
          HttpRouter.provideRequest(requestServices),
          Layer.merge(defectResponseLayer),
          Layer.merge(RemoteAccess.layer.pipe(Layer.provide(auth))),
 +        Layer.merge(editorRoutes),
++        Layer.merge(editorMutations),
          Layer.provideMerge(services),
          // MCP server names are path parameters, and clients name servers longer than find-my-way's default 100 characters.
          Layer.provideMerge(
@@ -327,7 +638,7 @@
  import { PluginRouteMissing } from "./component/plugin-route-missing"
 -import { EditorContextProvider } from "./context/editor"
 +import { EditorContextProvider, useEditorContext, type ManagedEditorLock } from "./context/editor"
-+import { managedCommandHandler, managedEndpoint, requireManagedEditorPairing } from "./editor-lock"
++import { managedCommandHandler, managedEndpoint, managedMutationFetch, requireManagedEditorPairing } from "./editor-lock"
  import { useEvent } from "./context/event"
  import { ClientProvider, useClient } from "./context/client"
  import { StartupLoading } from "./component/startup-loading"
@@ -339,7 +650,7 @@
    server: {
      endpoint: Endpoint
      storageKey?: string
-@@ -224,6 +226,16 @@
+@@ -224,10 +226,21 @@
      terminalSuspend: process.platform !== "win32",
    })
    const headers = Service.headers(input.server.endpoint)
@@ -353,10 +664,16 @@
 +      try: (signal) => verifyPairing(input.server.endpoint.url, headers, signal),
 +      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
 +    })
++  const fetch = launch ? managedMutationFetch(noTimeoutFetch) : noTimeoutFetch
    const options = {
      baseUrl: input.server.endpoint.url,
      headers,
-@@ -239,14 +251,15 @@
+-    fetch: noTimeoutFetch,
++    fetch,
+   }
+   const api = OpenCode.make(options)
+   const location = yield* Effect.tryPromise(() => api.file.list({ location: { directory: process.cwd() } })).pipe(
+@@ -239,14 +252,15 @@
    const mediaDirectory = path.join(global.cache, "media")
    const handoff = input.terminalHandoff ? yield* Effect.promise(input.terminalHandoff) : undefined
    const managed = input.server.service
@@ -365,8 +682,9 @@
      ? {
          reconnect: async (signal: AbortSignal) => {
 -          const endpoint = await managed.reconnect(signal)
+-          const next = { baseUrl: endpoint.url, headers: Service.headers(endpoint), fetch: noTimeoutFetch }
 +          const endpoint = managed ? await managed.reconnect(signal) : input.server.endpoint
-           const next = { baseUrl: endpoint.url, headers: Service.headers(endpoint), fetch: noTimeoutFetch }
++          const next = { baseUrl: endpoint.url, headers: Service.headers(endpoint), fetch }
 +          if (verifyPairing) await verifyPairing(endpoint.url, next.headers, signal)
            return { api: OpenCode.make(next), url: endpoint.url, headers: next.headers }
          },
@@ -375,7 +693,7 @@
        }
      : undefined
    const exit = {
-@@ -408,6 +421,7 @@
+@@ -408,6 +422,7 @@
                                                url={input.server.endpoint.url}
                                                headers={headers}
                                                service={service}
@@ -383,7 +701,7 @@
                                                reconnectDelay={input.reconnectDelay}
                                              >
                                                <PermissionProvider>
-@@ -427,7 +441,7 @@
+@@ -427,7 +442,7 @@
                                                                  <FrecencyProvider>
                                                                    <PromptHistoryProvider>
                                                                      <PromptRefProvider>
@@ -392,7 +710,7 @@
                                                                          <AttentionProvider>
                                                                            <UpdateNotificationProvider
                                                                              updater={input.updater}
-@@ -438,7 +452,12 @@
+@@ -438,7 +453,12 @@
                                                                                    packages={input.packages}
                                                                                    directories={pluginDirectories}
                                                                                  >
@@ -406,7 +724,7 @@
                                                                                  </PluginProvider>
                                                                                </MediaProvider>
                                                                              </PanelProvider>
-@@ -493,7 +512,7 @@
+@@ -493,7 +513,7 @@
    })
  })
  
@@ -415,7 +733,7 @@
    const app = useTuiApp()
    const startup = useTuiStartup()
    const config = useConfig()
-@@ -520,6 +539,38 @@
+@@ -520,6 +540,38 @@
    const plugins = usePlugin()
    const clipboard = useClipboard()
    const terminalEnvironment = useTuiTerminalEnvironment()
@@ -454,7 +772,8 @@
    let paletteTimer: ReturnType<typeof setTimeout> | undefined
    let disposed = false
    // OpenTUI draws Markdown prose natively, so the first thought or code fence would start the tree-sitter worker
-@@ -1547,7 +1598,10 @@
+@@ -1546,7 +1598,10 @@
+         />
        </Show>
        <Show when={showReconnecting()}>
 -        <Reconnecting managed={client.restart !== undefined} />
@@ -465,7 +784,6 @@
        </Show>
        <MediaHost />
        <MigrationOverlay />
-       <Toast />
 --- i/packages/tui/src/component/reconnecting.tsx
 +++ w/packages/tui/src/component/reconnecting.tsx
 @@ -2,7 +2,7 @@
@@ -639,9 +957,9 @@
          if (!persistentPty) throw new Error("Persistent terminal server endpoint is unavailable")
 --- i/packages/tui/src/context/editor.ts
 +++ w/packages/tui/src/context/editor.ts
-@@ -1,10 +1,24 @@
+@@ -1,10 +1,22 @@
 -import { onCleanup, onMount } from "solid-js"
-+import { createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
++import { createEffect, createMemo, onCleanup, onMount } from "solid-js"
  import { createStore } from "solid-js/store"
  import { Option, Schema, SchemaGetter } from "effect"
  import { isRecord } from "../util/record"
@@ -653,10 +971,8 @@
 +  managedMentionComposer,
 +  managedEditorScope,
 +  managedEndpoint,
-+  managedSessionLocation,
 +  readEditorLock,
 +  type ManagedEndpoint,
-+  type ManagedLocation,
 +} from "../editor-lock"
 +import { useToast } from "../ui/toast"
 +import { useClient } from "./client"
@@ -665,7 +981,7 @@
  
  const MCP_PROTOCOL_VERSION = "2025-11-25"
  
-@@ -109,17 +123,102 @@
+@@ -109,17 +121,55 @@
    selection?(directory: string): Promise<unknown>
  }>
  
@@ -696,64 +1012,17 @@
 +            return verified ? managedEndpoint(launch, url, headers) : { launch, revoked: true }
 +          })
 +        : undefined
++    const lifetime = new AbortController()
++    onCleanup(() => lifetime.abort())
 +    const scope =
 +      client && handoff && route && prompt
-+        ? (() => {
-+            const sessionID = createMemo(() => (route.data.type === "session" ? route.data.sessionID : undefined))
-+            const [revision, revise] = createSignal(0)
-+            const invalidate = (event: { data: { sessionID: string } }) => {
-+              if (event.data.sessionID === sessionID()) revise((value) => value + 1)
-+            }
-+            onCleanup(client.event.on("session.created", invalidate))
-+            onCleanup(client.event.on("session.moved", invalidate))
-+            onCleanup(client.event.on("session.deleted", invalidate))
-+            onCleanup(client.event.on("server.connected", () => revise((value) => value + 1)))
-+            type Lookup = {
-+              id: string
-+              endpoint: ManagedEndpoint
-+              revision: number
-+              pending: boolean
-+              location?: ManagedLocation
-+            }
-+            let lookup: Lookup | undefined
-+            createEffect(() => {
-+              lookup = undefined
-+              const id = sessionID()
-+              const endpoint = handoff()
-+              const version = revision()
-+              if (!id || !endpoint.url || client.connection.status() !== "connected") return
-+              const abort = new AbortController()
-+              const current: Lookup = { id, endpoint, revision: version, pending: true }
-+              lookup = current
-+              onCleanup(() => abort.abort())
-+              void managedSessionLocation(endpoint, id, abort.signal).then((location) => {
-+                if (abort.signal.aborted) return
-+                current.location = location
-+                current.pending = false
-+              })
-+            })
-+            return managedEditorScope(
-+              paths.cwd,
-+              () => route.data,
-+              () =>
-+                handoff().url && client.connection.status() === "connected"
-+                  ? prompt.current?.homeSubmissionLocation()
-+                  : undefined,
-+              (id) => {
-+                const current = lookup
-+                if (
-+                  current?.id !== id ||
-+                  current.endpoint !== handoff() ||
-+                  current.revision !== revision() ||
-+                  client.connection.status() !== "connected"
-+                )
-+                  return
-+                // A later editor request can start a fresh bounded lookup, but never replay the rejected request.
-+                if (!current.pending && !current.location) revise((value) => value + 1)
-+                return current.location
-+              },
-+            )
-+          })()
++        ? managedEditorScope(
++            paths.cwd,
++            () => route.data,
++            () => prompt.current?.homeSubmissionLocation(),
++            () => (client.connection.status() === "connected" ? handoff() : undefined),
++            lifetime.signal,
++          )
 +        : undefined
 +    let managedConnection: EditorConnection | undefined
 +    let managedError: unknown
@@ -771,7 +1040,7 @@
      const WebSocketImpl = props.WebSocketImpl ?? WebSocket
      const [store, setStore] = createStore<{
        status: "disabled" | "connecting" | "connected"
-@@ -164,17 +263,30 @@
+@@ -164,17 +214,30 @@
        socket.send(JSON.stringify({ jsonrpc: "2.0", ...payload }))
      }
  
@@ -803,7 +1072,7 @@
          if (!zedTerminal) {
            setStore("status", "disabled")
            scheduleReconnect()
-@@ -221,15 +333,18 @@
+@@ -221,15 +284,18 @@
          }
  
          attempt = 0
@@ -817,12 +1086,13 @@
 +        publishEndpoint()
        })
  
-       current.addEventListener("message", (event) => {
+-      current.addEventListener("message", (event) => {
++      current.addEventListener("message", async (event) => {
 +        if (socket !== current) return
          const message = parseMessage(event.data)
          if (!message) return
  
-@@ -239,7 +354,25 @@
+@@ -239,7 +305,26 @@
            return
          }
  
@@ -832,11 +1102,12 @@
 +          let rejection: string | undefined
 +          try {
 +            rejection = Option.isSome(mention)
-+              ? deliverManagedMention(mention.value, scope.check, mentionListeners)
++              ? await deliverManagedMention(mention.value, scope.check, mentionListeners, () => socket === current)
 +              : "Invalid OpenCode mention."
 +          } catch {
 +            rejection = "OpenCode could not insert the mention."
 +          }
++          if (socket !== current) return
 +          send(
 +            rejection
 +              ? { id: message.id, error: { code: -32000, message: rejection } }
@@ -849,7 +1120,7 @@
          if (Option.isSome(mention)) {
            mentionListeners.forEach((listener) => listener(mention.value))
            return
-@@ -268,6 +401,13 @@
+@@ -268,6 +353,13 @@
          pending.clear()
          if (closed) return
  
@@ -863,7 +1134,7 @@
          setStore("status", "connecting")
          scheduleReconnect()
        })
-@@ -291,7 +431,7 @@
+@@ -291,7 +383,7 @@
        const resolved = nextDirectory || paths.cwd
        const sameDirectory = directory === resolved
        clearSelectionForReconnect({ resetZedSelectionKey: !sameDirectory })
@@ -872,7 +1143,7 @@
  
        directory = resolved
        attempt = 0
-@@ -309,6 +449,7 @@
+@@ -309,6 +401,7 @@
      }
  
      onMount(() => {
@@ -880,11 +1151,13 @@
        connect()
  
        onCleanup(() => {
-@@ -319,8 +460,12 @@
+@@ -319,8 +412,14 @@
      })
  
      return {
-+      managedCommandScope: scope ? () => (managedConnection ? scope.check() : "unavailable") : undefined,
++      managedCommandScope: scope
++        ? () => (managedConnection ? scope.check() : Promise.resolve("unavailable" as const))
++        : undefined,
 +      mentionComposerStatus(sessionID: string | undefined, mode: () => "normal" | "shell" | undefined) {
 +        return !managed || managedMentionComposer(scope?.isActiveComposer(sessionID) === true, mode)
 +      },
@@ -894,7 +1167,7 @@
        },
        connected() {
          return store.status === "connected"
-@@ -344,7 +489,7 @@
+@@ -344,7 +443,7 @@
          if (!store.selection) return "none"
          return store.selectionSent ? "sent" : "pending"
        },
@@ -915,7 +1188,8 @@
      open,
 --- /dev/null
 +++ w/packages/tui/src/editor-lock.ts
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,333 @@
++import { AsyncLocalStorage } from "node:async_hooks"
 +import { lookup } from "node:dns"
 +import { existsSync, readFileSync, realpathSync } from "node:fs"
 +import { get, type IncomingMessage } from "node:http"
@@ -929,7 +1203,10 @@
 +export type ManagedLocation = Readonly<{ directory: string; scope: "local" | "nonlocal" }>
 +export type ManagedHomeLocation = ManagedLocation | "new-worktree"
 +export type ManagedEndpoint = Readonly<{ launch: string; url?: string; authorization?: string; revoked?: true }>
-+type ScopeCheck = "allowed" | "outside" | "unavailable" | "new-worktree"
++type SessionTarget = { id: string; endpoint: ManagedEndpoint; directory: string; connected: () => boolean }
++type ScopeFailure = "outside" | "unavailable" | "new-worktree"
++type ScopeCheck = ScopeFailure | { current: () => boolean; session?: SessionTarget }
++const actionTarget = new AsyncLocalStorage<SessionTarget>()
 +const lookupBackoff = [0, 100, 200]
 +
 +export function managedHomeLocation(
@@ -978,18 +1255,34 @@
 +  cwd: string,
 +  route: () => Route,
 +  homeLocation: () => ManagedHomeLocation | undefined,
-+  sessionLocation: (id: string) => ManagedLocation | undefined,
++  getEndpoint: () => ManagedEndpoint | undefined,
++  signal: AbortSignal,
 +) {
 +  const owns = managedWorkspace(cwd)
 +  return {
-+    check(file?: string): ScopeCheck {
-+      const current = route()
-+      if (current.type === "plugin") return "outside"
-+      const active = current.type === "session" ? sessionLocation(current.sessionID) : homeLocation()
-+      if (active === undefined) return "unavailable"
++    async check(file?: string): Promise<ScopeCheck> {
++      const captured = route()
++      if (captured.type === "plugin" || (file !== undefined && !owns(file))) return "outside"
++      const endpoint = getEndpoint()
++      if (!endpoint?.url || signal.aborted) return "unavailable"
++      const id = captured.type === "session" ? captured.sessionID : undefined
++      const connected = () => !signal.aborted && getEndpoint() === endpoint
++      const current = () => {
++        const now = route()
++        return connected() && (id ? now.type === "session" && now.sessionID === id : now.type === "home")
++      }
++      const active = id ? await managedSessionLocation(endpoint, id, signal) : homeLocation()
++      if (!current() || active === undefined) return "unavailable"
 +      if (active === "new-worktree") return "new-worktree"
-+      if (active.scope !== "local" || !owns(active.directory) || (file !== undefined && !owns(file))) return "outside"
-+      return "allowed"
++      if (active.scope !== "local" || !owns(active.directory)) return "outside"
++      if (id) return { current, session: { id, endpoint, directory: active.directory, connected } }
++      return {
++        current: () => {
++          if (!current()) return false
++          const home = homeLocation()
++          return Boolean(home && home !== "new-worktree" && home.scope === "local" && home.directory === active.directory)
++        },
++      }
 +    },
 +    isActiveComposer(sessionID: string | undefined) {
 +      const current = route()
@@ -1000,7 +1293,7 @@
 +}
 +
 +function scopeRejection(result: ScopeCheck, action: "action" | "mention") {
-+  switch (result) {
++  switch (typeof result === "string" ? result : result.current() ? undefined : "unavailable") {
 +    case "outside":
 +      return `OpenCode ${action} is outside the managed terminal's launch workspace.`
 +    case "unavailable":
@@ -1012,22 +1305,44 @@
 +
 +export function managedCommandHandler(
 +  commands: readonly string[],
-+  check: () => ScopeCheck,
++  check: () => Promise<ScopeCheck>,
 +  dispatch: (command: string) => void,
 +  reject: (message: string) => void,
 +) {
 +  return (sequence: string) => {
 +    const match = /^\x1b\]777;opencode-neovim-command;(\d+)(?:\x07|\x1b\\)$/.exec(sequence)
 +    if (!match) return false
-+    const rejection = scopeRejection(check(), "action")
-+    if (rejection) {
-+      reject(rejection)
-+      return true
-+    }
 +    const command = commands[Number(match[1]) - 1]
-+    if (command) dispatch(command)
++    if (command)
++      void check().then((result) => {
++        const rejection = scopeRejection(result, "action")
++        if (rejection) return reject(rejection)
++        const target = typeof result === "string" ? undefined : result.session
++        if (target) actionTarget.run(target, () => dispatch(command))
++        else dispatch(command)
++      })
 +    return true
 +  }
++}
++
++/** Carry the location through deferred API calls made by this one OSC action. */
++export function managedMutationFetch(fetch: typeof globalThis.fetch): typeof globalThis.fetch {
++  return ((input, init) => {
++    const target = actionTarget.getStore()
++    if (target && input instanceof URL && init?.method && init.method !== "GET") {
++      const path = `/api/session/${encodeURIComponent(target.id)}`
++      const experimental = `/api/experimental/session/${encodeURIComponent(target.id)}`
++      if ([path, experimental].some((prefix) => input.pathname === prefix || input.pathname.startsWith(prefix + "/"))) {
++        if (!target.connected() || managedEndpoint(target.endpoint.launch, input.origin).url !== target.endpoint.url)
++          return Promise.reject(new Error("OpenCode endpoint changed while sending the action. Try again."))
++        const headers = new Headers(init.headers)
++        headers.set("x-opencode-neovim", "1")
++        headers.set("x-opencode-neovim-directory", encodeURIComponent(target.directory))
++        return fetch(input, { ...init, headers, redirect: "error" })
++      }
++    }
++    return fetch(input, init)
++  }) as typeof globalThis.fetch
 +}
 +
 +export function managedMentionComposer(active: boolean, mode: () => "normal" | "shell" | undefined) {
@@ -1036,12 +1351,14 @@
 +  return current === "shell" ? "OpenCode cannot insert a file mention in shell mode." : current === "normal"
 +}
 +
-+export function deliverManagedMention<M extends { filePath: string }>(
++export async function deliverManagedMention<M extends { filePath: string }>(
 +  mention: M,
-+  check: (file: string) => ScopeCheck,
++  check: (file: string) => Promise<ScopeCheck>,
 +  listeners: Iterable<(mention: M) => boolean | string | void>,
++  connected?: () => boolean,
 +) {
-+  const rejection = scopeRejection(check(mention.filePath), "mention")
++  const result = await check(mention.filePath)
++  const rejection = scopeRejection(connected?.() === false ? "unavailable" : result, "mention")
 +  if (rejection) return rejection
 +  for (const listener of listeners) {
 +    const result = listener(mention)
@@ -1086,7 +1403,7 @@
 +  signal.throwIfAborted()
 +  if (response.status === 401 || response.status === 403)
 +    throw new Error("OpenCode server rejected Neovim pairing authentication. Check the server password, then retry.")
-+  if (response.status !== 200 || !isRecord(response.body) || response.body.editorPairing !== 1)
++  if (response.status !== 200 || !isRecord(response.body) || response.body.editorPairing !== 2)
 +    throw new Error(unsupportedPairing)
 +}
 +

@@ -1045,7 +1045,7 @@ index d08a44584876f361da300a27982dda19e932a560..6ba38e9e4f756f9e676b97e326f6564d
      fn pane_rule_plugins(declarations: &[(&str, &str)]) -> Vec<super::super::LoadedPlugin> {
          declarations
              .iter()
-@@ -5252,6 +5519,314 @@ api_version = 36
+@@ -5252,6 +5519,326 @@ api_version = 36
          }
      }
  
@@ -1105,6 +1105,18 @@ index d08a44584876f361da300a27982dda19e932a560..6ba38e9e4f756f9e676b97e326f6564d
 +            assert_eq!(pane_status("$ ", "π / Task", true), Some(Status::Running));
 +            assert_eq!(pane_status("$ ", "π: Task", true), Some(Status::Idle));
 +            assert_eq!(pane_status("$ ", "π / Task", false), Some(Status::Idle));
++
++            let band_card = "╭─ Ask · 0 of 1 answered ──────────────────────────────────────╮\n\
++                             │ Name                                                         │\n\
++                             │                                                              │\n\
++                             │ Submit                                                       │\n\
++                             ╰──────────────────────────────────────────────────────────────╯";
++            let band_input = "╰─ ⏎ submit · ↑/↓ move · ⇥ next field · ⎋ composer · Alt+H hide";
++            let band = format!("{band_card}\n\u{e0b6} π  > GPT-5.6 Sol \u{e0b4}\n{band_input}");
++            assert_eq!(pane_status(&band, "π: Task", true), Some(Status::Waiting));
++            assert_eq!(pane_status(&band, "π: Task", false), Some(Status::Idle));
++            let intervening = format!("{band_card}\nNot a status row\n{band_input}");
++            assert_eq!(pane_status(&intervening, "π: Task", true), Some(Status::Idle));
 +
 +            let composer = "╭── π  > GPT-5.6 Sol ─╮\n╰─                   ─╯";
 +            for footer in [
@@ -11140,7 +11152,7 @@ diff --git a/src/tmux/detect/omp.rs b/src/tmux/detect/omp.rs
 index dd6b64172a14d71ead7ffbcc3f99ab1450ae75b2..25c1a5ba33faf88430d634ace1ebd3ebf57eeac7 100644
 --- a/src/tmux/detect/omp.rs
 +++ b/src/tmux/detect/omp.rs
-@@ -547,6 +547,64 @@ fn dialog_footer(lines: &[&str], composer: Composer) -> Option<usize> {
+@@ -547,6 +547,71 @@ fn dialog_footer(lines: &[&str], composer: Composer) -> Option<usize> {
      })
  }
  
@@ -11177,7 +11189,14 @@ index dd6b64172a14d71ead7ffbcc3f99ab1450ae75b2..25c1a5ba33faf88430d634ace1ebd3eb
 +    }
 +    // OMP can show the form's keys as the empty composer's placeholder.
 +    // Require the form card above the composer before reading its input.
-+    let composer = composer.filter(|c| !c.clipped && box_bottom(lines[above]))?;
++    let composer = composer.filter(|c| !c.clipped)?;
++    let card_bottom = match (composer.body, composer.slot) {
++        (Body::Band, Some(slot)) => slot.checked_sub(1)?,
++        _ => above,
++    };
++    if !box_bottom(lines[card_bottom]) {
++        return None;
++    }
 +    let (index, hint) = match composer.body {
 +        Body::Box | Body::Rules if composer.start + 1 < composer.end => {
 +            (composer.start + 1, rail_body(lines[composer.start + 1]))
@@ -11205,7 +11224,7 @@ index dd6b64172a14d71ead7ffbcc3f99ab1450ae75b2..25c1a5ba33faf88430d634ace1ebd3eb
  fn mask_composer(lines: &mut [&str], composer: Composer, footer: Option<usize>) {
      if composer.clipped && footer.is_none() {
          return;
-@@ -704,6 +762,12 @@ impl<'a> Surface<'a> {
+@@ -704,6 +769,12 @@ impl<'a> Surface<'a> {
      fn new(source: &'a str, lines: &mut [&'a str], blank_before: &[bool]) -> Self {
          let current = find_composer(lines, blank_before, lines.len());
          let history = current.and_then(|composer| history_footer(lines, composer));
@@ -11218,7 +11237,7 @@ index dd6b64172a14d71ead7ffbcc3f99ab1450ae75b2..25c1a5ba33faf88430d634ace1ebd3eb
          let local_history = history.map_or_else(Evidence::default, |i| line_evidence(lines, i));
          let mut dialog = current
              .filter(|_| history.is_none())
-@@ -756,7 +820,9 @@ impl<'a> Surface<'a> {
+@@ -756,7 +827,9 @@ impl<'a> Surface<'a> {
                  while start > 0 && !blank_before[start] {
                      start -= 1;
                  }
@@ -11229,7 +11248,7 @@ index dd6b64172a14d71ead7ffbcc3f99ab1450ae75b2..25c1a5ba33faf88430d634ace1ebd3eb
                      continue;
                  }
                  let text = source_span(source, lines, start, end);
-@@ -850,9 +916,9 @@ impl<'a> Surface<'a> {
+@@ -850,9 +923,9 @@ impl<'a> Surface<'a> {
              .map_or_else(Evidence::default, |(i, _)| line_evidence(lines, i));
          Self {
              activity,

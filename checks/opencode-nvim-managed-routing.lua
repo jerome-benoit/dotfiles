@@ -61,6 +61,8 @@ local function run()
     ["/api/__opencode-neovim/session/ses_stale"] = "held-stale",
     ["/api/__opencode-neovim/session/ses_held_move"] = "held-move",
     ["/api/__opencode-neovim/session/ses_older_turn"] = "held-older-turn",
+    ["/api/__opencode-neovim/session/ses_delete_classified"] = "held-ses_delete_classified",
+    ["/api/__opencode-neovim/session/ses_delete_unknown"] = "held-ses_delete_unknown",
   }
   local release = {}
   function Server:request(path, ...)
@@ -206,7 +208,7 @@ local function run()
   until_true("second exit did not clear the active state", function()
     return saw("fixture.left-again") and status.statusline() == idle_status
   end)
-  holds["/api/session/active"] = "held-active-move"
+  holds["/api/__opencode-neovim/active"] = "held-active-move"
   publish("ready-for-held-active", true)
   until_true("interruption did not arrive before the move snapshot", function()
     return saw("session.execution.interrupted", moving)
@@ -240,9 +242,43 @@ local function run()
   assert(release["held-older-turn"])()
   assert(saw("session.execution.succeeded", "ses_older_turn"), "other listeners must still get the older completion")
   assert(not stale_diff and vim.fn.getqflist({ id = 0 }).id == newer_list, "older completion must not eclipse quickfix")
+  newer_diff = nil
+  publish("newer-quickfix", true)
+  until_true("the next completion did not request quickfix", function()
+    return newer_diff ~= nil
+  end)
+  publish("held-moved-diff", true)
+  until_true("driver did not send the move before diff release", function()
+    return saw("fixture.diff-moved")
+  end)
+  newer_diff(diff)
+  assert(vim.fn.getqflist({ id = 0 }).id == newer_list, "a diff from the previous location must not populate quickfix")
   vim.api.nvim_clear_autocmds({ group = "OpencodeQuickfix" })
   Server.get_diff = request_diff
-  publish("newer-quickfix", true)
+  publish("moved-diff-rejected", true)
+
+  until_true("driver did not deliver deletion before the lookups resumed", function()
+    return saw("fixture.deleted")
+  end)
+  local classified, unknown = "ses_delete_classified", "ses_delete_unknown"
+  local before_delete_release = #events
+  assert(release["held-" .. unknown])()
+  assert(#events == before_delete_release, "classification failure must discard both events")
+  assert(release["held-" .. classified])()
+  local interrupted, deleted = events[before_delete_release + 1], events[before_delete_release + 2]
+  assert(interrupted and interrupted.type == "session.execution.interrupted" and interrupted.data.sessionID == classified)
+  assert(deleted and deleted.type == "session.deleted" and deleted.data.sessionID == classified)
+  assert(deleted.location.directory == project and interrupted.location.directory == project)
+  assert(status.statusline() == idle_status, "delete must clear the restored status")
+  holds["/api/__opencode-neovim/active"] = "held-settling"
+  publish("deletion-checked", true)
+
+  until_true("the move did not fetch its execution snapshot", function()
+    return saw("fixture.settling") and release["held-settling"]
+  end)
+  assert(release["held-settling"])()
+  assert(status.statusline() == idle_status, "coordinator cleanup must not make a completed session busy again")
+  publish("settling-checked", true)
 
   vim.api.nvim_set_current_dir(outside)
   until_true("SSE did not switch to the new managed endpoint", function()

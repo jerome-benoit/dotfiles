@@ -62,6 +62,7 @@ vim.g.opencode_neovim_managed = true
 vim.o.columns, vim.o.lines = 120, 40
 local editor = require('opencode.editor')
 local managed = require('opencode.managed')
+local connection = require('opencode.server.connection')
 assert(editor.start())
 local ready = false
 vim.api.nvim_create_autocmd('TermRequest', {
@@ -79,8 +80,24 @@ assert(job > 0)
 local function screen() return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n') end
 assert(vim.wait(30000, function() return ready or screen():find('OpenCode crashed', 1, true) end, 25), screen())
 assert(ready, screen())
-vim.fn.writefile({'ready'}, vim.env.CHECK_ROOT .. '/ready')
-assert(vim.wait(30000, function() return vim.uv.fs_stat(vim.env.CHECK_ROOT .. '/done') ~= nil end, 25))
+local function marker(name) return vim.env.CHECK_ROOT .. '/' .. name end
+local function check_action()
+  assert(vim.fn.chansend(job, string.char(27) .. ']777;opencode-neovim-command;1' .. string.char(7)) > 0)
+  assert(vim.wait(30000, function() return screen():find('Search sessions in project', 1, true) end, 25), screen())
+end
+assert(vim.wait(30000, function() return connection.current() ~= nil end, 25), screen())
+local initial = connection.current()
+check_action()
+assert(vim.fn.chansend(job, string.char(27)) > 0)
+assert(vim.wait(30000, function() return not screen():find('Search sessions in project', 1, true) end, 25), screen())
+vim.fn.writefile({'ready'}, marker('ready'))
+assert(vim.wait(60000, function()
+  local current = connection.current()
+  return current ~= nil and current ~= initial
+end, 25), screen())
+check_action()
+vim.fn.writefile({'reattached'}, marker('reattached'))
+assert(vim.wait(30000, function() return vim.uv.fs_stat(marker('done')) ~= nil end, 25))
 vim.fn.jobstop(job)
 vim.cmd('qa!')
 `,
@@ -96,19 +113,12 @@ vim.cmd('qa!')
   editor = child;
   output = new Response(child.stderr).text();
   const ready = join(root, "ready");
-  const exit = child.exited.then(async (code) => {
-    assert.ok(
-      existsSync(ready),
-      `Packaged TUI did not start (${code}): ${await output}`,
-    );
-  });
-  await Promise.race([
-    exit,
-    (async () => {
-      while (!existsSync(ready) && child.exitCode === null) await Bun.sleep(25);
-    })(),
-  ]);
-  await (existsSync(ready) ? Promise.resolve() : exit);
+  async function waitForMarker(file: string) {
+    while (!existsSync(file) && child.exitCode === null) await Bun.sleep(25);
+    if (!existsSync(file))
+      throw new Error(`Packaged TUI failed before ${file}: ${await output}`);
+  }
+  await waitForMarker(ready);
 
   const directory = join(state, "opencode");
   const registrations = readdirSync(directory).filter((name) =>
@@ -144,7 +154,7 @@ vim.cmd('qa!')
     headers: { authorization, "x-opencode-neovim": "1" },
   });
   assert.equal(capability.status, 200);
-  assert.deepEqual(await capability.json(), { editorPairing: 1 });
+  assert.deepEqual(await capability.json(), { editorPairing: 2 });
   const created = await fetch(`${url}/api/session`, {
     method: "POST",
     headers,
@@ -164,10 +174,23 @@ vim.cmd('qa!')
     location: { directory: project, scope: "local" },
   });
   assert.equal((await fetch(scopeUrl, { headers })).status, 404);
+  const active = await fetch(`${url}/api/__opencode-neovim/active`, {
+    headers: { authorization, "x-opencode-neovim": "1" },
+  });
+  assert.equal(active.status, 200);
+  assert.deepEqual(await active.json(), {});
+  const stopped = Bun.spawnSync([cli, "service", "stop"], options);
+  assert.equal(stopped.exitCode, 0, stopped.stderr.toString());
+  await waitForMarker(join(root, "reattached"));
+  const replacement = JSON.parse(
+    readFileSync(join(directory, registrations[0]!), "utf8"),
+  );
+  assert.equal(replacement.url, url);
+  assert.notEqual(replacement.pid, registration.pid);
   writeFileSync(join(root, "done"), "done");
   assert.equal(await child.exited, 0, await output);
   console.log(
-    "Packaged TUI started; custom loopback port and private session scope verified",
+    "Packaged TUI paired, opened the session picker, and restored the action after daemon restart",
   );
 } finally {
   if (editor?.exitCode === null) {

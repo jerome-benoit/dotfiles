@@ -274,11 +274,19 @@
      vim.notify(no_tui_message(), vim.log.levels.ERROR, { title = "opencode" })
 --- i/lua/opencode/quickfix.lua
 +++ w/lua/opencode/quickfix.lua
-@@ -238,35 +238,49 @@
+@@ -238,38 +238,67 @@
    return nil
  end
  
 +local latest_arrival = 0
++local pending_turn
++
++---Discard only the pending managed diff that used a previous session location.
++function M.session_moved(session_id, directory)
++  if pending_turn and pending_turn.session_id == session_id and pending_turn.directory ~= directory then
++    pending_turn = nil
++  end
++end
 +
  ---Fetch and populate the turn list when a session finishes.
  ---@param event opencode.server.Event
@@ -313,8 +321,10 @@
  
    request_id = request_id + 1
    local id = request_id
++  local turn = server.private_endpoint and { session_id = session_id, directory = directory } or nil
++  pending_turn = turn
 +  local function is_current()
-+    return id == request_id and (not server.private_endpoint or connection.current() == server)
++    return id == request_id and (not turn or (pending_turn == turn and connection.current() == server))
 +  end
 +
    server
@@ -332,6 +342,14 @@
          vim.notify("OpenCode turn diff failed: " .. tostring(err), vim.log.levels.DEBUG, { title = "opencode" })
        end
      end)
++    :finally(function()
++      if pending_turn == turn then
++        pending_turn = nil
++      end
++    end)
+ end
+ 
+ return M
 --- i/lua/opencode/server/connection.lua
 +++ w/lua/opencode/server/connection.lua
 @@ -172,12 +172,14 @@
@@ -350,7 +368,7 @@
    }
    vim.api.nvim_exec_autocmds("User", {
      pattern = "OpencodeEvent:" .. response.type,
-@@ -185,6 +187,203 @@
+@@ -185,6 +187,216 @@
    })
  end
  
@@ -417,16 +435,13 @@
 +  local function restore_moved_session(id)
 +    local ticket = {}
 +    refreshing[id] = ticket
-+    -- The destination is already known. The public snapshot is only for execution state.
 +    srv
-+      :request("/api/session/active", "GET")
++      :request("/api/__opencode-neovim/active", "GET")
 +      :next(function(result)
 +        if not is_current() or refreshing[id] ~= ticket then
 +          return
 +        end
-+        local active = type(result) == "table" and result.data
-+        local execution = type(active) == "table" and active[id]
-+        if type(execution) == "table" and execution.type == "running" then
++        if type(result) == "table" and type(result[id]) == "string" and managed.owns(result[id]) then
 +          status.mark_busy(id)
 +        end
 +      end)
@@ -482,6 +497,10 @@
 +        scope = destination.workspaceID == nil and "local" or "nonlocal",
 +      }
 +      local inside = in_workspace(moved)
++      local quickfix = package.loaded["opencode.quickfix"]
++      if quickfix then
++        quickfix.session_moved(id, inside and moved.directory or nil)
++      end
 +      local continuous = inside and in_workspace(target)
 +      if snapshot_touched and not continuous then
 +        snapshot_touched[id] = true
@@ -500,10 +519,13 @@
 +    elseif kind == "session.created" then
 +      sessions[id], pending[id], target = nil, nil, nil
 +    elseif kind == "session.deleted" then
-+      sessions[id], pending[id] = nil, nil
++      sessions[id] = nil
 +      status.forget(id)
 +      if in_workspace(target) then
 +        emit_at(response, target, arrival)
++      elseif pending[id] then
++        -- An existing GET may have read the location before deletion. Never start a lookup for delete.
++        pending[id].deleted = { response = response, arrival = arrival }
 +      end
 +      return
 +    end
@@ -517,7 +539,9 @@
 +    local queued = { response = response, arrival = arrival }
 +    local queue = pending[id]
 +    if queue then
-+      queue[#queue + 1] = queued
++      if not queue.deleted then
++        queue[#queue + 1] = queued
++      end
 +      return
 +    end
 +    queue = { queued }
@@ -541,6 +565,13 @@
 +              emit_at(item.response, resolved, item.arrival)
 +            end
 +          end
++          if queue.deleted and is_current() and sessions[id] == resolved then
++            sessions[id] = nil
++            status.forget(id)
++            if in_workspace(resolved) then
++              emit_at(queue.deleted.response, resolved, queue.deleted.arrival)
++            end
++          end
 +        end
 +      end)
 +      :catch(function()
@@ -554,7 +585,7 @@
  ---Subscribe to a server's SSE stream and dispatch autocmds for received events.
  ---@param srv opencode.server.Server
  ---@return Promise<opencode.server.Server> resolves on the `server.connected` event.
-@@ -206,6 +405,7 @@
+@@ -206,6 +418,7 @@
        job_id = nil,
      }
      active_stream = stream
@@ -562,7 +593,7 @@
      arm_heartbeat(stream)
  
      stream.job_id = srv:curl(
-@@ -231,7 +431,9 @@
+@@ -231,7 +444,9 @@
            handle_stream_loss(stream, response.type)
          end
  
@@ -573,7 +604,7 @@
            emit(response, srv)
          end
        end,
-@@ -306,8 +508,13 @@
+@@ -306,8 +521,13 @@
      schedule_retry()
    end
  
@@ -589,7 +620,7 @@
      :next(function(srv)
        if not is_current() or not active then
          fail()
-@@ -394,6 +601,13 @@
+@@ -394,6 +614,13 @@
    reattach("OpenCode SSE reconnected")
  end
  
@@ -644,7 +675,7 @@
 +    end
 +    local probe = self:request("/api/__opencode-neovim/capability", "GET", nil, { require_ok = true })
 +    return probe:next(function(capability)
-+      if type(capability) ~= "table" or capability.editorPairing ~= 1 then
++      if type(capability) ~= "table" or capability.editorPairing ~= 2 then
 +        return Promise.reject("OpenCode endpoint does not support Neovim pairing")
 +      end
 +      return Promise.resolve(self)

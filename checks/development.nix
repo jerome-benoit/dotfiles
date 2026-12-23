@@ -182,14 +182,16 @@ let
         ];
       }
       ''
-        mkdir -p packages/tui packages/cli/src/commands/handlers packages/cli/src/services packages/server/src packages/client/src/{solid,effect}
+        mkdir -p packages/tui packages/cli/src/commands/handlers packages/cli/src/services packages/server/src packages/client/src/{solid,effect} packages/core/src/session
         cp -R ${inputs.opencode}/packages/tui/src packages/tui/
         cp ${inputs.opencode}/packages/cli/src/commands/handlers/default.ts packages/cli/src/commands/handlers/
         cp ${inputs.opencode}/packages/server/src/routes.ts packages/server/src/
         cp ${inputs.opencode}/packages/client/src/solid/connection.ts packages/client/src/solid/
         cp ${inputs.opencode}/packages/client/src/effect/service.ts packages/client/src/effect/
         cp ${inputs.opencode}/packages/cli/src/services/server-connection.ts packages/cli/src/services/
-        chmod -R u+w packages/tui/src packages/cli/src packages/server/src packages/client/src
+        cp ${inputs.opencode}/packages/core/src/session/{execution,inbox,session}.ts packages/core/src/session/
+        cp ${inputs.opencode}/packages/core/src/session.ts packages/core/src/
+        chmod -R u+w packages/tui/src packages/cli/src packages/server/src packages/client/src packages/core/src
         patch -p1 --fuzz=0 < ${../patches/opencode-neovim-editor-lock.patch}
         cp -R ${inputs.opencode-nvim} opencode-nvim
         chmod -R u+w opencode-nvim
