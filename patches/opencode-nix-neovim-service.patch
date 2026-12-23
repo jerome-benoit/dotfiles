@@ -1,6 +1,35 @@
 # base: anomalyco/opencode 11c56528996f4b74705e9bcaf8dae9c6f9f32a80
 # intent: isolate the registered Neovim service without splitting ownership of its session database.
 # removal: drop when OpenCode can select an isolated service and database together.
+--- a/packages/cli/src/commands/handlers/default.ts
++++ b/packages/cli/src/commands/handlers/default.ts
+@@ -10,7 +10,13 @@
+ import { Updater } from "../../services/updater"
+ import { UpdatePreflight } from "../../services/update-preflight"
+ import { Npm } from "@opencode/util/npm"
+-import { OPENCODE_ARTIFACT, OPENCODE_CHANNEL, OPENCODE_HIGHLIGHTS, OPENCODE_VERSION } from "../../version"
++import {
++  OPENCODE_ARTIFACT,
++  OPENCODE_CHANNEL,
++  OPENCODE_HIGHLIGHTS,
++  OPENCODE_NEOVIM_SERVICE,
++  OPENCODE_VERSION,
++} from "../../version"
+ import { Env } from "../../env"
+ import { Service } from "@opencode/client/effect/service"
+ import { OpenCode } from "@opencode/client/promise"
+@@ -120,7 +126,10 @@
+     const runFork = Effect.runForkWith(context)
+     const runPromise = Effect.runPromiseWith(context)
+     const service = server.service
+-    const channel = process.env.OPENCODE_TUI_CHANNEL ?? OPENCODE_CHANNEL
++    // Keep service discovery unchanged; TUI storage segments cannot contain SemVer's `+`.
++    const channel =
++      process.env.OPENCODE_TUI_CHANNEL ??
++      (OPENCODE_NEOVIM_SERVICE ? OPENCODE_CHANNEL.replaceAll("+", "-") : OPENCODE_CHANNEL)
+     const { run } = yield* Effect.promise(() => import("@opencode/tui"))
+     yield* run({
+       app: {
 --- a/packages/cli/src/version.ts
 +++ b/packages/cli/src/version.ts
 @@ -26,3 +26,4 @@

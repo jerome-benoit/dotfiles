@@ -63,7 +63,7 @@
 +      // Public Session.Info omits workspace identity. Give the local editor only the classification it needs.
 +      const editorScope = Layer.unwrap(
 +        Effect.map(ServerAuth.Config, (config) =>
-+          HttpRouter.add("GET", "/__opencode-neovim/session/:sessionID", (request) =>
++          HttpRouter.add("GET", "/api/__opencode-neovim/session/:sessionID", (request) =>
 +            Effect.gen(function* () {
 +              const isLoopback = (value: Option.Option<string>) => {
 +                const address = Option.getOrUndefined(value)?.replace(/^::ffff:/, "")
@@ -749,7 +749,7 @@
 +  signal: AbortSignal,
 +): Promise<ManagedLocation | undefined> {
 +  if (!endpoint.url || signal.aborted) return
-+  const url = `${endpoint.url}/__opencode-neovim/session/${encodeURIComponent(sessionID)}`
++  const url = `${endpoint.url}/api/__opencode-neovim/session/${encodeURIComponent(sessionID)}`
 +  const headers: Record<string, string> = { "x-opencode-neovim": "1" }
 +  if (endpoint.authorization) headers.authorization = endpoint.authorization
 +  for (const backoff of lookupBackoff) {

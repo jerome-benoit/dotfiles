@@ -59,7 +59,7 @@ local function run()
   local release_stale
   function Server:request(path, ...)
     local response = request(self, path, ...)
-    if path ~= "/__opencode-neovim/session/ses_stale" then
+    if path ~= "/api/__opencode-neovim/session/ses_stale" then
       return response
     end
     return response:next(function(result)

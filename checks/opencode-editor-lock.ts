@@ -39,7 +39,7 @@ try {
   rmSync(dir, { recursive: true, force: true })
 }
 
-const scopePath = "/__opencode-neovim/session/"
+const scopePath = "/api/__opencode-neovim/session/"
 function service(name: string, hostname = "127.0.0.1") {
   const headers = { authorization: `Basic ${btoa(`opencode:${name}`)}` }
   const requests: { path: string; directory: string; authorized: boolean }[] = []

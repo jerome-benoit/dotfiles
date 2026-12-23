@@ -372,7 +372,7 @@
 +    pending[id] = queue
 +    ---@diagnostic disable-next-line: deprecated
 +    srv
-+      :request("/__opencode-neovim/session/" .. vim.uri_encode(id), "GET")
++      :request("/api/__opencode-neovim/session/" .. vim.uri_encode(id), "GET")
 +      :next(function(result)
 +        if not is_current() or pending[id] ~= queue then
 +          return
