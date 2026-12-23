@@ -1,9 +1,9 @@
 # base: anomalyco/opencode 11c56528996f4b74705e9bcaf8dae9c6f9f32a80
 # intent: pin the managed TUI to its Neovim editor lock and report the active server over that authenticated link.
 # removal: drop when OpenCode supports explicit editor pairing and endpoint handoff on reconnect.
---- a/packages/cli/src/commands/handlers/default.ts
-+++ b/packages/cli/src/commands/handlers/default.ts
-@@ -19,6 +19,19 @@
+--- i/packages/cli/src/commands/handlers/default.ts
++++ w/packages/cli/src/commands/handlers/default.ts
+@@ -19,6 +19,19 @@ import { errorMessage } from "../../util/error"
  
  export default Runtime.handler(Commands, (input) =>
    Effect.gen(function* () {
@@ -23,7 +23,7 @@
      const requestedDirectory = Option.getOrUndefined(input.directory)
      const requestedServer = Option.getOrUndefined(input.server)
      if (requestedDirectory !== undefined) {
-@@ -116,6 +129,7 @@
+@@ -116,6 +129,7 @@ export default Runtime.handler(Commands, (input) =>
          channel,
          highlights: OPENCODE_HIGHLIGHTS,
        },
@@ -31,9 +31,93 @@
        server: {
          endpoint: server.endpoint,
          storageKey:
---- a/packages/tui/src/app.tsx
-+++ b/packages/tui/src/app.tsx
-@@ -53,7 +53,8 @@
+--- i/packages/server/src/routes.ts
++++ w/packages/server/src/routes.ts
+@@ -53,9 +53,10 @@ import { Environments } from "@opencode/core/environments"
+ import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
+ import { Watcher } from "@opencode/core/filesystem/watcher"
+ import { FileWatch } from "@opencode/core/filesystem/file-watch"
+-import { HttpEffect, HttpRouter, UrlParams } from "effect/http"
++import { isIP } from "node:net"
++import { HttpEffect, HttpRouter, HttpServerResponse, UrlParams } from "effect/http"
+ import { HttpApiBuilder } from "effect/http-api"
+-import { Context, Effect, Layer, Option } from "effect"
++import { Context, Effect, Layer, Option, Schema } from "effect"
+ import { Base64 } from "effect/encoding"
+ import { Api } from "./api"
+ import { ServerAuth } from "./auth"
+@@ -63,7 +64,7 @@ import { SpaceStore } from "./space-store"
+ import { CorsConfig } from "./cors"
+ import { handlers } from "./handlers"
+ import { MachinesFlag } from "./handlers/machine"
+-import { authorizationLayer } from "./middleware/authorization"
++import { authorizationLayer, authorizedRequest, pairedRequest, unauthorizedResponse } from "./middleware/authorization"
+ import { schemaErrorLayer } from "./middleware/schema-error"
+ import { defectResponseLayer } from "./middleware/defect-response"
+ import { ServerPairing } from "./pairing"
+@@ -255,6 +256,51 @@ function makeRoutes(
+         ),
+         ServerInfo.layer(serviceURLs, Context.get(context, Global.Service).tmp, options.app),
+       )
++      const session = Context.get(context, Session.Service)
++      // Public Session.Info omits workspace identity. Give the local editor only the classification it needs.
++      const editorScope = Layer.unwrap(
++        Effect.map(ServerAuth.Config, (config) =>
++          HttpRouter.add("GET", "/__opencode-neovim/session/:sessionID", (request) =>
++            Effect.gen(function* () {
++              const isLoopback = (value: Option.Option<string>) => {
++                const address = Option.getOrUndefined(value)?.replace(/^::ffff:/, "")
++                return address === "::1" || (address !== undefined && isIP(address) === 4 && address.startsWith("127."))
++              }
++              if (
++                !isLoopback(request.peerAddress) ||
++                !isLoopback(request.remoteAddress) ||
++                request.headers["x-opencode-neovim"] !== "1" ||
++                request.headers.origin !== undefined ||
++                request.url.includes("?")
++              )
++                return HttpServerResponse.empty({ status: 404 })
++              if (
++                ServerAuth.required(config) &&
++                (!(yield* authorizedRequest(request, config)) || (yield* pairedRequest(request, config)))
++              )
++                return unauthorizedResponse(request)
++              const { sessionID } = yield* HttpRouter.params
++              const id = Schema.decodeUnknownOption(Session.ID)(sessionID)
++              if (Option.isNone(id)) return HttpServerResponse.empty({ status: 404 })
++              return yield* session.get(id.value).pipe(
++                Effect.map(({ id, location }) =>
++                  HttpServerResponse.jsonUnsafe(
++                    {
++                      id,
++                      location: {
++                        directory: location.directory,
++                        scope: location.workspaceID === undefined ? "local" : "nonlocal",
++                      },
++                    },
++                    { headers: { "Cache-Control": "no-store" } },
++                  ),
++                ),
++                Effect.catchTag("Session.NotFoundError", () => Effect.succeed(HttpServerResponse.empty({ status: 404 }))),
++              )
++            }),
++          ),
++        ),
++      ).pipe(Layer.provide(auth))
+       const api = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(
+         Layer.provide(handlers.pipe(Layer.provide(services), Layer.provide(Layer.succeed(CorsConfig, options)))),
+         Layer.provide(formLocationLayer),
+@@ -266,6 +312,7 @@ function makeRoutes(
+         HttpRouter.provideRequest(requestServices),
+         Layer.merge(defectResponseLayer),
+         Layer.merge(RemoteAccess.layer.pipe(Layer.provide(auth))),
++        Layer.merge(editorScope),
+         Layer.provideMerge(services),
+         // MCP server names are path parameters, and clients name servers longer than find-my-way's default 100 characters.
+         Layer.provideMerge(
+--- i/packages/tui/src/app.tsx
++++ w/packages/tui/src/app.tsx
+@@ -53,7 +53,8 @@ import { DialogProvider, useDialog } from "./ui/dialog"
  import { DialogIntegration } from "./component/dialog-integration"
  import { ErrorComponent } from "./component/error-component"
  import { PluginRouteMissing } from "./component/plugin-route-missing"
@@ -43,7 +127,7 @@
  import { useEvent } from "./context/event"
  import { ClientProvider, useClient } from "./context/client"
  import { StartupLoading } from "./component/startup-loading"
-@@ -191,6 +192,7 @@
+@@ -191,6 +192,7 @@ const appBindingCommands = [
  
  export type TuiInput = {
    app: TuiApp
@@ -51,7 +135,7 @@
    server: {
      endpoint: Endpoint
      storageKey?: string
-@@ -427,7 +429,7 @@
+@@ -427,7 +429,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                                                  <FrecencyProvider>
                                                                    <PromptHistoryProvider>
                                                                      <PromptRefProvider>
@@ -60,7 +144,7 @@
                                                                          <AttentionProvider>
                                                                            <UpdateNotificationProvider
                                                                              updater={input.updater}
-@@ -438,7 +440,11 @@
+@@ -438,7 +440,11 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
                                                                                    packages={input.packages}
                                                                                    directories={pluginDirectories}
                                                                                  >
@@ -73,7 +157,7 @@
                                                                                  </PluginProvider>
                                                                                </MediaProvider>
                                                                              </PanelProvider>
-@@ -493,7 +499,7 @@
+@@ -493,7 +499,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
    })
  })
  
@@ -82,7 +166,7 @@
    const app = useTuiApp()
    const startup = useTuiStartup()
    const config = useConfig()
-@@ -520,6 +526,38 @@
+@@ -520,6 +526,38 @@ function App() {
    const plugins = usePlugin()
    const clipboard = useClipboard()
    const terminalEnvironment = useTuiTerminalEnvironment()
@@ -121,9 +205,9 @@
    let paletteTimer: ReturnType<typeof setTimeout> | undefined
    let disposed = false
    // OpenTUI draws Markdown prose natively, so the first thought or code fence would start the tree-sitter worker
---- a/packages/tui/src/component/prompt/autocomplete.tsx
-+++ b/packages/tui/src/component/prompt/autocomplete.tsx
-@@ -92,6 +92,7 @@
+--- i/packages/tui/src/component/prompt/autocomplete.tsx
++++ w/packages/tui/src/component/prompt/autocomplete.tsx
+@@ -92,6 +92,7 @@ type AutocompleteResults = {
  export function Autocomplete(props: {
    value: string
    sessionID?: string
@@ -131,7 +215,7 @@
    argumentAutocomplete?: (command: KeymapCommand) => "directory" | undefined
    directoryOptions?: (query: string) => AutocompleteOption[]
    setPrompt: (input: (prompt: PromptInfo) => void) => void
-@@ -914,7 +915,9 @@
+@@ -914,7 +915,9 @@ export function Autocomplete(props: {
  
    onMount(() => {
      const unsubscribeMention = editor.onMention((mention) => {
@@ -141,9 +225,9 @@
      })
  
      onCleanup(() => {
---- a/packages/tui/src/component/prompt/index.tsx
-+++ b/packages/tui/src/component/prompt/index.tsx
-@@ -2196,6 +2196,7 @@
+--- i/packages/tui/src/component/prompt/index.tsx
++++ w/packages/tui/src/component/prompt/index.tsx
+@@ -2196,6 +2196,7 @@ export function Prompt(props: PromptProps) {
        </box>
        <Autocomplete
          sessionID={props.sessionID}
@@ -151,8 +235,8 @@
          argumentAutocomplete={(command) => (command.id === "session.cd" ? "directory" : undefined)}
          directoryOptions={(query): AutocompleteOption[] => {
            if (query !== "") return []
---- a/packages/tui/src/context/client.tsx
-+++ b/packages/tui/src/context/client.tsx
+--- i/packages/tui/src/context/client.tsx
++++ w/packages/tui/src/context/client.tsx
 @@ -1,7 +1,7 @@
  import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client"
  import { createClientConnection, createPersistentPtyClient } from "@opencode/client/solid"
@@ -162,7 +246,7 @@
  import { createSimpleContext } from "./helper"
  import { createMediaCache } from "../util/media"
  import { useLog } from "./log"
-@@ -30,9 +30,8 @@
+@@ -30,9 +30,8 @@ export const {
      const service = props.service
      const events = createGlobalEmitter<ClientEventMap>()
      let api = props.api
@@ -174,7 +258,7 @@
      const media = createMediaCache(() => api)
  
      const connection = createClientConnection(api, {
-@@ -41,8 +40,8 @@
+@@ -41,8 +40,8 @@ export const {
          ? async (signal) => {
              const next = await service.reconnect(signal)
              api = next.api
@@ -185,7 +269,7 @@
              if (url) persistentPty = createPersistentPtyClient(api, { url })
              return api
            }
-@@ -61,11 +60,12 @@
+@@ -61,11 +60,12 @@ export const {
        get api() {
          return api
        },
@@ -200,18 +284,26 @@
        },
        get persistentPty() {
          if (!persistentPty) throw new Error("Persistent terminal server endpoint is unavailable")
---- a/packages/tui/src/context/editor.ts
-+++ b/packages/tui/src/context/editor.ts
-@@ -1,10 +1,16 @@
+--- i/packages/tui/src/context/editor.ts
++++ w/packages/tui/src/context/editor.ts
+@@ -1,10 +1,24 @@
 -import { onCleanup, onMount } from "solid-js"
-+import { createEffect, onCleanup, onMount } from "solid-js"
++import { createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
  import { createStore } from "solid-js/store"
  import { Option, Schema, SchemaGetter } from "effect"
  import { isRecord } from "../util/record"
  import { useTuiPaths } from "./runtime"
  import { createSimpleContext } from "./helper"
  import { editorIntegration } from "../editor"
-+import { deliverManagedMention, managedEditorScope, managedEndpoint, readEditorLock } from "../editor-lock"
++import {
++  deliverManagedMention,
++  managedEditorScope,
++  managedEndpoint,
++  managedSessionLocation,
++  readEditorLock,
++  type ManagedEndpoint,
++  type ManagedLocation,
++} from "../editor-lock"
 +import { useToast } from "../ui/toast"
 +import { useClient } from "./client"
 +import { useData } from "./data"
@@ -220,7 +312,7 @@
  
  const MCP_PROTOCOL_VERSION = "2025-11-25"
  
-@@ -109,17 +115,47 @@
+@@ -109,17 +123,89 @@ export type EditorIntegration = Readonly<{
    selection?(directory: string): Promise<unknown>
  }>
  
@@ -245,15 +337,57 @@
 +    const route = launch ? useRoute() : undefined
 +    const location = launch ? useLocation() : undefined
 +    const data = launch ? useData() : undefined
++    const handoff =
++      launch && client
++        ? createMemo(() => {
++            const { url, headers } = client.endpoint()
++            return managedEndpoint(launch, url, headers)
++          })
++        : undefined
 +    const scope =
-+      launch && route && location && data
-+        ? managedEditorScope(
-+            paths.cwd,
-+            () => route.data,
-+            () =>
-+              location.ref ?? (route.data.type === "home" ? route.data.location : undefined) ?? data.location.default(),
-+            (id) => data.session.get(id)?.location,
-+          )
++      client && handoff && route && location && data
++        ? (() => {
++            const sessionID = createMemo(() => (route.data.type === "session" ? route.data.sessionID : undefined))
++            const [revision, revise] = createSignal(0)
++            const invalidate = (event: { data: { sessionID: string } }) => {
++              if (event.data.sessionID === sessionID()) revise((value) => value + 1)
++            }
++            onCleanup(client.event.on("session.created", invalidate))
++            onCleanup(client.event.on("session.moved", invalidate))
++            onCleanup(client.event.on("session.deleted", invalidate))
++            onCleanup(client.event.on("server.connected", () => revise((value) => value + 1)))
++            let verified: { id: string; endpoint: ManagedEndpoint; revision: number; location: ManagedLocation } | undefined
++            createEffect(() => {
++              verified = undefined
++              const id = sessionID()
++              const endpoint = handoff()
++              const version = revision()
++              if (!id || !endpoint.url || client.connection.status() !== "connected") return
++              const abort = new AbortController()
++              onCleanup(() => abort.abort())
++              void managedSessionLocation(endpoint, id, abort.signal).then((location) => {
++                if (!abort.signal.aborted && location) verified = { id, endpoint, revision: version, location }
++              })
++            })
++            return managedEditorScope(
++              paths.cwd,
++              () => route.data,
++              () => {
++                if (!handoff().url) return
++                // The home composer creates a new local session through the public create endpoint.
++                const target =
++                  location.ref ?? (route.data.type === "home" ? route.data.location : undefined) ?? data.location.default()
++                return { directory: target.directory, scope: target.workspaceID === undefined ? "local" : "nonlocal" }
++              },
++              (id) =>
++                verified?.id === id &&
++                verified.endpoint === handoff() &&
++                verified.revision === revision() &&
++                client.connection.status() === "connected"
++                  ? verified.location
++                  : undefined,
++            )
++          })()
 +        : undefined
 +    let managedConnection: EditorConnection | undefined
 +    let managedError: unknown
@@ -271,19 +405,18 @@
      const WebSocketImpl = props.WebSocketImpl ?? WebSocket
      const [store, setStore] = createStore<{
        status: "disabled" | "connecting" | "connected"
-@@ -164,17 +200,31 @@
+@@ -164,17 +250,30 @@ export const { use: useEditorContext, provider: EditorContextProvider } = create
        socket.send(JSON.stringify({ jsonrpc: "2.0", ...payload }))
      }
  
 +    const publishEndpoint = () => {
-+      if (!launch || !client) return
-+      const { url, headers } = client.endpoint()
-+      if (socket?.readyState === 1) {
-+        send({ method: "neovim/endpoint", params: managedEndpoint(launch, url, headers) })
++      const endpoint = handoff?.()
++      if (endpoint && socket?.readyState === 1) {
++        send({ method: "neovim/endpoint", params: endpoint })
 +      }
 +    }
 +
-+    if (client) createEffect(publishEndpoint)
++    if (handoff) createEffect(publishEndpoint)
 +
      const request = (method: string, params?: unknown) => {
        requestID += 1
@@ -304,7 +437,7 @@
          if (!zedTerminal) {
            setStore("status", "disabled")
            scheduleReconnect()
-@@ -221,15 +271,18 @@
+@@ -221,15 +320,18 @@ export const { use: useEditorContext, provider: EditorContextProvider } = create
          }
  
          attempt = 0
@@ -323,7 +456,7 @@
          const message = parseMessage(event.data)
          if (!message) return
  
-@@ -239,7 +292,25 @@
+@@ -239,7 +341,25 @@ export const { use: useEditorContext, provider: EditorContextProvider } = create
            return
          }
  
@@ -350,7 +483,7 @@
          if (Option.isSome(mention)) {
            mentionListeners.forEach((listener) => listener(mention.value))
            return
-@@ -268,6 +339,13 @@
+@@ -268,6 +388,13 @@ export const { use: useEditorContext, provider: EditorContextProvider } = create
          pending.clear()
          if (closed) return
  
@@ -364,7 +497,7 @@
          setStore("status", "connecting")
          scheduleReconnect()
        })
-@@ -291,7 +369,7 @@
+@@ -291,7 +418,7 @@ export const { use: useEditorContext, provider: EditorContextProvider } = create
        const resolved = nextDirectory || paths.cwd
        const sameDirectory = directory === resolved
        clearSelectionForReconnect({ resetZedSelectionKey: !sameDirectory })
@@ -373,7 +506,7 @@
  
        directory = resolved
        attempt = 0
-@@ -309,6 +387,7 @@
+@@ -309,6 +436,7 @@ export const { use: useEditorContext, provider: EditorContextProvider } = create
      }
  
      onMount(() => {
@@ -381,7 +514,7 @@
        connect()
  
        onCleanup(() => {
-@@ -319,8 +398,12 @@
+@@ -319,8 +447,12 @@ export const { use: useEditorContext, provider: EditorContextProvider } = create
      })
  
      return {
@@ -395,7 +528,7 @@
        },
        connected() {
          return store.status === "connected"
-@@ -344,7 +427,7 @@
+@@ -344,7 +476,7 @@ export const { use: useEditorContext, provider: EditorContextProvider } = create
          if (!store.selection) return "none"
          return store.selectionSent ? "sent" : "pending"
        },
@@ -405,13 +538,17 @@
          return () => mentionListeners.delete(listener)
        },
 --- /dev/null
-+++ b/packages/tui/src/editor-lock.ts
-@@ -0,0 +1,136 @@
++++ w/packages/tui/src/editor-lock.ts
+@@ -0,0 +1,187 @@
 +import { existsSync, readFileSync, realpathSync } from "node:fs"
++import { get, type IncomingMessage } from "node:http"
++import { isIP } from "node:net"
 +import path from "node:path"
 +import type { Route } from "./context/route"
++import { isRecord } from "./util/record"
 +
-+export type ManagedLocation = Readonly<{ directory: string; workspaceID?: string }>
++export type ManagedLocation = Readonly<{ directory: string; scope: "local" | "nonlocal" }>
++export type ManagedEndpoint = Readonly<{ launch: string; url?: string; authorization?: string }>
 +
 +function gitRoot(directory: string): string | undefined {
 +  for (;;) {
@@ -448,7 +585,7 @@
 +export function managedEditorScope(
 +  cwd: string,
 +  route: () => Route,
-+  homeLocation: () => ManagedLocation,
++  homeLocation: () => ManagedLocation | undefined,
 +  sessionLocation: (id: string) => ManagedLocation | undefined,
 +) {
 +  const owns = managedWorkspace(cwd)
@@ -459,7 +596,7 @@
 +        current.type === "session" ? sessionLocation(current.sessionID) : current.type === "home" ? homeLocation() : undefined
 +      return (
 +        active !== undefined &&
-+        active.workspaceID === undefined &&
++        active.scope === "local" &&
 +        owns(active.directory) &&
 +        (file === undefined || owns(file))
 +      )
@@ -503,9 +640,56 @@
 +  return "OpenCode mention was not inserted: no active composer is available."
 +}
 +
-+/** Forward only endpoint authentication, not unrelated SDK headers. */
-+export function managedEndpoint(launch: string, url?: string, headers?: Record<string, string>) {
-+  return { launch, url, authorization: headers?.authorization }
++/** Forward only endpoint authentication to an exact local HTTP origin. */
++export function managedEndpoint(launch: string, url?: string, headers?: Record<string, string>): ManagedEndpoint {
++  const match = url && /^http:\/\/(\[[0-9a-f:]+\]|[a-z0-9.]+)(?::(\d{1,5}))?\/?$/.exec(url)
++  const authorization = headers?.authorization
++  if (
++    !match ||
++    match[0] !== url ||
++    (authorization !== undefined && /^Basic [A-Za-z0-9+/]+=*$/.exec(authorization)?.[0] !== authorization)
++  )
++    return { launch }
++
++  const port = match[2] === undefined ? 80 : Number(match[2])
++  if (port < 1 || port > 65535) return { launch }
++  const host = match[1] === "0.0.0.0" ? "127.0.0.1" : match[1] === "[::]" ? "[::1]" : match[1]
++  if (host !== "localhost" && host !== "[::1]" && !(isIP(host) === 4 && host.startsWith("127."))) return { launch }
++  return { launch, url: `http://${host}${port === 80 ? "" : `:${port}`}`, authorization }
++}
++
++export async function managedSessionLocation(
++  endpoint: ManagedEndpoint,
++  sessionID: string,
++  signal: AbortSignal,
++): Promise<ManagedLocation | undefined> {
++  if (!endpoint.url) return
++  const headers: Record<string, string> = { "x-opencode-neovim": "1" }
++  if (endpoint.authorization) headers.authorization = endpoint.authorization
++  const { promise, resolve, reject } = Promise.withResolvers<IncomingMessage>()
++  try {
++    // A direct agent neither inherits a proxy nor follows redirects.
++    get(
++      `${endpoint.url}/__opencode-neovim/session/${encodeURIComponent(sessionID)}`,
++      { agent: false, headers, signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]) },
++      resolve,
++    ).on("error", reject)
++    const response = await promise
++    if (response.statusCode !== 200) {
++      response.destroy()
++      return
++    }
++    response.setEncoding("utf8")
++    let body = ""
++    for await (const chunk of response) body += chunk
++    const result: unknown = JSON.parse(body)
++    if (!isRecord(result) || result.id !== sessionID || !isRecord(result.location)) return
++    const { directory, scope } = result.location
++    if (typeof directory === "string" && path.isAbsolute(directory) && (scope === "local" || scope === "nonlocal"))
++      return { directory, scope }
++  } catch {
++    // Unavailable or unreadable scope is not evidence that the session is local.
++  }
 +}
 +
 +/** Read the launching Neovim's lock once, so reconnects cannot adopt a replacement at the same port. */

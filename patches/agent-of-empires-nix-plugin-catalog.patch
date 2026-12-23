@@ -8983,7 +8983,7 @@ index 1db0a7399f59189b2fbc97b192c8c525b55cecb5..6e7d1236de88d5df79ddb75f96890484
          ),
          (
 diff --git a/src/server/api/plugins.rs b/src/server/api/plugins.rs
-index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8deff2360 100644
+index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..791b76e2505cb83c4befe0d2188f18376c94e026 100644
 --- a/src/server/api/plugins.rs
 +++ b/src/server/api/plugins.rs
 @@ -87,12 +87,14 @@ fn source_gate(source: &str, dev: bool, principal: Option<&Principal>) -> Result
@@ -9002,20 +9002,23 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
 +            .await;
 +    let config = match source_config {
 +        Ok(Ok(config)) => config,
-+        Ok(Err(error)) => return Err(update_source_failure(&error)),
++        Ok(Err(error)) => return Err(update_source_failure(error)),
 +        Err(_) => return Err(plugin_config_error()),
      };
      if let Some(entry) = config.plugins.get(id) {
          if let Some(source) = &entry.source {
-@@ -102,17 +104,57 @@ async fn update_source_gate(id: &str, principal: Option<&Principal>) -> Result<(
+@@ -102,17 +104,60 @@ async fn update_source_gate(id: &str, principal: Option<&Principal>) -> Result<(
      Ok(())
  }
  
-+fn update_source_failure(error: &anyhow::Error) -> Response {
++fn update_source_failure(error: anyhow::Error) -> Response {
 +    if error.is::<plugin::install::PluginOperationBusy>() {
 +        return plugin_job_active_response();
 +    }
-+    managed_by_nix_response(error).unwrap_or_else(plugin_config_error)
++    if plugin::install::is_fenced(&error) {
++        return preview_failure(error);
++    }
++    managed_by_nix_response(&error).unwrap_or_else(plugin_config_error)
 +}
 +
 +fn plugin_job_active_response() -> Response {
@@ -9071,7 +9074,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
  }
  
  /// Resolve a declared plugin file (`icon_asset`, page `entry`) against its
-@@ -809,12 +851,10 @@ pub struct DiscoverQuery {
+@@ -809,12 +854,10 @@ pub struct DiscoverQuery {
      pub q: Option<String>,
  }
  
@@ -9088,7 +9091,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
  pub async fn plugin_discover(
      State(state): State<std::sync::Arc<AppState>>,
      Query(query): Query<DiscoverQuery>,
-@@ -897,11 +937,11 @@ pub async fn plugin_pane(
+@@ -897,11 +940,11 @@ pub async fn plugin_pane(
      if let Some(resp) = super::cityhall_block(&state) {
          return resp;
      }
@@ -9103,7 +9106,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
          return api_error(
              StatusCode::NOT_FOUND,
              "unknown_pane",
-@@ -931,10 +971,7 @@ pub async fn plugin_pane(
+@@ -931,10 +974,7 @@ pub async fn plugin_pane(
      let params = json!({ "id": pane_id, "session_id": query.session_id });
      let rendered = match host
          .request_worker(
@@ -9115,7 +9118,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
              "ui.pane.render",
              params,
              PANE_RENDER_TIMEOUT,
-@@ -1240,8 +1277,8 @@ fn strip_composer_snapshot_without_capability(plugin_id: &str, params: &mut serd
+@@ -1240,8 +1280,8 @@ fn strip_composer_snapshot_without_capability(plugin_id: &str, params: &mut serd
  /// `GET /api/plugins/{id}/update/preview`: classify the available update for one
  /// installed external plugin (no_update / safe_update / consent_required) and,
  /// when consent is required, return the structured disclosure the dashboard and
@@ -9126,7 +9129,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
  /// to fetch the capability diff before deciding (elevation is required on the
  /// actual apply). Network failures (no release, dead remote) surface as a 502.
  pub async fn plugin_update_preview(
-@@ -1295,16 +1332,15 @@ pub async fn apply_plugin_update(
+@@ -1295,16 +1335,15 @@ pub async fn apply_plugin_update(
      let fingerprint = body.expected_fingerprint;
      let host = state.plugin_host.clone();
      start_job(state, PluginJobKind::Update, id, move |log| async move {
@@ -9146,7 +9149,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
          Ok(())
      })
      .await
-@@ -1340,7 +1376,9 @@ pub async fn dismiss_plugin_update(
+@@ -1340,7 +1379,9 @@ pub async fn dismiss_plugin_update(
              tracing::debug!(target: "plugin.host", %plugin, "plugin update dismissed");
              (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
          }
@@ -9157,7 +9160,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
          Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
      }
  }
-@@ -1363,16 +1401,20 @@ pub async fn set_plugin_enabled(
+@@ -1363,16 +1404,20 @@ pub async fn set_plugin_enabled(
      }
      let plugin = id.clone();
      let enabled = body.enabled;
@@ -9186,7 +9189,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
              }
              list_plugins(State(state)).await
          }
-@@ -1449,28 +1491,92 @@ pub async fn open_plugin_page_terminal(
+@@ -1449,28 +1494,92 @@ pub async fn open_plugin_page_terminal(
      }
  }
  
@@ -9287,7 +9290,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
  // Plugin lifecycle jobs: install, update, and uninstall.
  
  use std::sync::atomic::{AtomicBool, Ordering};
-@@ -1491,6 +1597,7 @@ const FINISHED_JOB_TTL_SECS: i64 = 3600;
+@@ -1491,6 +1600,7 @@ const FINISHED_JOB_TTL_SECS: i64 = 3600;
  /// Jobs and status live only for this Daemon epoch; their log files survive restart.
  pub struct PluginJobRegistry {
      jobs: Mutex<HashMap<String, TrackedPluginJob>>,
@@ -9295,7 +9298,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
      /// At most one lifecycle mutation runs at a time. Config + lockfile writes
      /// and in-place tree mutations are not concurrency-safe, so a second start
      /// is rejected with 409 rather than queued (a queued mutation can go stale
-@@ -1508,6 +1615,7 @@ impl PluginJobRegistry {
+@@ -1508,6 +1618,7 @@ impl PluginJobRegistry {
      pub fn new() -> Self {
          Self {
              jobs: Mutex::new(HashMap::new()),
@@ -9303,7 +9306,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
              active: AtomicBool::new(false),
          }
      }
-@@ -1601,10 +1709,7 @@ where
+@@ -1601,10 +1712,7 @@ where
      use futures_util::FutureExt;
  
      let Some((job_id, log_path)) = state.plugin_jobs.begin(kind, target) else {
@@ -9315,7 +9318,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
      };
      let jobs = state.plugin_jobs.clone();
      let id = job_id.clone();
-@@ -1657,6 +1762,9 @@ pub async fn preview_plugin_install(
+@@ -1657,6 +1765,9 @@ pub async fn preview_plugin_install(
  
  fn preview_failure(error: anyhow::Error) -> Response {
      use plugin::install::ReservedNamespaceRefusal as Refusal;
@@ -9325,7 +9328,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
      let already_installed = error.is::<plugin::install::PluginAlreadyInstalled>();
      let code = if already_installed {
          crate::daemon::ApiErrorCode::PluginAlreadyInstalled
-@@ -1705,19 +1813,95 @@ pub async fn start_plugin_install(
+@@ -1705,19 +1816,95 @@ pub async fn start_plugin_install(
          PluginJobKind::Install,
          source.clone(),
          move |log| async move {
@@ -9428,7 +9431,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
  pub async fn start_plugin_uninstall(
      State(state): State<std::sync::Arc<AppState>>,
      session: Option<axum::Extension<AuthenticatedBrowserSession>>,
-@@ -1727,20 +1911,58 @@ pub async fn start_plugin_uninstall(
+@@ -1727,20 +1914,58 @@ pub async fn start_plugin_uninstall(
      if let Err(resp) = mutation_gate(&state, session.as_deref(), loopback.as_deref()).await {
          return resp;
      }
@@ -9493,7 +9496,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
  #[derive(Deserialize)]
  pub struct JobLogQuery {
      /// Trailing lines to return; clamped to [1, 2000], default 200.
-@@ -2064,9 +2286,10 @@ mod tests {
+@@ -2064,9 +2289,10 @@ mod tests {
              PluginJobKind::Install,
              "acme.failure".into(),
              |log| async move {
@@ -9505,7 +9508,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
                  writeln!(file, "early diagnostic sentinel")?;
                  writeln!(file, "cloning https://user:hunter2@example.com/acme failed")?;
                  for line in 0..250 {
-@@ -2192,6 +2415,128 @@ mod tests {
+@@ -2192,6 +2418,128 @@ mod tests {
          .unwrap()
      }
  
@@ -9634,7 +9637,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
      #[cfg(unix)]
      #[tokio::test]
      #[serial_test::serial]
-@@ -2349,6 +2694,9 @@ mod tests {
+@@ -2349,6 +2697,9 @@ mod tests {
                  .version,
              "3.0.0"
          );
@@ -9644,7 +9647,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
          let response = start_plugin_uninstall(
              State(state.clone()),
              None,
-@@ -2365,6 +2713,94 @@ mod tests {
+@@ -2365,6 +2716,94 @@ mod tests {
              .unwrap()
              .plugins
              .contains_key("aoe.dev-fixture"));
@@ -9739,7 +9742,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
          state.runtime.work.drain().await;
      }
  
-@@ -2661,6 +3097,209 @@ mod tests {
+@@ -2661,6 +3100,231 @@ mod tests {
          }
      }
  
@@ -9923,12 +9926,12 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
 +        assert!(!tree.exists());
 +    }
 +
-+    #[test]
++    #[tokio::test]
 +    #[serial_test::serial]
-+    fn nix_catalog_update_source_contention_is_a_job_conflict() {
++    async fn nix_catalog_update_source_failures_keep_actionable_codes() {
 +        let _home = crate::session::test_support::isolate_app_dir();
 +        let operation = plugin::install::begin_operation().unwrap();
-+        let response = update_source_failure(&plugin::install::begin_operation().err().unwrap());
++        let response = update_source_failure(plugin::install::begin_operation().err().unwrap());
 +        assert_eq!(response.status(), StatusCode::CONFLICT);
 +        assert_eq!(
 +            crate::daemon::ApiErrorCode::from_headers(response.status(), response.headers(), false),
@@ -9942,14 +9945,36 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
 +            "unreadable journal\n",
 +        )
 +        .unwrap();
-+        let response = update_source_failure(&plugin::install::begin_operation().err().unwrap());
++        let response = update_source_failure(plugin::install::begin_operation().err().unwrap());
++        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
++        assert_eq!(
++            crate::daemon::ApiErrorCode::from_headers(response.status(), response.headers(), false),
++            Some(crate::daemon::ApiErrorCode::PluginRecoveryRequired),
++        );
++        let body = axum::body::to_bytes(response.into_body(), 4096)
++            .await
++            .unwrap();
++        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
++        assert_eq!(body["error"], "plugin_recovery_required");
++        assert!(body["message"]
++            .as_str()
++            .unwrap()
++            .contains("stop the Daemon"));
++
++        std::fs::write(app.join("config.toml"), "invalid = [").unwrap();
++        let response = update_source_failure(crate::session::Config::load().unwrap_err());
 +        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
++        let body = axum::body::to_bytes(response.into_body(), 4096)
++            .await
++            .unwrap();
++        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
++        assert_eq!(body["error"], "config_error");
 +    }
 +
      #[test]
      fn resolve_plugin_file_confines_to_the_install_dir() {
          use aoe_plugin_api::{page_entry_path_ok, screenshot_path_ok};
-@@ -3255,7 +3894,7 @@ id = "voice"
+@@ -3255,7 +3919,7 @@ id = "voice"
          let _app_dir = AppDirEnvGuard::new();
          let id = "acme.lazy";
          install_lazy_plugin(id);
@@ -9958,7 +9983,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
  
          let inst = crate::session::Instance::new("alpha", "/tmp/alpha");
          let session_id = inst.id.clone();
-@@ -3277,7 +3916,7 @@ id = "voice"
+@@ -3277,7 +3941,7 @@ id = "voice"
              },
          );
          let host = state.plugin_host.clone().unwrap();
@@ -9967,7 +9992,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
          let app = crate::server::test_support::build_router_for_test(state);
          let path = format!("/api/plugins/{id}/panes/lazy?session_id={session_id}");
          let rendered = json!({ "blocks": [{ "kind": "heading", "text": "PR Watch" }] });
-@@ -3343,6 +3982,65 @@ id = "voice"
+@@ -3343,6 +4007,65 @@ id = "voice"
          }
      }
  
@@ -10033,7 +10058,7 @@ index 8dce2b48075c21e220b5614e24c6c3e0c5243ee6..7124f89828ab7a73c04411987e0fcaf8
      #[tokio::test]
      #[serial_test::serial]
      async fn a_lazy_pane_is_marked_in_the_snapshot_and_served_only_for_known_panes() {
-@@ -4170,4 +4868,101 @@ id = "voice"
+@@ -4170,4 +4893,101 @@ id = "voice"
              .unwrap();
          assert_eq!(statuses, (StatusCode::OK, StatusCode::NOT_FOUND));
      }

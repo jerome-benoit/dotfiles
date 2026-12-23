@@ -7,6 +7,7 @@ import {
   managedCommandHandler,
   managedEditorScope,
   managedEndpoint,
+  managedSessionLocation,
   readEditorLock,
   type ManagedLocation,
 } from "./packages/tui/src/editor-lock"
@@ -36,10 +37,11 @@ try {
   rmSync(dir, { recursive: true, force: true })
 }
 
+const scopePath = "/__opencode-neovim/session/"
 function service(name: string, hostname = "127.0.0.1") {
   const headers = { authorization: `Basic ${btoa(`opencode:${name}`)}` }
   const requests: { path: string; directory: string; authorized: boolean }[] = []
-  const locations = new Map<string, ManagedLocation>()
+  const locations = new Map<string, { directory: string; scope?: string }>()
   const streams = new Set<ReadableStreamDefaultController<Uint8Array>>()
   const encode = (event: unknown) => new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`)
   const server = Bun.serve({
@@ -69,10 +71,19 @@ function service(name: string, hostname = "127.0.0.1") {
           { headers: { "content-type": "text/event-stream" } },
         )
       }
-      const id = path.slice("/api/session/".length)
+      const privateLookup = path.startsWith(scopePath)
+      const prefix = privateLookup ? scopePath : "/api/session/"
+      const id = path.slice(prefix.length)
       const location = locations.get(id)
-      if (path.startsWith("/api/session/") && location) return Response.json({ data: { id, location } })
-      return new Response(null, { status: 404 })
+      if (!path.startsWith(prefix) || !location) return new Response(null, { status: 404 })
+      if (privateLookup && request.headers.get("x-opencode-neovim") !== "1") {
+        return new Response(null, { status: 404 })
+      }
+      // Public Session.Info uses Location.PublicRef, which strips workspace identity even for nonlocal sessions.
+      if (!privateLookup || id === "ses_rest_shape") {
+        return Response.json({ data: { id, location: { directory: location.directory } } })
+      }
+      return Response.json({ id, location })
     },
   })
   return {
@@ -99,8 +110,8 @@ const child = Bun.spawn(["nvim", "--headless", "-u", "NONE", "-i", "NONE", "-l",
     ...process.env,
     HOME: root,
     XDG_STATE_HOME: root,
-    CLAUDE_CODE_SSE_PORT: "",
-    OPENCODE_EDITOR_SSE_PORT: "",
+    CLAUDE_CODE_SSE_PORT: String(second.server.port),
+    OPENCODE_EDITOR_SSE_PORT: String(unrelated.server.port),
     OPENCODE_TEST_ROOT: root,
     OPENCODE_TEST_FIRST: first.url,
     OPENCODE_TEST_SECOND: second.url,
@@ -130,14 +141,48 @@ try {
   const outside = join(root, "project-neighbor")
   const note = join(project, "note")
   const oscSubmit = "\x1b]777;opencode-neovim-command;1\x07"
-  let route: Route = { type: "home" }
-  let home: ManagedLocation = { directory: project }
-  const sessions: Record<string, ManagedLocation> = {
-    ses_inside: { directory: join(project, "child") },
-    ses_other_inside: { directory: project },
-    ses_outside: { directory: outside },
+  const firstEndpoint = managedEndpoint(launch.token, first.url, first.headers)
+  assert.deepEqual(
+    managedEndpoint(launch.token, "http://0.0.0.0:80/", { ...first.headers, unrelated: "do not forward" }),
+    { launch: launch.token, url: "http://127.0.0.1", authorization: first.headers.authorization },
+  )
+  assert.equal(managedEndpoint(launch.token, "http://localhost").url, "http://localhost")
+  assert.equal(managedEndpoint(launch.token, "http://[::]").url, "http://[::1]")
+  for (const url of [
+    "http://127.0.0.256:43101",
+    "http://127.01.0.1:43101",
+    "http://127.0.0.1:0",
+    "http://127.0.0.1:65536",
+    "http://127.0.0.1@invalid.example",
+    "http://invalid.example",
+    "http://localhost/alternate",
+    "http://localhost?alternate",
+    "http://localhost\n",
+    "https://localhost",
+  ]) {
+    assert.deepEqual(managedEndpoint(launch.token, url, first.headers), { launch: launch.token })
   }
-  const scope = managedEditorScope(project, () => route, () => home, (id) => sessions[id])
+
+  first.locations.set("ses_inside", { directory: join(project, "child"), scope: "local" })
+  first.locations.set("ses_outside", { directory: outside, scope: "local" })
+  first.locations.set("ses_remote", { directory: project, scope: "nonlocal" })
+  first.locations.set("ses_rest_shape", { directory: project, scope: "nonlocal" })
+  first.locations.set("ses_unmarked", { directory: project })
+  first.locations.set("ses_unrecognized", { directory: project, scope: "unknown" })
+
+  let route: Route = { type: "home" }
+  let home: ManagedLocation = { directory: project, scope: "local" }
+  const sessions = new Map<string, ManagedLocation>([["ses_other_inside", { directory: project, scope: "local" }]])
+  for (const [id, location] of first.locations) {
+    const resolved = await managedSessionLocation(firstEndpoint, id, new AbortController().signal)
+    if (resolved) sessions.set(id, resolved)
+    assert.deepEqual(
+      resolved,
+      id === "ses_rest_shape" || id === "ses_unmarked" || id === "ses_unrecognized" ? undefined : location,
+      id,
+    )
+  }
+  const scope = managedEditorScope(project, () => route, () => home, (id) => sessions.get(id))
   const actions: string[] = []
   const failures: string[] = []
   const input = managedCommandHandler(
@@ -147,21 +192,21 @@ try {
     (error) => failures.push(error),
   )
   assert.equal(input(oscSubmit), true)
-  route = { type: "session", sessionID: "ses_outside" }
-  assert.equal(input(oscSubmit), true)
-  route = { type: "session", sessionID: "ses_unknown" }
-  assert.equal(input(oscSubmit), true)
+  for (const sessionID of ["ses_outside", "ses_remote", "ses_rest_shape", "ses_unmarked", "ses_unrecognized", "ses_unknown"]) {
+    route = { type: "session", sessionID }
+    assert.equal(input(oscSubmit), true)
+  }
   route = { type: "home" }
-  home = { directory: join(project, "outside-link") }
+  home = { directory: join(project, "outside-link"), scope: "local" }
   assert.equal(input(oscSubmit), true)
-  home = { directory: join(project, "worktree") }
+  home = { directory: join(project, "worktree"), scope: "local" }
   assert.equal(input(oscSubmit), true)
-  home = { directory: project, workspaceID: "remote" }
+  home = { directory: project, scope: "nonlocal" }
   assert.equal(input(oscSubmit), true)
   route = { type: "session", sessionID: "ses_inside" }
   assert.equal(input(oscSubmit), true)
   assert.deepEqual(actions, ["prompt.submit", "prompt.submit"])
-  assert.equal(failures.length, 5)
+  assert.equal(failures.length, 9)
 
   let composer: string | undefined
   const drafts = new Map<string, string>()
@@ -182,10 +227,6 @@ try {
   assert.equal(drafts.get("ses_inside"), note)
   drafts.clear()
   composer = undefined
-
-  first.locations.set("ses_inside", { directory: join(project, "child") })
-  first.locations.set("ses_outside", { directory: outside })
-  first.locations.set("ses_remote", { directory: project, workspaceID: "remote" })
 
   async function connect() {
     // Match the TUI's real authenticated editor WebSocket transport.
@@ -219,12 +260,12 @@ try {
         await until("editor acknowledgment", () => messages.some((message) => message.id === id && !message.method))
       },
       mentions: () => messages.filter((message) => message.method === "neovim/mention" || message.method === "at_mentioned"),
-      announce(endpoint: { url: string; headers?: Record<string, string> }) {
+      announce(endpoint: { url?: string; authorization?: string }) {
         socket.send(
           JSON.stringify({
             jsonrpc: "2.0",
             method: "neovim/endpoint",
-            params: managedEndpoint(launch.token, endpoint.url, endpoint.headers),
+            params: { ...endpoint, launch: launch.token },
           }),
         )
       },
@@ -236,41 +277,48 @@ try {
   await until("standalone routing check", () => existsSync(join(root, "allow-managed")))
 
   const managed = await connect()
-  managed.announce({ url: "http://127.0.0.256:43101" })
+  managed.announce({ url: "http://127.0.0.256:43101", authorization: unrelated.headers.authorization })
   await managed.ping()
   writeFileSync(join(root, "ws-bound"), "")
   await until("rejected mention despite authenticated WS binding", () => existsSync(join(root, "ws-only")))
   assert.deepEqual(managed.mentions().map((message) => message.params?.filePath), [note])
   composer = "ses_inside"
-  managed.announce(first)
+  managed.announce(firstEndpoint)
   await until("managed mention and SSE listener", () => existsSync(join(root, "watching")) && managed.mentions().length === 2)
 
   first.emit({ type: "session.execution.started" })
-  for (const id of ["ses_outside", "ses_remote", "ses_missing", "ses_inside", "ses_inside"]) {
-    first.emit({ type: "session.execution.started", data: { sessionID: id } })
+  for (const id of [
+    "ses_outside",
+    "ses_remote",
+    "ses_rest_shape",
+    "ses_unmarked",
+    "ses_unrecognized",
+    "ses_missing",
+    "ses_inside",
+    "ses_inside",
+  ]) {
+    first.emit({ type: "session.execution.started", data: { sessionID: id }, location: { directory: project } })
   }
-  await until(
-    "scoped SSE and per-session lookups",
-    () =>
-      existsSync(join(root, "scoped")) &&
-      first.requests.filter(({ path }) => path.startsWith("/api/session/")).length === 4,
-  )
-  // The next locationless event must use the moved session's new scope, not the cached checkout.
-  first.emit({ type: "session.moved", data: { sessionID: "ses_inside", location: { directory: outside } } })
+  const editorLookups = () => first.requests.filter(({ path, directory }) => path.startsWith(scopePath) && directory !== "")
+  await until("scoped SSE and per-session lookups", () => existsSync(join(root, "scoped")) && editorLookups().length === 7)
+  // The public event can describe the same path even after a session moves to a nonlocal workspace.
+  first.locations.set("ses_inside", { directory: join(project, "child"), scope: "nonlocal" })
+  first.emit({ type: "session.moved", data: { sessionID: "ses_inside", location: { directory: join(project, "child") } } })
   first.emit({ type: "session.execution.failed", data: { sessionID: "ses_inside" } })
   first.emit({ type: "fixture.barrier" })
-  await until("moved session SSE guard", () => existsSync(join(root, "guarded")))
+  await until("moved session SSE guard", () => existsSync(join(root, "guarded")) && editorLookups().length === 8)
 
-  managed.announce(second)
+  const wildcard = second.url.replace("127.0.0.1", "0.0.0.0")
+  managed.announce({ url: wildcard, authorization: second.headers.authorization })
   await until("pinned SSE retry", () => existsSync(join(root, "retried")))
   second.emit({ type: "global.disposed" })
   await until("SSE disposal and reconnect", () => existsSync(join(root, "disposed")))
   const replacement = await connect()
-  replacement.announce(second)
+  replacement.announce(managedEndpoint(launch.token, wildcard, second.headers))
   // Process the replacement before closing the original socket: a round trip on
   // the replacement socket confirms that Neovim saw the endpoint announcement.
   await replacement.ping()
-  managed.announce(unrelated)
+  managed.announce(managedEndpoint(launch.token, unrelated.url, unrelated.headers))
   await managed.ping()
   managed.socket.close()
   writeFileSync(join(root, "replacement"), "")
@@ -285,6 +333,8 @@ try {
   assert.equal(unrelated.requests.length, 0)
   for (const request of [...first.requests, ...second.requests]) {
     assert.ok(request.authorized, "managed request lacked endpoint authentication")
+    assert.ok(!request.path.startsWith("/api/session/"), "public session reads cannot classify scope")
+    if (request.directory === "" && request.path.startsWith(scopePath)) continue
     assert.equal(request.directory, join(root, "project"))
   }
   writeFileSync(join(root, "accepted"), "")

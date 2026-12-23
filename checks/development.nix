@@ -182,10 +182,11 @@ let
         ];
       }
       ''
-        mkdir -p packages/tui packages/cli/src/commands/handlers
+        mkdir -p packages/tui packages/cli/src/commands/handlers packages/server/src
         cp -R ${inputs.opencode}/packages/tui/src packages/tui/
         cp ${inputs.opencode}/packages/cli/src/commands/handlers/default.ts packages/cli/src/commands/handlers/
-        chmod -R u+w packages/tui/src packages/cli/src
+        cp ${inputs.opencode}/packages/server/src/routes.ts packages/server/src/
+        chmod -R u+w packages/tui/src packages/cli/src packages/server/src
         patch -p1 --fuzz=0 < ${../patches/opencode-neovim-editor-lock.patch}
         cp -R ${inputs.opencode-nvim} opencode-nvim
         chmod -R u+w opencode-nvim
@@ -269,12 +270,13 @@ let
   };
   optedOut = desktop { desktopPackage = null; };
   disabled = desktop { enableDesktop = false; };
-  neovimStandaloneFor =
+  neovimDatabaseFor =
     opencodePackage:
     (desktop {
       inherit opencodePackage;
       enableDesktop = false;
-    }).modules.development.opencode.neovimStandalone;
+    }).modules.development.opencode.neovimPrivateDatabase;
+  privateDatabase = "opencode-neovim-${opencodePackages.neovimPackage.env.OPENCODE_VERSION}.db";
   differentVersionCli = opencodePackages.opencodePackage.overrideAttrs (previousAttrs: {
     env = previousAttrs.env // {
       OPENCODE_VERSION = "0.0.0-consumer-check";
@@ -359,11 +361,14 @@ assert overridden.modules.development.opencode.desktopPackage == pkgs.hello;
 assert builtins.elem pkgs.hello overridden.home.packages;
 assert optedOut.modules.development.opencode.desktopPackage == null;
 assert map toString optedOut.home.packages == map toString disabled.home.packages;
-assert !opencodePackages.neovimStandalone;
-assert !(neovimStandaloneFor alternateChannelCli);
-assert neovimStandaloneFor differentVersionCli;
-assert neovimStandaloneFor pkgs.hello;
-assert neovimStandaloneFor null;
+assert opencodePackages.neovimPrivateDatabase == null;
+assert
+  neovimDatabaseFor inputs.opencode.packages.${pkgs.stdenv.hostPlatform.system}.default
+  == privateDatabase;
+assert neovimDatabaseFor alternateChannelCli == privateDatabase;
+assert neovimDatabaseFor differentVersionCli == privateDatabase;
+assert neovimDatabaseFor pkgs.hello == privateDatabase;
+assert neovimDatabaseFor null == privateDatabase;
 assert
   if pkgs.stdenv.hostPlatform.isLinux then
     ollamaVulkanHost.modules.core.gpu.acceleration == "vulkan"

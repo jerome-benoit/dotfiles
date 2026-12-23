@@ -1,6 +1,5 @@
 local function run()
   vim.opt.runtimepath:prepend(vim.fn.fnamemodify("opencode-nvim", ":p"))
-  vim.g.opencode_neovim_managed = true
   local root = assert(vim.env.OPENCODE_TEST_ROOT)
   local project = root .. "/project"
   local outside = root .. "/project-neighbor"
@@ -36,14 +35,24 @@ local function run()
   assert(vim.uv.fs_symlink(outside, project .. "/outside-link"))
 
   vim.api.nvim_set_current_dir(project)
-  vim.cmd.runtime("plugin/editor.lua")
   local editor = require("opencode.editor")
+  local claude_port = assert(vim.env.CLAUDE_CODE_SSE_PORT)
+  local opencode_port = assert(vim.env.OPENCODE_EDITOR_SSE_PORT)
+  assert(not editor.start(), "unmanaged editor must honor the occupied port hint")
+  assert(editor.status().port_source == "CLAUDE_CODE_SSE_PORT", "unmanaged hint precedence changed")
+  assert(editor.status().error:find(claude_port, 1, true), "unmanaged editor must report the fixed port conflict")
+  editor.stop()
+  vim.g.opencode_neovim_managed = true
+  vim.cmd.runtime("plugin/editor.lua")
   local managed = require("opencode.managed")
   local connection = require("opencode.server.connection")
   local mention = require("opencode").mention
   until_true("editor did not write the lock", function()
     return editor.lock_path ~= nil
   end)
+  assert(editor.status().port_source == "random", "managed editor must bind an ephemeral port")
+  assert(editor.status().port ~= tonumber(claude_port) and editor.status().port ~= tonumber(opencode_port))
+  assert(vim.env.CLAUDE_CODE_SSE_PORT == claude_port and vim.env.OPENCODE_EDITOR_SSE_PORT == opencode_port)
   local token = managed.begin(project)
   publish("launch.json", { token = token, lock = editor.lock_path, pid = vim.fn.getpid() })
 
@@ -63,6 +72,7 @@ local function run()
     return vim.uv.fs_stat(root .. "/ws-bound") ~= nil
   end)
   assert(not connection.info().active, "invalid HTTP endpoint must not start SSE")
+  assert(vim.tbl_contains(notices, "Managed OpenCode requires a supported local HTTP endpoint."))
   assert(mention(file), "invalid HTTP endpoint must not block sending a mention to the paired TUI")
   until_true("missing composer rejection did not reach Neovim", function()
     return vim.tbl_contains(notices, "OpenCode mention was not inserted: no active composer is available.")
@@ -136,6 +146,9 @@ local function run()
     return vim.uv.fs_stat(root .. "/replacement") ~= nil and editor.status().clients == 2
   end)
   assert(attached(second), "stale socket disconnect must not clear the newer binding")
+  for _, event in ipairs(events) do
+    assert(event.type ~= "session.moved" and event.type ~= "session.execution.failed", "nonlocal move leaked")
+  end
   vim.api.nvim_set_current_dir(project)
   assert(mention(file), "replacement managed client must receive mentions")
   publish("finished", true)

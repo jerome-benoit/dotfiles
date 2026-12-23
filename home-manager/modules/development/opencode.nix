@@ -111,16 +111,21 @@ in
       description = "Pinned OpenCode package for the managed Neovim terminal.";
     };
 
-    neovimStandalone = lib.mkOption {
-      type = lib.types.bool;
+    neovimPrivateDatabase = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
       internal = true;
       readOnly = true;
-      # The CLI replaces its channel's daemon on version mismatch. Treat missing version
-      # metadata (including an external CLI) as unknown, without assuming channels are distinct.
+      # The editor scope endpoint is only guaranteed in the pinned, patched CLI.
+      # Keep the fallback's execution claims separate from those of the ordinary daemon.
       default =
-        cfg.neovimPackage != null
-        && (cfg.opencodePackage.env.OPENCODE_VERSION or null) != cfg.neovimPackage.env.OPENCODE_VERSION;
-      description = "Whether the managed Neovim terminal must start a private OpenCode server.";
+        if
+          cfg.neovimPackage != null
+          && (cfg.opencodePackage == null || cfg.opencodePackage.outPath != cfg.neovimPackage.outPath)
+        then
+          "opencode-neovim-${cfg.neovimPackage.env.OPENCODE_VERSION}.db"
+        else
+          null;
+      description = "Versioned database for the private Neovim daemon, or null to use the ordinary daemon.";
     };
 
     desktopPackage = config.modules.core.lib.mkOptionalPackageOption {

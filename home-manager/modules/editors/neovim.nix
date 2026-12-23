@@ -389,7 +389,7 @@ let
         "nil"
       else
         builtins.toJSON (lib.getExe opencode.neovimPackage)
-    }${lib.optionalString opencode.neovimStandalone ", \"--standalone\""} }
+    }${lib.optionalString (opencode.neovimPrivateDatabase != null) ", \"--standalone\""} }
 
     local opencode_actions = {
       { "osl", "session.list", "Session: List" },
@@ -452,6 +452,9 @@ let
           NVIM_OPENCODE_MANAGED_LAUNCH = launch,
           OPENCODE_EDITOR_LOCK_PATH = editor.lock_path,
           OPENCODE_EDITOR_LOCK_PID = tostring(vim.fn.getpid()),
+          ${lib.optionalString (opencode.neovimPrivateDatabase != null) ''
+            OPENCODE_DB = ${builtins.toJSON opencode.neovimPrivateDatabase},
+          ''}
         },
         win = {
           position = "right",
