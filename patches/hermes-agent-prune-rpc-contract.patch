@@ -1,13 +1,13 @@
-# base: NousResearch/hermes-agent b938355219d76359b5a86d3a5622ca0b523dcf6b
+# base: NousResearch/hermes-agent 3625c854104e24d2999c33bae1a684b2d081c81f
 # prerequisites: hermes-agent-prune-consistency.patch (Python service)
 # intent: publish the generated TypeScript and OpenRPC contract for the carried prune fix.
 # upstream: none (generated from the carried prune fix).
 # removal: remove with the local prune RPC changes.
 diff --git a/apps/shared/src/gateway-contract.generated.ts b/apps/shared/src/gateway-contract.generated.ts
-index 0a1f589a..1580deea 100644
+index 809d45dd..7372af1d 100644
 --- a/apps/shared/src/gateway-contract.generated.ts
 +++ b/apps/shared/src/gateway-contract.generated.ts
-@@ -5275,18 +5275,20 @@ export interface SessionMutateResult {
+@@ -5307,18 +5307,20 @@ export interface SessionMutateResult {
    revision?: number | null
    [key: string]: unknown
  }
@@ -29,7 +29,7 @@ index 0a1f589a..1580deea 100644
  }
  /** Newest first, unique, at most 1000: the owner's typed prompts from every surface. */
  export interface PromptHistoryListResult {
-@@ -7979,7 +7981,7 @@ export interface CanonicalRpcMethods {
+@@ -8021,7 +8023,7 @@ export interface CanonicalRpcMethods {
    'session.list': { params: CanonicalListParams; result: CanonicalListResult }
    /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
    'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
@@ -39,10 +39,10 @@ index 0a1f589a..1580deea 100644
    'session.redirect': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
    'session.resume': { params: CanonicalResumeParams; result: CanonicalSnapshot }
 diff --git a/apps/shared/src/gateway-contract.openrpc.json b/apps/shared/src/gateway-contract.openrpc.json
-index 2c6f5b5c..f7db132c 100644
+index a1574bc3..3b39522c 100644
 --- a/apps/shared/src/gateway-contract.openrpc.json
 +++ b/apps/shared/src/gateway-contract.openrpc.json
-@@ -44437,7 +44437,7 @@
+@@ -44810,7 +44810,7 @@
        },
        "SessionPruneParams": {
          "additionalProperties": false,
@@ -51,7 +51,7 @@ index 2c6f5b5c..f7db132c 100644
          "properties": {
            "filters": {
              "anyOf": [
-@@ -44490,6 +44490,18 @@
+@@ -44863,6 +44863,18 @@
              ],
              "default": null,
              "title": "Empty"
@@ -70,7 +70,7 @@ index 2c6f5b5c..f7db132c 100644
            }
          },
          "title": "SessionPruneParams",
-@@ -44540,6 +44552,18 @@
+@@ -44913,6 +44925,18 @@
              ],
              "default": null,
              "title": "Skipped Ids"
@@ -89,7 +89,7 @@ index 2c6f5b5c..f7db132c 100644
            }
          },
          "required": [
-@@ -56869,7 +56893,7 @@
+@@ -57242,7 +57266,7 @@
      },
      {
        "name": "session.prune",

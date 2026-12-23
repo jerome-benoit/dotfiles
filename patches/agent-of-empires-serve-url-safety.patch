@@ -1,18 +1,39 @@
-# base: agent-of-empires/agent-of-empires 6861a521753a5c74fa54724d277bbb71b620494d
+# base: agent-of-empires/agent-of-empires 7ab46219107fb0ba47458356511e975f86bb0e62
 # prerequisites: no prior patches.
-# intent: purge any stale serve.url before writing a new daemon PID (a hard kill leaves the previous URL behind).
+# intent: refuse to publish a new daemon PID when the previous serve.url cannot be cleared.
+# upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7789
 # issues: https://github.com/agent-of-empires/agent-of-empires/issues/6888
-# removal: remove when upstream invalidates stale serve.url on restart before writing the new PID.
+# removal: remove when upstream treats failure to remove serve.url (other than absence) as a startup error before writing the PID.
 diff --git a/src/cli/serve.rs b/src/cli/serve.rs
-index f2c82f0..350bf00 100644
+index 5afb87e035d07d332c25928a6020d0537cae32d2..03e410c31b9775b713833e0a288181ae73b84d36 100644
 --- a/src/cli/serve.rs
 +++ b/src/cli/serve.rs
-@@ -1482,6 +1482,8 @@ pub async fn run(profile: &str, mut args: ServeArgs, startup: Option<ServeStartu
-     // Write PID file for non-daemon mode too (so --stop works either way)
-     if let Ok(path) = pid_file_path() {
-         let _lock = lock_serve_state()?;
-+        // Never pair the previous daemon's URL with a new PID.
-+        launch_file("serve.url")?.remove()?;
-         let _ = std::fs::write(&path, std::process::id().to_string());
-         tracing::debug!(target: "serve.lifecycle", path = %path.display(), pid = std::process::id(), "wrote pid file");
-     }
+@@ -1123,7 +1123,7 @@ const SERVE_STATE_FILES: [&str; 5] = [
+ /// Client would otherwise read as this Daemon's until it publishes its own.
+ fn publish_serve_pid(path: &std::path::Path) -> Result<()> {
+     let _lock = lock_serve_state()?;
+-    let _ = std::fs::remove_file(path.with_file_name("serve.url"));
++    launch_file("serve.url")?.remove()?;
+     let _ = std::fs::write(path, std::process::id().to_string());
+     Ok(())
+ }
+@@ -4489,6 +4489,19 @@ mod tests {
+             }
+         }
+ 
++        #[test]
++        #[serial]
++        fn a_new_pid_is_not_published_if_the_old_address_cannot_be_removed() {
++            let _guard = crate::session::test_support::isolate_app_dir();
++            let dir = crate::session::get_app_dir().unwrap();
++            let pid = pid_file_path().unwrap();
++            std::fs::write(&pid, "4242").unwrap();
++            std::fs::create_dir(dir.join("serve.url")).unwrap();
++
++            assert!(publish_serve_pid(&pid).is_err());
++            assert_eq!(std::fs::read_to_string(&pid).unwrap(), "4242");
++        }
++
+         #[test]
+         #[serial]
+         fn cleanup_deletes_only_the_state_it_inspected() {

@@ -1,0 +1,1569 @@
+# base: anomalyco/opencode 11c56528996f4b74705e9bcaf8dae9c6f9f32a80
+# intent: pin the managed TUI to its Neovim editor lock and report the active server over that authenticated link.
+# removal: drop when OpenCode supports explicit editor pairing and endpoint handoff on reconnect.
+--- i/packages/cli/src/commands/handlers/default.ts
++++ w/packages/cli/src/commands/handlers/default.ts
+@@ -19,6 +19,19 @@
+ 
+ export default Runtime.handler(Commands, (input) =>
+   Effect.gen(function* () {
++    const file = process.env.OPENCODE_EDITOR_LOCK_PATH
++    const pid = process.env.OPENCODE_EDITOR_LOCK_PID
++    const launch = process.env.NVIM_OPENCODE_MANAGED_LAUNCH
++    const commands = launch ? process.env.NVIM_OPENCODE_COMMANDS : undefined
++    const editorLock =
++      file !== undefined || pid !== undefined || launch !== undefined ? { file, pid, launch, commands } : undefined
++    if (editorLock) {
++      // Only this client owns the pairing. Background servers and tools must not inherit it.
++      delete process.env.OPENCODE_EDITOR_LOCK_PATH
++      delete process.env.OPENCODE_EDITOR_LOCK_PID
++      delete process.env.NVIM_OPENCODE_MANAGED_LAUNCH
++      delete process.env.NVIM_OPENCODE_COMMANDS
++    }
+     const requestedDirectory = Option.getOrUndefined(input.directory)
+     const requestedServer = Option.getOrUndefined(input.server)
+     if (requestedDirectory !== undefined) {
+@@ -49,7 +62,7 @@
+     const server = yield* ServerConnection.resolve({
+       server: requestedServer,
+       standalone: input.standalone,
+-      mismatch: "replace",
++      mismatch: launch ? "preserve" : "replace",
+       onStart: (reason, previousVersion) => {
+         Queue.offerUnsafe(serviceStarts, { reason, previousVersion })
+         if (reason === "version-mismatch" && preflight.begin(previousVersion)) return
+@@ -116,6 +129,7 @@
+         channel,
+         highlights: OPENCODE_HIGHLIGHTS,
+       },
++      editorLock,
+       server: {
+         endpoint: server.endpoint,
+         storageKey:
+--- i/packages/cli/src/services/server-connection.ts
++++ w/packages/cli/src/services/server-connection.ts
+@@ -1,4 +1,4 @@
+-import { Service, type Endpoint, type EnsureOptions } from "@opencode/client/effect/service"
++import { Service, type Endpoint, type EnsureOptions, type EffectEnsureOptions } from "@opencode/client/effect/service"
+ import { ClientError, isUnauthorizedError, OpenCode } from "@opencode/client/promise"
+ import { OPENCODE_VERSION } from "../version"
+ import { Effect, Option, Redacted } from "effect"
+@@ -11,10 +11,10 @@
+ export type Args = {
+   readonly server?: string
+   readonly standalone?: boolean
+-  readonly mismatch?: "replace" | "ignore" | "error"
++  readonly mismatch?: "replace" | "ignore" | "error" | "preserve"
+   /** Start the background service when none is running. When false, use a standalone server instead. */
+   readonly autostart?: boolean
+   readonly onStart?: EnsureOptions["onStart"]
+ }
+ 
+ export type Resolved = {
+@@ -53,19 +53,21 @@
+   }
+ 
+   const mismatch = args.mismatch ?? "ignore"
+-  const options = yield* ServiceConfig.options({ checkVersion: mismatch !== "ignore" })
++  const preserveIncumbent = mismatch === "preserve"
++  const options = yield* ServiceConfig.options({ checkVersion: mismatch !== "ignore" && !preserveIncumbent })
++  const lifecycle = { ...options, preserveIncumbent }
+   if (args.autostart === false) {
+     const endpoint = yield* Service.discover({ ...options, version: undefined })
+     if (!endpoint) return { endpoint: yield* start(), standalone: true } satisfies Resolved
+-    return { endpoint, service: managedService(options) } satisfies Resolved
++    return { endpoint, service: managedService(lifecycle) } satisfies Resolved
+   }
+   return {
+-    endpoint: yield* resolveManaged({ ...options, onStart: args.onStart }, mismatch),
+-    service: managedService(options),
++    endpoint: yield* resolveManaged({ ...lifecycle, onStart: args.onStart }, mismatch),
++    service: managedService(lifecycle),
+   } satisfies Resolved
+ })
+ 
+-function managedService(options: EnsureOptions) {
++function managedService(options: EffectEnsureOptions) {
+   const reconnectOptions = { ...options, version: undefined }
+   return {
+     reconnect: () => Service.ensure(reconnectOptions),
+@@ -86,9 +88,13 @@
+   yield* Effect.tryPromise(() => client.experimental.persistentPty.shutdown())
+ })
+ 
+-const resolveManaged = Effect.fnUntraced(function* (options: EnsureOptions, mismatch: NonNullable<Args["mismatch"]>) {
++const resolveManaged = Effect.fnUntraced(function* (
++  options: EffectEnsureOptions,
++  mismatch: NonNullable<Args["mismatch"]>,
++) {
+   if (mismatch === "replace") return yield* Service.ensure(options)
+-  if (mismatch === "ignore") return yield* Service.ensure({ ...options, version: undefined })
++  if (mismatch === "ignore" || mismatch === "preserve")
++    return yield* Service.ensure({ ...options, version: undefined })
+ 
+   const compatible = yield* Service.discover(options)
+   if (compatible !== undefined) return compatible
+--- i/packages/client/src/effect/service.ts
++++ w/packages/client/src/effect/service.ts
+@@ -11,6 +11,11 @@
+ /** Contents of the local service registration file. */
+ export type Info = typeof Info.Type
+ 
++export type EffectEnsureOptions = EnsureOptions & {
++  /** Do not replace or recover an existing live registration. */
++  readonly preserveIncumbent?: boolean
++}
++
+ // Find, start, and stop the local opencode background service.
+ //
+ // The service daemon advertises itself through a registration file in the
+@@ -46,7 +51,7 @@
+ // version-mismatched one, and otherwise spawns small contenders until a server
+ // becomes discoverable. A contender is never killed merely for slow startup.
+ /** Ensure a healthy, compatible local service is running. */
+-export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOptions = {}) {
++export const ensure = Effect.fn("service.ensure")(function* (options: EffectEnsureOptions = {}) {
+   const timing = ensureTiming(options)
+   const pool = contenderPool(timing)
+   let timeouts: { readonly info: Info; readonly count: number } | undefined
+@@ -72,7 +77,21 @@
+     const registration = yield* registered(options.file, timing.requestTimeout)
+     const info = registration.info
+     const service = registration.service
+-    if (registration.timedOut && info !== undefined) {
++    if (options.preserveIncumbent && info !== undefined && service === undefined) {
++      const alive = yield* Effect.sync(() => {
++        try {
++          process.kill(info.pid, 0)
++          return true
++        } catch (error) {
++          return (error as NodeJS.ErrnoException).code !== "ESRCH"
++        }
++      })
++      if (alive)
++        return yield* Effect.fail(
++          new Error("Cannot verify the running OpenCode daemon. Restart it explicitly, then retry."),
++        )
++    }
++    if (!options.preserveIncumbent && registration.timedOut && info !== undefined) {
+       timeouts = {
+         info,
+         count: timeouts !== undefined && same(timeouts.info, info) ? timeouts.count + 1 : 1,
+@@ -96,6 +115,8 @@
+         return Option.some(service)
+       }
+       if (decision._tag === "replace") {
++        if (options.preserveIncumbent)
++          return yield* Effect.fail(new Error("OpenCode daemon version mismatch. Restart it explicitly, then retry."))
+         yield* announce("version-mismatch", service.version)
+         if (service.state !== "ready")
+           yield* Effect.logWarning("Background service is not ready; replacement cannot preserve persistent terminals")
+--- i/packages/client/src/solid/connection.ts
++++ w/packages/client/src/solid/connection.ts
+@@ -15,6 +15,8 @@
+ 
+ export type ClientConnectionOptions = {
+   readonly reconnect?: (signal: AbortSignal) => Promise<OpenCodeClient>
++  /** Do not retry the last endpoint until reconnect has accepted it. */
++  readonly requireReconnect?: boolean
+   readonly onEvent: (event: OpenCodeEvent) => void
+   readonly flushInterval?: number
+   readonly reconnectDelay?: number
+@@ -165,15 +167,25 @@
+       setConnection({ status: "reconnecting", attempt, error: message })
+ 
+       if (options.reconnect) {
+-        const next = await options.reconnect(controller.signal).catch((error) => {
+-          if (!controller.signal.aborted)
+-            options.log?.info?.("server resolution failed", { attempt, error: errorMessage(error) })
+-        })
+-        if (abort.signal.aborted || controller.signal.aborted || !started || generation !== active) return
+-        if (next) {
+-          api = next
+-          if (attempt === 1) continue
++        let next: OpenCodeClient | void
++        for (;;) {
++          next = await options.reconnect(controller.signal).catch((error) => {
++            if (controller.signal.aborted) return
++            const message = errorMessage(error)
++            options.log?.info?.("server resolution failed", { attempt, error: message })
++            if (options.requireReconnect) setConnection({ error: message })
++          })
++          if (abort.signal.aborted || controller.signal.aborted || !started || generation !== active) return
++          if (next || !options.requireReconnect) break
++          // A rejected endpoint may still serve events at the old URL. Resolve again, never fall back to it.
++          forced = false
++          await wait(reconnectDelay, controller.signal)
++          if (abort.signal.aborted || controller.signal.aborted || !started || generation !== active) return
+         }
++        if (next) {
++          api = next
++          if (attempt === 1) continue
++        }
+       }
+       // A deliberate resync already knows the old socket is gone; reconnect without backing off.
+       if (forced) {
+--- i/packages/core/src/session/execution.ts
++++ w/packages/core/src/session/execution.ts
+@@ -24,6 +24,8 @@
+ export interface Interface {
+   /** Snapshots active execution owned by this process. */
+   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
++  /** Execution IDs with a published start and no published terminal. */
++  readonly published?: Effect.Effect<ReadonlySet<SessionSchema.ID>>
+   /** Checks process-local ownership, including interruption cleanup and terminal settlement. */
+   readonly isActive: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
+   /**
+@@ -101,6 +103,25 @@
+     const jobs = yield* Job.Service
+     const inbox = yield* SessionInbox.Service
+     const scope = yield* Effect.scope
++    const published = new Set<SessionSchema.ID>()
++    const unlisten = yield* bus.listen((event) =>
++      Effect.sync(() => {
++        const id = event.durable?.aggregateID as SessionSchema.ID | undefined
++        if (id === undefined) return
++        switch (event.type) {
++          case SessionEvent.Execution.Started.type:
++            published.add(id)
++            break
++          case SessionEvent.Execution.Succeeded.type:
++          case SessionEvent.Execution.Failed.type:
++          case SessionEvent.Execution.Interrupted.type:
++          case SessionEvent.Deleted.type:
++            published.delete(id)
++            break
++        }
++      }),
++    )
++    yield* Effect.addFinalizer(() => unlisten)
+     const db = (yield* Database.Service).db
+     const logLifecycle = <A>(sessionID: SessionSchema.ID, effect: Effect.Effect<A>) =>
+       effect.pipe(
+@@ -347,6 +368,7 @@
+     interruption = coordinator.interruption
+     return Service.of({
+       active: coordinator.active,
++      published: Effect.sync(() => new Set(published)),
+       isActive: coordinator.isActive,
+       interrupt: (sessionID, options) =>
+         Effect.gen(function* () {
+--- i/packages/core/src/session/inbox.ts
++++ w/packages/core/src/session/inbox.ts
+@@ -145,6 +145,12 @@
+ 
+ export type Interface = Effect.Success<ReturnType<typeof make>>
+ 
++/** An editor mutation is conditional on the local location it classified before dispatch. */
++export const ExpectedLocalLocation = Context.Reference<{ id: SessionSchema.ID; directory: string } | undefined>(
++  "@opencode/SessionInbox/ExpectedLocalLocation",
++  { defaultValue: () => undefined },
++)
++
+ export class Service extends Context.Service<Service, Interface>()("@opencode/SessionInbox") {}
+ 
+ export const make = Effect.fn("SessionInbox.make")(function* () {
+@@ -156,8 +162,33 @@
+   const serialized = <A, E, R>(sessionID: SessionSchema.ID, effect: Effect.Effect<A, E, R>) =>
+     locks.withLock(sessionID)(effect)
+ 
++  const checkLocation = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
++    const expected = yield* ExpectedLocalLocation
++    if (expected?.id !== sessionID) return
++    const current = yield* db
++      .select({ directory: SessionTable.directory, workspaceID: SessionTable.workspace_id })
++      .from(SessionTable)
++      .where(eq(SessionTable.id, sessionID))
++      .get()
++      .pipe(Effect.orDie)
++    if (!current || current.workspaceID != null || expected.directory !== current.directory)
++      return yield* new NotFoundError({ sessionID })
++  })
++
++  const atLocation = <A, E, R>(
++    sessionID: SessionSchema.ID,
++    effect: Effect.Effect<A, E, R>,
++    lock?: "held",
++  ) =>
++    Effect.gen(function* () {
++      const expected = yield* ExpectedLocalLocation
++      if (expected?.id !== sessionID) return yield* effect
++      const checked = checkLocation(sessionID).pipe(Effect.andThen(effect))
++      return yield* (lock === "held" ? checked : serialized(sessionID, checked))
++    })
++
+   const publishMutation = <A, E, R>(input: PendingRef, effect: Effect.Effect<A, E, R>) =>
+-    serialized(input.sessionID, effect).pipe(
++    serialized(input.sessionID, checkLocation(input.sessionID).pipe(Effect.andThen(effect))).pipe(
+       Effect.asVoid,
+       // Bus projectors abort their transaction through the defect channel.
+       Effect.catchDefect((defect) => (defect instanceof LifecycleConflict ? Effect.fail(defect) : Effect.die(defect))),
+@@ -231,6 +262,7 @@
+     readonly sessionID: SessionSchema.ID
+     readonly delivery: Delivery
+     readonly wake?: boolean
++    readonly beforeAdmit?: Effect.Effect<void>
+   }) {
+     const wake = input.wake ?? true
+     const coalesced = <A>(item: A) =>
+@@ -238,6 +270,8 @@
+     return yield* serialized(
+       input.sessionID,
+       Effect.gen(function* () {
++        yield* checkLocation(input.sessionID)
++        if (input.beforeAdmit) yield* input.beforeAdmit
+         const exact = yield* find(db, input.id)
+         if (exact) {
+           if (exact.type === "compaction" && exact.sessionID === input.sessionID) return yield* coalesced(exact)
+@@ -317,6 +351,7 @@
+   return {
+     list: (sessionID: SessionSchema.ID) => list(db, sessionID),
+     serialized,
++    atLocation,
+     promote,
+     reconcile,
+     admit,
+--- i/packages/core/src/session/move.ts
++++ w/packages/core/src/session/move.ts
+@@ -136,6 +136,7 @@
+         yield* admission.serialized(
+           input.sessionID,
+           Effect.gen(function* () {
++            yield* admission.atLocation(input.sessionID, Effect.void, "held")
+             const latest = yield* get(input.sessionID)
+             // Recover directly when the source cannot run or the Session is idle; active runners retain
+             // their step-boundary handoff. Recheck activity because one can start while the source is probed.
+--- i/packages/core/src/session.ts
++++ w/packages/core/src/session.ts
+@@ -295,6 +295,7 @@
+     const db = database.db
+     const bus = yield* Bus.Service
+     const projects = yield* Project.Service
++    const admission = yield* SessionInbox.Service
+     const execution = yield* SessionExecution.Service
+     const llm = yield* AI.Service
+     const transport = yield* SessionModelTransport.Service
+@@ -543,7 +544,7 @@
+         )
+       }),
+       command: Effect.fn("Session.command")(function* (input) {
+-        const session = yield* result.get(input.sessionID)
++        const session = yield* admission.atLocation(input.sessionID, result.get(input.sessionID))
+         return yield* SessionCommand.execute({ ...input, session }).pipe(
+           Effect.provideService(Instance.Service, instances),
+         )
+--- i/packages/core/src/session/session.ts
++++ w/packages/core/src/session/session.ts
+@@ -116,7 +116,10 @@
+       session.agent ??
+       (yield* store.lastAssistantAfter({ sessionID }).pipe(Effect.orElseSucceed(() => undefined)))?.agent
+     if (current === input.agent) return
+-    yield* bus.publish(SessionEvent.AgentSelected, { sessionID, agent: input.agent, previous: session.agent })
++    yield* admission.atLocation(
++      sessionID,
++      bus.publish(SessionEvent.AgentSelected, { sessionID, agent: input.agent, previous: session.agent }),
++    )
+   })
+   const switchModel = Effect.fn("Session.switchModel")(function* (
+     sessionID: SessionSchema.ID,
+@@ -129,15 +132,18 @@
+       (session.model.variant ?? "default") === (input.model.variant ?? "default")
+     )
+       return
+-    yield* bus.publish(SessionEvent.ModelSelected, { sessionID, model: input.model, previous: session.model })
++    yield* admission.atLocation(
++      sessionID,
++      bus.publish(SessionEvent.ModelSelected, { sessionID, model: input.model, previous: session.model }),
++    )
+   })
+   const mutatePending = (
+     sessionID: SessionSchema.ID,
+     inboxID: SessionMessage.ID,
+     mutation: (input: {
+       readonly id: SessionMessage.ID
+       readonly sessionID: SessionSchema.ID
+-    }) => Effect.Effect<void, SessionInbox.LifecycleConflict>,
++    }) => Effect.Effect<void, SessionInbox.LifecycleConflict | NotFoundError>,
+   ) =>
+     mutation({ sessionID, id: inboxID }).pipe(
+       Effect.catchTag("SessionInbox.LifecycleConflict", () =>
+@@ -174,7 +180,7 @@
+     (sessionID: SessionSchema.ID, input: PromptRequest, onAccepted?: Effect.Effect<void>) =>
+       Effect.uninterruptibleMask((restore) =>
+         Effect.gen(function* () {
+-          const session = yield* get(sessionID)
++          const session = yield* admission.atLocation(sessionID, get(sessionID))
+           yield* requireOpen(session)
+           const messageID = input.id ?? SessionMessage.ID.create()
+           const admitted = yield* Effect.gen(function* () {
+@@ -189,14 +195,19 @@
+             // services, so projections see its config whoever called prompt.
+             return yield* Effect.gen(function* () {
+               const item = yield* restore(SessionPrompt.prepare({ session, messageID, input }))
+-              // Commit a staged revert only after preparation succeeds, before admitting new work.
+-              if (session.revert) yield* SessionRevert.commit(bus, session)
+-              return yield* admission.admit({
+-                id: messageID,
+-                sessionID: session.id,
+-                item,
+-                wake: input.resume === false ? undefined : true,
+-              })
++              return yield* admission.atLocation(
++                sessionID,
++                Effect.gen(function* () {
++                  // Commit a staged revert only after preparation succeeds, before admitting new work.
++                  if (session.revert) yield* SessionRevert.commit(bus, session)
++                  return yield* admission.admit({
++                    id: messageID,
++                    sessionID: session.id,
++                    item,
++                    wake: input.resume === false ? undefined : true,
++                  })
++                }),
++              )
+             }).pipe(
+               instances.provide(session),
+               Effect.provideService(Database.Service, database),
+@@ -216,24 +227,27 @@
+     sessionID: SessionSchema.ID,
+     input: { id?: SessionMessage.ID; command: string },
+   ) {
+-    const session = yield* get(sessionID)
++    const session = yield* admission.atLocation(sessionID, get(sessionID))
+     yield* requireOpen(session)
+     // The server owns completion recording even if the submitting client disconnects.
+     const running = yield* Effect.gen(function* () {
+-      const started = yield* SessionShell.start({ session, command: input.command }).pipe(
+-        Effect.provideService(Instance.Service, instances),
+-        Effect.tapError((error) =>
+-          synthetic(sessionID, {
+-            text: `User shell command failed to start:\n${input.command}\n\n${error.message}`,
+-            description: input.command,
+-            metadata: { source: "shell", state: "error" },
+-            resume: false,
+-          }).pipe(
+-            Effect.catchTag("Session.NotFoundError", () => Effect.void),
+-            Effect.orDie,
++      const started = yield* admission.atLocation(
++        sessionID,
++        SessionShell.start({ session, command: input.command }).pipe(
++          Effect.provideService(Instance.Service, instances),
++          Effect.tapError((error) =>
++            synthetic(sessionID, {
++              text: `User shell command failed to start:\n${input.command}\n\n${error.message}`,
++              description: input.command,
++              metadata: { source: "shell", state: "error" },
++              resume: false,
++            }).pipe(
++              Effect.catchTag("Session.NotFoundError", () => Effect.void),
++              Effect.orDie,
++            ),
+           ),
++          Effect.mapError((error) => new ShellStartError({ sessionID, message: error.message })),
+         ),
+-        Effect.mapError((error) => new ShellStartError({ sessionID, message: error.message })),
+       )
+       yield* bus.publish(
+         SessionEvent.Shell.Started,
+@@ -290,13 +304,16 @@
+   ) {
+     const session = yield* get(sessionID)
+     yield* requireOpen(session)
+-    if (session.revert) yield* SessionRevert.commit(bus, session)
++    const managed = (yield* SessionInbox.ExpectedLocalLocation)?.id === sessionID
++    const revert = session.revert ? SessionRevert.commit(bus, session) : undefined
++    if (!managed && revert) yield* revert
+     const inputID = input.id ?? SessionMessage.ID.create()
+     const admitted = yield* admission
+       .admitCompaction({
+         id: inputID,
+         sessionID,
+         delivery: input.delivery ?? "steer",
++        beforeAdmit: managed ? revert : undefined,
+       })
+       .pipe(
+         Effect.catchTag("SessionInbox.LifecycleConflict", () => new CompactionConflictError({ sessionID, inputID })),
+--- i/packages/server/src/routes.ts
++++ w/packages/server/src/routes.ts
+@@ -22,6 +22,8 @@
+ import { VideoGeneration } from "@opencode/core/video-generation"
+ import { Worktree } from "@opencode/core/worktree"
+ import { Session } from "@opencode/core/session"
++import { SessionExecution } from "@opencode/core/session/execution"
++import { SessionInbox } from "@opencode/core/session/inbox"
+ import { Instance } from "@opencode/core/instance/service"
+ import { SessionAsset } from "@opencode/core/session/asset"
+ import { SessionTransfer } from "@opencode/core/session/transfer"
+@@ -53,9 +55,10 @@
+ import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
+ import { Watcher } from "@opencode/core/filesystem/watcher"
+ import { FileWatch } from "@opencode/core/filesystem/file-watch"
+-import { HttpEffect, HttpRouter, UrlParams } from "effect/http"
++import { isIP } from "node:net"
++import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse, UrlParams } from "effect/http"
+ import { HttpApiBuilder } from "effect/http-api"
+-import { Context, Effect, Layer, Option } from "effect"
++import { Context, Effect, Layer, Option, Schema } from "effect"
+ import { Base64 } from "effect/encoding"
+ import { Api } from "./api"
+ import { ServerAuth } from "./auth"
+@@ -63,7 +66,7 @@
+ import { CorsConfig } from "./cors"
+ import { handlers } from "./handlers"
+ import { MachinesFlag } from "./handlers/machine"
+-import { authorizationLayer } from "./middleware/authorization"
++import { authorizationLayer, authorizedRequest, pairedRequest, unauthorizedResponse } from "./middleware/authorization"
+ import { schemaErrorLayer } from "./middleware/schema-error"
+ import { defectResponseLayer } from "./middleware/defect-response"
+ import { ServerPairing } from "./pairing"
+@@ -98,6 +101,8 @@
+   Project.sweepNode,
+   Worktree.node,
+   Session.node,
++  SessionExecution.node,
++  SessionInbox.node,
+   Instance.node,
+   SessionTransfer.node,
+   SessionAsset.node,
+@@ -255,6 +260,135 @@
+         ),
+         ServerInfo.layer(serviceURLs, Context.get(context, Global.Service).tmp, options.app),
+       )
++      const session = Context.get(context, Session.Service)
++      const execution = Context.get(context, SessionExecution.Service)
++      const admission = Context.get(context, SessionInbox.Service)
++      const isLoopback = (value: Option.Option<string>) => {
++        const address = Option.getOrUndefined(value)?.replace(/^::ffff:/, "")
++        return address === "::1" || (address !== undefined && isIP(address) === 4 && address.startsWith("127."))
++      }
++      const localRequest = (request: HttpServerRequest.HttpServerRequest, config: ServerAuth.Info) =>
++        Effect.gen(function* () {
++          if (
++            !isLoopback(request.peerAddress) ||
++            !isLoopback(request.remoteAddress) ||
++            request.headers["x-opencode-neovim"] !== "1" ||
++            request.headers.origin !== undefined
++          )
++            return HttpServerResponse.empty({ status: 404 })
++          if (
++            ServerAuth.required(config) &&
++            (!(yield* authorizedRequest(request, config)) || (yield* pairedRequest(request, config)))
++          )
++            return unauthorizedResponse(request)
++        })
++      const noStore = { headers: { "Cache-Control": "no-store" } }
++      const editorRoutes = Layer.unwrap(
++        Effect.map(ServerAuth.Config, (config) => {
++          const guard = (request: HttpServerRequest.HttpServerRequest) =>
++            request.url.includes("?")
++              ? Effect.succeed(HttpServerResponse.empty({ status: 404 }))
++              : localRequest(request, config)
++          const capability = HttpRouter.add("GET", "/api/__opencode-neovim/capability", (request) =>
++            Effect.map(guard(request), (rejection) =>
++              rejection ?? HttpServerResponse.jsonUnsafe({ editorPairing: 2 }, noStore),
++            ),
++          )
++          // Public Session.Info omits workspace identity. Give the local editor only the classification it needs.
++          const editorScope = HttpRouter.add("GET", "/api/__opencode-neovim/session/:sessionID", (request) =>
++            Effect.gen(function* () {
++              const rejection = yield* guard(request)
++              if (rejection) return rejection
++              const { sessionID } = yield* HttpRouter.params
++              const id = Schema.decodeUnknownOption(Session.ID)(sessionID)
++              if (Option.isNone(id)) return HttpServerResponse.empty({ status: 404 })
++              return yield* session.get(id.value).pipe(
++                Effect.map(({ id, location }) =>
++                  HttpServerResponse.jsonUnsafe(
++                    {
++                      id,
++                      location: {
++                        directory: location.directory,
++                        scope: location.workspaceID === undefined ? "local" : "nonlocal",
++                      },
++                    },
++                    noStore,
++                  ),
++                ),
++                Effect.catchTag("Session.NotFoundError", () => Effect.succeed(HttpServerResponse.empty({ status: 404 }))),
++              )
++            }),
++          )
++          const editorActive = HttpRouter.add("GET", "/api/__opencode-neovim/active", (request) =>
++            Effect.gen(function* () {
++              const rejection = yield* guard(request)
++              if (rejection) return rejection
++              const active = execution.published ? yield* execution.published : []
++              const locations: Record<string, string> = {}
++              yield* Effect.forEach(
++                active,
++                (id) =>
++                  session.get(id).pipe(
++                    Effect.map(({ location }) => {
++                      if (location.workspaceID === undefined) locations[id] = location.directory
++                    }),
++                    Effect.catchTag("Session.NotFoundError", () => Effect.void),
++                  ),
++                { discard: true },
++              )
++              return HttpServerResponse.jsonUnsafe(locations, noStore)
++            }),
++          )
++          return Layer.mergeAll(capability, editorScope, editorActive)
++        }),
++      ).pipe(Layer.provide(auth))
++      const editorMutations = HttpRouter.middleware(
++        Effect.map(ServerAuth.Config, (config) => (effect) =>
++          Effect.gen(function* () {
++            const request = yield* HttpServerRequest.HttpServerRequest
++            const encoded = request.headers["x-opencode-neovim-directory"]
++            if (encoded === undefined) return yield* effect
++            const url = new URL(request.url, "http://localhost")
++            if (url.searchParams.has("auth_token")) return HttpServerResponse.empty({ status: 404 })
++            const rejection = yield* localRequest(request, config)
++            if (rejection) return rejection
++            const match = /^\/api\/(?:experimental\/)?session\/([^/]+)(\/.*)?$/.exec(url.pathname)
++            const id = Schema.decodeUnknownOption(Session.ID)(match?.[1])
++            if (Option.isNone(id)) return HttpServerResponse.empty({ status: 404 })
++            let directory: string
++            try {
++              directory = decodeURIComponent(encoded)
++            } catch {
++              return HttpServerResponse.empty({ status: 400 })
++            }
++            const conflict = () =>
++              HttpServerResponse.jsonUnsafe(
++                { _tag: "ConflictError", message: "Session location changed. Try the action again.", resource: id.value },
++                { ...noStore, status: 409 },
++              )
++            const location = yield* session.get(id.value).pipe(Effect.map((info) => info.location), Effect.option)
++            if (
++              Option.isNone(location) ||
++              location.value.workspaceID !== undefined ||
++              location.value.directory !== directory
++            )
++              return conflict()
++            // Operations with a shared write guard check location at their admission boundary.
++            const expected = { id: id.value, directory }
++            const lockAction =
++              (request.method === "PATCH" && match?.[2] === undefined && url.pathname.startsWith("/api/session/")) ||
++              /^\/(?:interrupt|synthetic|revert(?:\/stage|\/commit)?)$/.test(match?.[2] ?? "")
++            const action = lockAction
++              ? Effect.gen(function* () {
++                  const guarded = yield* admission.atLocation(id.value, Effect.exit(effect)).pipe(Effect.option)
++                  return Option.isSome(guarded) ? yield* guarded.value : conflict()
++                })
++              : effect
++            return yield* action.pipe(Effect.provideService(SessionInbox.ExpectedLocalLocation, expected))
++          }),
++        ),
++        { global: true },
++      ).pipe(Layer.provide(auth))
+       const api = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(
+         Layer.provide(handlers.pipe(Layer.provide(services), Layer.provide(Layer.succeed(CorsConfig, options)))),
+         Layer.provide(formLocationLayer),
+@@ -266,6 +400,8 @@
+         HttpRouter.provideRequest(requestServices),
+         Layer.merge(defectResponseLayer),
+         Layer.merge(RemoteAccess.layer.pipe(Layer.provide(auth))),
++        Layer.merge(editorRoutes),
++        Layer.merge(editorMutations),
+         Layer.provideMerge(services),
+         // MCP server names are path parameters, and clients name servers longer than find-my-way's default 100 characters.
+         Layer.provideMerge(
+--- i/packages/tui/src/app.tsx
++++ w/packages/tui/src/app.tsx
+@@ -53,7 +53,8 @@
+ import { DialogIntegration } from "./component/dialog-integration"
+ import { ErrorComponent } from "./component/error-component"
+ import { PluginRouteMissing } from "./component/plugin-route-missing"
+-import { EditorContextProvider } from "./context/editor"
++import { EditorContextProvider, useEditorContext, type ManagedEditorLock } from "./context/editor"
++import { managedCommandHandler, managedEndpoint, managedMutationFetch, requireManagedEditorPairing } from "./editor-lock"
+ import { useEvent } from "./context/event"
+ import { ClientProvider, useClient } from "./context/client"
+ import { StartupLoading } from "./component/startup-loading"
+@@ -191,6 +192,7 @@
+ 
+ export type TuiInput = {
+   app: TuiApp
++  editorLock?: ManagedEditorLock
+   server: {
+     endpoint: Endpoint
+     storageKey?: string
+@@ -224,10 +226,21 @@
+     terminalSuspend: process.platform !== "win32",
+   })
+   const headers = Service.headers(input.server.endpoint)
++  const launch = input.editorLock?.launch
++  const verifyPairing = launch
++    ? (url: string, headers: Record<string, string> | undefined, signal: AbortSignal) =>
++        requireManagedEditorPairing(managedEndpoint(launch, url, headers), signal)
++    : undefined
++  if (verifyPairing)
++    yield* Effect.tryPromise({
++      try: (signal) => verifyPairing(input.server.endpoint.url, headers, signal),
++      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
++    })
++  const fetch = launch ? managedMutationFetch(noTimeoutFetch) : noTimeoutFetch
+   const options = {
+     baseUrl: input.server.endpoint.url,
+     headers,
+-    fetch: noTimeoutFetch,
++    fetch,
+   }
+   const api = OpenCode.make(options)
+   const location = yield* Effect.tryPromise(() => api.file.list({ location: { directory: process.cwd() } })).pipe(
+@@ -239,14 +252,15 @@
+   const mediaDirectory = path.join(global.cache, "media")
+   const handoff = input.terminalHandoff ? yield* Effect.promise(input.terminalHandoff) : undefined
+   const managed = input.server.service
+-  const service = managed
++  const service = managed || verifyPairing
+     ? {
+         reconnect: async (signal: AbortSignal) => {
+-          const endpoint = await managed.reconnect(signal)
+-          const next = { baseUrl: endpoint.url, headers: Service.headers(endpoint), fetch: noTimeoutFetch }
++          const endpoint = managed ? await managed.reconnect(signal) : input.server.endpoint
++          const next = { baseUrl: endpoint.url, headers: Service.headers(endpoint), fetch }
++          if (verifyPairing) await verifyPairing(endpoint.url, next.headers, signal)
+           return { api: OpenCode.make(next), url: endpoint.url, headers: next.headers }
+         },
+-        restart: managed.restart,
++        restart: managed?.restart,
+       }
+     : undefined
+   const exit = {
+@@ -408,6 +422,7 @@
+                                               url={input.server.endpoint.url}
+                                               headers={headers}
+                                               service={service}
++                                              requireReconnect={verifyPairing !== undefined}
+                                               reconnectDelay={input.reconnectDelay}
+                                             >
+                                               <PermissionProvider>
+@@ -427,7 +442,7 @@
+                                                                 <FrecencyProvider>
+                                                                   <PromptHistoryProvider>
+                                                                     <PromptRefProvider>
+-                                                                      <EditorContextProvider>
++                                                                      <EditorContextProvider lock={input.editorLock}>
+                                                                         <AttentionProvider>
+                                                                           <UpdateNotificationProvider
+                                                                             updater={input.updater}
+@@ -438,7 +453,12 @@
+                                                                                   packages={input.packages}
+                                                                                   directories={pluginDirectories}
+                                                                                 >
+-                                                                                  <App />
++                                                                                  <App
++                                                                                    managedCommands={
++                                                                                      input.editorLock?.commands
++                                                                                    }
++                                                                                    managedPairing={verifyPairing !== undefined}
++                                                                                  />
+                                                                                 </PluginProvider>
+                                                                               </MediaProvider>
+                                                                             </PanelProvider>
+@@ -493,7 +513,7 @@
+   })
+ })
+ 
+-function App() {
++function App(props: { managedCommands?: string; managedPairing: boolean }) {
+   const app = useTuiApp()
+   const startup = useTuiStartup()
+   const config = useConfig()
+@@ -520,6 +540,38 @@
+   const plugins = usePlugin()
+   const clipboard = useClipboard()
+   const terminalEnvironment = useTuiTerminalEnvironment()
++  const managedCommandScope = useEditorContext().managedCommandScope
++  if (props.managedCommands && managedCommandScope) {
++    const commands: string[] = JSON.parse(props.managedCommands)
++    const availableCommands = Keymap.useCommands()
++    const reject = (message: string) => toast.show({ message, variant: "error" })
++    const handle = managedCommandHandler(
++      commands,
++      managedCommandScope,
++      (command) => {
++        const target = availableCommands().find((item) => item.id === command)
++        const enabled = typeof target?.enabled === "function" ? target.enabled() : target?.enabled
++        if (!target || enabled === false) {
++          reject(`OpenCode action unavailable here: ${command}`)
++          return
++        }
++        try {
++          keymap.dispatch(command)
++        } catch (error) {
++          reject(String(error))
++        }
++      },
++      reject,
++    )
++    onMount(() => {
++      renderer.prependInputHandler(handle)
++      process.stdout.write("\x1b]777;opencode-neovim-ready\x07")
++      onCleanup(() => {
++        renderer.removeInputHandler(handle)
++        process.stdout.write("\x1b]777;opencode-neovim-stop\x07")
++      })
++    })
++  }
+   let paletteTimer: ReturnType<typeof setTimeout> | undefined
+   let disposed = false
+   // OpenTUI draws Markdown prose natively, so the first thought or code fence would start the tree-sitter worker
+@@ -1546,7 +1598,10 @@
+         />
+       </Show>
+       <Show when={showReconnecting()}>
+-        <Reconnecting managed={client.restart !== undefined} />
++        <Reconnecting
++          managed={client.restart !== undefined}
++          error={props.managedPairing ? client.connection.error() : undefined}
++        />
+       </Show>
+       <MediaHost />
+       <MigrationOverlay />
+--- i/packages/tui/src/component/reconnecting.tsx
++++ w/packages/tui/src/component/reconnecting.tsx
+@@ -2,7 +2,7 @@
+ import { useTheme } from "../context/theme"
+ import { Spinner } from "./spinner"
+ 
+-export function Reconnecting(props: { managed?: boolean }) {
++export function Reconnecting(props: { managed?: boolean; error?: string }) {
+   const theme = useTheme()
+ 
+   return (
+@@ -28,11 +28,12 @@
+         paddingRight={2}
+         gap={1}
+       >
+-        <Spinner color={theme.text.base}>{props.managed ? "Restarting service…" : "Connection lost…"}</Spinner>
++        <Spinner color={theme.text.base}>
++          {props.managed && !props.error ? "Restarting service…" : "Connection lost…"}
++        </Spinner>
+         <text fg={theme.text.muted}>
+-          {props.managed
+-            ? "Your session will resume automatically."
+-            : "Reconnecting to the server automatically."}
++          {props.error ??
++            (props.managed ? "Your session will resume automatically." : "Reconnecting to the server automatically.")}
+         </text>
+       </box>
+     </box>
+--- i/packages/tui/src/component/prompt/autocomplete.tsx
++++ w/packages/tui/src/component/prompt/autocomplete.tsx
+@@ -92,6 +92,7 @@
+ export function Autocomplete(props: {
+   value: string
+   sessionID?: string
++  editorMentionMode: () => "normal" | "shell" | undefined
+   argumentAutocomplete?: (command: KeymapCommand) => "directory" | undefined
+   directoryOptions?: (query: string) => AutocompleteOption[]
+   setPrompt: (input: (prompt: PromptInfo) => void) => void
+@@ -914,7 +915,10 @@
+ 
+   onMount(() => {
+     const unsubscribeMention = editor.onMention((mention) => {
++      const accepted = editor.mentionComposerStatus(props.sessionID, props.editorMentionMode)
++      if (accepted !== true) return accepted
+       insertFileMention(mention)
++      return true
+     })
+ 
+     onCleanup(() => {
+--- i/packages/tui/src/component/prompt/index.tsx
++++ w/packages/tui/src/component/prompt/index.tsx
+@@ -26,6 +26,7 @@
+ import { useEvent } from "../../context/event"
+ import { editorSelectionKey, useEditorContext, type EditorSelection } from "../../context/editor"
+ import { normalizePromptContent, openEditor } from "../../editor"
++import { managedHomeLocation, type ManagedHomeLocation } from "../../editor-lock"
+ import { useExit } from "../../context/exit"
+ import { expandPromptInputPastedText, realignPromptInputMentions } from "../../prompt/mention"
+ import { parseSlashHead } from "../../prompt/parse"
+@@ -119,6 +120,7 @@
+   focused: boolean
+   current: PromptInfo
+   mode: "normal" | "shell"
++  homeSubmissionLocation(): ManagedHomeLocation | undefined
+   setMode(mode: "normal" | "shell"): void
+   set(prompt: PromptInfo): void
+   reset(): void
+@@ -762,7 +764,14 @@
+     ],
+   }))
+ 
++  function homeLocation() {
++    return currentLocation.ref ?? data.location.default()
++  }
++
+   const ref: PromptRef = {
++    homeSubmissionLocation() {
++      if (props.sessionID === undefined) return managedHomeLocation(move.destination(), homeLocation)
++    },
+     get focused() {
+       return !disabled() && input.focused
+     },
+@@ -1402,7 +1411,7 @@
+       // The location context is where the next session is created: seeded by the home
+       // route (launch cwd, inherited session location, or picked project) and updated
+       // by /cd before a session exists.
+-      const location = currentLocation.ref ?? data.location.default()
++      const location = homeLocation()
+ 
+       // Optimistic create: the data layer mints the ID client-side and admits
+       // a local session record synchronously, so the navigation below happens
+@@ -2196,6 +2205,9 @@
+       </box>
+       <Autocomplete
+         sessionID={props.sessionID}
++        editorMentionMode={() =>
++          input && !input.isDestroyed && !disabled() && props.visible !== false ? store.mode : undefined
++        }
+         argumentAutocomplete={(command) => (command.id === "session.cd" ? "directory" : undefined)}
+         directoryOptions={(query): AutocompleteOption[] => {
+           if (query !== "") return []
+--- i/packages/tui/src/context/client.tsx
++++ w/packages/tui/src/context/client.tsx
+@@ -1,14 +1,14 @@
+ import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client"
+ import { createClientConnection, createPersistentPtyClient } from "@opencode/client/solid"
+ import { createGlobalEmitter } from "@solid-primitives/event-bus"
+-import { onCleanup } from "solid-js"
++import { createSignal, onCleanup } from "solid-js"
+ import { createSimpleContext } from "./helper"
+ import { createMediaCache } from "../util/media"
+ import { useLog } from "./log"
+ 
+ type ManagedService = {
+   reconnect: (signal: AbortSignal) => Promise<{ api: OpenCodeClient; url?: string; headers?: Record<string, string> }>
+-  restart: () => Promise<void>
++  restart?: () => Promise<void>
+ }
+ 
+ type ClientEventMap = { [Type in OpenCodeEvent["type"]]: Extract<OpenCodeEvent, { type: Type }> }
+@@ -24,25 +24,30 @@
+     url?: string
+     headers?: Record<string, string>
+     service?: ManagedService
++    requireReconnect?: boolean
+     reconnectDelay?: number
+   }) => {
+     const log = useLog({ component: "client" })
+     const service = props.service
+     const events = createGlobalEmitter<ClientEventMap>()
+     let api = props.api
+-    let url = props.url
+-    let headers = props.headers
+-    let persistentPty = url ? createPersistentPtyClient(api, { url }) : undefined
++    const [endpoint, setEndpoint] = createSignal({ url: props.url, headers: props.headers, verified: true })
++    let persistentPty = props.url ? createPersistentPtyClient(api, { url: props.url }) : undefined
+     const media = createMediaCache(() => api)
+ 
+     const connection = createClientConnection(api, {
++      requireReconnect: props.requireReconnect,
+       reconnectDelay: props.reconnectDelay,
+       reconnect: service
+         ? async (signal) => {
++            // The editor must not retry the last address while the TUI verifies its replacement.
++            if (props.requireReconnect)
++              setEndpoint((current) => (current.verified ? { ...current, verified: false } : current))
+             const next = await service.reconnect(signal)
++            signal.throwIfAborted()
+             api = next.api
+-            if (next.url) url = next.url
+-            headers = next.headers
++            const url = next.url ?? endpoint().url
++            setEndpoint({ url, headers: next.headers, verified: true })
+             if (url) persistentPty = createPersistentPtyClient(api, { url })
+             return api
+           }
+@@ -61,11 +66,12 @@
+       get api() {
+         return api
+       },
++      endpoint,
+       get url() {
+-        return url
++        return endpoint().url
+       },
+       get headers() {
+-        return headers
++        return endpoint().headers
+       },
+       get persistentPty() {
+         if (!persistentPty) throw new Error("Persistent terminal server endpoint is unavailable")
+--- i/packages/tui/src/context/editor.ts
++++ w/packages/tui/src/context/editor.ts
+@@ -1,10 +1,22 @@
+-import { onCleanup, onMount } from "solid-js"
++import { createEffect, createMemo, onCleanup, onMount } from "solid-js"
+ import { createStore } from "solid-js/store"
+ import { Option, Schema, SchemaGetter } from "effect"
+ import { isRecord } from "../util/record"
+ import { useTuiPaths } from "./runtime"
+ import { createSimpleContext } from "./helper"
+ import { editorIntegration } from "../editor"
++import {
++  deliverManagedMention,
++  managedMentionComposer,
++  managedEditorScope,
++  managedEndpoint,
++  readEditorLock,
++  type ManagedEndpoint,
++} from "../editor-lock"
++import { useToast } from "../ui/toast"
++import { useClient } from "./client"
++import { usePromptRef } from "./prompt"
++import { useRoute } from "./route"
+ 
+ const MCP_PROTOCOL_VERSION = "2025-11-25"
+ 
+@@ -109,17 +121,55 @@
+   selection?(directory: string): Promise<unknown>
+ }>
+ 
++export type ManagedEditorLock = Readonly<{ file?: string; pid?: string; launch?: string; commands?: string }>
++
+ export const { use: useEditorContext, provider: EditorContextProvider } = createSimpleContext({
+   name: "EditorContext",
+-  init: (props: { integration?: EditorIntegration; WebSocketImpl?: typeof WebSocket }) => {
++  init: (props: { integration?: EditorIntegration; WebSocketImpl?: typeof WebSocket; lock?: ManagedEditorLock }) => {
+     const paths = useTuiPaths()
+     const editor = props.integration ?? editorIntegration
+     const value = process.env.CLAUDE_CODE_SSE_PORT || process.env.OPENCODE_EDITOR_SSE_PORT
+     const parsedPort = value ? Number.parseInt(value, 10) : undefined
+     const port =
+       parsedPort && Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : undefined
+-    const zedTerminal = process.env.ZED_TERM === "true" || process.env.TERM_PROGRAM?.toLowerCase() === "zed"
+-    const mentionListeners = new Set<(mention: EditorMention) => void>()
++    const launch = props.lock?.launch
++    const managed = props.lock !== undefined
++    const toast = managed ? useToast() : undefined
++    const client = launch ? useClient() : undefined
++    const route = launch ? useRoute() : undefined
++    const prompt = launch ? usePromptRef() : undefined
++    const handoff =
++      launch && client
++        ? createMemo<ManagedEndpoint>(() => {
++            const { url, headers, verified } = client.endpoint()
++            return verified ? managedEndpoint(launch, url, headers) : { launch, revoked: true }
++          })
++        : undefined
++    const lifetime = new AbortController()
++    onCleanup(() => lifetime.abort())
++    const scope =
++      client && handoff && route && prompt
++        ? managedEditorScope(
++            paths.cwd,
++            () => route.data,
++            () => prompt.current?.homeSubmissionLocation(),
++            () => (client.connection.status() === "connected" ? handoff() : undefined),
++            lifetime.signal,
++          )
++        : undefined
++    let managedConnection: EditorConnection | undefined
++    let managedError: unknown
++    if (managed) {
++      try {
++        managedConnection = readEditorLock(props.lock?.file ?? "", Number(props.lock?.pid))
++      } catch (error) {
++        managedError = error
++      }
++    }
++    const zedTerminal =
++      !managed && (process.env.ZED_TERM === "true" || process.env.TERM_PROGRAM?.toLowerCase() === "zed")
++    let reportedDisconnect = false
++    const mentionListeners = new Set<(mention: EditorMention) => boolean | string | void>()
+     const WebSocketImpl = props.WebSocketImpl ?? WebSocket
+     const [store, setStore] = createStore<{
+       status: "disabled" | "connecting" | "connected"
+@@ -164,17 +214,30 @@
+       socket.send(JSON.stringify({ jsonrpc: "2.0", ...payload }))
+     }
+ 
++    const publishEndpoint = () => {
++      const endpoint = handoff?.()
++      if (endpoint && socket?.readyState === 1) {
++        send({ method: "neovim/endpoint", params: endpoint })
++      }
++    }
++
++    if (handoff) createEffect(publishEndpoint)
++
+     const request = (method: string, params?: unknown) => {
+       requestID += 1
+       pending.set(requestID, method)
+       send({ id: requestID, method, params })
+     }
+ 
++    const resolveConnection = () =>
++      managed ? managedConnection : resolveEditorConnection(directory, port, editor.connection)
++
+     const connect = () => {
+       if (closed) return
+ 
+-      const connection = resolveEditorConnection(directory, port, editor.connection)
++      const connection = resolveConnection()
+       if (!connection) {
++        if (managed) return
+         if (!zedTerminal) {
+           setStore("status", "disabled")
+           scheduleReconnect()
+@@ -221,15 +284,18 @@
+         }
+ 
+         attempt = 0
++        reportedDisconnect = false
+         setStore("status", "connected")
+         request("initialize", {
+           protocolVersion: MCP_PROTOCOL_VERSION,
+           capabilities: {},
+           clientInfo: { name: "opencode", version: "0.0.0" },
+         })
++        publishEndpoint()
+       })
+ 
+-      current.addEventListener("message", (event) => {
++      current.addEventListener("message", async (event) => {
++        if (socket !== current) return
+         const message = parseMessage(event.data)
+         if (!message) return
+ 
+@@ -239,7 +305,26 @@
+           return
+         }
+ 
+-        const mention = message.method === "at_mentioned" ? decodeEditorMention(message.params) : Option.none()
++        if (message.method === "neovim/mention" && scope && typeof message.id === "number") {
++          const mention = decodeEditorMention(message.params)
++          let rejection: string | undefined
++          try {
++            rejection = Option.isSome(mention)
++              ? await deliverManagedMention(mention.value, scope.check, mentionListeners, () => socket === current)
++              : "Invalid OpenCode mention."
++          } catch {
++            rejection = "OpenCode could not insert the mention."
++          }
++          if (socket !== current) return
++          send(
++            rejection
++              ? { id: message.id, error: { code: -32000, message: rejection } }
++              : { id: message.id, result: true },
++          )
++          return
++        }
++
++        const mention = !managed && message.method === "at_mentioned" ? decodeEditorMention(message.params) : Option.none()
+         if (Option.isSome(mention)) {
+           mentionListeners.forEach((listener) => listener(mention.value))
+           return
+@@ -268,6 +353,13 @@
+         pending.clear()
+         if (closed) return
+ 
++        if (toast && !reportedDisconnect) {
++          reportedDisconnect = true
++          toast.show({
++            variant: "error",
++            message: "Cannot connect to the paired Neovim editor.",
++          })
++        }
+         setStore("status", "connecting")
+         scheduleReconnect()
+       })
+@@ -291,7 +383,7 @@
+       const resolved = nextDirectory || paths.cwd
+       const sameDirectory = directory === resolved
+       clearSelectionForReconnect({ resetZedSelectionKey: !sameDirectory })
+-      if (sameDirectory) return
++      if (sameDirectory || managed) return
+ 
+       directory = resolved
+       attempt = 0
+@@ -309,6 +401,7 @@
+     }
+ 
+     onMount(() => {
++      if (managedError) toast?.error(managedError)
+       connect()
+ 
+       onCleanup(() => {
+@@ -319,8 +412,14 @@
+     })
+ 
+     return {
++      managedCommandScope: scope
++        ? () => (managedConnection ? scope.check() : Promise.resolve("unavailable" as const))
++        : undefined,
++      mentionComposerStatus(sessionID: string | undefined, mode: () => "normal" | "shell" | undefined) {
++        return !managed || managedMentionComposer(scope?.isActiveComposer(sessionID) === true, mode)
++      },
+       enabled() {
+-        return Boolean(resolveEditorConnection(directory, port, editor.connection) || (zedTerminal && editor.selection))
++        return Boolean(resolveConnection() || (zedTerminal && editor.selection))
+       },
+       connected() {
+         return store.status === "connected"
+@@ -344,7 +443,7 @@
+         if (!store.selection) return "none"
+         return store.selectionSent ? "sent" : "pending"
+       },
+-      onMention(listener: (mention: EditorMention) => void) {
++      onMention(listener: (mention: EditorMention) => boolean | string | void) {
+         mentionListeners.add(listener)
+         return () => mentionListeners.delete(listener)
+       },
+--- i/packages/tui/src/component/prompt/move.tsx
++++ w/packages/tui/src/component/prompt/move.tsx
+@@ -169,6 +169,7 @@
+   return {
+     creating,
+     creatingDots,
++    destination,
+     finishSubmit,
+     getDirectory,
+     open,
+--- /dev/null
++++ w/packages/tui/src/editor-lock.ts
+@@ -0,0 +1,338 @@
++import { AsyncLocalStorage } from "node:async_hooks"
++import { lookup } from "node:dns"
++import { existsSync, readFileSync, realpathSync } from "node:fs"
++import { get, type IncomingMessage } from "node:http"
++import { isIP } from "node:net"
++import path from "node:path"
++import { setTimeout as delay } from "node:timers/promises"
++import type { WorkspaceSelection } from "./component/dialog-workspaces"
++import type { Route } from "./context/route"
++import { isRecord } from "./util/record"
++
++export type ManagedLocation = Readonly<{ directory: string; scope: "local" | "nonlocal" }>
++export type ManagedHomeLocation = ManagedLocation | "new-worktree"
++export type ManagedEndpoint = Readonly<{ launch: string; url?: string; authorization?: string; revoked?: true }>
++type SessionTarget = { id: string; endpoint: ManagedEndpoint; directory: string; connected: () => boolean }
++type ScopeFailure = "outside" | "unavailable" | "new-worktree"
++type ScopeCheck = ScopeFailure | { current: () => boolean; session?: SessionTarget }
++const actionTarget = new AsyncLocalStorage<SessionTarget>()
++const lookupBackoff = [0, 100, 200]
++
++export function managedHomeLocation(
++  destination: WorkspaceSelection | undefined,
++  homeLocation: () => { directory: string; workspaceID?: string },
++): ManagedHomeLocation {
++  if (destination?.type === "new") return "new-worktree"
++  if (destination?.type === "directory") return { directory: destination.directory, scope: "local" }
++  const { directory, workspaceID } = homeLocation()
++  return { directory, scope: workspaceID === undefined ? "local" : "nonlocal" }
++}
++
++function gitRoot(directory: string): string | undefined {
++  for (;;) {
++    if (existsSync(path.join(directory, ".git"))) return directory
++    const parent = path.dirname(directory)
++    if (parent === directory) return
++    directory = parent
++  }
++}
++
++/** Resolve symlinks before checking checkout boundaries, including nested worktrees. */
++function managedWorkspace(cwd: string) {
++  const checkout = realpathSync(cwd)
++  const root = gitRoot(checkout)
++  const scope = root ?? checkout
++
++  return (entry: string) => {
++    if (!path.isAbsolute(entry)) return false
++    try {
++      const target = realpathSync(entry)
++      const relative = path.relative(scope, target)
++      return (
++        relative !== ".." &&
++        !relative.startsWith(".." + path.sep) &&
++        !path.isAbsolute(relative) &&
++        gitRoot(target) === root
++      )
++    } catch {
++      return false
++    }
++  }
++}
++
++export function managedEditorScope(
++  cwd: string,
++  route: () => Route,
++  homeLocation: () => ManagedHomeLocation | undefined,
++  getEndpoint: () => ManagedEndpoint | undefined,
++  signal: AbortSignal,
++) {
++  const owns = managedWorkspace(cwd)
++  return {
++    async check(file?: string): Promise<ScopeCheck> {
++      const captured = route()
++      if (captured.type === "plugin" || (file !== undefined && !owns(file))) return "outside"
++      const endpoint = getEndpoint()
++      if (!endpoint?.url || signal.aborted) return "unavailable"
++      const id = captured.type === "session" ? captured.sessionID : undefined
++      const connected = () => !signal.aborted && getEndpoint() === endpoint
++      const current = () => {
++        const now = route()
++        return connected() && (id ? now.type === "session" && now.sessionID === id : now.type === "home")
++      }
++      const active = id ? await managedSessionLocation(endpoint, id, signal) : homeLocation()
++      if (!current() || active === undefined) return "unavailable"
++      if (active === "new-worktree") return "new-worktree"
++      if (active.scope !== "local" || !owns(active.directory)) return "outside"
++      if (id) return { current, session: { id, endpoint, directory: active.directory, connected } }
++      return {
++        current: () => {
++          if (!current()) return false
++          const home = homeLocation()
++          return Boolean(home && home !== "new-worktree" && home.scope === "local" && home.directory === active.directory)
++        },
++      }
++    },
++    isActiveComposer(sessionID: string | undefined) {
++      const current = route()
++      if (current.type === "session") return current.sessionID === sessionID
++      return current.type === "home" && sessionID === undefined
++    },
++  }
++}
++
++function scopeRejection(result: ScopeCheck, action: "action" | "mention") {
++  switch (typeof result === "string" ? result : result.current() ? undefined : "unavailable") {
++    case "outside":
++      return `OpenCode ${action} is outside the managed terminal's launch workspace.`
++    case "unavailable":
++      return "OpenCode cannot verify the current workspace yet. Try again."
++    case "new-worktree":
++      return "Use the OpenCode terminal to create the selected worktree."
++  }
++}
++
++export function managedCommandHandler(
++  commands: readonly string[],
++  check: () => Promise<ScopeCheck>,
++  dispatch: (command: string) => void,
++  reject: (message: string) => void,
++) {
++  let ordered = Promise.resolve()
++  return (sequence: string) => {
++    const match = /^\x1b\]777;opencode-neovim-command;(\d+)(?:\x07|\x1b\\)$/.exec(sequence)
++    if (!match) return false
++    const command = commands[Number(match[1]) - 1]
++    if (command) {
++      // Capture the scope on receipt, but dispatch in key order.
++      const checked = check().catch(() => "unavailable" as const)
++      ordered = ordered.then(async () => {
++        const result = await checked
++        const rejection = scopeRejection(result, "action")
++        if (rejection) return reject(rejection)
++        const target = typeof result === "string" ? undefined : result.session
++        if (target) actionTarget.run(target, () => dispatch(command))
++        else dispatch(command)
++      })
++    }
++    return true
++  }
++}
++
++/** Carry the location through deferred API calls made by this one OSC action. */
++export function managedMutationFetch(fetch: typeof globalThis.fetch): typeof globalThis.fetch {
++  return ((input, init) => {
++    const target = actionTarget.getStore()
++    if (target && input instanceof URL && init?.method && init.method !== "GET") {
++      const path = `/api/session/${encodeURIComponent(target.id)}`
++      const experimental = `/api/experimental/session/${encodeURIComponent(target.id)}`
++      if ([path, experimental].some((prefix) => input.pathname === prefix || input.pathname.startsWith(prefix + "/"))) {
++        if (!target.connected() || managedEndpoint(target.endpoint.launch, input.origin).url !== target.endpoint.url)
++          return Promise.reject(new Error("OpenCode endpoint changed while sending the action. Try again."))
++        const headers = new Headers(init.headers)
++        headers.set("x-opencode-neovim", "1")
++        headers.set("x-opencode-neovim-directory", encodeURIComponent(target.directory))
++        return fetch(input, { ...init, headers, redirect: "error" })
++      }
++    }
++    return fetch(input, init)
++  }) as typeof globalThis.fetch
++}
++
++export function managedMentionComposer(active: boolean, mode: () => "normal" | "shell" | undefined) {
++  if (!active) return false
++  const current = mode()
++  return current === "shell" ? "OpenCode cannot insert a file mention in shell mode." : current === "normal"
++}
++
++export async function deliverManagedMention<M extends { filePath: string }>(
++  mention: M,
++  check: (file: string) => Promise<ScopeCheck>,
++  listeners: Iterable<(mention: M) => boolean | string | void>,
++  connected?: () => boolean,
++) {
++  const result = await check(mention.filePath)
++  const rejection = scopeRejection(connected?.() === false ? "unavailable" : result, "mention")
++  if (rejection) return rejection
++  for (const listener of listeners) {
++    const result = listener(mention)
++    if (result === true) return
++    if (typeof result === "string") return result
++  }
++  return "OpenCode mention was not inserted: no active composer is available."
++}
++
++/** Forward only endpoint authentication to an exact local HTTP origin. */
++export function managedEndpoint(launch: string, url?: string, headers?: Record<string, string>): ManagedEndpoint {
++  const match = url && /^http:\/\/(\[[0-9a-f:]+\]|[a-z0-9.]+)(?::(\d{1,5}))?\/?$/.exec(url)
++  const authorization = headers?.authorization
++  if (
++    !match ||
++    match[0] !== url ||
++    (authorization !== undefined && /^Basic [A-Za-z0-9+/]+=*$/.exec(authorization)?.[0] !== authorization)
++  )
++    return { launch }
++
++  const port = match[2] === undefined ? 80 : Number(match[2])
++  if (port < 1 || port > 65535) return { launch }
++  const host = match[1] === "0.0.0.0" ? "127.0.0.1" : match[1] === "[::]" ? "[::1]" : match[1]
++  if (host !== "localhost" && host !== "[::1]" && !(isIP(host) === 4 && host.startsWith("127."))) return { launch }
++  return { launch, url: `http://${host}${port === 80 ? "" : `:${port}`}`, authorization }
++}
++
++const capabilityPath = "/api/__opencode-neovim/capability"
++const unsupportedPairing =
++  "OpenCode server does not support Neovim pairing. Restart the daemon with the updated OpenCode package, then retry."
++
++export async function requireManagedEditorPairing(endpoint: ManagedEndpoint, signal: AbortSignal): Promise<void> {
++  signal.throwIfAborted()
++  if (!endpoint.url) throw new Error("Neovim pairing requires a loopback OpenCode HTTP server.")
++  let response: Awaited<ReturnType<typeof privateRequest>>
++  try {
++    response = await privateRequest(endpoint, endpoint.url + capabilityPath, signal)
++  } catch (cause) {
++    signal.throwIfAborted()
++    throw new Error("Cannot verify Neovim pairing. Check that the OpenCode daemon is running, then retry.", { cause })
++  }
++  signal.throwIfAborted()
++  if (response.status === 401 || response.status === 403)
++    throw new Error("OpenCode server rejected Neovim pairing authentication. Check the server password, then retry.")
++  if (response.status !== 200 || !isRecord(response.body) || response.body.editorPairing !== 2)
++    throw new Error(unsupportedPairing)
++}
++
++export async function managedSessionLocation(
++  endpoint: ManagedEndpoint,
++  sessionID: string,
++  signal: AbortSignal,
++): Promise<ManagedLocation | undefined> {
++  if (!endpoint.url || signal.aborted) return
++  const url = `${endpoint.url}/api/__opencode-neovim/session/${encodeURIComponent(sessionID)}`
++  for (const backoff of lookupBackoff) {
++    if (backoff) {
++      try {
++        await delay(backoff, undefined, { signal })
++      } catch {
++        return
++      }
++    }
++    if (signal.aborted) return
++    const result = await readSessionLocation(endpoint, url, sessionID, signal)
++    if (signal.aborted) return
++    if (result !== "retry") return result
++  }
++}
++
++async function readSessionLocation(
++  endpoint: ManagedEndpoint,
++  url: string,
++  sessionID: string,
++  signal: AbortSignal,
++): Promise<ManagedLocation | "retry" | undefined> {
++  try {
++    const { status, body } = await privateRequest(endpoint, url, signal)
++    // An optimistic session can be absent until its create request completes.
++    if (status === 404 || status === 408 || status === 429 || (status !== undefined && status >= 500)) return "retry"
++    if (status !== 200 || !isRecord(body) || body.id !== sessionID || !isRecord(body.location)) return
++    const { directory, scope } = body.location
++    if (typeof directory === "string" && path.isAbsolute(directory) && (scope === "local" || scope === "nonlocal"))
++      return { directory, scope }
++  } catch {
++    return "retry"
++  }
++}
++
++async function privateRequest(endpoint: ManagedEndpoint, url: string, signal: AbortSignal) {
++  const headers: Record<string, string> = { "x-opencode-neovim": "1" }
++  if (endpoint.authorization) headers.authorization = endpoint.authorization
++  const { promise, resolve, reject } = Promise.withResolvers<IncomingMessage>()
++  // A direct agent neither inherits a proxy nor follows redirects.
++  get(
++    url,
++    {
++      agent: false,
++      headers,
++      signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]),
++      lookup(hostname, options, callback) {
++        lookup(hostname, { ...options, all: true }, (error, addresses) => {
++          if (error) return callback(error, "", 0)
++          const local = addresses.filter(({ address }) => address === "::1" || address.startsWith("127."))
++          if (local.length === 0) return callback(new Error("No loopback address"), "", 0)
++          if (options.all) return callback(null, local)
++          callback(null, local[0].address, local[0].family)
++        })
++      },
++    },
++    resolve,
++  ).on("error", reject)
++  const response = await promise
++  const status = response.statusCode
++  if (status !== 200) {
++    response.destroy()
++    return { status }
++  }
++  response.setEncoding("utf8")
++  let text = ""
++  for await (const chunk of response) text += chunk
++  try {
++    return { status, body: JSON.parse(text) as unknown }
++  } catch {
++    return { status }
++  }
++}
++
++/** Read the launching Neovim's lock once, so reconnects cannot adopt a replacement at the same port. */
++export function readEditorLock(file: string, pid: number) {
++  const name = path.basename(file)
++  const port = Number(name.slice(0, -5))
++  if (
++    !path.isAbsolute(file) ||
++    !Number.isInteger(port) ||
++    port < 1 ||
++    port > 65535 ||
++    name !== `${port}.lock` ||
++    !Number.isSafeInteger(pid) ||
++    pid <= 0
++  ) {
++    throw new Error("Cannot pair OpenCode with Neovim: invalid editor lock path or owner.")
++  }
++
++  let value: Record<string, unknown> | null
++  try {
++    value = JSON.parse(readFileSync(file, "utf8"))
++  } catch {
++    throw new Error("Cannot pair OpenCode with Neovim: editor lock is missing, unreadable, or malformed.")
++  }
++  if (
++    value?.pid !== pid ||
++    value.ideName !== "neovim" ||
++    value.transport !== "ws" ||
++    typeof value.authToken !== "string" ||
++    value.authToken.length === 0 ||
++    /[^!-~]/.test(value.authToken)
++  ) {
++    throw new Error("Cannot pair OpenCode with Neovim: editor lock does not match the launching editor.")
++  }
++
++  return { url: `ws://127.0.0.1:${port}`, authToken: value.authToken, source: `lock:${port}` }
++}

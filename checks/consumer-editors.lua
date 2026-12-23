@@ -136,36 +136,42 @@ local function check()
   selector.select('init')
   assert(vim.deep_equal(cursor, vim.api.nvim_win_get_cursor(0)), 'unknown parser moved cursor')
 
-  local status = require('opencode.events.status')
-  local notices = {}
-  local notify = vim.notify
-  vim.notify = function(message) notices[#notices + 1] = message end
-  local function emit(kind, data)
+  local statusline = require('opencode').statusline
+  local connection = require('opencode.server.connection')
+  local quickfix = require('opencode.config').opts.quickfix
+  local quickfix_enabled = quickfix.enabled
+  -- This fixture exercises status transitions, not daemon-backed turn diffs.
+  quickfix.enabled = false
+  local connected = true
+  local current = connection.current
+  connection.current = function() return connected and {} or nil end
+  local function emit(kind)
     vim.api.nvim_exec_autocmds('User', {
       pattern = 'OpencodeEvent:' .. kind,
-      data = { event = { type = kind, data = data or {} }, url = 'http://127.0.0.1:1' },
+      data = { event = { type = kind, data = { sessionID = 's1' } } },
     })
   end
   emit('server.connected')
-  local idle = status.icon()
+  local idle = statusline()
   emit('session.execution.started')
-  local busy = status.icon()
+  local busy = statusline()
   assert(busy ~= idle, 'started event never reached status listener')
-  emit('session.execution.failed', { error = 'fixture failure' })
-  local failure = status.icon()
+  emit('session.execution.failed')
+  local failure = statusline()
   assert(failure ~= busy and failure ~= idle)
   emit('session.execution.started')
-  assert(status.icon() == busy)
+  assert(statusline() == busy)
   emit('session.execution.succeeded')
-  assert(status.icon() == idle, 'success did not clear error')
+  assert(statusline() == idle, 'success did not clear error')
   emit('session.execution.started')
   emit('session.execution.interrupted')
-  assert(status.icon() == idle)
-  assert(vim.tbl_contains(notices, 'OpenCode ready'))
-  assert(vim.tbl_contains(notices, 'OpenCode error: "fixture failure"'))
+  assert(statusline() == idle)
+  emit('session.execution.started')
+  connected = false
   emit('global.disposed')
-  assert(status.icon() ~= idle and status.icon() ~= busy and status.icon() ~= failure)
-  vim.notify = notify
+  assert(statusline() ~= idle and statusline() ~= busy and statusline() ~= failure)
+  connection.current = current
+  quickfix.enabled = quickfix_enabled
 end
 local ok, error = xpcall(check, debug.traceback)
 if not ok then

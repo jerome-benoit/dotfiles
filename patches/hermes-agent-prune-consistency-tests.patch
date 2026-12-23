@@ -1,12 +1,12 @@
-# base: NousResearch/hermes-agent b938355219d76359b5a86d3a5622ca0b523dcf6b
+# base: NousResearch/hermes-agent 3625c854104e24d2999c33bae1a684b2d081c81f
 # prerequisites: none (applied to the check source, not the wheel)
 # intent: verify prune and request-dump cleanup against the patched Python package.
 # removal: keep the regressions active until equivalent upstream tests run against the installed package.
 diff --git a/tests/agent/test_run_agent.py b/tests/agent/test_run_agent.py
-index 3c232265..c73cf027 100644
+index 87685748..627f7636 100644
 --- a/tests/agent/test_run_agent.py
 +++ b/tests/agent/test_run_agent.py
-@@ -485,7 +485,7 @@ class TestSessionFilenameSafety:
+@@ -392,7 +392,7 @@ class TestSessionFilenameSafety:
          # The sanitizer is the chokepoint: every session-ID-derived artifact
          # path goes through it, so it must always yield a single, traversal-free
          # path segment while leaving legitimate IDs untouched.
@@ -106,10 +106,10 @@ index 4c5c684b..5c5bd179 100644
                  if row["parent_session_id"] in doomed:
                      row["parent_session_id"] = None
 diff --git a/tests/contracts/housekeeping/test_session_retention.py b/tests/contracts/housekeeping/test_session_retention.py
-index 66f3c606..fbd20f82 100644
+index 95c66bff..c124cff7 100644
 --- a/tests/contracts/housekeeping/test_session_retention.py
 +++ b/tests/contracts/housekeeping/test_session_retention.py
-@@ -362,15 +362,17 @@ def test_run_auto_prune_survives_a_failing_cleanup_after_the_reap(backend, scope
+@@ -349,15 +349,17 @@ def test_run_auto_prune_survives_a_failing_cleanup_after_the_reap(backend, scope
      store = backend.open(scope_a)
      _seed(store, _cron_open("s-dead-cron", NOW - 3 * DAY), _payload("s-open-cli", NOW - 100 * DAY))
  
@@ -133,7 +133,7 @@ index 66f3c606..fbd20f82 100644
  
  
  # ── collect_retired_media and collect_retired_spillover ──────────────────────
-@@ -398,6 +400,41 @@
+@@ -385,6 +387,41 @@ def test_collect_retired_media_releases_unheld_media_and_drops_collected_candida
      assert [value["path"] for _key, value in store.admissions.retired_candidates("media")] == [refs["mentioned.png"]["path"]]
  
  

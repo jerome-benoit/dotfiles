@@ -1,13 +1,13 @@
-# base: NousResearch/hermes-agent b938355219d76359b5a86d3a5622ca0b523dcf6b
+# base: NousResearch/hermes-agent 3625c854104e24d2999c33bae1a684b2d081c81f
 # prerequisites: none
 # intent: preserve keep-alive admission, credential attribution and cache timing across retries.
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794 (admission); https://github.com/NousResearch/hermes-agent/issues/164087 (401 attribution); https://github.com/NousResearch/hermes-agent/issues/164088 (.env adoption); https://github.com/NousResearch/hermes-agent/issues/164089 (retry timing); https://github.com/NousResearch/hermes-agent/issues/164090 (Nous bearer recovery).
 # removal: remove when upstream preserves retry admission and budgets, adopts .env credentials atomically, attributes 401s before pool recovery, and uses per-attempt cache timing.
 diff --git a/agent/client_lifecycle.py b/agent/client_lifecycle.py
-index cf1c18d4..aeb5ef98 100644
+index a7b72316..b03c4668 100644
 --- a/agent/client_lifecycle.py
 +++ b/agent/client_lifecycle.py
-@@ -802,6 +802,16 @@ class ClientLifecycleMixin:
+@@ -829,6 +829,16 @@ class ClientLifecycleMixin:
          if self.api_mode == "anthropic_messages":
              self._try_refresh_anthropic_client_credentials()
  
@@ -24,7 +24,7 @@ index cf1c18d4..aeb5ef98 100644
      def _resolve_env_credentials(self) -> Optional[tuple]:
          """Current ``.env``-sourced ``(api_key, base_url, default_base)`` for this provider, or ``None``.
  
-@@ -809,11 +819,10 @@ class ClientLifecycleMixin:
+@@ -836,11 +846,10 @@ class ClientLifecycleMixin:
          """
          try:
              from agent.credential_pool import get_env_prefer_dotenv
@@ -38,7 +38,7 @@ index cf1c18d4..aeb5ef98 100644
              # First non-empty env var wins (lazy: later vars are not read).
              api_key = next((k for k in (get_env_prefer_dotenv(v).strip() for v in pconfig.api_key_env_vars) if k), "")
              if not api_key:
-@@ -880,6 +889,14 @@ class ClientLifecycleMixin:
+@@ -907,6 +916,14 @@ class ClientLifecycleMixin:
          latter resolve to ``provider="custom"`` with no registry entry, so they are matched through the
          runtime provider's config lookup instead.
          """
@@ -53,7 +53,7 @@ index cf1c18d4..aeb5ef98 100644
          if self.api_mode != "chat_completions" or getattr(self, "_fallback_activated", False):
              return False
          resolved = self._resolve_env_credentials()
-@@ -1214,36 +1231,38 @@ class ClientLifecycleMixin:
+@@ -1241,36 +1258,38 @@ class ClientLifecycleMixin:
              if not anthropic_foundry_entry_ok(entry, stripped_base):  # an OAuth/unbound row never reaches Foundry (#154242)
                  logger.info("Credential %s skipped: not a key bound to this Foundry endpoint", getattr(entry, "id", "?"))
                  return False
@@ -199,10 +199,10 @@ index 285e1d8f..153500a7 100644
  
  
 diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecycle/warmer.py
-index 6c3d3aca..68be009c 100644
+index 6c3d3aca..46457b22 100644
 --- a/agent/prompt_cache_lifecycle/warmer.py
 +++ b/agent/prompt_cache_lifecycle/warmer.py
-@@ -3,6 +3,7 @@
+@@ -3,6 +3,7 @@ warming, the first-miss stop), the cache-edge claim, and the agent-facing seams.
  
  from __future__ import annotations
  
@@ -509,12 +509,12 @@ index 6c3d3aca..68be009c 100644
          kwargs = dict(run.api_kwargs)
          kwargs.pop("stream", None)
 diff --git a/agent/relay_llm.py b/agent/relay_llm.py
-index f6d92065..46696e51 100644
+index 51f0532d..0eb4d496 100644
 --- a/agent/relay_llm.py
 +++ b/agent/relay_llm.py
-@@ -356,8 +356,10 @@ class ManagedLlmStream(Iterator[Any]):
+@@ -364,8 +364,10 @@ class ManagedLlmStream(Iterator[Any]):
          """Relay's provider callback: run the factory and yield JSON-encoded chunks."""
-         run_callback = attempt.run_callback
+         run_callback = partial(attempt.run_callback, scope_stack=attempt.callback_stack())
          raw_stream = None
 +        provider_kwargs = None
          try:
@@ -524,7 +524,7 @@ index f6d92065..46696e51 100644
              predicate = self._completed_response_predicate
              if predicate is not None and run_callback(predicate, raw_stream):
                  self.final_response = raw_stream
-@@ -380,6 +382,14 @@ class ManagedLlmStream(Iterator[Any]):
+@@ -388,6 +390,14 @@ class ManagedLlmStream(Iterator[Any]):
                  yield encoded_chunk
              self._provider_completed = True
          except BaseException as exc:
@@ -540,10 +540,10 @@ index f6d92065..46696e51 100644
              raise
          finally:
 diff --git a/agent/turn_api_call.py b/agent/turn_api_call.py
-index abe1ad64..3909231e 100644
+index 7cebcac0..e6361aa4 100644
 --- a/agent/turn_api_call.py
 +++ b/agent/turn_api_call.py
-@@ -94,6 +94,16 @@ def perform_api_call(
+@@ -95,6 +95,16 @@ def perform_api_call(
          thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
  
      _use_streaming = _should_stream(agent)
@@ -560,7 +560,7 @@ index abe1ad64..3909231e 100644
  
      def _perform_api_call(next_api_kwargs):
          if agent.api_mode == "codex_responses":
-@@ -104,6 +114,8 @@ def perform_api_call(
+@@ -105,6 +115,8 @@ def perform_api_call(
                  sanitize_harmony_tokens=agent._is_codex_backend(),
              )
          if _use_streaming:
@@ -569,7 +569,7 @@ index abe1ad64..3909231e 100644
              return agent._interruptible_streaming_api_call(
                  next_api_kwargs, on_first_delta=_stop_spinner
              )
-@@ -111,7 +123,7 @@ def perform_api_call(
+@@ -112,7 +124,7 @@ def perform_api_call(
  
          return relay_llm.execute(
              next_api_kwargs,
@@ -578,7 +578,7 @@ index abe1ad64..3909231e 100644
              session_id=str(agent.session_id or ""),
              name=str(agent.provider or "provider"),
              model_name=str(agent.model or ""),
-@@ -143,6 +155,15 @@ def perform_api_call(
+@@ -146,6 +158,15 @@ def perform_api_call(
              provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
              api_call_count=api_call_count, middleware_trace=list(_llm_middleware_trace),
          )
@@ -607,7 +607,7 @@ index 5b8be2dc..5efd5b24 100644
      if _recovered:
          return _verdict("continue")
 diff --git a/agent/turn_recovery.py b/agent/turn_recovery.py
-index dabc75d8..d8728c45 100644
+index b0cbac93..1e99eef7 100644
 --- a/agent/turn_recovery.py
 +++ b/agent/turn_recovery.py
 @@ -14,12 +14,13 @@ import locale

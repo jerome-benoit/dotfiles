@@ -10,6 +10,28 @@ let
   system = pkgs.stdenv.hostPlatform.system;
   upstreamPackages = inputs.opencode.packages.${system} or { };
   upstreamCli = upstreamPackages.default or null;
+  patchedCli =
+    if upstreamCli == null then
+      null
+    else
+      upstreamCli.overrideAttrs (previousAttrs: {
+        patches = (previousAttrs.patches or [ ]) ++ [ ../../../patches/opencode-neovim-editor-lock.patch ];
+      });
+  neovimCli =
+    if
+      patchedCli == null
+      || (cfg.opencodePackage != null && cfg.opencodePackage.outPath == patchedCli.outPath)
+    then
+      patchedCli
+    else
+      # OpenCode elects one daemon per channel. The fallback needs its own
+      # registration and database, not one standalone process per editor.
+      patchedCli.overrideAttrs (previousAttrs: {
+        patches = previousAttrs.patches ++ [ ../../../patches/opencode-nix-neovim-service.patch ];
+        env = previousAttrs.env // {
+          OPENCODE_CHANNEL = "neovim-${previousAttrs.env.OPENCODE_VERSION}";
+        };
+      });
   mkDesktopPackage =
     let
       desktop = upstreamPackages.opencode-desktop or null;
@@ -18,7 +40,7 @@ let
       # Workaround: the pinned Desktop hash table lacks the Rune revision in Cargo.lock.
       # Remove when the selected source includes that revision's hash.
       desktopHashOverride =
-        lib.optionalAttrs ((inputs.opencode.rev or null) == "31de42deeee6f506fd221b730a59aa327bd6bdfa")
+        lib.optionalAttrs ((inputs.opencode.rev or null) == "11c56528996f4b74705e9bcaf8dae9c6f9f32a80")
           {
             desktopHashes =
               let
@@ -27,8 +49,8 @@ let
               upstream
               // {
                 cargoGit = upstream.cargoGit // {
-                  "https://github.com/anomalyco/rune#e9ff02c40ee9aa3148a0bff74a3fb6b7ffae74f0" =
-                    "sha256-03XrFyFZKnkryJ9+ZDLpCII1yTkNHvkkmU40QwEFLro=";
+                  "https://github.com/anomalyco/rune#d2a013388cea7e5d9e11986ecf7d385a30f89bba" =
+                    "sha256-LSGuR7BaWhGwXPQrp8Ye7U8we7MhhYfPPDenDn3m1Ag=";
                 };
               };
           };
@@ -90,10 +112,18 @@ in
     };
 
     opencodePackage = config.modules.core.lib.mkOptionalPackageOption {
-      default = upstreamCli;
-      defaultText = lib.literalExpression "inputs.opencode.packages.\${system}.default";
+      default = patchedCli;
+      defaultText = lib.literalExpression "inputs.opencode.packages.\${system}.default # patched for Neovim pairing";
       description = "OpenCode v2 TUI and CLI package";
       example = lib.literalExpression "inputs.opencode.packages.\${system}.default";
+    };
+
+    neovimPackage = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      internal = true;
+      readOnly = true;
+      default = neovimCli;
+      description = "Pinned OpenCode package and daemon channel for the managed Neovim terminal.";
     };
 
     desktopPackage = config.modules.core.lib.mkOptionalPackageOption {

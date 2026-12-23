@@ -73,10 +73,11 @@ let
         previousAttrs:
         {
           patches = (previousAttrs.patches or [ ]) ++ [
-            # Invalidate stale serve.url on restart before writing a new daemon PID.
+            # Do not publish a daemon PID if clearing the previous serve.url fails.
             ../../../patches/agent-of-empires-serve-url-safety.patch
             # Load the read-only Nix catalog without displacing manual installations.
             ../../../patches/agent-of-empires-nix-plugin-catalog.patch
+            ../../../patches/agent-of-empires-plugin-update-identity.patch
           ];
           env = (previousAttrs.env or { }) // {
             NIX_STORE_DIR = builtins.storeDir;

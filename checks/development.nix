@@ -170,6 +170,37 @@ let
       // settings;
     }).config;
   opencodePackages = (desktop { }).modules.development.opencode;
+  opencodeEditorLock =
+    pkgs.runCommand "check-opencode-editor-lock"
+      {
+        __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
+        nativeBuildInputs = [
+          pkgs.bun
+          pkgs.curl
+          pkgs.neovim-unwrapped
+          pkgs.patch
+        ];
+      }
+      ''
+        mkdir -p packages/tui packages/cli/src/commands/handlers packages/cli/src/services packages/server/src packages/client/src/{solid,effect} packages/core/src/session
+        cp -R ${inputs.opencode}/packages/tui/src packages/tui/
+        cp ${inputs.opencode}/packages/cli/src/commands/handlers/default.ts packages/cli/src/commands/handlers/
+        cp ${inputs.opencode}/packages/server/src/routes.ts packages/server/src/
+        cp ${inputs.opencode}/packages/client/src/solid/connection.ts packages/client/src/solid/
+        cp ${inputs.opencode}/packages/client/src/effect/service.ts packages/client/src/effect/
+        cp ${inputs.opencode}/packages/cli/src/services/server-connection.ts packages/cli/src/services/
+        cp ${inputs.opencode}/packages/core/src/session/{execution,inbox,move,session}.ts packages/core/src/session/
+        cp ${inputs.opencode}/packages/core/src/session.ts packages/core/src/
+        chmod -R u+w packages/tui/src packages/cli/src packages/server/src packages/client/src packages/core/src
+        patch -p1 --fuzz=0 < ${../patches/opencode-neovim-editor-lock.patch}
+        cp -R ${inputs.opencode-nvim} opencode-nvim
+        chmod -R u+w opencode-nvim
+        patch -d opencode-nvim -p1 --fuzz=0 < ${../patches/opencode-nvim-managed-routing.patch}
+        cp ${./opencode-nvim-managed-routing.lua} neovim-routing.lua
+        cp ${./opencode-editor-lock.ts} regression.ts
+        bun ./regression.ts
+        touch "$out"
+      '';
   opencodeStages =
     let
       src = "${inputs.opencode}/packages/desktop";
@@ -244,6 +275,37 @@ let
   };
   optedOut = desktop { desktopPackage = null; };
   disabled = desktop { enableDesktop = false; };
+  neovimCliFor =
+    opencodePackage:
+    (desktop {
+      inherit opencodePackage;
+      enableDesktop = false;
+    }).modules.development.opencode.neovimPackage;
+  neovimChannelFor = opencodePackage: (neovimCliFor opencodePackage).env.OPENCODE_CHANNEL;
+  opencodeNeovimPackage =
+    pkgs.runCommand "check-opencode-neovim-package"
+      {
+        __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
+        nativeBuildInputs = [
+          pkgs.bun
+          pkgs.curl
+          pkgs.neovim-unwrapped
+          pkgs.patch
+        ];
+      }
+      ''
+        cp -R ${inputs.opencode-nvim} opencode-nvim
+        chmod -R u+w opencode-nvim
+        patch -d opencode-nvim -p1 --fuzz=0 < ${../patches/opencode-nvim-managed-routing.patch}
+        bun ${./opencode-neovim-package.ts} ${lib.getExe (neovimCliFor null)} "$PWD/opencode-nvim"
+        touch "$out"
+      '';
+  privateChannel = "neovim-${opencodePackages.neovimPackage.env.OPENCODE_VERSION}";
+  differentVersionCli = opencodePackages.opencodePackage.overrideAttrs (previousAttrs: {
+    env = previousAttrs.env // {
+      OPENCODE_VERSION = "0.0.0-consumer-check";
+    };
+  });
   scripts = pkgs.writeText "development-activation-fixtures.json" (
     builtins.toJSON {
       inherit fixtureHome;
@@ -323,6 +385,14 @@ assert overridden.modules.development.opencode.desktopPackage == pkgs.hello;
 assert builtins.elem pkgs.hello overridden.home.packages;
 assert optedOut.modules.development.opencode.desktopPackage == null;
 assert map toString optedOut.home.packages == map toString disabled.home.packages;
+assert opencodePackages.neovimPackage.outPath == opencodePackages.opencodePackage.outPath;
+assert
+  neovimChannelFor inputs.opencode.packages.${pkgs.stdenv.hostPlatform.system}.default
+  == privateChannel;
+assert neovimChannelFor alternateChannelCli == privateChannel;
+assert neovimChannelFor differentVersionCli == privateChannel;
+assert neovimChannelFor pkgs.hello == privateChannel;
+assert (neovimCliFor pkgs.hello).outPath == (neovimCliFor null).outPath;
 assert
   if pkgs.stdenv.hostPlatform.isLinux then
     ollamaVulkanHost.modules.core.gpu.acceleration == "vulkan"
@@ -365,50 +435,58 @@ assert
 pkgs.runCommand "check-development-integrations"
   {
     nativeBuildInputs = [ pkgs.python3 ];
-    buildInputs = [ opencodeStages ];
-    passthru.tests.opencode-stages = opencodeStages;
-    passthru.tests.opencode-desktop =
-      let
-        cli = opencodePackages.opencodePackage;
-        package = opencodePackages.desktopPackage;
-        resources =
-          if pkgs.stdenv.hostPlatform.isDarwin then
-            "${package}/Applications/OpenCode.app/Contents/Resources"
-          else
-            "${package}/share/opencode";
-      in
-      pkgs.runCommand "check-opencode-desktop-bundle" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-        export HOME="$TMPDIR/home"
-        export XDG_CONFIG_HOME="$HOME/.config"
-        export XDG_DATA_HOME="$HOME/.local/share"
-        export XDG_STATE_HOME="$HOME/.local/state"
-        export XDG_CACHE_HOME="$HOME/.cache"
-        mkdir -p "$HOME"
-        python3 - ${lib.getExe cli} ${resources}/opencode-cli ${lib.escapeShellArg cli.version} <<'PY'
-        from pathlib import Path
-        import shutil
-        import subprocess
-        import sys
-        import tempfile
+    buildInputs = [
+      opencodeEditorLock
+      opencodeStages
+    ]
+    ++ lib.optional pkgs.stdenv.hostPlatform.isLinux opencodeNeovimPackage;
+    passthru.tests = {
+      opencode-editor-lock = opencodeEditorLock;
+      opencode-neovim-package = opencodeNeovimPackage;
+      opencode-stages = opencodeStages;
+      opencode-desktop =
+        let
+          cli = opencodePackages.opencodePackage;
+          package = opencodePackages.desktopPackage;
+          resources =
+            if pkgs.stdenv.hostPlatform.isDarwin then
+              "${package}/Applications/OpenCode.app/Contents/Resources"
+            else
+              "${package}/share/opencode";
+        in
+        pkgs.runCommand "check-opencode-desktop-bundle" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+          export HOME="$TMPDIR/home"
+          export XDG_CONFIG_HOME="$HOME/.config"
+          export XDG_DATA_HOME="$HOME/.local/share"
+          export XDG_STATE_HOME="$HOME/.local/state"
+          export XDG_CACHE_HOME="$HOME/.cache"
+          mkdir -p "$HOME"
+          python3 - ${lib.getExe cli} ${resources}/opencode-cli ${lib.escapeShellArg cli.version} <<'PY'
+          from pathlib import Path
+          import shutil
+          import subprocess
+          import sys
+          import tempfile
 
-        selected, bundled, expected = sys.argv[1:]
-        manifest = Path(bundled).with_name("opencode-cli.version")
-        assert manifest.read_text().strip() == expected, manifest.read_text()
+          selected, bundled, expected = sys.argv[1:]
+          manifest = Path(bundled).with_name("opencode-cli.version")
+          assert manifest.read_text().strip() == expected, manifest.read_text()
 
-        def version(executable):
-            return subprocess.check_output([executable, "--version"], text=True, timeout=30).strip()
+          def version(executable):
+              return subprocess.check_output([executable, "--version"], text=True, timeout=30).strip()
 
-        selected_version = version(selected)
-        assert expected in selected_version, selected_version
-        assert version(bundled) == selected_version, "Desktop bundled a different CLI version"
-        with tempfile.TemporaryDirectory() as directory:
-            staged = Path(directory) / "opencode"
-            shutil.copy2(bundled, staged)
-            assert version(staged) == selected_version, "Desktop's staged CLI cannot run independently"
-        print("opencode: bundled CLI, version manifest and copied runtime agree")
-        PY
-        touch "$out"
-      '';
+          selected_version = version(selected)
+          assert expected in selected_version, selected_version
+          assert version(bundled) == selected_version, "Desktop bundled a different CLI version"
+          with tempfile.TemporaryDirectory() as directory:
+              staged = Path(directory) / "opencode"
+              shutil.copy2(bundled, staged)
+              assert version(staged) == selected_version, "Desktop's staged CLI cannot run independently"
+          print("opencode: bundled CLI, version manifest and copied runtime agree")
+          PY
+          touch "$out"
+        '';
+    };
   }
   ''
     python3 - ${scripts} <<'PY'
