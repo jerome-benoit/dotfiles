@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 3625c854104e24d2999c33bae1a684b2d081c81f
+# base: NousResearch/hermes-agent 60e42a94480c6635f5ccd10f857e9a186c9d08f0
 # prerequisites: none (applied to the check source, not the wheel)
 # intent: verify prune and request-dump cleanup against the patched Python package.
 # removal: keep the regressions active until equivalent upstream tests run against the installed package.

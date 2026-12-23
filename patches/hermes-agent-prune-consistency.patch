@@ -1,11 +1,11 @@
-# base: NousResearch/hermes-agent 3625c854104e24d2999c33bae1a684b2d081c81f
+# base: NousResearch/hermes-agent 60e42a94480c6635f5ccd10f857e9a186c9d08f0
 # prerequisites: none
 # intent: preserve whole conversations, report committed batches across interruption, and resume incomplete pruning and transcript cleanup.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/165053 tracks failed transcript cleanup that is not retried.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/167631 and https://github.com/NousResearch/hermes-agent/pull/167936 track incomplete pruning reported as success.
 # removal: remove when all prune paths preserve conversations and resume deletion and transcript cleanup with durable receipts and dashboard retry without waiting for unrelated maintenance.
 diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
-index a12a02fd..84517858 100644
+index e3529dc7..737be1fd 100644
 --- a/agent/agent_runtime_helpers.py
 +++ b/agent/agent_runtime_helpers.py
 @@ -1095,11 +1095,8 @@ def dump_api_request_debug(
@@ -23,7 +23,7 @@ index a12a02fd..84517858 100644
          # a whole-JSON pass can eat a string's closing quote and the dump would be dropped.
          from agent.redact_structured import redact_structured
 diff --git a/agent/session_persistence.py b/agent/session_persistence.py
-index 9f875d2b..a32b02cc 100644
+index 3e8d6f33..629ef794 100644
 --- a/agent/session_persistence.py
 +++ b/agent/session_persistence.py
 @@ -1,10 +1,7 @@
@@ -298,7 +298,7 @@ index 8e77c215..a75d3afb 100644
          from session_retention import archive_sessions
          archived = archive_sessions(persistence, persistence.scope.profile_dir, **bounds, criteria=criteria)
 diff --git a/hermes_cli/web_routers/sessions.py b/hermes_cli/web_routers/sessions.py
-index 43b4e9fd..4d563c78 100644
+index 5e378572..9f6030c2 100644
 --- a/hermes_cli/web_routers/sessions.py
 +++ b/hermes_cli/web_routers/sessions.py
 @@ -139,10 +139,12 @@ def _prune_sessions(body: SessionPrune):
@@ -318,7 +318,7 @@ index 43b4e9fd..4d563c78 100644
  
  
  _ACTIVE_WINDOW_S = 300
-@@ -1395,4 +1397,7 @@ async def prune_sessions_endpoint(body: SessionPrune):
+@@ -1403,4 +1405,7 @@ async def prune_sessions_endpoint(body: SessionPrune):
      def _open_matches():  # what the owner's prune left: open sessions are never pruned
          with _profile_store(body.profile, read_only=True) as store:
              return store.maintenance.count_open_prune_matches(older_than, source, criteria=PruneCriteria(**fields))
@@ -549,7 +549,7 @@ index c26f738f..cbf21c2d 100644
  #: ``abspath`` -> (``(st_dev, st_ino)`` the path led to, resolved). The change watcher builds scopes for
  #: the same homes every 0.5 s and ``resolve`` stats every component (11 % of an idle Windows gateway,
 diff --git a/persistence/housekeeping/maintenance.py b/persistence/housekeeping/maintenance.py
-index 7e7cf1d4..c553bf5b 100644
+index 782ba9b8..cf92ec0c 100644
 --- a/persistence/housekeeping/maintenance.py
 +++ b/persistence/housekeeping/maintenance.py
 @@ -8,9 +8,11 @@ Prune selection: ``older_than_days`` becomes ``last_active_before = now - days *
@@ -565,7 +565,7 @@ index 7e7cf1d4..c553bf5b 100644
  
  from ..conversation.messages import TranscriptRow
  from ..core.identity import JsonValue, SessionId
-@@ -413,16 +415,38 @@ class TreeServeFacts:
+@@ -419,16 +421,38 @@ class TreeServeFacts:
  class SessionMaintenance(Protocol):
      """Maintenance verbs on the handle's bound profile; see the module docstring for the prune selection."""
  
@@ -748,7 +748,7 @@ index edfe22e9..7269d1b1 100644
 +    )
 +    _reclaim_expired(conn, ROUTE_FENCE_PREFIX, cutoff)
 diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite/housekeeping/maintenance.py
-index e37c02d7..ba4ea3b8 100644
+index d00d4e32..4252519c 100644
 --- a/persistence/sqlite/housekeeping/maintenance.py
 +++ b/persistence/sqlite/housekeeping/maintenance.py
 @@ -18,7 +18,7 @@ import time
@@ -1352,7 +1352,7 @@ index 42a53bc2..1ae89be9 100644
              logger.info("state.db auto-maintenance: closed %d stale open session(s), "
                          "pruned %d session(s) inactive for %d days%s",
 diff --git a/tui_gateway/contracts/canonical.py b/tui_gateway/contracts/canonical.py
-index 3719e658..5162cb6b 100644
+index 460702cd..bc2d5a3a 100644
 --- a/tui_gateway/contracts/canonical.py
 +++ b/tui_gateway/contracts/canonical.py
 @@ -135,13 +135,14 @@ canonical_method("session.mutate", params=SessionMutateParams, result=SessionMut

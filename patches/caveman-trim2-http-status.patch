@@ -1,4 +1,4 @@
-# base: JuliusBrussee/caveman c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97
+# base: JuliusBrussee/caveman 95227c7c981aa64e97c2398cb3d704e2612fe4b7
 # prerequisites: none
 # intent: preserve JSON HTTP 5xx log lines and count omitted failures.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/1629

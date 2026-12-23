@@ -177,6 +177,7 @@ let
             local_plugin_jobs_pin_consent_and_preserve_dev_source plugin_manager::mouse_tests \
             lifecycle_jobs_start_and_stop_live_workers daemon_update_survives_tui_runtime_shutdown \
             plugin::host::tests::restart_worker plugin::host::tests::reconcile_ \
+            a_worker_edited_since_its_approval_is_not_launched \
             stale_supervisor_keeps_its_slot_for_reconcile \
             settings_selectors_share_registry_snapshot_after_open_and_resync \
             settings_default_tool_round_trips_plugin_id_and_keeps_unavailable_default \
@@ -204,6 +205,7 @@ let
       runHook preBuild
       npm run test:unit -- \
         src/components/settings/__tests__/PluginsSettings.test.tsx \
+        src/components/settings/installedPlugins.test.ts \
         src/components/plugin/__tests__/PluginPageView.test.tsx \
         src/lib/__tests__/pluginBridge.test.ts \
         src/lib/api.test.ts
@@ -441,8 +443,6 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
             if name == "cron":
                 await setting("jobs", [])
             elif name == "desks":
-                await setting("desk_build", None)
-                await setting("desk_review", None)
                 published = set()
                 while len(published) < 2:
                     message = await receive()

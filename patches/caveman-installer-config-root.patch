@@ -1,7 +1,7 @@
-# base: JuliusBrussee/caveman c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97
+# base: JuliusBrussee/caveman 95227c7c981aa64e97c2398cb3d704e2612fe4b7
 # prerequisites: caveman-nix-installer-paths.patch
 # intent: require raw absolute override in installer and copied plugin; preserve XDG fallback.
-# upstream: PR #1507 remains open; PR #1518 (8d31f1b9) is in c5fea1e0 for path bytes only. Absolute-root refusal remains local.
+# upstream: PR #1507 remains open; PR #1518 (8d31f1b9) is in the pin for path bytes only. Absolute-root refusal remains local.
 # issues: absolute-root refusal is a local policy, not an upstream bug.
 # removal: retire when both installer and copied plugin reject nonempty relative overrides before writing, preserve absolute overrides verbatim, and keep the XDG/home fallback for absent or empty overrides.
 diff --git a/installer/install.js b/installer/install.js

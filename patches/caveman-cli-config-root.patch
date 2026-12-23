@@ -1,7 +1,7 @@
-# base: JuliusBrussee/caveman c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97
+# base: JuliusBrussee/caveman 95227c7c981aa64e97c2398cb3d704e2612fe4b7
 # prerequisites: caveman-opencode-shrink-workdir.patch
 # intent: require a raw absolute OpenCode root with the managed installer precedence.
-# upstream: https://github.com/JuliusBrussee/caveman/pull/1507; absolute-root refusal is local policy.
+# upstream: PR #1507 remains open; PR #1518 (8d31f1b9) is in the pin for path bytes only. Absolute-root refusal is local policy.
 # removal: remove when the pinned CLI enforces the raw absolute-root contract.
 diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
 index e9883c43..8b637fd7 100644

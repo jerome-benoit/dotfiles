@@ -1,5 +1,5 @@
-# base: https://github.com/JuliusBrussee/caveman/archive/c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97.tar.gz
-# base-hash: sha256-Hra/NLY0SHebQ/UtflCmbmQ2+jGlYnNFcRpi0lqNTpE= (flake input unpacked source)
+# base: https://github.com/JuliusBrussee/caveman/archive/95227c7c981aa64e97c2398cb3d704e2612fe4b7.tar.gz
+# base-hash: sha256-I+2vZbJu/HXtbxy3pHch7eIymKoi3QxZ5zzUNmxBcTQ= (flake input unpacked source)
 # prerequisites: caveman-installer-settings-permissions.patch (integration tests; bridge production independent)
 # intent: use profile-local interpreters and isolate mutable Claude payload ownership.
 # upstream: https://github.com/JuliusBrussee/caveman/issues/863 managed capability context, not an exact generic bug fix.

@@ -1,4 +1,4 @@
-# base: JuliusBrussee/caveman c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97
+# base: JuliusBrussee/caveman 95227c7c981aa64e97c2398cb3d704e2612fe4b7
 # prerequisites: caveman-nix-managed-install.patch, caveman-nix-registration-paths.patch, caveman-hermes-native-yaml.patch
 # intent: exclude Hermes from Code Mode launch and MCP discovery.
 # upstream: PR #1565 (af5c6b08) is in the pin for flow-YAML writeback; MCP filter preservation and the CLI guard remain local.

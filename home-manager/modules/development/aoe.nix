@@ -77,6 +77,7 @@ let
             ../../../patches/agent-of-empires-serve-url-safety.patch
             # Load the read-only Nix catalog without displacing manual installations.
             ../../../patches/agent-of-empires-nix-plugin-catalog.patch
+            # Bind in-flight checks to the exact installation and baseline the daemon checked.
             ../../../patches/agent-of-empires-plugin-update-identity.patch
           ];
           env = (previousAttrs.env or { }) // {

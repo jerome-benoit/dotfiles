@@ -1,12 +1,11 @@
-# base: agent-of-empires/agent-of-empires 7ab46219107fb0ba47458356511e975f86bb0e62
+# base: agent-of-empires/agent-of-empires fee85f8078bdf9b89c0c985e8f77a990b0891612
 # prerequisites: no prior web patches; the daemon needs agent-of-empires-nix-plugin-catalog.patch and agent-of-empires-plugin-update-identity.patch.
 # intent: show Nix-managed plugin ownership and capability approval in the dashboard, and keep Marketplace discovery independent of the installed list.
 # removal: remove with agent-of-empires-nix-plugin-catalog.patch when upstream exposes package management in the dashboard.
 diff --git a/src/components/SettingsView.tsx b/src/components/SettingsView.tsx
-index 75745a75efcaf069c8f43b8a2d87ec723b4d9128..afba7438f4b2db6d49c43e9db161eb61ddd93661 100644
 --- a/src/components/SettingsView.tsx
 +++ b/src/components/SettingsView.tsx
-@@ -371,7 +371,8 @@ export function SettingsView({
+@@ -361,7 +361,8 @@
    }
    const wideViewport = useIsWideViewport();
    // Under the phone's section list a wide screen still shows the last page.
@@ -16,7 +15,7 @@ index 75745a75efcaf069c8f43b8a2d87ec723b4d9128..afba7438f4b2db6d49c43e9db161eb61
    const plugins = pluginList.data?.plugins;
    const pluginId = activeTab === "plugins" ? routePlugin : null;
    const openPlugin = pluginId === null ? undefined : plugins?.find((p) => p.id === pluginId);
-@@ -1019,6 +1020,8 @@ export function SettingsView({
+@@ -929,6 +930,8 @@
          return (
            <PluginsSettings
              list={pluginList}
@@ -26,10 +25,9 @@ index 75745a75efcaf069c8f43b8a2d87ec723b4d9128..afba7438f4b2db6d49c43e9db161eb61
              initialMarketplaceFilter={
                new URLSearchParams(window.location.search).get("marketplace") === "suggestions"
 diff --git a/src/components/settings/PluginBadges.tsx b/src/components/settings/PluginBadges.tsx
-index f789085be794705454641d689375246644c1a215..d72d432875d3cda307071ace1a530b9d0a8bcfdd 100644
 --- a/src/components/settings/PluginBadges.tsx
 +++ b/src/components/settings/PluginBadges.tsx
-@@ -2,7 +2,7 @@ import type { PluginUpdateStatus, PluginView } from "../../lib/api";
+@@ -2,7 +2,7 @@
  
  /** A plugin's short status badge. */
  export const PILL = "rounded px-1.5 py-0.5 font-mono text-[11px] md:text-meta leading-4";
@@ -38,7 +36,7 @@ index f789085be794705454641d689375246644c1a215..d72d432875d3cda307071ace1a530b9d
  export const WARNING_PILL = `${PILL} bg-status-warning/20 text-status-warning`;
  
  /** A plugin's version, who vouches for it, and what waits on the user. */
-@@ -11,18 +11,19 @@ export function PluginBadges({ plugin, update }: { plugin: PluginView; update: P
+@@ -11,18 +11,19 @@
      <>
        <span className="font-mono text-[12px] md:text-meta text-text-dim">v{plugin.version}</span>
        <span
@@ -62,10 +60,9 @@ index f789085be794705454641d689375246644c1a215..d72d432875d3cda307071ace1a530b9d
          </span>
        )}
 diff --git a/src/components/settings/PluginDetailModal.tsx b/src/components/settings/PluginDetailModal.tsx
-index ea0f889e8402e3a3a4cdd83c31d31d70691079ac..96c75f79e8c3ec355cbc56c052a228d375fd6081 100644
 --- a/src/components/settings/PluginDetailModal.tsx
 +++ b/src/components/settings/PluginDetailModal.tsx
-@@ -22,11 +22,12 @@ interface Props {
+@@ -22,11 +22,12 @@
    /** Known fields shown while fetching and for non-GitHub sources. */
    fallback?: Fallback;
    installCommand?: string;
@@ -79,7 +76,7 @@ index ea0f889e8402e3a3a4cdd83c31d31d70691079ac..96c75f79e8c3ec355cbc56c052a228d3
    const isGithub = source.startsWith("gh:");
    const [detail, setDetail] = useState<PluginDetail | null>(null);
    const [error, setError] = useState<string | null>(null);
-@@ -168,6 +169,7 @@ export function PluginDetailModal({ source, title, fallback, installCommand, onC
+@@ -168,6 +169,7 @@
          </ModalSection>
        )}
  
@@ -88,7 +85,6 @@ index ea0f889e8402e3a3a4cdd83c31d31d70691079ac..96c75f79e8c3ec355cbc56c052a228d3
          <p className="text-meta text-text-secondary">
            Install in a terminal: <code>{installCommand}</code>
 diff --git a/src/components/settings/PluginJobProgressModal.tsx b/src/components/settings/PluginJobProgressModal.tsx
-index dbd8dc9e3bc91001eb2b567859e348ac7fbe67ec..535ed43c755f0a9e3adb2e0be92ea26fb8d22579 100644
 --- a/src/components/settings/PluginJobProgressModal.tsx
 +++ b/src/components/settings/PluginJobProgressModal.tsx
 @@ -1,5 +1,6 @@
@@ -98,7 +94,7 @@ index dbd8dc9e3bc91001eb2b567859e348ac7fbe67ec..535ed43c755f0a9e3adb2e0be92ea26f
  import { fetchPluginJob, type PluginJob } from "../../lib/api";
  import { BUTTON_PRIMARY } from "../../lib/surfaces";
  import { PluginModal } from "./PluginModal";
-@@ -7,12 +8,14 @@ import { PluginModal } from "./PluginModal";
+@@ -7,12 +8,14 @@
  interface PluginJobProgressModalProps {
    jobId: string;
    title: string;
@@ -115,7 +111,7 @@ index dbd8dc9e3bc91001eb2b567859e348ac7fbe67ec..535ed43c755f0a9e3adb2e0be92ea26f
    const [job, setJob] = useState<PluginJob | null>(null);
    const [error, setError] = useState<string | null>(null);
    // A 404 (e.g. daemon restart) is terminal, so Close is not stuck disabled.
-@@ -31,10 +34,13 @@ export function PluginJobProgressModal({ jobId, title, onClose }: PluginJobProgr
+@@ -31,10 +34,13 @@
          setError(null);
          if (res.job.job.status.state === "running") {
            timer = setTimeout(() => void poll(), 1000);
@@ -129,7 +125,7 @@ index dbd8dc9e3bc91001eb2b567859e348ac7fbe67ec..535ed43c755f0a9e3adb2e0be92ea26f
        } else {
          setError(res.message);
          timer = setTimeout(() => void poll(), 2000);
-@@ -45,7 +51,7 @@ export function PluginJobProgressModal({ jobId, title, onClose }: PluginJobProgr
+@@ -45,7 +51,7 @@
        cancelled = true;
        if (timer) clearTimeout(timer);
      };
@@ -138,7 +134,7 @@ index dbd8dc9e3bc91001eb2b567859e348ac7fbe67ec..535ed43c755f0a9e3adb2e0be92ea26f
  
    useEffect(() => {
      const el = logRef.current;
-@@ -60,15 +66,13 @@ export function PluginJobProgressModal({ jobId, title, onClose }: PluginJobProgr
+@@ -60,15 +66,13 @@
    useLayoutEffect(() => {
      if (!done) return;
      const onKey = (e: KeyboardEvent) => {
@@ -160,7 +156,6 @@ index dbd8dc9e3bc91001eb2b567859e348ac7fbe67ec..535ed43c755f0a9e3adb2e0be92ea26f
  
    return (
 diff --git a/src/components/settings/PluginMarketplace.tsx b/src/components/settings/PluginMarketplace.tsx
-index beef3997037fdf097b42c0a360a2e85eb54c2eda..7de0e3d0107828aaf3dcf3446c358a3ab640962c 100644
 --- a/src/components/settings/PluginMarketplace.tsx
 +++ b/src/components/settings/PluginMarketplace.tsx
 @@ -1,19 +1,18 @@
@@ -187,7 +182,7 @@ index beef3997037fdf097b42c0a360a2e85eb54c2eda..7de0e3d0107828aaf3dcf3446c358a3a
    const {
      query,
      setQuery,
-@@ -101,7 +100,9 @@ export function PluginMarketplace({ market, installedSources, onOpenDetail }: Pr
+@@ -101,7 +100,9 @@
              </PanelMessage>
            ) : (
              shown.map((r) => {
@@ -198,7 +193,7 @@ index beef3997037fdf097b42c0a360a2e85eb54c2eda..7de0e3d0107828aaf3dcf3446c358a3a
                return (
                  <div
                    key={r.slug}
-@@ -122,16 +123,25 @@ export function PluginMarketplace({ market, installedSources, onOpenDetail }: Pr
+@@ -122,16 +123,25 @@
                      <button
                        type="button"
                        className="cursor-pointer font-medium text-text-primary hover:underline"
@@ -227,7 +222,7 @@ index beef3997037fdf097b42c0a360a2e85eb54c2eda..7de0e3d0107828aaf3dcf3446c358a3a
                          data-testid={`plugins-suggestions-chip-${r.slug}`}
                        >
                          <Sparkles className="size-3" aria-hidden="true" />
-@@ -150,22 +160,26 @@ export function PluginMarketplace({ market, installedSources, onOpenDetail }: Pr
+@@ -150,22 +160,26 @@
                    </div>
                    {r.description && <p className="mt-1 leading-normal text-text-secondary">{r.description}</p>}
                    <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -268,10 +263,9 @@ index beef3997037fdf097b42c0a360a2e85eb54c2eda..7de0e3d0107828aaf3dcf3446c358a3a
                  </div>
                );
 diff --git a/src/components/settings/PluginModal.tsx b/src/components/settings/PluginModal.tsx
-index 5b09e38ddaba00f15196fe7251d7edd5c3325c7c..faf8b9f3ddec17f40a1d62ca50c558b74823980c 100644
 --- a/src/components/settings/PluginModal.tsx
 +++ b/src/components/settings/PluginModal.tsx
-@@ -157,6 +157,8 @@ function Commands({ label, commands, testId }: { label: string; commands: string
+@@ -157,6 +157,8 @@
  /** The footer's cancel/confirm pair; both disable while `busy`. */
  export function ModalActions(p: {
    busy: boolean;
@@ -280,7 +274,7 @@ index 5b09e38ddaba00f15196fe7251d7edd5c3325c7c..faf8b9f3ddec17f40a1d62ca50c558b7
    cancelLabel: string;
    cancelTestId: string;
    onCancel: () => void;
-@@ -166,8 +168,13 @@ export function ModalActions(p: {
+@@ -166,8 +168,13 @@
  }) {
    return (
      <>
@@ -297,7 +291,6 @@ index 5b09e38ddaba00f15196fe7251d7edd5c3325c7c..faf8b9f3ddec17f40a1d62ca50c558b7
        </ConfirmButton>
      </>
 diff --git a/src/components/settings/PluginPage.tsx b/src/components/settings/PluginPage.tsx
-index ef4644a598c66e47f60801ffaf38d233b528349c..a8e0cf5fb0bb1b5f42e346f8c06c80cf94742948 100644
 --- a/src/components/settings/PluginPage.tsx
 +++ b/src/components/settings/PluginPage.tsx
 @@ -1,7 +1,8 @@
@@ -311,7 +304,7 @@ index ef4644a598c66e47f60801ffaf38d233b528349c..a8e0cf5fb0bb1b5f42e346f8c06c80cf
  import { Notice, PanelMessage } from "../panelParts";
  import { PluginBadges } from "./PluginBadges";
  import { PluginIdentityIcon } from "./PluginIdentityIcon";
-@@ -13,41 +14,101 @@ interface Props {
+@@ -14,41 +15,101 @@
    plugin: PluginView;
    update: PluginUpdateStatus | undefined;
    readOnly: boolean;
@@ -325,7 +318,7 @@ index ef4644a598c66e47f60801ffaf38d233b528349c..a8e0cf5fb0bb1b5f42e346f8c06c80cf
    onToggle: (enabled: boolean) => void;
    onCheckUpdate: () => void;
    onUpdate: () => void;
--  onUninstall: () => void;
+-  onUninstall: (opener: HTMLElement) => void;
    onOpenDetail: () => void;
  }
  
@@ -418,7 +411,7 @@ index ef4644a598c66e47f60801ffaf38d233b528349c..a8e0cf5fb0bb1b5f42e346f8c06c80cf
    return (
      <div className="space-y-6" data-testid={`plugin-page-${plugin.id}`}>
        <div className={`${CARD} flex items-start gap-3 py-3.5`}>
-@@ -67,13 +128,16 @@ export function PluginPage({
+@@ -68,13 +129,16 @@
            <SuggestionSwitch
              label={`Enable ${plugin.name}`}
              checked={plugin.enabled}
@@ -436,8 +429,8 @@ index ef4644a598c66e47f60801ffaf38d233b528349c..a8e0cf5fb0bb1b5f42e346f8c06c80cf
 +      {!plugin.nix_managed && plugin.needs_reapproval && (
          <Notice tone="warning" title="Needs your approval before it runs">
            <p>
-             In a terminal, run <code>aoe plugin update {plugin.id}</code>. It lists what {plugin.name} can do and asks.
-@@ -93,20 +157,20 @@ export function PluginPage({
+             In a terminal, run <code>aoe plugin update {plugin.id}</code>. It lists what {plugin.name} can do and asks,
+@@ -97,20 +161,20 @@
              <span className="min-w-0 break-words">
                {update?.needs_update ? `${update.current} → ${update.available ?? "modified"}` : plugin.version}
              </span>
@@ -461,7 +454,7 @@ index ef4644a598c66e47f60801ffaf38d233b528349c..a8e0cf5fb0bb1b5f42e346f8c06c80cf
                    {checking ? "Checking…" : update && !update.error ? "Up to date" : "Check for updates"}
                  </button>
                ))}
-@@ -136,16 +200,7 @@ export function PluginPage({
+@@ -140,16 +204,7 @@
              </Line>
            )}
          </dl>
@@ -469,7 +462,7 @@ index ef4644a598c66e47f60801ffaf38d233b528349c..a8e0cf5fb0bb1b5f42e346f8c06c80cf
 -          <button
 -            type="button"
 -            className={BUTTON_DANGER_GHOST_SM}
--            onClick={onUninstall}
+-            onClick={(e) => onUninstall(e.currentTarget)}
 -            data-testid={`plugin-uninstall-${plugin.id}`}
 -          >
 -            Uninstall {plugin.name}
@@ -480,10 +473,10 @@ index ef4644a598c66e47f60801ffaf38d233b528349c..a8e0cf5fb0bb1b5f42e346f8c06c80cf
      </div>
    );
 diff --git a/src/components/settings/PluginRow.tsx b/src/components/settings/PluginRow.tsx
-index 8ac02c4e292b741db2c5ed4e496c7307a5a9f0cd..ab7d5dbe3f29d4c219cf8f80d85a301c690ebe1c 100644
 --- a/src/components/settings/PluginRow.tsx
 +++ b/src/components/settings/PluginRow.tsx
-@@ -1,10 +1,11 @@
+@@ -1,11 +1,11 @@
+-import { useState } from "react";
 +import { useRef } from "react";
  import { ChevronRight } from "lucide-react";
  
@@ -496,7 +489,7 @@ index 8ac02c4e292b741db2c5ed4e496c7307a5a9f0cd..ab7d5dbe3f29d4c219cf8f80d85a301c
  import { PluginIdentityIcon } from "./PluginIdentityIcon";
  import { githubUrl } from "./installedPlugins";
  import { SuggestionSwitch } from "./suggestionsShared";
-@@ -15,12 +16,13 @@ interface Props {
+@@ -16,13 +16,13 @@
    plugin: PluginView;
    update: PluginUpdateStatus | undefined;
    readOnly: boolean;
@@ -506,12 +499,13 @@ index 8ac02c4e292b741db2c5ed4e496c7307a5a9f0cd..ab7d5dbe3f29d4c219cf8f80d85a301c
    onOpen: () => void;
    onToggle: (enabled: boolean) => void;
    onUpdate: () => void;
--  onUninstall: () => void;
+-  /** `opener` is the row's ⋯, for the confirm to hand focus back to. */
+-  onUninstall: (opener: HTMLElement | null) => void;
 +  onUninstall?: (opener: HTMLButtonElement) => void;
  }
  
  /** One installed plugin in the list. The row opens the plugin's page; its switch, Update and ⋯ work from here too. */
-@@ -28,6 +30,7 @@ export function PluginRow({
+@@ -30,6 +30,7 @@
    plugin,
    update,
    readOnly,
@@ -519,26 +513,32 @@ index 8ac02c4e292b741db2c5ed4e496c7307a5a9f0cd..ab7d5dbe3f29d4c219cf8f80d85a301c
    toggleBusy,
    updating,
    onOpen,
-@@ -35,9 +38,17 @@ export function PluginRow({
+@@ -37,11 +38,21 @@
    onUpdate,
    onUninstall,
  }: Props) {
++  const row = useRef<HTMLDivElement>(null);
 +  const openButton = useRef<HTMLButtonElement>(null);
    const repo = githubUrl(plugin.source);
+-  const [row, setRow] = useState<HTMLDivElement | null>(null);
+-  const uninstall = () => onUninstall(row?.querySelector<HTMLElement>('[aria-haspopup="menu"]') ?? null);
    const menu: OverflowItem[] = [
--    ...(plugin.source ? [{ label: "Uninstall", onClick: onUninstall }] : []),
+-    ...(plugin.source ? [{ label: "Uninstall", onClick: uninstall }] : []),
 +    ...(onUninstall
 +      ? [{
 +          label: "Uninstall",
 +          onClick: () => {
-+            if (openButton.current) onUninstall(openButton.current);
++            const opener = repo
++              ? row.current?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')
++              : openButton.current;
++            if (opener) onUninstall(opener);
 +          },
 +        }]
 +      : []),
      ...(repo ? [{ label: "View on GitHub", onClick: () => void window.open(repo, "_blank", "noopener") }] : []),
    ];
    const updateButton = !readOnly && update?.needs_update && (
-@@ -45,7 +56,7 @@ export function PluginRow({
+@@ -49,7 +60,7 @@
        type="button"
        // On a phone it takes its own line under the text, lined up with it.
        className={`${BUTTON_SECONDARY_SM} relative max-md:order-last max-md:ml-8`}
@@ -547,7 +547,16 @@ index 8ac02c4e292b741db2c5ed4e496c7307a5a9f0cd..ab7d5dbe3f29d4c219cf8f80d85a301c
        onClick={onUpdate}
        data-testid={`plugin-update-${plugin.id}`}
      >
-@@ -67,6 +78,7 @@ export function PluginRow({
+@@ -59,7 +70,7 @@
+   return (
+     // The name's button covers the row, so all of it opens the page while each control keeps its own clicks.
+     <div
+-      ref={setRow}
++      ref={row}
+       className="relative flex items-center gap-3 px-4 py-3 transition-colors max-md:flex-wrap first:rounded-t-[inherit] last:rounded-b-[inherit] hover:bg-surface-700/30"
+       data-testid={`plugin-${plugin.id}`}
+     >
+@@ -72,17 +83,19 @@
        <div className="min-w-0 flex-1">
          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
            <button
@@ -555,7 +564,10 @@ index 8ac02c4e292b741db2c5ed4e496c7307a5a9f0cd..ab7d5dbe3f29d4c219cf8f80d85a301c
              type="button"
              className="cursor-pointer text-[15px] md:text-sm font-medium text-text-primary after:absolute after:inset-0"
              onClick={onOpen}
-@@ -77,7 +89,8 @@ export function PluginRow({
+             data-testid={`plugin-open-${plugin.id}`}
+           >
+             {plugin.name}
+           </button>
            {!plugin.builtin && (
              <span className="font-mono text-[12px] md:text-meta text-text-dim">{plugin.version}</span>
            )}
@@ -565,7 +577,7 @@ index 8ac02c4e292b741db2c5ed4e496c7307a5a9f0cd..ab7d5dbe3f29d4c219cf8f80d85a301c
              <span className={WARNING_PILL} data-testid={`plugin-needs-approval-${plugin.id}`}>
                needs approval
              </span>
-@@ -103,7 +116,7 @@ export function PluginRow({
+@@ -108,7 +121,7 @@
            <SuggestionSwitch
              label={`Enable ${plugin.name}`}
              checked={plugin.enabled}
@@ -575,10 +587,9 @@ index 8ac02c4e292b741db2c5ed4e496c7307a5a9f0cd..ab7d5dbe3f29d4c219cf8f80d85a301c
            />
            {/* A row with nothing in its menu keeps the ⋯ slot, so the switches stay in line. */}
 diff --git a/src/components/settings/PluginUpdateConsentModal.tsx b/src/components/settings/PluginUpdateConsentModal.tsx
-index 20fb96ce6da3d403b63a26d47dc62e2a0e303740..75964a3bd63994779efe8f0581d18606f9434a05 100644
 --- a/src/components/settings/PluginUpdateConsentModal.tsx
 +++ b/src/components/settings/PluginUpdateConsentModal.tsx
-@@ -10,6 +10,7 @@ interface Props {
+@@ -10,6 +10,7 @@
    toVersion: string;
    changelog: PluginUpdateChangelog;
    busy: boolean;
@@ -586,7 +597,7 @@ index 20fb96ce6da3d403b63a26d47dc62e2a0e303740..75964a3bd63994779efe8f0581d18606
    error: string | null;
    onApprove: () => void;
    /** Consent mode only: records the dismissal. */
-@@ -25,6 +26,7 @@ export function PluginUpdateConsentModal({
+@@ -25,6 +26,7 @@
    toVersion,
    changelog,
    busy,
@@ -594,7 +605,7 @@ index 20fb96ce6da3d403b63a26d47dc62e2a0e303740..75964a3bd63994779efe8f0581d18606
    error,
    onApprove,
    onDecline,
-@@ -46,6 +48,8 @@ export function PluginUpdateConsentModal({
+@@ -46,6 +48,8 @@
        actions={
          <ModalActions
            busy={busy}
@@ -604,7 +615,6 @@ index 20fb96ce6da3d403b63a26d47dc62e2a0e303740..75964a3bd63994779efe8f0581d18606
            cancelTestId="plugin-update-decline"
            onCancel={() => (needsConsent ? onDecline?.() : closeIfIdle())}
 diff --git a/src/components/settings/PluginsSettings.tsx b/src/components/settings/PluginsSettings.tsx
-index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cfd244cd56 100644
 --- a/src/components/settings/PluginsSettings.tsx
 +++ b/src/components/settings/PluginsSettings.tsx
 @@ -1,9 +1,18 @@
@@ -612,7 +622,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
 +import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
  
 -import { setPluginEnabled, startPluginUninstall, type PluginView } from "../../lib/api";
-+import {
+ import {
 +  previewPluginUninstall,
 +  setPluginEnabled,
 +  startPluginUninstall,
@@ -621,14 +631,14 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
 +  type PluginView,
 +} from "../../lib/api";
 +import { shownModals, useFocusTrap } from "../../hooks/useFocusTrap";
- import {
++import {
    BACKDROP,
    BUTTON_DANGER,
 +  BUTTON_DANGER_GHOST_SM,
    BUTTON_GHOST,
    BUTTON_INLINE,
    BUTTON_SECONDARY,
-@@ -13,7 +22,6 @@ import {
+@@ -13,7 +22,6 @@
  } from "../../lib/surfaces";
  import { CancelButton, ConfirmButton, Dialog } from "../Dialog";
  import { Notice, PanelMessage } from "../panelParts";
@@ -636,7 +646,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
  import { PluginDetailModal } from "./PluginDetailModal";
  import { PluginInstallConsentModal } from "./PluginInstallConsentModal";
  import { PluginJobProgressModal } from "./PluginJobProgressModal";
-@@ -22,13 +30,24 @@ import { PluginPage } from "./PluginPage";
+@@ -22,13 +30,24 @@
  import { PluginRow, WEB_PLUGIN_ID } from "./PluginRow";
  import { PluginUpdateConsentModal } from "./PluginUpdateConsentModal";
  import { splitInstalled, updateFor } from "./installedPlugins";
@@ -663,7 +673,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
    readOnly?: boolean;
    initialMarketplaceFilter?: "suggestions";
    /** The plugin whose page is open, in place of the list. */
-@@ -46,6 +65,8 @@ interface Props {
+@@ -46,6 +65,8 @@
   *  session; the fetch interceptor handles `403 elevation_required`. */
  export function PluginsSettings({
    list,
@@ -672,7 +682,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
    readOnly = false,
    initialMarketplaceFilter,
    pluginId,
-@@ -54,123 +75,208 @@ export function PluginsSettings({
+@@ -54,134 +75,209 @@
    onPluginsChanged,
    renderSettings,
  }: Props) {
@@ -698,6 +708,15 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
      marketplaceTabRef.current?.focus();
    };
 -  const uninstallDialogRef = useRef<HTMLDivElement | null>(null);
+-  const [uninstallOpener, setUninstallOpener] = useState<HTMLElement | null>(null);
+-  const askUninstall = (plugin: PluginView, opener: HTMLElement | null) => {
+-    setUninstallOpener(opener);
+-    setConfirmUninstall(plugin);
+-  };
+-  const cancelUninstall = () => {
+-    setConfirmUninstall(null);
+-    uninstallOpener?.focus();
+-  };
 +  const [uninstallBusy, setUninstallBusy] = useState(false);
 +  const uninstallLocked = useRef(false);
    const [confirmWebOff, setConfirmWebOff] = useState<PluginView | null>(null);
@@ -737,7 +756,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
      };
 -  }, [pluginId]);
 +  }, [historyKey, pluginId, visible]);
-+
+ 
 +  const syncList = useCallback(
 +    (next: PluginListResponse, fromJob: boolean) => {
 +      const previousOwners = owners.current;
@@ -793,7 +812,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
 +      }
 +    });
 +  };
- 
++
    useEffect(() => {
 -    if (!confirmUninstall) return;
 -    const onKey = (e: KeyboardEvent) => {
@@ -803,10 +822,11 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
 -        .find((node) => node instanceof HTMLElement && node.getAttribute("aria-modal") === "true");
 -      if (dialog && dialog !== uninstallDialogRef.current) return;
 -      setConfirmUninstall(null);
+-      uninstallOpener?.focus();
 -    };
 -    window.addEventListener("keydown", onKey);
 -    return () => window.removeEventListener("keydown", onKey);
--  }, [confirmUninstall]);
+-  }, [confirmUninstall, uninstallOpener]);
 +    if (!startInMarketplace || !marketplaceVisible) return;
 +    // Deferred so StrictMode replays do not submit an extra query.
 +    const timer = setTimeout(discoverInitially, 0);
@@ -882,7 +902,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
 -          onOpen={() => onOpenPlugin(plugin)}
 -          onToggle={(enabled) => requestToggle(plugin, enabled)}
 -          onUpdate={() => void updates.preview(plugin)}
--          onUninstall={() => setConfirmUninstall(plugin)}
+-          onUninstall={(opener) => askUninstall(plugin, opener)}
 -        />
 -      ))}
 +      {plugins.map((plugin) => {
@@ -924,11 +944,6 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
 -        <PanelMessage tone="error" className="px-1">
 -          {error}
 -        </PanelMessage>
--      )}
--      {!data && (pluginId !== null || tab === "installed") && (
--        <button type="button" className={BUTTON_GHOST} onClick={() => void reload()}>
--          Retry
--        </button>
 +      {(pluginId !== null || tab === "installed") && (
 +        <>
 +          {loading && <PanelMessage className="px-1">Loading plugins…</PanelMessage>}
@@ -954,9 +969,15 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
 +          )}
 +        </>
        )}
+-      {!data && (pluginId !== null || tab === "installed") && (
+-        <button type="button" className={BUTTON_GHOST} onClick={() => void reload()}>
+-          Retry
+-        </button>
+-      )}
  
        {opened && (
-@@ -179,14 +285,24 @@ export function PluginsSettings({
+         <PluginPage
+@@ -189,14 +285,24 @@
            plugin={opened}
            update={updateFor(opened, updates.updates[opened.id])}
            readOnly={readOnly}
@@ -979,11 +1000,11 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
 -          onCheckUpdate={() => void updates.check(data?.plugins ?? [])}
 +          onCheckUpdate={() => void updates.check()}
            onUpdate={() => void updates.preview(opened)}
--          onUninstall={() => setConfirmUninstall(opened)}
+-          onUninstall={(opener) => askUninstall(opened, opener)}
            onOpenDetail={() =>
              setDetail({
                source: opened.source ?? "",
-@@ -246,8 +362,8 @@ export function PluginsSettings({
+@@ -256,8 +362,8 @@
                <button
                  type="button"
                  className={BUTTON_INLINE}
@@ -994,7 +1015,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
                  data-testid="plugins-check-updates"
                >
                  {updates.checking ? "Checking…" : "Check for updates"}
-@@ -260,8 +376,7 @@ export function PluginsSettings({
+@@ -270,8 +376,7 @@
        {pluginId === null && tab === "marketplace" && (
          <PluginMarketplace
            market={market}
@@ -1004,7 +1025,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
          />
        )}
  
-@@ -312,9 +427,19 @@ export function PluginsSettings({
+@@ -322,9 +427,19 @@
          </div>
        )}
  
@@ -1026,7 +1047,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
          <PluginUpdateConsentModal
            key={review.plugin.id}
            consent={review.consent}
-@@ -323,6 +448,7 @@ export function PluginsSettings({
+@@ -333,6 +448,7 @@
            toVersion={review.toVersion}
            changelog={review.changelog}
            busy={updates.busy}
@@ -1034,7 +1055,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
            error={updates.reviewError}
            onApprove={() => void updates.approve()}
            onDecline={review.consent ? () => void updates.decline() : undefined}
-@@ -341,99 +467,258 @@ export function PluginsSettings({
+@@ -351,99 +467,258 @@
          />
        )}
  
@@ -1058,7 +1079,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
 -          role="dialog"
 -          aria-modal="true"
 -          aria-label={`Uninstall ${confirmUninstall.name}`}
--          onClick={() => setConfirmUninstall(null)}
+-          onClick={cancelUninstall}
 -          data-testid="plugin-uninstall-confirm"
 -        >
 -          <div className={`w-full max-w-sm ${DIALOG} p-5 text-sm`} onClick={(e) => e.stopPropagation()}>
@@ -1071,7 +1092,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
 -              <button
 -                type="button"
 -                className={BUTTON_GHOST}
--                onClick={() => setConfirmUninstall(null)}
+-                onClick={cancelUninstall}
 -                // Opened from a row's ⋯, whose item is gone; Cancel is the safe place to land.
 -                autoFocus
 -                data-testid="plugin-uninstall-cancel"
@@ -1352,7 +1373,6 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cf
              tone="danger"
            >
 diff --git a/src/components/settings/__tests__/PluginsSettings.test.tsx b/src/components/settings/__tests__/PluginsSettings.test.tsx
-index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd27bbb0f4 100644
 --- a/src/components/settings/__tests__/PluginsSettings.test.tsx
 +++ b/src/components/settings/__tests__/PluginsSettings.test.tsx
 @@ -1,13 +1,17 @@
@@ -1374,7 +1394,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
    PluginUpdateChangelog,
    PluginUpdatePreviewResult,
    PluginUpdateStatus,
-@@ -25,14 +29,18 @@ const api = vi.hoisted(() => ({
+@@ -25,14 +29,18 @@
    dismissPluginUpdate: vi.fn(),
    previewPluginInstall: vi.fn(),
    startPluginInstall: vi.fn(),
@@ -1393,30 +1413,31 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
  import { usePluginList } from "../pluginFlows";
  
  const changelog = (over: Partial<PluginUpdateChangelog> = {}): PluginUpdateChangelog => ({
-@@ -67,6 +75,7 @@ const EXAMPLE: PluginView = {
-   builtin: false,
+@@ -69,6 +77,7 @@
    validation: "community",
    source: "gh:example/plugin",
+   revision: "abc1234",
 +  installation_id: "example-install-1",
    capabilities: ["net"],
    ui_contributions: [
      { slot: "status-bar", id: "s" },
-@@ -74,7 +83,13 @@ const EXAMPLE: PluginView = {
+@@ -76,8 +85,14 @@
    ],
  };
  
 -const list = (plugins: PluginView[] = [STATUS, EXAMPLE]): PluginListResponse => ({ plugins, load_errors: [] });
 +const UNINSTALL_PLAN = { nix_fallback: false, fallback_available: false, epoch: "boot" };
 +const NIX_UNINSTALL_PLAN = { ...UNINSTALL_PLAN, nix_fallback: true, fallback_available: true };
-+
+ 
 +const list = (plugins: PluginView[] = [STATUS, EXAMPLE], load_errors: string[] = []): PluginListResponse => ({
 +  plugins,
 +  load_errors,
 +});
- 
++
  const jobResult = (state: "succeeded", tail: string): PluginJobResult =>
    ({
-@@ -110,7 +125,7 @@ const details = (over: Record<string, unknown> = {}) =>
+     kind: "ok",
+@@ -112,7 +127,7 @@
      detail: { source: "gh:acme/widget", manifest: manifest(), manifest_error: null, release_tags: [], ...over },
    });
  
@@ -1425,19 +1446,19 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
    slug: "gh:acme/widget",
    html_url: "https://github.com/acme/widget",
    description: "A widget plugin.",
-@@ -118,12 +133,21 @@ const WIDGET = {
+@@ -120,12 +135,21 @@
    badge: "unvetted",
    suggestions: false,
    install_command: "aoe plugin install gh:acme/widget",
 +  source_avatar_url: "https://github.com/acme.png?size=64",
-+};
+ };
 +const TRACKER: PluginDiscoveryResult = {
 +  ...WIDGET,
 +  slug: "gh:acme/tracker",
 +  description: "A tracker plugin.",
 +  suggestions: true,
 +  install_command: "aoe plugin install gh:acme/tracker",
- };
++};
  
  beforeEach(() => {
    localStorage.clear();
@@ -1447,7 +1468,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
    api.fetchPlugins.mockResolvedValue(list());
    api.fetchPluginUpdates.mockResolvedValue({ kind: "ok", updates: [] });
    api.discoverPlugins.mockResolvedValue({ kind: "ok", results: [WIDGET] });
-@@ -133,31 +157,60 @@ beforeEach(() => {
+@@ -135,31 +159,60 @@
    });
    api.applyPluginUpdate.mockResolvedValue({ kind: "ok", jobId: "job1" });
    api.startPluginInstall.mockResolvedValue({ kind: "ok", jobId: "job1" });
@@ -1521,7 +1542,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
    );
  }
  
-@@ -179,7 +232,7 @@ describe("installed plugins", () => {
+@@ -181,7 +234,7 @@
      api.fetchPlugins.mockResolvedValueOnce(null);
      renderWith();
      const retry = await screen.findByRole("button", { name: "Retry" });
@@ -1530,7 +1551,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
      expect((screen.getByTestId("plugins-check-updates") as HTMLButtonElement).disabled).toBe(true);
      fireEvent.click(retry);
      await screen.findByTestId("plugin-aoe.status");
-@@ -196,13 +249,16 @@ describe("installed plugins", () => {
+@@ -198,13 +251,16 @@
  
    it("a read still on its way when a toggle lands does not bring back the old list", async () => {
      api.fetchPlugins.mockResolvedValueOnce(list([EXAMPLE]));
@@ -1549,7 +1570,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
      await act(async () => {
        old.resolve(list([EXAMPLE]));
        await read;
-@@ -233,6 +289,56 @@ describe("installed plugins", () => {
+@@ -235,6 +291,56 @@
      expect(screen.getByTestId("plugin-aoe.status")).toBeTruthy();
    });
  
@@ -1606,7 +1627,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
    it("disabling the Web dashboard plugin asks first; only Turn off sends the request", async () => {
      const web = { ...STATUS, id: "aoe.web", name: "Web Dashboard" };
      renderWith([web]);
-@@ -268,6 +374,30 @@ describe("installed plugins", () => {
+@@ -270,6 +376,30 @@
      await waitFor(() => expect(on()).toBe(true));
      expect(api.setPluginEnabled).toHaveBeenLastCalledWith("aoe.web", true);
    });
@@ -1637,7 +1658,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
  });
  
  describe("detail modal", () => {
-@@ -287,21 +417,27 @@ describe("detail modal", () => {
+@@ -289,21 +419,27 @@
  });
  
  describe("updates", () => {
@@ -1679,7 +1700,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
    const consentPreview = (over: Record<string, unknown> = {}): PluginUpdatePreviewResult =>
      ({
        kind: "ok",
-@@ -339,10 +475,112 @@ describe("updates", () => {
+@@ -342,10 +478,115 @@
      outdated({});
      api.previewPluginUpdate.mockResolvedValue(preview);
      renderWith();
@@ -1717,17 +1738,20 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
 +  };
 +
 +  function seedOlderCheck() {
-+    const updates = { [EXAMPLE.id]: updateStatus() };
++    const updates = { [EXAMPLE.id]: { ...updateStatus(), installed: EXAMPLE.revision } };
 +    saveUpdateCheck({ at: 1, updates });
 +    return {
 +      at: 2,
 +      updates: {
 +        ...updates,
-+        [otherPlugin.id]: updateStatus({
-+          id: otherPlugin.id,
-+          source: otherPlugin.source,
-+          installation_id: otherPlugin.installation_id,
-+        }),
++        [otherPlugin.id]: {
++          ...updateStatus({
++            id: otherPlugin.id,
++            source: otherPlugin.source,
++            installation_id: otherPlugin.installation_id,
++          }),
++          installed: otherPlugin.revision,
++        },
 +      },
 +    };
 +  }
@@ -1793,7 +1817,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
    it("a consent-required update discloses the new access and changelog, then applies pinned to its fingerprint", async () => {
      await openReview(consentPreview());
      await waitFor(() => expect(api.previewPluginUpdate).toHaveBeenCalledWith("example.plugin"));
-@@ -412,7 +650,7 @@ describe("updates", () => {
+@@ -417,7 +658,7 @@
    it("lists your plugins apart from built-in ones, and keeps the last check for the next visit", async () => {
      outdated({});
      const first = renderWith();
@@ -1802,18 +1826,32 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
      const yours = await screen.findByTestId("plugins-yours");
      await waitFor(() => expect(yours.textContent).toContain("1 update available"));
      expect(within(yours).getByTestId("plugin-update-example.plugin").textContent).toBe("Update to def5678");
-@@ -427,12 +665,45 @@ describe("updates", () => {
-     expect(screen.getByText("Checked just now")).toBeTruthy();
-     expect(api.fetchPluginUpdates).not.toHaveBeenCalled();
-     second.unmount();
--    renderWith([STATUS, { ...EXAMPLE, version: "0.2.0" }]);
-+    renderWith([STATUS, { ...EXAMPLE, version: "0.2.0", installation_id: "example-install-2" }]);
-     await screen.findByTestId("plugin-example.plugin");
-     expect(screen.queryByTestId("plugin-update-example.plugin")).toBeNull();
-     expect(screen.getByTestId("plugins-yours").textContent).not.toContain("update available");
+@@ -439,21 +680,53 @@
    });
  
-+  it("does not restore a badge after a same-source, same-version reinstall", async () => {
+   it("a check another tab started later keeps its result, whatever its clock said", async () => {
+-    let finish!: (res: unknown) => void;
+-    api.fetchPluginUpdates.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
++    const { promise, resolve } = Promise.withResolvers<{ kind: "ok"; updates: PluginUpdateStatus[] }>();
++    api.fetchPluginUpdates.mockReturnValueOnce(promise);
+     renderWith();
+-    await click("plugins-check-updates");
++    await checkUpdates();
+     // Another tab starts a check after this one and saves an update, stamped earlier by its clock.
+     const later = Number(localStorage.getItem("aoe-plugin-update-checks-started")) + 1;
+     localStorage.setItem("aoe-plugin-update-checks-started", String(later));
+-    const update = { id: "example.plugin", source: "gh:example/plugin", current: "abc1234", available: "def5678" };
+-    const saved = { ...update, needs_update: true, error: null, installed: EXAMPLE.revision };
+-    const check = { at: 0, seq: later, updates: { [update.id]: saved } };
++    const saved = { ...updateStatus(), installed: EXAMPLE.revision };
++    const check = { at: 0, seq: later, updates: { [saved.id]: saved } };
+     localStorage.setItem("aoe-plugin-update-check", JSON.stringify(check));
+-    finish({ kind: "ok", updates: [] });
++    resolve({ kind: "ok", updates: [] });
+     expect((await screen.findByTestId("plugin-update-example.plugin")).textContent).toBe("Update to def5678");
+   });
+ 
++  it("does not restore a badge after a new installation of the same revision", async () => {
 +    outdated({});
 +    const first = renderWith();
 +    await checkUpdates();
@@ -1849,7 +1887,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
    it("a safe update reviews a truncated changelog before applying", async () => {
      await openReview(
        safePreview(
-@@ -499,6 +770,81 @@ describe("marketplace", () => {
+@@ -520,6 +793,81 @@
      await waitFor(() => expect(screen.queryByTestId("plugin-install-consent-modal")).toBeNull());
      await screen.findByTestId("plugin-job-modal");
    });
@@ -1931,7 +1969,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
    it("discloses plugin agent commands when they are the only install access", async () => {
      if (installConsent.kind !== "ok") throw new Error("expected an install consent fixture");
      api.previewPluginInstall.mockResolvedValue({
-@@ -527,29 +873,492 @@ describe("marketplace", () => {
+@@ -548,31 +896,495 @@
    });
  });
  
@@ -2307,8 +2345,6 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
  describe("uninstall and job progress", () => {
 -  async function uninstall() {
 -    renderWith(undefined, EXAMPLE.id);
--    await click("plugin-uninstall-example.plugin");
--    await screen.findByTestId("plugin-uninstall-confirm");
 +  const manualOverride = { ...EXAMPLE, nix_fallback: true };
 +  const nixFallback = { ...EXAMPLE, source: null, nix_managed: true, validation: "featured" } satisfies PluginView;
 +  const widget = { ...EXAMPLE, id: "acme.widget", name: "Widget", source: WIDGET.slug };
@@ -2318,9 +2354,8 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
 +  function previewFromRow(plugin: PluginView) {
 +    fireEvent.click(rowMenu(plugin));
 +    fireEvent.click(screen.getByRole("menuitem", { name: "Uninstall" }));
-   }
- 
--  it("cancelling starts no job; confirming follows the job log and closes to a refreshed list", async () => {
++  }
++
 +  function renderManualOverride() {
 +    api.previewPluginUninstall.mockResolvedValueOnce({ kind: "ok", plan: NIX_UNINSTALL_PLAN });
 +    renderWith([STATUS, manualOverride]);
@@ -2328,9 +2363,11 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
 +
 +  async function previewUninstall() {
 +    await click("plugin-open-example.plugin");
-+    await click("plugin-uninstall-example.plugin");
-+  }
-+
+     await click("plugin-uninstall-example.plugin");
+-    await screen.findByTestId("plugin-uninstall-confirm");
+   }
+ 
+-  it("cancelling starts no job; confirming follows the job log and closes to a refreshed list", async () => {
 +  it("cancelling starts no job; confirming follows the job log and refreshes the list on completion", async () => {
      api.fetchPluginJob.mockResolvedValue(jobResult("succeeded", "uninstalled example.plugin"));
 -    await uninstall();
@@ -2354,8 +2391,8 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
      await screen.findByTestId("plugin-aoe.status");
 +    await click("plugins-tab-marketplace");
 +    expect(api.discoverPlugins).not.toHaveBeenCalled();
-+  });
-+
+   });
+ 
 +  it("allows only one row uninstall preview or confirmation at a time", async () => {
 +    const first = Promise.withResolvers<{ kind: "ok"; plan: PluginUninstallPlan }>();
 +    const submission = Promise.withResolvers<{ kind: "ok"; jobId: string }>();
@@ -2364,7 +2401,8 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
 +      .mockResolvedValueOnce({ kind: "ok", plan: NIX_UNINSTALL_PLAN });
 +    api.startPluginUninstall.mockReturnValueOnce(submission.promise);
 +    renderWith([STATUS, EXAMPLE, widget]);
-+    const opener = await screen.findByTestId(`plugin-open-${EXAMPLE.id}`);
++    await screen.findByTestId(`plugin-open-${EXAMPLE.id}`);
++    const opener = rowMenu(EXAMPLE);
 +
 +    previewFromRow(EXAMPLE);
 +    fireEvent.click(rowMenu(widget));
@@ -2431,10 +2469,12 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
 +    await click("plugin-uninstall-example.plugin");
 +    expect(await screen.findByText(/removes the plugin's files/)).toBeTruthy();
 +    expect(api.startPluginUninstall).not.toHaveBeenCalled();
-   });
- 
++  });
++
    it("a row's ⋯ offers Uninstall, with the same confirm, and the plugin's GitHub page", async () => {
-@@ -561,9 +1370,10 @@ describe("uninstall and job progress", () => {
+     const open = vi.spyOn(window, "open").mockReturnValue(null);
+     // Without a recorded source the Daemon can't uninstall it and there is no page to open, so it has no ⋯.
+@@ -582,9 +1394,10 @@
      expect(open).toHaveBeenCalledWith("https://github.com/example/plugin", "_blank", "noopener");
      fireEvent.click(screen.getByRole("button", { name: "More for Example" }));
      fireEvent.click(screen.getByRole("menuitem", { name: "Uninstall" }));
@@ -2447,7 +2487,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
      expect(screen.queryByRole("button", { name: "More for Agent Status Detection" })).toBeNull();
      expect(screen.queryByRole("button", { name: "More for Local" })).toBeNull();
      open.mockRestore();
-@@ -571,14 +1381,318 @@ describe("uninstall and job progress", () => {
+@@ -592,14 +1405,338 @@
  
    it("leaves the user where they went while the list was still refreshing", async () => {
      onClosePlugin.mockReset();
@@ -2743,9 +2783,10 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
 +    const preview = Promise.withResolvers<{ kind: "error"; message: string }>();
 +    api.previewPluginUninstall.mockReturnValueOnce(preview.promise);
 +    renderWith([STATUS, EXAMPLE, widget]);
-+    const opener = await screen.findByTestId(`plugin-open-${EXAMPLE.id}`);
++    await screen.findByTestId(`plugin-open-${EXAMPLE.id}`);
++    const opener = rowMenu(EXAMPLE);
 +
-+    fireEvent.click(rowMenu(EXAMPLE));
++    fireEvent.click(opener);
 +    const item = screen.getByRole("menuitem", { name: "Uninstall" });
 +    item.focus();
 +    fireEvent.click(item);
@@ -2755,6 +2796,25 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
 +    await act(async () => preview.resolve({ kind: "error", message: "Uninstall preview failed." }));
 +    expect(screen.getByRole("alert").textContent).toBe("Uninstall preview failed.");
 +    expect(document.activeElement).toBe(nextFocus);
++  });
++
++  it.each(["cancel", "error"] as const)("returns focus to a local plugin after uninstall %s", async (outcome) => {
++    const plugin = { ...EXAMPLE, source: "local:/tmp/example" };
++    const preview = Promise.withResolvers<
++      { kind: "ok"; plan: PluginUninstallPlan } | { kind: "error"; message: string }
++    >();
++    api.previewPluginUninstall.mockReturnValueOnce(preview.promise);
++    renderWith([STATUS, plugin]);
++    const open = await screen.findByTestId(`plugin-open-${plugin.id}`);
++
++    previewFromRow(plugin);
++    if (outcome === "cancel") {
++      await act(async () => preview.resolve({ kind: "ok", plan: UNINSTALL_PLAN }));
++      await click("plugin-uninstall-cancel");
++    } else {
++      await act(async () => preview.resolve({ kind: "error", message: "Uninstall preview failed." }));
++    }
++    expect(document.activeElement).toBe(open);
 +  });
 +
 +  it("blocks confirmation after a failed preview and allows a fresh preview on retry", async () => {
@@ -2772,84 +2832,73 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..c6e1d65bff3ef7a8f133792eefa8b4bd
 +  });
  });
 diff --git a/src/components/settings/installedPlugins.test.ts b/src/components/settings/installedPlugins.test.ts
-index 3172020d8bae6694d417c0f6dd739ea6c5aba3cc..4b6899af0f46ab58eb0d005a173c242907d8f9f7 100644
 --- a/src/components/settings/installedPlugins.test.ts
 +++ b/src/components/settings/installedPlugins.test.ts
-@@ -1,18 +1,18 @@
- import { describe, expect, it } from "vitest";
- 
--import type { PluginView } from "../../lib/api";
--import { githubUrl, splitInstalled, type CheckedUpdate } from "./installedPlugins";
-+import type { PluginUpdateStatus, PluginView } from "../../lib/api";
-+import { githubUrl, splitInstalled } from "./installedPlugins";
+@@ -4,15 +4,23 @@
+ import { githubUrl, splitInstalled, type CheckedUpdate } from "./installedPlugins";
  
  const plugin = (id: string, builtin = false): PluginView =>
--  ({ id, builtin, version: "1.0.0", source: `gh:acme/${id}` }) as PluginView;
--const update = (id: string, over: Partial<CheckedUpdate> = {}): CheckedUpdate => ({
-+  ({ id, builtin, version: "1.0.0", source: `gh:acme/${id}`, installation_id: `${id}-installed` }) as PluginView;
-+const update = (id: string, over: Partial<PluginUpdateStatus> = {}): PluginUpdateStatus => ({
+-  ({ id, builtin, version: "1.0.0", revision: "commitA", source: `gh:acme/${id}` }) as PluginView;
++  ({
++    id,
++    builtin,
++    version: "1.0.0",
++    revision: "commitA",
++    source: `gh:acme/${id}`,
++    installation_id: `${id}-installed`,
++  }) as PluginView;
+ const update = (id: string, over: Partial<CheckedUpdate> = {}): CheckedUpdate => ({
    id,
    source: `gh:acme/${id}`,
 +  installation_id: `${id}-installed`,
++  installed: "commitA",
    current: "1.0.0",
    available: "1.1.0",
    needs_update: true,
    error: null,
--  installed: "1.0.0",
+-  installed: "commitA",
    ...over,
  });
  
-@@ -21,7 +21,8 @@ describe("splitInstalled", () => {
+@@ -21,10 +29,12 @@
    it.each([
      ["no check yet", {}, 0],
      ["an update for one of yours", { a: update("a") }, 1],
--    ["a result from before the plugin changed version", { a: update("a", { installed: "0.9.0" }) }, 0],
-+    ["a result for a different installation", { a: update("a", { installation_id: "a-previous" }) }, 0],
-+    ["a legacy result without an installation identity", { a: update("a", { installation_id: undefined }) }, 0],
-     ["a result for the same version from another source", { a: update("a", { source: "gh:other/a" }) }, 0],
+-    ["a result from before a reinstall of the same version", { a: update("a", { installed: "commit0" }) }, 0],
+-    ["a result for the same revision from another source", { a: update("a", { source: "gh:other/a" }) }, 0],
      ["a failed check", { a: update("a", { needs_update: false, available: null, error: "offline" }) }, 0],
      ["two up to date, one not", { a: update("a"), b: update("b", { needs_update: false }) }, 1],
++    ["a result from before a reinstall of the same version", { a: update("a", { installed: "commit0" }) }, 0],
++    ["a result for a different installation", { a: update("a", { installation_id: "a-previous" }) }, 0],
++    ["a legacy result without an installation identity", { a: update("a", { installation_id: undefined }) }, 0],
++    ["a result for the same revision from another source", { a: update("a", { source: "gh:other/a" }) }, 0],
+   ])("%s", (_label, updates, count) => {
+     const split = splitInstalled(plugins, updates);
+     expect(split.yours.map((p) => p.id)).toEqual(["a", "b"]);
 diff --git a/src/components/settings/installedPlugins.ts b/src/components/settings/installedPlugins.ts
-index c4bf5645af65af71f2f053a372b1af83ed1fb203..9a211b37de4a557c962c26904ae96f7a870db892 100644
 --- a/src/components/settings/installedPlugins.ts
 +++ b/src/components/settings/installedPlugins.ts
-@@ -1,12 +1,9 @@
- import type { PluginUpdateStatus, PluginView } from "../../lib/api";
- import { safeGetItem, safeSetItem } from "../../lib/safeStorage";
- 
--/** An update check's result for one plugin, with the version installed when it ran. */
--export type CheckedUpdate = PluginUpdateStatus & { installed: string };
--
- export interface UpdateCheck {
-   at: number;
--  updates: Record<string, CheckedUpdate>;
-+  updates: Record<string, PluginUpdateStatus>;
- }
- 
- // This browser's last check, so the list shows it on the next visit. Not synced: each browser checks for itself.
-@@ -25,13 +22,16 @@ export function saveUpdateCheck(check: UpdateCheck): void {
+@@ -36,13 +36,16 @@
    safeSetItem(LAST_CHECK_KEY, JSON.stringify(check));
  }
  
--/** The check's result for this plugin, unless it was reinstalled or changed version since the check ran. */
--export function updateFor(plugin: PluginView, update: CheckedUpdate | undefined): CheckedUpdate | undefined {
--  return update?.installed === plugin.version && update.source === plugin.source ? update : undefined;
-+/** Only show results tied to the currently installed copy, not legacy checks without an identity. */
-+export function updateFor(plugin: PluginView, update: PluginUpdateStatus | undefined): PluginUpdateStatus | undefined {
+-/** The check's result for this plugin, unless its source or installed revision changed since the check ran. */
++/** Retire old revisions and results that were not checked against the current installation. */
+ export function updateFor(plugin: PluginView, update: CheckedUpdate | undefined): CheckedUpdate | undefined {
+-  return update && update.installed === plugin.revision && update.source === plugin.source ? update : undefined;
 +  if (plugin.nix_managed || !plugin.installation_id || update?.installation_id !== plugin.installation_id) {
 +    return undefined;
 +  }
-+  return update.source === plugin.source ? update : undefined;
++  return update.installed === plugin.revision && update.source === plugin.source ? update : undefined;
  }
  
  /** Splits the installed plugins into the user's own and AoE's built-in ones, and counts the updates for the user's. */
 -export function splitInstalled(plugins: PluginView[], updates: Record<string, CheckedUpdate>) {
-+export function splitInstalled(plugins: PluginView[], updates: Record<string, PluginUpdateStatus>) {
++export function splitInstalled(plugins: PluginView[], updates: UpdateCheck["updates"]) {
    const yours = plugins.filter((p) => !p.builtin);
    return {
      yours,
 diff --git a/src/components/settings/pluginFlows.ts b/src/components/settings/pluginFlows.ts
-index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08e35090a5 100644
 --- a/src/components/settings/pluginFlows.ts
 +++ b/src/components/settings/pluginFlows.ts
 @@ -1,4 +1,4 @@
@@ -2858,12 +2907,12 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08
  
  import {
    applyPluginUpdate,
-@@ -17,14 +17,19 @@ import {
+@@ -17,14 +17,19 @@
    type PluginView,
  } from "../../lib/api";
  import { reportInfo } from "../../lib/toastBus";
--import { loadUpdateCheck, saveUpdateCheck } from "./installedPlugins";
-+import { loadUpdateCheck, saveUpdateCheck, updateFor, type UpdateCheck } from "./installedPlugins";
+-import { loadUpdateCheck, saveUpdateCheck, startUpdateCheck } from "./installedPlugins";
++import { loadUpdateCheck, saveUpdateCheck, startUpdateCheck, updateFor, type UpdateCheck } from "./installedPlugins";
  
  export interface PluginJobRef {
    id: string;
@@ -2879,7 +2928,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08
    plugin: PluginView;
    fromVersion: string;
    toVersion: string;
-@@ -34,80 +39,212 @@ interface UpdateReview {
+@@ -34,65 +39,197 @@
    fingerprint: string;
  }
  
@@ -2937,8 +2986,8 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08
 +    for (const observe of observers.current) observe(next, fromJob);
 +    setData(next);
 +    return true;
-+  }, []);
-+
+   }, []);
+ 
 +  const reload = useCallback(
 +    async (fromJob = false) => {
 +      const state = requests.current;
@@ -3006,8 +3055,8 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08
 +    return () => {
 +      listeners.delete(observe);
 +    };
-   }, []);
- 
++  }, []);
++
    useEffect(() => {
 -    if (asked.current && !shown) return;
 -    // Deferred so the effect body does not set state synchronously.
@@ -3038,6 +3087,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08
 +  return (
 +    current !== undefined &&
 +    current.plugin.installation_id === plugin.installation_id &&
++    current.plugin.revision === plugin.revision &&
 +    current.plugin.source === plugin.source &&
 +    current.plugin.version === plugin.version
 +  );
@@ -3088,7 +3138,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08
 +    setReview((current) => (current && next.get(current.plugin.id) !== current.target ? null : current));
 +  }, []);
  
--  /** `plugins` is the list the check ran against, so a later version change retires its result. */
+-  /** `plugins` is the list the check ran against, so a later reinstall or update retires its result. */
 -  const check = async (plugins: PluginView[]) => {
 +  const clearBadge = (plugin: PluginView) => {
 +    const remove = (check: UpdateCheck | null) => {
@@ -3105,33 +3155,28 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08
 +  };
 +
 +  const check = async () => {
-     const at = Date.now();
+     const seq = startUpdateCheck();
 +    const requested = targets.current;
      setChecking(true);
      setError(null);
      try {
-       const res = await fetchPluginUpdates();
-       if (res.kind === "ok") {
--        // A check started later, here or in another visit, has already saved its result; keep it.
-+        // A check started later, here or in another visit, has already saved its result.
-         const stored = loadUpdateCheck();
-         if (stored && stored.at > at) {
+@@ -104,10 +241,11 @@
            setLastCheck(stored);
            return;
          }
--        const installed = new Map(plugins.map((p) => [p.id, p.version]));
+-        const installed = new Map(plugins.map((p) => [p.id, p.revision]));
 -        const updates = res.updates.flatMap((s) => {
--          const version = installed.get(s.id);
--          return version === undefined ? [] : [[s.id, { ...s, installed: version }] as const];
+-          const revision = installed.get(s.id);
+-          return revision === undefined ? [] : [[s.id, { ...s, installed: revision }] as const];
 +        const updates = res.updates.flatMap((status) => {
 +          const target = requested.get(status.id);
-+          return target && targets.current.get(status.id) === target && updateFor(target.plugin, status)
-+            ? [[status.id, status] as const]
-+            : [];
++          if (!target || targets.current.get(status.id) !== target) return [];
++          const checked = { ...status, installed: target.plugin.revision };
++          return updateFor(target.plugin, checked) ? [[status.id, checked] as const] : [];
          });
-         const next = { at, updates: Object.fromEntries(updates) };
+         const next = { at: Date.now(), seq, updates: Object.fromEntries(updates) };
          setLastCheck(next);
-@@ -122,10 +259,13 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -122,10 +260,13 @@
    };
  
    const preview = async (plugin: PluginView) => {
@@ -3146,7 +3191,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08
        if (res.kind !== "ok") {
          setError(res.message);
          return;
-@@ -134,9 +274,10 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -134,9 +275,10 @@
        setReviewError(null);
        if (p.kind === "no_update") {
          reportInfo(`${plugin.name} is already up to date.`);
@@ -3158,7 +3203,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08
            plugin,
            fromVersion: plugin.version,
            toVersion: p.to_version,
-@@ -146,6 +287,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -146,6 +288,7 @@
          });
        } else {
          setReview({
@@ -3166,7 +3211,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08
            plugin,
            fromVersion: p.consent.from_version,
            toVersion: p.consent.to_version,
-@@ -155,7 +297,7 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -155,7 +298,7 @@
          });
        }
      } finally {
@@ -3175,7 +3220,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08
      }
    };
  
-@@ -169,34 +311,40 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -169,34 +312,40 @@
      }
    };
  
@@ -3229,7 +3274,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08
      check,
      preview,
      approve,
-@@ -208,8 +356,47 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
+@@ -208,8 +357,47 @@
  /** The `gh:owner/repo` source taken from a discovery row's install command. */
  export const sourceFromCommand = (command: string) => command.replace(/^.*\binstall\s+/, "").trim();
  
@@ -3278,7 +3323,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08
    const [query, setQuery] = useState("");
    const [suggestionsOnly, setSuggestionsOnly] = useState(initialSuggestionsOnly);
    const [results, setResults] = useState<PluginDiscoveryResult[] | null>(null);
-@@ -220,21 +407,74 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+@@ -220,22 +408,75 @@
    const [installBusy, setInstallBusy] = useState(false);
    const [installError, setInstallError] = useState<string | null>(null);
  
@@ -3296,9 +3341,6 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08
 -    if (id !== latestDiscover.current) return;
 -    if (res.kind === "ok") {
 -      setResults(res.results);
--    } else {
--      setResults(null);
--      setError(res.message);
 +    for (;;) {
 +      const res = await discoverPlugins(submittedQuery);
 +      if (lastSearch.current !== request || request.stale) return;
@@ -3319,9 +3361,7 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08
 +      }
 +      setDiscovering(false);
 +      return;
-     }
--    setDiscovering(false);
--  };
++    }
 +  }, []);
 +
 +  const discoverInitially = useCallback(() => {
@@ -3346,12 +3386,16 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08
 +    setResults(null);
 +    if (discoveryActive.current) {
 +      void search(previous.query);
-+    } else {
+     } else {
+-      setResults(null);
+-      setError(res.message);
 +      setDiscovering(false);
 +      setError(null);
-+    }
+     }
+-    setDiscovering(false);
+-  };
 +  }, [search]);
-+
+ 
 +  const reconcileInitialList = useCallback((plugins: Iterable<PluginView>) => {
 +    const previous = lastSearch.current;
 +    if (!previous || previous.stale) return;
@@ -3362,10 +3406,11 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08
 +      invalidateDiscovery();
 +    }
 +  }, [invalidateDiscovery]);
- 
++
    /** Resolves `true` when the preview opened a consent. */
    const install = async (source: string): Promise<boolean> => {
-@@ -280,7 +520,10 @@ export function usePluginMarketplace(startJob: (job: PluginJobRef) => void, init
+     setPreviewingSource(source);
+@@ -280,7 +521,10 @@
      consent,
      installBusy,
      installError,
@@ -3378,10 +3423,9 @@ index 8ef8b89ac7442fb330b6daf8f3ba250f38f8373d..b4856461db801d5c499f05bfed662a08
      approveInstall,
      closeConsent: () => setConsent(null),
 diff --git a/src/lib/api.test.ts b/src/lib/api.test.ts
-index 6b2c2f27d88f1df3192f97ccefa047b8d02ffee1..8c3ba4c1e9d90d65222c7881f55c4c2d2f2b472a 100644
 --- a/src/lib/api.test.ts
 +++ b/src/lib/api.test.ts
-@@ -61,6 +61,7 @@ const skill = {
+@@ -61,6 +61,7 @@
    content: "",
  };
  const preview = { kind: "consent_required", dismissed: false, consent: { id: "p" } };
@@ -3389,20 +3433,21 @@ index 6b2c2f27d88f1df3192f97ccefa047b8d02ffee1..8c3ba4c1e9d90d65222c7881f55c4c2d
  
  describe("project container override serialization", () => {
    it.each([true, false, undefined])("serializes %s without turning inherit into false", async (override) => {
-@@ -788,7 +789,11 @@ const requestCases: RequestCase[] = [
+@@ -806,8 +807,12 @@
        result: { kind: "ok", jobId: "j" },
      },
    ],
 -  ["POST /api/plugins/p/uninstall", () => api.startPluginUninstall("p"), { body: {}, respond: json({ job_id: "j" }) }],
-+  [
+   [
 +    "GET /api/plugins/acme%2Fweird%20id/uninstall",
 +    () => api.previewPluginUninstall("acme/weird id"),
 +    { respond: json(uninstallPlan), result: { kind: "ok", plan: uninstallPlan } },
 +  ],
-   [
++  [
      "GET /api/plugins/jobs/j%2F1?tail=200",
      () => api.fetchPluginJob("j/1"),
-@@ -856,6 +861,34 @@ describe("request shapes", () => {
+     { respond: json({ job: { id: "j" } }), result: { kind: "ok", job: { job: { id: "j" } } } },
+@@ -874,6 +879,34 @@
    });
  });
  
@@ -3438,10 +3483,9 @@ index 6b2c2f27d88f1df3192f97ccefa047b8d02ffee1..8c3ba4c1e9d90d65222c7881f55c4c2d
    const rows = (mcpAccess?: string) => runtimeJson({ sessions: [{ id: "s1", mcp_access: mcpAccess }] });
  
 diff --git a/src/lib/api.ts b/src/lib/api.ts
-index b9a1f206b5ebf848ce66c6b936722147b88cae96..b2032a4e49fff6f1b78fffe57f33c5834e3d02bc 100644
 --- a/src/lib/api.ts
 +++ b/src/lib/api.ts
-@@ -851,9 +851,16 @@ export interface PluginView {
+@@ -851,9 +851,16 @@
    icon_asset_url: string | null;
    enabled: boolean;
    builtin: boolean;
@@ -3458,7 +3502,7 @@ index b9a1f206b5ebf848ce66c6b936722147b88cae96..b2032a4e49fff6f1b78fffe57f33c583
    capabilities: string[];
    /** UI slots the plugin declares it will render into (#2366), disclosed so the
     *  user sees the plugin modifies the dashboard. Not a capability (needs no
-@@ -910,6 +917,8 @@ export function fetchPluginCommands(): Promise<PluginCommandsResponse | null> {
+@@ -912,6 +919,8 @@
  export interface PluginUpdateStatus {
    id: string;
    source: string;
@@ -3467,7 +3511,7 @@ index b9a1f206b5ebf848ce66c6b936722147b88cae96..b2032a4e49fff6f1b78fffe57f33c583
    current: string;
    available: string | null;
    needs_update: boolean;
-@@ -934,14 +943,17 @@ export async function fetchPluginUpdates(): Promise<PluginUpdatesResult> {
+@@ -936,14 +945,17 @@
    }
  }
  
@@ -3488,7 +3532,7 @@ index b9a1f206b5ebf848ce66c6b936722147b88cae96..b2032a4e49fff6f1b78fffe57f33c583
    /** The featured index marks the manifest as declaring `[suggestions]`. */
    suggestions: boolean;
    install_command: string;
-@@ -1227,9 +1239,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
+@@ -1231,9 +1243,10 @@
   *  remote moved since the preview) surfaces as a failed job, which the UI
   *  recovers from by re-previewing. */
  export async function applyPluginUpdate(id: string, expectedFingerprint: string | null): Promise<PluginJobStartResult> {
@@ -3502,7 +3546,7 @@ index b9a1f206b5ebf848ce66c6b936722147b88cae96..b2032a4e49fff6f1b78fffe57f33c583
  }
  
  /** Structured install disclosure (`POST /api/plugins/install/preview`),
-@@ -1279,28 +1292,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
+@@ -1283,30 +1296,59 @@
   *  read_only / elevation_required is handled by the fetch interceptor). */
  export type PluginJobStartResult = { kind: "ok"; jobId: string } | { kind: "error"; message: string };
  
@@ -3543,8 +3587,8 @@ index b9a1f206b5ebf848ce66c6b936722147b88cae96..b2032a4e49fff6f1b78fffe57f33c583
 +  nix_fallback: boolean;
 +  fallback_available: boolean;
 +  epoch: string;
-+}
-+
+ }
+ 
 +const pluginUninstallPath = (id: string) => `/api/plugins/${encodeURIComponent(id)}/uninstall`;
 +
 +/** Read the Daemon's current uninstall plan without starting a job. */
@@ -3572,18 +3616,18 @@ index b9a1f206b5ebf848ce66c6b936722147b88cae96..b2032a4e49fff6f1b78fffe57f33c583
 +/** Start a host-side uninstall job only if the confirmed plan still applies. */
 +export function startPluginUninstall(id: string, { epoch, ...plan }: PluginUninstallPlan): Promise<PluginJobStartResult> {
 +  return startPluginJob(pluginUninstallPath(id), jsonInit("PUT", plan, { ...ACCEPT_JSON, "aoe-runtime-epoch": epoch }));
- }
- 
++}
++
  /** A lifecycle job's status, mirroring the Rust `PluginJobStatus` tag. */
+ export type PluginJobState = { state: "running" } | { state: "succeeded" } | { state: "failed"; error: string };
+ 
 diff --git a/tests/coverage-matrix.json b/tests/coverage-matrix.json
-index 95673afc7293a4da6e30e51611696e8221ca2d5e..656544b26239c20b0c87e85bb19557042576cd2e 100644
 --- a/tests/coverage-matrix.json
 +++ b/tests/coverage-matrix.json
-@@ -108,6 +108,14 @@
-       ],
+@@ -109,6 +109,14 @@
        "notes": "Marketplace install and installed-plugin update previews display agent declarations and terminal view commands, spaces included, and escape hostile text before approval."
      },
-+    {
+     {
 +      "id": "settings.plugin-job-refresh",
 +      "kind": "vitest",
 +      "risk": "high",
@@ -3591,10 +3635,11 @@ index 95673afc7293a4da6e30e51611696e8221ca2d5e..656544b26239c20b0c87e85bb1955704
 +      "components": ["web/src/components/settings/PluginsSettings.tsx", "web/src/components/settings/PluginMarketplace.tsx"],
 +      "notes": "Marketplace badges and Install actions reflect the list after a plugin job, and an older search cannot restore a stale badge. Concurrent toggles preserve the newest list, and a failed job refresh retries once on close."
 +    },
-     {
++    {
        "id": "trash.unfinished-recovery",
        "kind": "live-playwright",
-@@ -7208,6 +7216,7 @@
+       "risk": "high",
+@@ -7213,6 +7221,7 @@
        "kind": "vitest",
        "risk": "high",
        "specs": ["src/components/settings/__tests__/PluginsSettings.test.tsx"],
@@ -3602,7 +3647,7 @@ index 95673afc7293a4da6e30e51611696e8221ca2d5e..656544b26239c20b0c87e85bb1955704
        "components": [
          "web/src/components/settings/PluginsSettings.tsx",
          "web/src/components/settings/PluginDetailModal.tsx",
-@@ -7215,7 +7224,9 @@
+@@ -7220,7 +7229,9 @@
          "web/src/components/settings/PluginInstallConsentModal.tsx",
          "web/src/components/settings/PluginJobProgressModal.tsx",
          "web/src/components/settings/PluginIdentityIcon.tsx",
@@ -3614,10 +3659,9 @@ index 95673afc7293a4da6e30e51611696e8221ca2d5e..656544b26239c20b0c87e85bb1955704
          "web/src/components/settings/pluginFlows.ts",
          "web/src/components/settings/PluginModal.tsx"
 diff --git a/tests/plugin-agent-consent.spec.ts b/tests/plugin-agent-consent.spec.ts
-index 8f388cd7aaebb4e1fc2bc7f20cbe15ed55c90804..b56b2e5afbfe6f6b3a21166876f435abf1ca7ad4 100644
 --- a/tests/plugin-agent-consent.spec.ts
 +++ b/tests/plugin-agent-consent.spec.ts
-@@ -22,6 +22,8 @@ const common = {
+@@ -22,6 +22,8 @@
    fingerprint: "tree",
  };
  
@@ -3626,15 +3670,15 @@ index 8f388cd7aaebb4e1fc2bc7f20cbe15ed55c90804..b56b2e5afbfe6f6b3a21166876f435ab
  test("install and update show safe agent declarations before approval", async ({ page }) => {
    await mockStaticApis(page);
    await mockSettingsApis(page);
-@@ -38,6 +40,7 @@ test("install and update show safe agent declarations before approval", async ({ p
-             builtin: false,
+@@ -39,6 +41,7 @@
              validation: "community",
              source: "gh:example/plugin",
+             revision: "9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c",
 +            installation_id: INSTALLATION_ID,
              capabilities: [],
              ui_contributions: [],
              granted: true,
-@@ -55,6 +58,7 @@ test("install and update show safe agent declarations before approval", async ({ p
+@@ -56,6 +59,7 @@
            {
              id: "example.plugin",
              source: "gh:example/plugin",
@@ -3643,10 +3687,9 @@ index 8f388cd7aaebb4e1fc2bc7f20cbe15ed55c90804..b56b2e5afbfe6f6b3a21166876f435ab
              available: "new",
              needs_update: true,
 diff --git a/tests/plugins-installed.spec.ts b/tests/plugins-installed.spec.ts
-index 302be1226ab54e272c0c05d01d74a5f41e4fe8ab..2f09706305f774424b453157ede5517d6685b44e 100644
 --- a/tests/plugins-installed.spec.ts
 +++ b/tests/plugins-installed.spec.ts
-@@ -22,18 +22,21 @@ const WEB = plugin({
+@@ -22,6 +22,7 @@
    validation: "builtin",
    source: null,
  });
@@ -3654,11 +3697,10 @@ index 302be1226ab54e272c0c05d01d74a5f41e4fe8ab..2f09706305f774424b453157ede5517d
  const GITHUB = plugin({
    id: "acme.github",
    name: "GitHub",
-   version: "0.4.2",
-   description: "GitHub integration for AoE.",
-   builtin: false,
+@@ -31,10 +32,12 @@
    validation: "community",
    source: "gh:acme/aoe-github",
+   revision: "4f0c2a91d3e8b7c6a5f4e3d2c1b0a9f8e7d6c5b4",
 +  installation_id: GITHUB_INSTALLATION_ID,
  });
  const UPDATE = {
@@ -3668,11 +3710,20 @@ index 302be1226ab54e272c0c05d01d74a5f41e4fe8ab..2f09706305f774424b453157ede5517d
    current: "0.4.2",
    available: "0.5.0",
    needs_update: true,
+@@ -46,6 +49,9 @@
+   await mockSettingsApis(page);
+   await page.route("**/api/plugins", (route) => route.fulfill({ json: { plugins, load_errors: [] } }));
+   await page.route("**/api/plugins/updates", (route) => route.fulfill({ json: { updates: [UPDATE] } }));
++  await page.route("**/api/plugins/acme.github/uninstall", (route) =>
++    route.fulfill({ json: { nix_fallback: false, fallback_available: false, epoch: "boot" } }),
++  );
+   await page.goto("/settings/plugins");
+ }
+ 
 diff --git a/tests/settings-dialog-escape.spec.ts b/tests/settings-dialog-escape.spec.ts
-index 23a4801820f9bbb5dfc0b641e971f8f5a5f4e679..c30b2b3b74e28217b212c214162d0d418e88555f 100644
 --- a/tests/settings-dialog-escape.spec.ts
 +++ b/tests/settings-dialog-escape.spec.ts
-@@ -12,12 +12,16 @@ const EXAMPLE = {
+@@ -12,12 +12,16 @@
    builtin: false,
    validation: "community",
    source: "gh:example/plugin",
@@ -3689,7 +3740,7 @@ index 23a4801820f9bbb5dfc0b641e971f8f5a5f4e679..c30b2b3b74e28217b212c214162d0d41
  test.beforeEach(async ({ page }) => {
    await mockStaticApis(page);
    await mockSettingsApis(page);
-@@ -29,10 +33,535 @@ test.beforeEach(async ({ page }) => {
+@@ -29,10 +33,535 @@
        },
      }),
    );
@@ -4225,7 +4276,7 @@ index 23a4801820f9bbb5dfc0b641e971f8f5a5f4e679..c30b2b3b74e28217b212c214162d0d41
  test("Escape dismisses uninstall without uninstalling or leaving Settings", async ({ page }) => {
    await page.getByTestId("plugin-open-example.plugin").click();
    await page.getByTestId("plugin-uninstall-example.plugin").click();
-@@ -43,12 +572,24 @@ test("Escape dismisses uninstall without uninstalling or leaving Settings", asyn
+@@ -43,12 +572,24 @@
    await expect(dialog).toBeHidden();
    await expect(page).toHaveURL(/\/settings\/plugins\/example\.plugin$/);
    await expect(page.getByTestId("plugin-page-example.plugin")).toBeVisible();
@@ -4251,7 +4302,7 @@ index 23a4801820f9bbb5dfc0b641e971f8f5a5f4e679..c30b2b3b74e28217b212c214162d0d41
  test("Escape closes the palette before the underlying uninstall confirmation", async ({ page }) => {
    await page.getByTestId("plugin-open-example.plugin").click();
    await page.getByTestId("plugin-uninstall-example.plugin").click();
-@@ -63,13 +604,57 @@ test("Escape closes the palette before the underlying uninstall confirmation", a
+@@ -63,13 +604,57 @@
    await expect(palette).toBeHidden();
    await expect(uninstall).toBeVisible();
    await expect(page).toHaveURL(/\/settings\/plugins\/example\.plugin$/);
