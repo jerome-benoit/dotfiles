@@ -263,7 +263,7 @@
  export class Service extends Context.Service<Service, Interface>()("@opencode/SessionInbox") {}
  
  export const make = Effect.fn("SessionInbox.make")(function* () {
-@@ -156,8 +162,30 @@
+@@ -156,8 +162,33 @@
    const serialized = <A, E, R>(sessionID: SessionSchema.ID, effect: Effect.Effect<A, E, R>) =>
      locks.withLock(sessionID)(effect)
  
@@ -280,13 +280,16 @@
 +      return yield* new NotFoundError({ sessionID })
 +  })
 +
-+  const atLocation = <A, E, R>(sessionID: SessionSchema.ID, effect: Effect.Effect<A, E, R>) =>
++  const atLocation = <A, E, R>(
++    sessionID: SessionSchema.ID,
++    effect: Effect.Effect<A, E, R>,
++    lock?: "held",
++  ) =>
 +    Effect.gen(function* () {
 +      const expected = yield* ExpectedLocalLocation
-+      // SessionMove uses the same lock for both idle and running-session moves.
-+      return yield* (expected?.id === sessionID
-+        ? serialized(sessionID, checkLocation(sessionID).pipe(Effect.andThen(effect)))
-+        : effect)
++      if (expected?.id !== sessionID) return yield* effect
++      const checked = checkLocation(sessionID).pipe(Effect.andThen(effect))
++      return yield* (lock === "held" ? checked : serialized(sessionID, checked))
 +    })
 +
    const publishMutation = <A, E, R>(input: PendingRef, effect: Effect.Effect<A, E, R>) =>
@@ -295,7 +298,7 @@
        Effect.asVoid,
        // Bus projectors abort their transaction through the defect channel.
        Effect.catchDefect((defect) => (defect instanceof LifecycleConflict ? Effect.fail(defect) : Effect.die(defect))),
-@@ -231,6 +259,7 @@
+@@ -231,6 +262,7 @@
      readonly sessionID: SessionSchema.ID
      readonly delivery: Delivery
      readonly wake?: boolean
@@ -303,7 +306,7 @@
    }) {
      const wake = input.wake ?? true
      const coalesced = <A>(item: A) =>
-@@ -238,6 +267,8 @@
+@@ -238,6 +270,8 @@
      return yield* serialized(
        input.sessionID,
        Effect.gen(function* () {
@@ -312,7 +315,7 @@
          const exact = yield* find(db, input.id)
          if (exact) {
            if (exact.type === "compaction" && exact.sessionID === input.sessionID) return yield* coalesced(exact)
-@@ -317,6 +348,7 @@
+@@ -317,6 +351,7 @@
    return {
      list: (sessionID: SessionSchema.ID) => list(db, sessionID),
      serialized,
@@ -320,6 +323,16 @@
      promote,
      reconcile,
      admit,
+--- i/packages/core/src/session/move.ts
++++ w/packages/core/src/session/move.ts
+@@ -136,6 +136,7 @@
+         yield* admission.serialized(
+           input.sessionID,
+           Effect.gen(function* () {
++            yield* admission.atLocation(input.sessionID, Effect.void, "held")
+             const latest = yield* get(input.sessionID)
+             // Recover directly when the source cannot run or the Session is idle; active runners retain
+             // their step-boundary handoff. Recheck activity because one can start while the source is probed.
 --- i/packages/core/src/session.ts
 +++ w/packages/core/src/session.ts
 @@ -295,6 +295,7 @@
@@ -488,7 +501,7 @@
    Instance.node,
    SessionTransfer.node,
    SessionAsset.node,
-@@ -255,6 +260,132 @@
+@@ -255,6 +260,135 @@
          ),
          ServerInfo.layer(serviceURLs, Context.get(context, Global.Service).tmp, options.app),
        )
@@ -605,9 +618,12 @@
 +              location.value.directory !== directory
 +            )
 +              return conflict()
-+            // Prompt, inbox, compaction and shell admission take the move lock at their write/start boundary.
++            // Prompt, inbox, compaction, shell and move check location within their admission boundary.
 +            const expected = { id: id.value, directory }
-+            const action = /^\/(?:agent|model|interrupt|synthetic|revert(?:\/stage|\/commit)?)$/.test(match?.[2] ?? "")
++            const lockAction =
++              (request.method === "PATCH" && match?.[2] === undefined && url.pathname.startsWith("/api/session/")) ||
++              /^\/(?:agent|model|interrupt|synthetic|revert(?:\/stage|\/commit)?)$/.test(match?.[2] ?? "")
++            const action = lockAction
 +              ? Effect.gen(function* () {
 +                  const guarded = yield* admission.atLocation(id.value, Effect.exit(effect)).pipe(Effect.option)
 +                  return Option.isSome(guarded) ? yield* guarded.value : conflict()
@@ -621,7 +637,7 @@
        const api = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(
          Layer.provide(handlers.pipe(Layer.provide(services), Layer.provide(Layer.succeed(CorsConfig, options)))),
          Layer.provide(formLocationLayer),
-@@ -266,6 +397,8 @@
+@@ -266,6 +400,8 @@
          HttpRouter.provideRequest(requestServices),
          Layer.merge(defectResponseLayer),
          Layer.merge(RemoteAccess.layer.pipe(Layer.provide(auth))),

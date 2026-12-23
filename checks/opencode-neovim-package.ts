@@ -174,6 +174,32 @@ vim.cmd('qa!')
     location: { directory: project, scope: "local" },
   });
   assert.equal((await fetch(scopeUrl, { headers })).status, 404);
+  const sessionUrl = `${url}/api/session/${encodeURIComponent(id)}`;
+  const destination = join(project, "moved");
+  mkdirSync(destination);
+  const mutation = (suffix: string, method: string, body: object) =>
+    fetch(sessionUrl + suffix, {
+      method,
+      headers: {
+        ...headers,
+        "x-opencode-neovim": "1",
+        "x-opencode-neovim-directory": encodeURIComponent(project),
+      },
+      body: JSON.stringify(body),
+    });
+  const renamed = await mutation("", "PATCH", { title: "Scoped rename" });
+  assert.equal(renamed.status, 204, await renamed.text());
+  const moved = await mutation("/move", "POST", { directory: destination });
+  assert.equal(moved.status, 204, await moved.text());
+  const staleRename = await mutation("", "PATCH", { title: "Old location" });
+  assert.equal(staleRename.status, 409, await staleRename.text());
+  const staleMove = await mutation("/move", "POST", { directory: project });
+  assert.equal(staleMove.status, 409, await staleMove.text());
+  const updated = await fetch(sessionUrl, { headers });
+  assert.equal(updated.status, 200);
+  const { data: session } = await updated.json();
+  assert.equal(session.title, "Scoped rename");
+  assert.equal(session.location.directory, destination);
   const active = await fetch(`${url}/api/__opencode-neovim/active`, {
     headers: { authorization, "x-opencode-neovim": "1" },
   });

@@ -189,7 +189,7 @@ let
         cp ${inputs.opencode}/packages/client/src/solid/connection.ts packages/client/src/solid/
         cp ${inputs.opencode}/packages/client/src/effect/service.ts packages/client/src/effect/
         cp ${inputs.opencode}/packages/cli/src/services/server-connection.ts packages/cli/src/services/
-        cp ${inputs.opencode}/packages/core/src/session/{execution,inbox,session}.ts packages/core/src/session/
+        cp ${inputs.opencode}/packages/core/src/session/{execution,inbox,move,session}.ts packages/core/src/session/
         cp ${inputs.opencode}/packages/core/src/session.ts packages/core/src/
         chmod -R u+w packages/tui/src packages/cli/src packages/server/src packages/client/src packages/core/src
         patch -p1 --fuzz=0 < ${../patches/opencode-neovim-editor-lock.patch}

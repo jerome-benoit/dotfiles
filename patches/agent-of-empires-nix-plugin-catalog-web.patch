@@ -3613,11 +3613,73 @@ index 95673afc7293a4da6e30e51611696e8221ca2d5e..656544b26239c20b0c87e85bb1955704
          "web/src/components/settings/PluginMarketplace.tsx",
          "web/src/components/settings/pluginFlows.ts",
          "web/src/components/settings/PluginModal.tsx"
+diff --git a/tests/plugin-agent-consent.spec.ts b/tests/plugin-agent-consent.spec.ts
+index 8f388cd7aaebb4e1fc2bc7f20cbe15ed55c90804..b56b2e5afbfe6f6b3a21166876f435abf1ca7ad4 100644
+--- a/tests/plugin-agent-consent.spec.ts
++++ b/tests/plugin-agent-consent.spec.ts
+@@ -22,6 +22,8 @@ const common = {
+   fingerprint: "tree",
+ };
+ 
++const INSTALLATION_ID = "example-install-1";
++
+ test("install and update show safe agent declarations before approval", async ({ page }) => {
+   await mockStaticApis(page);
+   await mockSettingsApis(page);
+@@ -38,6 +40,7 @@ test("install and update show safe agent declarations before approval", async ({ p
+             builtin: false,
+             validation: "community",
+             source: "gh:example/plugin",
++            installation_id: INSTALLATION_ID,
+             capabilities: [],
+             ui_contributions: [],
+             granted: true,
+@@ -55,6 +58,7 @@ test("install and update show safe agent declarations before approval", async ({ p
+           {
+             id: "example.plugin",
+             source: "gh:example/plugin",
++            installation_id: INSTALLATION_ID,
+             current: "old",
+             available: "new",
+             needs_update: true,
+diff --git a/tests/plugins-installed.spec.ts b/tests/plugins-installed.spec.ts
+index 302be1226ab54e272c0c05d01d74a5f41e4fe8ab..2f09706305f774424b453157ede5517d6685b44e 100644
+--- a/tests/plugins-installed.spec.ts
++++ b/tests/plugins-installed.spec.ts
+@@ -22,18 +22,21 @@ const WEB = plugin({
+   validation: "builtin",
+   source: null,
+ });
++const GITHUB_INSTALLATION_ID = "github-install-1";
+ const GITHUB = plugin({
+   id: "acme.github",
+   name: "GitHub",
+   version: "0.4.2",
+   description: "GitHub integration for AoE.",
+   builtin: false,
+   validation: "community",
+   source: "gh:acme/aoe-github",
++  installation_id: GITHUB_INSTALLATION_ID,
+ });
+ const UPDATE = {
+   id: "acme.github",
+   source: "gh:acme/aoe-github",
++  installation_id: GITHUB_INSTALLATION_ID,
+   current: "0.4.2",
+   available: "0.5.0",
+   needs_update: true,
 diff --git a/tests/settings-dialog-escape.spec.ts b/tests/settings-dialog-escape.spec.ts
-index 23a4801820f9bbb5dfc0b641e971f8f5a5f4e679..6862bac8bc93952a6d57ef0ff4b8395ab1831d74 100644
+index 23a4801820f9bbb5dfc0b641e971f8f5a5f4e679..c30b2b3b74e28217b212c214162d0d418e88555f 100644
 --- a/tests/settings-dialog-escape.spec.ts
 +++ b/tests/settings-dialog-escape.spec.ts
-@@ -18,6 +18,9 @@ const EXAMPLE = {
+@@ -12,12 +12,16 @@ const EXAMPLE = {
+   builtin: false,
+   validation: "community",
+   source: "gh:example/plugin",
++  installation_id: "example-install-1",
+   capabilities: [],
+   ui_contributions: [],
+   granted: true,
    needs_reapproval: false,
  };
  
@@ -3627,7 +3689,7 @@ index 23a4801820f9bbb5dfc0b641e971f8f5a5f4e679..6862bac8bc93952a6d57ef0ff4b8395a
  test.beforeEach(async ({ page }) => {
    await mockStaticApis(page);
    await mockSettingsApis(page);
-@@ -29,10 +32,534 @@ test.beforeEach(async ({ page }) => {
+@@ -29,10 +33,535 @@ test.beforeEach(async ({ page }) => {
        },
      }),
    );
@@ -3937,7 +3999,8 @@ index 23a4801820f9bbb5dfc0b641e971f8f5a5f4e679..6862bac8bc93952a6d57ef0ff4b8395a
 +  test.beforeEach(async ({ page }) => {
 +    await page.route("**/api/plugins/updates", (route) =>
 +      route.fulfill({ json: { updates: [{
-+        id: EXAMPLE.id, source: EXAMPLE.source, current: "1.0.0", available: "2.0.0", needs_update: true, error: null,
++        id: EXAMPLE.id, source: EXAMPLE.source, installation_id: EXAMPLE.installation_id,
++        current: "1.0.0", available: "2.0.0", needs_update: true, error: null,
 +      }] } }),
 +    );
 +  });
@@ -3990,7 +4053,7 @@ index 23a4801820f9bbb5dfc0b641e971f8f5a5f4e679..6862bac8bc93952a6d57ef0ff4b8395a
 +  });
 +
 +  test("closing a successful update leaves an unrelated missing plugin page in place", async ({ page }) => {
-+    const other = { ...EXAMPLE, id: "other.plugin", name: "Other" };
++    const other = { ...EXAMPLE, id: "other.plugin", name: "Other", installation_id: "other-install-1" };
 +    let removeOther = false;
 +    await page.route("**/api/plugins", (route) => route.fulfill({
 +      json: { plugins: removeOther ? [EXAMPLE] : [EXAMPLE, other], load_errors: [] },
@@ -4162,7 +4225,7 @@ index 23a4801820f9bbb5dfc0b641e971f8f5a5f4e679..6862bac8bc93952a6d57ef0ff4b8395a
  test("Escape dismisses uninstall without uninstalling or leaving Settings", async ({ page }) => {
    await page.getByTestId("plugin-open-example.plugin").click();
    await page.getByTestId("plugin-uninstall-example.plugin").click();
-@@ -43,12 +570,24 @@ test("Escape dismisses uninstall without uninstalling or leaving Settings", asyn
+@@ -43,12 +572,24 @@ test("Escape dismisses uninstall without uninstalling or leaving Settings", asyn
    await expect(dialog).toBeHidden();
    await expect(page).toHaveURL(/\/settings\/plugins\/example\.plugin$/);
    await expect(page.getByTestId("plugin-page-example.plugin")).toBeVisible();
@@ -4188,7 +4251,7 @@ index 23a4801820f9bbb5dfc0b641e971f8f5a5f4e679..6862bac8bc93952a6d57ef0ff4b8395a
  test("Escape closes the palette before the underlying uninstall confirmation", async ({ page }) => {
    await page.getByTestId("plugin-open-example.plugin").click();
    await page.getByTestId("plugin-uninstall-example.plugin").click();
-@@ -63,13 +602,57 @@ test("Escape closes the palette before the underlying uninstall confirmation", a
+@@ -63,13 +604,57 @@ test("Escape closes the palette before the underlying uninstall confirmation", a
    await expect(palette).toBeHidden();
    await expect(uninstall).toBeVisible();
    await expect(page).toHaveURL(/\/settings\/plugins\/example\.plugin$/);
