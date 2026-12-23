@@ -1,4 +1,4 @@
-# base: JuliusBrussee/caveman c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97
+# base: JuliusBrussee/caveman 95227c7c981aa64e97c2398cb3d704e2612fe4b7
 # prerequisites: caveman-nix-managed-install.patch, caveman-nix-registration-paths.patch
 # intent: use one strict Hermes span/scalar/list parser for native and shrink membership, ownership and restoration.
 # upstream: PRs #1565 and #1395 (82cc691f) are in the pin; shared Native/Shrink ownership and lossless restore remain incomplete.

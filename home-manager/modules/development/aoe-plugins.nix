@@ -172,6 +172,7 @@ let
     "agent-of-empires.omp" = { };
     "agent-of-empires.opencode" = { };
     "agent-of-empires.pi" = { };
+    "agent-of-empires.prime-agent" = { };
   }
   // lib.optionalAttrs (system == "aarch64-darwin") {
     "agent-of-empires.reminders" = {

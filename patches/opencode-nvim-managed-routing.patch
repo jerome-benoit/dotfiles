@@ -1,4 +1,4 @@
-# base: NickvanDyke/opencode.nvim c944a699f88c02e6025b1caf275b111595ec19ff
+# base: NickvanDyke/opencode.nvim 538cabf2f94fec9e7113faa641d2109b376f41ef
 # intent: send mentions to the managed client only and subscribe to the endpoint it actually uses.
 # removal: drop when opencode.nvim supports explicit client and endpoint routing scoped to a launch workspace.
 --- i/lua/opencode/editor/init.lua
