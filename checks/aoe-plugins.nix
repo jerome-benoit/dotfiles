@@ -443,8 +443,6 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
             if name == "cron":
                 await setting("jobs", [])
             elif name == "desks":
-                await setting("desk_build", None)
-                await setting("desk_review", None)
                 published = set()
                 while len(published) < 2:
                     message = await receive()

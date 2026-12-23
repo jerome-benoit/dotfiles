@@ -513,11 +513,12 @@ diff --git a/src/components/settings/PluginRow.tsx b/src/components/settings/Plu
    toggleBusy,
    updating,
    onOpen,
-@@ -37,11 +38,18 @@
+@@ -37,11 +38,21 @@
    onUpdate,
    onUninstall,
  }: Props) {
 +  const row = useRef<HTMLDivElement>(null);
++  const openButton = useRef<HTMLButtonElement>(null);
    const repo = githubUrl(plugin.source);
 -  const [row, setRow] = useState<HTMLDivElement | null>(null);
 -  const uninstall = () => onUninstall(row?.querySelector<HTMLElement>('[aria-haspopup="menu"]') ?? null);
@@ -527,7 +528,9 @@ diff --git a/src/components/settings/PluginRow.tsx b/src/components/settings/Plu
 +      ? [{
 +          label: "Uninstall",
 +          onClick: () => {
-+            const opener = row.current?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
++            const opener = repo
++              ? row.current?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')
++              : openButton.current;
 +            if (opener) onUninstall(opener);
 +          },
 +        }]
@@ -535,7 +538,7 @@ diff --git a/src/components/settings/PluginRow.tsx b/src/components/settings/Plu
      ...(repo ? [{ label: "View on GitHub", onClick: () => void window.open(repo, "_blank", "noopener") }] : []),
    ];
    const updateButton = !readOnly && update?.needs_update && (
-@@ -49,7 +57,7 @@
+@@ -49,7 +60,7 @@
        type="button"
        // On a phone it takes its own line under the text, lined up with it.
        className={`${BUTTON_SECONDARY_SM} relative max-md:order-last max-md:ml-8`}
@@ -544,7 +547,7 @@ diff --git a/src/components/settings/PluginRow.tsx b/src/components/settings/Plu
        onClick={onUpdate}
        data-testid={`plugin-update-${plugin.id}`}
      >
-@@ -59,7 +67,7 @@
+@@ -59,7 +70,7 @@
    return (
      // The name's button covers the row, so all of it opens the page while each control keeps its own clicks.
      <div
@@ -553,7 +556,18 @@ diff --git a/src/components/settings/PluginRow.tsx b/src/components/settings/Plu
        className="relative flex items-center gap-3 px-4 py-3 transition-colors max-md:flex-wrap first:rounded-t-[inherit] last:rounded-b-[inherit] hover:bg-surface-700/30"
        data-testid={`plugin-${plugin.id}`}
      >
-@@ -82,7 +90,8 @@
+@@ -72,17 +83,19 @@
+       <div className="min-w-0 flex-1">
+         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+           <button
++            ref={openButton}
+             type="button"
+             className="cursor-pointer text-[15px] md:text-sm font-medium text-text-primary after:absolute after:inset-0"
+             onClick={onOpen}
+             data-testid={`plugin-open-${plugin.id}`}
+           >
+             {plugin.name}
+           </button>
            {!plugin.builtin && (
              <span className="font-mono text-[12px] md:text-meta text-text-dim">{plugin.version}</span>
            )}
@@ -563,7 +577,7 @@ diff --git a/src/components/settings/PluginRow.tsx b/src/components/settings/Plu
              <span className={WARNING_PILL} data-testid={`plugin-needs-approval-${plugin.id}`}>
                needs approval
              </span>
-@@ -108,7 +117,7 @@
+@@ -108,7 +121,7 @@
            <SuggestionSwitch
              label={`Enable ${plugin.name}`}
              checked={plugin.enabled}
@@ -2473,7 +2487,7 @@ diff --git a/src/components/settings/__tests__/PluginsSettings.test.tsx b/src/co
      expect(screen.queryByRole("button", { name: "More for Agent Status Detection" })).toBeNull();
      expect(screen.queryByRole("button", { name: "More for Local" })).toBeNull();
      open.mockRestore();
-@@ -592,14 +1405,319 @@
+@@ -592,14 +1405,338 @@
  
    it("leaves the user where they went while the list was still refreshing", async () => {
      onClosePlugin.mockReset();
@@ -2782,6 +2796,25 @@ diff --git a/src/components/settings/__tests__/PluginsSettings.test.tsx b/src/co
 +    await act(async () => preview.resolve({ kind: "error", message: "Uninstall preview failed." }));
 +    expect(screen.getByRole("alert").textContent).toBe("Uninstall preview failed.");
 +    expect(document.activeElement).toBe(nextFocus);
++  });
++
++  it.each(["cancel", "error"] as const)("returns focus to a local plugin after uninstall %s", async (outcome) => {
++    const plugin = { ...EXAMPLE, source: "local:/tmp/example" };
++    const preview = Promise.withResolvers<
++      { kind: "ok"; plan: PluginUninstallPlan } | { kind: "error"; message: string }
++    >();
++    api.previewPluginUninstall.mockReturnValueOnce(preview.promise);
++    renderWith([STATUS, plugin]);
++    const open = await screen.findByTestId(`plugin-open-${plugin.id}`);
++
++    previewFromRow(plugin);
++    if (outcome === "cancel") {
++      await act(async () => preview.resolve({ kind: "ok", plan: UNINSTALL_PLAN }));
++      await click("plugin-uninstall-cancel");
++    } else {
++      await act(async () => preview.resolve({ kind: "error", message: "Uninstall preview failed." }));
++    }
++    expect(document.activeElement).toBe(open);
 +  });
 +
 +  it("blocks confirmation after a failed preview and allows a fresh preview on retry", async () => {
@@ -3681,7 +3714,7 @@ diff --git a/tests/plugins-installed.spec.ts b/tests/plugins-installed.spec.ts
    await mockSettingsApis(page);
    await page.route("**/api/plugins", (route) => route.fulfill({ json: { plugins, load_errors: [] } }));
    await page.route("**/api/plugins/updates", (route) => route.fulfill({ json: { updates: [UPDATE] } }));
-+  await page.route("**/api/plugins/acme.github/uninstall/preview", (route) =>
++  await page.route("**/api/plugins/acme.github/uninstall", (route) =>
 +    route.fulfill({ json: { nix_fallback: false, fallback_available: false, epoch: "boot" } }),
 +  );
    await page.goto("/settings/plugins");
