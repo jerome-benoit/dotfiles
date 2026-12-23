@@ -32,7 +32,7 @@ diff --git a/src/plugin/update_check.rs b/src/plugin/update_check.rs
  
 +/// Bind the published copy to the exact baseline used to compare updates.
 +/// The lockfile and registry can be observed at different points in a publication.
-+pub(crate) fn installation_id(
++pub fn installation_id(
 +    registry: &PluginRegistry,
 +    plugin: &LoadedPlugin,
 +    locked: Option<&LockedPlugin>,

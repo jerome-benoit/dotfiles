@@ -3911,14 +3911,14 @@ diff --git a/src/plugin/host.rs b/src/plugin/host.rs
 +        let _home = crate::session::test_support::isolate_app_dir();
 +        let fallback = tempfile::tempdir().unwrap();
 +        let id = "acme.fallback";
++        let dir = crate::plugin::plugins_dir().unwrap().join(id);
++        std::fs::create_dir_all(&dir).unwrap();
++        std::fs::write(dir.join("worker.sh"), "exec sleep 600\n").unwrap();
++
++        // The grant records the files present at installation.
 +        install_worker(id, r#"["sh", "worker.sh"]"#);
 +        let registry = crate::plugin::reload_registry();
 +        let manual = registry.get(id).unwrap();
-+        std::fs::write(
-+            manual.dir.as_ref().unwrap().join("worker.sh"),
-+            "exec sleep 600\n",
-+        )
-+        .unwrap();
 +
 +        let host = PluginHost::new(
 +            &crate::session::get_app_dir().unwrap(),
