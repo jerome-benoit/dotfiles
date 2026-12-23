@@ -421,7 +421,7 @@ index 0aafae1f64cba9941081ed44ac6951c921d93595..fc9a342ee17f7bb6b38358aee19c2bb3
          return agent_of_empires::process::exec_frozen_environment();
      }
 diff --git a/src/plugin/agent_integration.rs b/src/plugin/agent_integration.rs
-index d08a44584876f361da300a27982dda19e932a560..2be2864d1d947b5c09c11388b8978171e462172e 100644
+index d08a44584876f361da300a27982dda19e932a560..6ba38e9e4f756f9e676b97e326f6564dda24d327 100644
 --- a/src/plugin/agent_integration.rs
 +++ b/src/plugin/agent_integration.rs
 @@ -27,7 +27,14 @@ fn provider<'a>(
@@ -1045,7 +1045,7 @@ index d08a44584876f361da300a27982dda19e932a560..2be2864d1d947b5c09c11388b8978171
      fn pane_rule_plugins(declarations: &[(&str, &str)]) -> Vec<super::super::LoadedPlugin> {
          declarations
              .iter()
-@@ -5252,6 +5519,286 @@ api_version = 36
+@@ -5252,6 +5519,314 @@ api_version = 36
          }
      }
  
@@ -1105,6 +1105,34 @@ index d08a44584876f361da300a27982dda19e932a560..2be2864d1d947b5c09c11388b8978171
 +            assert_eq!(pane_status("$ ", "π / Task", true), Some(Status::Running));
 +            assert_eq!(pane_status("$ ", "π: Task", true), Some(Status::Idle));
 +            assert_eq!(pane_status("$ ", "π / Task", false), Some(Status::Idle));
++
++            let composer = "╭── π  > GPT-5.6 Sol ─╮\n╰─                   ─╯";
++            for footer in [
++                "⏎ submit · n note · ↑/↓ move · ⇥ next field · ⎋ composer",
++                "↑/↓ highlight · ⏎ choose · n note · ⎋ close",
++            ] {
++                let screen = format!("{footer}\n{composer}");
++                assert_eq!(pane_status(&screen, "π: Task", true), Some(Status::Waiting));
++                assert_eq!(pane_status(&screen, "π: Task", false), Some(Status::Idle));
++
++                let placeholder = format!(
++                    "╭─ Ask ─╮\n│ Select a value │\n╰─────╯\n\
++                     ╭── π  > GPT-5.6 Sol ─╮\n│ {footer} │\n╰─────────────────╯"
++                );
++                assert_eq!(
++                    pane_status(&placeholder, "π: Task", true),
++                    Some(Status::Waiting)
++                );
++
++                let draft = format!("╭── π  > GPT-5.6 Sol ─╮\n│ {footer} │\n╰─ draft ─╯");
++                assert_eq!(pane_status(&draft, "π: Task", true), Some(Status::Idle));
++
++                let resumed = format!("{footer}\n⠋ Working… ⟦esc⟧\n{composer}");
++                assert_eq!(
++                    pane_status(&resumed, "π: Task", true),
++                    Some(Status::Running)
++                );
++            }
 +
 +            let dir = dir_guard::open_instance_dir(&instance.id).unwrap();
 +            let leaf = "integration-agent-of-empires.omp.json";
@@ -11108,6 +11136,112 @@ index c900e78deddb28cf43457b6dc9393802abbda609..a788a3df79921e022d12261fbf584ca1
      if palette_mode {
          theme.downsample_to_palette();
      }
+diff --git a/src/tmux/detect/omp.rs b/src/tmux/detect/omp.rs
+index dd6b64172a14d71ead7ffbcc3f99ab1450ae75b2..25c1a5ba33faf88430d634ace1ebd3ebf57eeac7 100644
+--- a/src/tmux/detect/omp.rs
++++ b/src/tmux/detect/omp.rs
+@@ -547,6 +547,64 @@ fn dialog_footer(lines: &[&str], composer: Composer) -> Option<usize> {
+     })
+ }
+ 
++fn html_form_hint(line: &str) -> bool {
++    if !line.contains('·') {
++        return false;
++    }
++    let mut hints = line
++        .split('·')
++        .map(|hint| key_message(hint).map(str::trim))
++        .peekable();
++    if hints.next_if_eq(&Some("highlight")).is_some() {
++        if hints.next() != Some(Some("choose")) {
++            return false;
++        }
++        hints.next_if_eq(&Some("note"));
++        return hints.next() == Some(Some("close")) && hints.next().is_none();
++    }
++    if !hints.any(|hint| matches!(hint, Some("submit" | "choose" | "next"))) {
++        return false;
++    }
++    hints.next_if_eq(&Some("note"));
++    hints.next() == Some(Some("move"))
++        && hints.next() == Some(Some("next field"))
++        && hints.next() == Some(Some("composer"))
++        && hints.all(|hint| matches!(hint, Some("hide" | "question")))
++}
++
++fn html_form_footer(lines: &[&str], composer: Option<Composer>) -> Option<usize> {
++    let above = composer.map_or(lines.len(), |composer| composer.start);
++    let above = above.checked_sub(1)?;
++    if html_form_hint(lines[above].trim()) {
++        return Some(above);
++    }
++    // OMP can show the form's keys as the empty composer's placeholder.
++    // Require the form card above the composer before reading its input.
++    let composer = composer.filter(|c| !c.clipped && box_bottom(lines[above]))?;
++    let (index, hint) = match composer.body {
++        Body::Box | Body::Rules if composer.start + 1 < composer.end => {
++            (composer.start + 1, rail_body(lines[composer.start + 1]))
++        }
++        Body::Band => (
++            composer.start,
++            lines[composer.start].trim_matches(['╰', '─', '╯', ' ']),
++        ),
++        Body::Prompt | Body::Field | Body::Rail => {
++            let index = if horizontal(lines[composer.start]) {
++                composer.start + 1
++            } else {
++                composer.start
++            };
++            (
++                index,
++                lines[index].trim_start_matches(['❯', '▐', '▎']).trim(),
++            )
++        }
++        _ => return None,
++    };
++    html_form_hint(hint).then_some(index)
++}
++
+ fn mask_composer(lines: &mut [&str], composer: Composer, footer: Option<usize>) {
+     if composer.clipped && footer.is_none() {
+         return;
+@@ -704,6 +762,12 @@ impl<'a> Surface<'a> {
+     fn new(source: &'a str, lines: &mut [&'a str], blank_before: &[bool]) -> Self {
+         let current = find_composer(lines, blank_before, lines.len());
+         let history = current.and_then(|composer| history_footer(lines, composer));
++        let form_footer = if history.is_none() {
++            html_form_footer(lines, current)
++        } else {
++            None
++        };
++        let form = form_footer.map_or_else(Evidence::default, |i| line_evidence(lines, i));
+         let local_history = history.map_or_else(Evidence::default, |i| line_evidence(lines, i));
+         let mut dialog = current
+             .filter(|_| history.is_none())
+@@ -756,7 +820,9 @@ impl<'a> Surface<'a> {
+                 while start > 0 && !blank_before[start] {
+                     start -= 1;
+                 }
+-                if lines[start..end].iter().any(|line| ui_boundary(line)) {
++                if lines[start..end].iter().any(|line| ui_boundary(line))
++                    || form_footer.is_some_and(|footer| (start..end).contains(&footer))
++                {
+                     continue;
+                 }
+                 let text = source_span(source, lines, start, end);
+@@ -850,9 +916,9 @@ impl<'a> Surface<'a> {
+             .map_or_else(Evidence::default, |(i, _)| line_evidence(lines, i));
+         Self {
+             activity,
+-            dialog: dialog.map_or_else(Evidence::default, |(_, footer)| {
+-                line_evidence(lines, footer)
+-            }),
++            dialog: dialog
++                .filter(|(_, footer)| form_footer.is_none_or(|form| *footer > form))
++                .map_or(form, |(_, footer)| line_evidence(lines, footer)),
+             hidden_ask: hidden.map_or_else(Evidence::default, |i| line_evidence(lines, i)),
+             error,
+             legacy_error,
 diff --git a/src/tmux/mod.rs b/src/tmux/mod.rs
 index e851590247a9e494f8c7f5b81c6758cc8590da4b..563d6c89417230d1bae46f5babfd670c848b3d77 100644
 --- a/src/tmux/mod.rs

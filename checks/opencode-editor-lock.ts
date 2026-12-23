@@ -44,11 +44,14 @@ try {
 
 const scopePath = "/api/__opencode-neovim/session/"
 const capabilityPath = "/api/__opencode-neovim/capability"
+const editorActivePath = "/api/__opencode-neovim/active"
+const activePath = "/api/session/active"
 function service(name: string, hostname = "127.0.0.1") {
   const headers = { authorization: `Basic ${btoa(`opencode:${name}`)}` }
   const requests: { path: string; directory: string; authorized: boolean }[] = []
   const locations = new Map<string, { directory: string; scope?: string }>()
   const lookups = new Map<string, () => Response | Promise<Response>>()
+  const active = new Set<string>()
   const streams = new Set<ReadableStreamDefaultController<Uint8Array>>()
   let infoStatus = 200
   let capability: (() => Response | Promise<Response>) | undefined
@@ -68,6 +71,21 @@ function service(name: string, hostname = "127.0.0.1") {
         if (request.headers.get("x-opencode-neovim") !== "1" || request.headers.has("origin") || search)
           return new Response(null, { status: 404 })
         return capability?.() ?? new Response(null, { status: 404 })
+      }
+      if (path === activePath) {
+        return Response.json({ data: Object.fromEntries([...active].map((id) => [id, { type: "running" }])) })
+      }
+      if (path === editorActivePath) {
+        if (request.headers.get("x-opencode-neovim") !== "1" || request.headers.has("origin") || search)
+          return new Response(null, { status: 404 })
+        return Response.json(
+          Object.fromEntries(
+            [...active].flatMap((id) => {
+              const location = locations.get(id)
+              return location?.scope === "local" ? [[id, location.directory]] : []
+            }),
+          ),
+        )
       }
       if (path === "/api/event") {
         let subscription: ReadableStreamDefaultController<Uint8Array>
@@ -108,6 +126,7 @@ function service(name: string, hostname = "127.0.0.1") {
     requests,
     locations,
     lookups,
+    active,
     set capability(handler: () => Response | Promise<Response>) {
       capability = handler
     },
@@ -470,33 +489,79 @@ try {
   }
   const editorLookups = () => first.requests.filter(({ path, directory }) => path.startsWith(scopePath) && directory !== "")
   await until("scoped SSE and per-session lookups", () => existsSync(join(root, "scoped")) && editorLookups().length === 7)
+  const move = (id: string, directory: string, workspaceID?: string) =>
+    first.emit({
+      type: "session.moved",
+      location: { directory: outside },
+      data: { sessionID: id, location: { directory, workspaceID } },
+    })
+  const execute = (fixture: typeof first, id: string, type: "started" | "succeeded" | "interrupted" | "failed") =>
+    fixture.emit({ type: `session.execution.${type}`, data: { sessionID: id } })
   first.locations.set("ses_inside", { directory: project, scope: "local" })
-  first.emit({ type: "session.moved", data: { sessionID: "ses_inside", location: { directory: project } } })
-  await until("local move with classified location", () => existsSync(join(root, "moved-inside")) && editorLookups().length === 8)
-  // The public event can describe the same path even after a session moves to a nonlocal workspace.
+  move("ses_inside", project)
+  await until("local move with recorded location", () => existsSync(join(root, "moved-inside")))
+  // A nonlocal session can use the same path as a local checkout.
   first.locations.set("ses_inside", { directory: join(project, "child"), scope: "nonlocal" })
-  first.emit({ type: "session.moved", data: { sessionID: "ses_inside", location: { directory: join(project, "child") } } })
-  first.emit({ type: "session.execution.failed", data: { sessionID: "ses_inside" } })
+  move("ses_inside", join(project, "child"), "remote")
+  execute(first, "ses_inside", "failed")
   first.emit({ type: "fixture.barrier" })
-  await until("moved session SSE guard", () => existsSync(join(root, "guarded")) && editorLookups().length === 9)
+  await until("moved session SSE guard", () => existsSync(join(root, "guarded")))
+  assert.equal(editorLookups().length, 7, "moves must not look up the latest session location")
 
   const moving = "ses_held_move"
+  first.locations.set(moving, { directory: outside, scope: "local" })
+  first.active.add(moving)
+  execute(first, moving, "started")
+  await until("pre-move lookup held", () => existsSync(join(root, "held-move")))
+  // Both SSE moves are already committed when a GET could run. It would only see the last destination.
   first.locations.set(moving, { directory: join(project, "child"), scope: "local" })
-  first.emit({ type: "session.execution.started", data: { sessionID: moving } })
-  await until("pre-move lookup held", () => existsSync(join(root, "held-move")) && editorLookups().length === 10)
-  first.locations.set(moving, { directory: project, scope: "local" })
-  first.emit({ type: "session.moved", data: { sessionID: moving } })
-  await until(
-    "held start reconciled after move",
-    () => existsSync(join(root, "classified-move")) && editorLookups().length === 11,
-  )
-  first.emit({ type: "session.execution.interrupted", data: { sessionID: moving } })
-  await until("held move returned to idle", () => existsSync(join(root, "idle-after-move")))
+  move(moving, project)
+  move(moving, join(project, "child"))
+  await until("consecutive historical moves and busy snapshot", () => existsSync(join(root, "classified-move")))
+  assert.equal(editorLookups().length, 8, "move destinations must not be resolved with a GET")
+
+  move(moving, outside)
+  first.emit({ type: "fixture.left" })
+  await until("active session left scope", () => existsSync(join(root, "left-active")))
+  move(moving, project)
+  await until("active session reentered scope", () => existsSync(join(root, "reentered-active")))
+
+  move(moving, outside)
+  first.emit({ type: "fixture.left-again" })
+  await until("active session ready for held snapshot", () => existsSync(join(root, "ready-for-held-active")))
+  move(moving, project)
+  await until("stale active move snapshot held", () => existsSync(join(root, "held-active-move")))
+  first.active.delete(moving)
+  execute(first, moving, "interrupted")
+  await until("completion beat the move snapshot", () => existsSync(join(root, "idle-after-move")))
+
+  const older = "ses_older_turn"
+  first.locations.set(older, { directory: project, scope: "local" })
+  execute(first, older, "succeeded")
+  await until("older completion waiting for scope", () => existsSync(join(root, "held-older-turn")))
+  execute(first, moving, "succeeded")
+  await until("newer quickfix won", () => existsSync(join(root, "newer-quickfix")))
+
   first.locations.set("ses_stale", { directory: project, scope: "local" })
-  first.emit({ type: "session.execution.started", data: { sessionID: "ses_stale" } })
-  await until("old stream lookup held", () => existsSync(join(root, "held-stale")) && editorLookups().length === 12)
+  execute(first, "ses_stale", "started")
+  await until("old stream lookup held", () => existsSync(join(root, "held-stale")))
   const wildcard = second.url.replace("127.0.0.1", "0.0.0.0")
   managed.announce({ url: wildcard, authorization: second.headers.authorization })
+  await until("ready for active SSE reattach snapshot", () => existsSync(join(root, "ready-to-reattach")))
+  const [survivor, completed, external, nonlocal] = ["ses_survivor", "ses_completed", "ses_external", "ses_nonlocal"]
+  second.locations.set(survivor, { directory: project, scope: "local" })
+  second.locations.set(completed, { directory: project, scope: "local" })
+  second.locations.set(external, { directory: outside, scope: "local" })
+  second.locations.set(nonlocal, { directory: project, scope: "nonlocal" })
+  for (const id of [survivor, completed, external, nonlocal]) second.active.add(id)
+  writeFileSync(join(root, "reattach"), "")
+  await until("reattached active snapshot held", () => existsSync(join(root, "held-reattach-active")))
+  second.active.delete(completed)
+  execute(second, completed, "interrupted")
+  await until("reattached snapshot restored a running session", () => existsSync(join(root, "restored-active")))
+  second.active.delete(survivor)
+  execute(second, survivor, "interrupted")
+  second.active.clear()
   await until("pinned SSE retry", () => existsSync(join(root, "retried")))
   second.emit({ type: "global.disposed" })
   await until("SSE disposal and reconnect", () => existsSync(join(root, "disposed")))
@@ -534,11 +599,12 @@ try {
   replacement.announce(managedEndpoint(launch.token, wildcard, second.headers))
   await until("verified capability recovery", () => existsSync(join(root, "capability-recovered")))
 
-  const requestsBeforeRevoke = second.requests.length
+  const reconnectRequests = () => second.requests.filter(({ path }) => path !== activePath).length
+  const requestsBeforeRevoke = reconnectRequests()
   replacement.announce({ revoked: true })
   await replacement.ping()
   await until("reconnect handoff revoked", () => existsSync(join(root, "revoked")))
-  assert.equal(second.requests.length, requestsBeforeRevoke, "revoked endpoint must not retry even when reachable")
+  assert.equal(reconnectRequests(), requestsBeforeRevoke, "revoked endpoint must not retry even when reachable")
   replacement.announce(managedEndpoint(launch.token, wildcard, second.headers))
   await until("replacement mention", () => existsSync(join(root, "finished")) && replacement.mentions().length > 0)
   assert.deepEqual(managed.mentions().map((message) => message.params?.filePath), [note, note])
@@ -551,7 +617,10 @@ try {
   assert.equal(unrelated.requests.length, 0)
   for (const request of [...first.requests, ...second.requests]) {
     assert.ok(request.authorized, "managed request lacked endpoint authentication")
-    assert.ok(!request.path.startsWith("/api/session/"), "public session reads cannot classify scope")
+    assert.ok(
+      request.path === activePath || !request.path.startsWith("/api/session/"),
+      "public session reads cannot classify scope",
+    )
     if (request.directory === "" && request.path.startsWith(scopePath)) continue
     assert.equal(request.directory, join(root, "project"))
   }

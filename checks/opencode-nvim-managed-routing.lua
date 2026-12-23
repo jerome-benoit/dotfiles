@@ -56,9 +56,11 @@ local function run()
   local Server = require("opencode.server")
   local Promise = require("opencode.promise")
   local request = Server.request
+  local request_diff = Server.get_diff
   local holds = {
     ["/api/__opencode-neovim/session/ses_stale"] = "held-stale",
     ["/api/__opencode-neovim/session/ses_held_move"] = "held-move",
+    ["/api/__opencode-neovim/session/ses_older_turn"] = "held-older-turn",
   }
   local release = {}
   function Server:request(path, ...)
@@ -168,21 +170,79 @@ local function run()
     }),
     vim.inspect(types)
   )
+  local function saw(kind, id)
+    for _, event in ipairs(events) do
+      if event.type == kind and (not id or event.data.sessionID == id) then
+        return true
+      end
+    end
+  end
+
+  local first_move = #events + 1
   publish("guarded", true)
-  until_true("move did not classify the held session at its destination", function()
-    local event = events[#events]
-    return event.type == "session.moved" and event.data.sessionID == "ses_held_move"
+  until_true("consecutive moves did not restore active status", function()
+    return #events > first_move and status.statusline() == "󱜙"
   end)
-  assert(events[#events].location.directory == project, "held move must publish only the verified destination")
-  assert(status.statusline() == "󱜙", "a pending start must make the session busy after an in-scope move")
+  local moving = "ses_held_move"
+  for i, directory in ipairs({ project, project .. "/child" }) do
+    local event = events[first_move + i - 1]
+    assert(event.type == "session.moved" and event.data.sessionID == moving)
+    assert(event.location.directory == directory, "each move must publish its historical destination")
+  end
   local before_move_release = #events
   assert(release["held-move"])()
   assert(#events == before_move_release, "the old location lookup must not publish the held start")
   publish("classified-move", true)
-  until_true("interruption did not clear the held session's busy state", function()
-    return status.statusline() == idle_status
+
+  until_true("active session remained busy outside scope", function()
+    return saw("fixture.left") and status.statusline() == idle_status
   end)
+  publish("left-active", true)
+  until_true("scope reentry did not restore the already active session", function()
+    return status.statusline() == "󱜙"
+  end)
+  publish("reentered-active", true)
+
+  until_true("second exit did not clear the active state", function()
+    return saw("fixture.left-again") and status.statusline() == idle_status
+  end)
+  holds["/api/session/active"] = "held-active-move"
+  publish("ready-for-held-active", true)
+  until_true("interruption did not arrive before the move snapshot", function()
+    return saw("session.execution.interrupted", moving)
+  end)
+  assert(release["held-active-move"])()
+  assert(status.statusline() == idle_status, "a held move snapshot must not resurrect a completed session")
+
+  local quickfix = require("opencode.quickfix")
+  local resolve_diff
+  local diff = { { file = "note", patch = "@@ -1 +1 @@\n-before\n+after" } }
+  local newer_diff
+  local stale_diff = false
+  function Server:get_diff(id)
+    assert(id == moving or id == "ses_older_turn")
+    if id == "ses_older_turn" then
+      stale_diff = true
+    end
+    return Promise.new(function(resolve)
+      newer_diff = resolve
+    end)
+  end
+  vim.cmd.runtime("plugin/quickfix.lua")
   publish("idle-after-move", true)
+  until_true("the newer completion did not request quickfix", function()
+    return newer_diff ~= nil
+  end)
+  local previous_list = vim.fn.getqflist({ id = 0 }).id
+  newer_diff(diff)
+  local newer_list = vim.fn.getqflist({ id = 0 }).id
+  assert(newer_list ~= previous_list, "the newer completion must populate quickfix")
+  assert(release["held-older-turn"])()
+  assert(saw("session.execution.succeeded", "ses_older_turn"), "other listeners must still get the older completion")
+  assert(not stale_diff and vim.fn.getqflist({ id = 0 }).id == newer_list, "older completion must not eclipse quickfix")
+  vim.api.nvim_clear_autocmds({ group = "OpencodeQuickfix" })
+  Server.get_diff = request_diff
+  publish("newer-quickfix", true)
 
   vim.api.nvim_set_current_dir(outside)
   until_true("SSE did not switch to the new managed endpoint", function()
@@ -193,9 +253,20 @@ local function run()
   assert(#events == before_stale, "a session lookup from an old stream must not dispatch")
   assert(status.statusline() == idle_status, "a session lookup from an old stream must not set status")
   local before_retry = connection.current()
+  publish("ready-to-reattach", true)
+  until_true("driver did not set the reattach snapshot", function()
+    return vim.uv.fs_stat(root .. "/reattach") ~= nil
+  end)
+  holds["/api/__opencode-neovim/active"] = "held-reattach-active"
   connection.retry_now()
-  until_true("SSE retry did not reuse the new endpoint", function()
-    return attached(second) and connection.current() ~= before_retry
+  until_true("SSE retry did not receive the completion on the new stream", function()
+    return attached(second) and connection.current() ~= before_retry and saw("session.execution.interrupted", "ses_completed")
+  end)
+  assert(release["held-reattach-active"])()
+  assert(status.statusline() == "󱜙", "reattach must restore active status without another execution start")
+  publish("restored-active", true)
+  until_true("snapshot restored a completed or out-of-scope session", function()
+    return saw("session.execution.interrupted", "ses_survivor") and status.statusline() == idle_status
   end)
   local before_disposal = connection.current()
   publish("retried", true)
@@ -249,15 +320,12 @@ local function run()
     return vim.uv.fs_stat(root .. "/accepted") ~= nil
   end)
 
-  local quickfix = require("opencode.quickfix")
-  local resolve_diff
   function Server:get_diff()
     return Promise.new(function(resolve)
       resolve_diff = resolve
     end)
   end
   local finished = { type = "session.execution.succeeded", data = { sessionID = "ses_turn" } }
-  local diff = { { file = "note", patch = "@@ -1 +1 @@\n-before\n+after" } }
 
   local old_server = assert(connection.current())
   local old_list = vim.fn.getqflist({ id = 0 }).id

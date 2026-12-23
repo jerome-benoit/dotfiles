@@ -227,7 +227,7 @@
  import { schemaErrorLayer } from "./middleware/schema-error"
  import { defectResponseLayer } from "./middleware/defect-response"
  import { ServerPairing } from "./pairing"
-@@ -255,6 +256,63 @@
+@@ -255,6 +256,83 @@
          ),
          ServerInfo.layer(serviceURLs, Context.get(context, Global.Service).tmp, options.app),
        )
@@ -285,13 +285,33 @@
 +              )
 +            }),
 +          )
-+          return Layer.merge(capability, editorScope)
++          const editorActive = HttpRouter.add("GET", "/api/__opencode-neovim/active", (request) =>
++            Effect.gen(function* () {
++              const rejection = yield* guard(request)
++              if (rejection) return rejection
++              const active = yield* session.active
++              const locations: Record<string, string> = {}
++              yield* Effect.forEach(
++                active,
++                (id) =>
++                  session.get(id).pipe(
++                    Effect.map(({ location }) => {
++                      if (location.workspaceID === undefined) locations[id] = location.directory
++                    }),
++                    Effect.catchTag("Session.NotFoundError", () => Effect.void),
++                  ),
++                { discard: true },
++              )
++              return HttpServerResponse.jsonUnsafe(locations, noStore)
++            }),
++          )
++          return Layer.mergeAll(capability, editorScope, editorActive)
 +        }),
 +      ).pipe(Layer.provide(auth))
        const api = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(
          Layer.provide(handlers.pipe(Layer.provide(services), Layer.provide(Layer.succeed(CorsConfig, options)))),
          Layer.provide(formLocationLayer),
-@@ -266,6 +324,7 @@
+@@ -266,6 +344,7 @@
          HttpRouter.provideRequest(requestServices),
          Layer.merge(defectResponseLayer),
          Layer.merge(RemoteAccess.layer.pipe(Layer.provide(auth))),

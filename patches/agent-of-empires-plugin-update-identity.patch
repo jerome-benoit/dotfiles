@@ -1,0 +1,219 @@
+# base: agent-of-empires/agent-of-empires 7ab46219107fb0ba47458356511e975f86bb0e62
+# prerequisites: apply agent-of-empires-nix-plugin-catalog.patch first.
+# intent: bind dashboard update checks to the installed copy and the baseline the daemon checked.
+# removal: drop with the dashboard update identity changes once upstream binds checks to the installed copy.
+diff --git i/src/plugin/update_check.rs w/src/plugin/update_check.rs
+index 62924d37d2f35705e7ed6e12eccafeba345c34c2..826fad24dc058d158e6e132eafc7b47100fb719b 100644
+--- i/src/plugin/update_check.rs
++++ w/src/plugin/update_check.rs
+@@ -5,6 +5,7 @@ use serde::Serialize;
+ use super::fetch::FetchedPlugin;
+ use super::install::ReservedNamespaceRefusal;
+ use super::lockfile::{LockedPlugin, Lockfile};
++use super::registry::{LoadedPlugin, PluginRegistry};
+ use super::source::PluginSource;
+ use crate::update::is_newer_version;
+ 
+@@ -12,6 +13,8 @@ use crate::update::is_newer_version;
+ pub struct UpdateStatus {
+     pub id: String,
+     pub source: String,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub installation_id: Option<String>,
+     pub current: String,
+     pub available: Option<String>,
+     pub needs_update: bool,
+@@ -21,6 +24,29 @@ pub struct UpdateStatus {
+ struct Target<'a> {
+     id: &'a str,
+     source: &'a str,
++    installation_id: Option<String>,
++}
++
++/// Bind the published copy to the exact baseline used to compare updates.
++/// The lockfile and registry can be observed at different points in a publication.
++pub(super) fn installation_id(
++    registry: &PluginRegistry,
++    plugin: &LoadedPlugin,
++    locked: Option<&LockedPlugin>,
++) -> Option<String> {
++    plugin.source.as_ref()?;
++    let generation = registry.worker_generation(plugin)?;
++    let manifest = &plugin.manifest_hash;
++    Some(match locked {
++        Some(locked) => {
++            let commit = locked.resolved_commit.as_deref().unwrap_or_default();
++            format!(
++                "{generation}:{manifest}:{commit}:{}:{}",
++                locked.tree_hash, locked.version,
++            )
++        }
++        None => format!("{generation}:{manifest}"),
++    })
+ }
+ 
+ pub async fn outdated() -> Vec<UpdateStatus> {
+@@ -37,33 +63,33 @@ pub async fn outdated_from_registry(registry: &super::PluginRegistry) -> Vec<Upd
+         let Some(source) = plugin.source.as_deref() else {
+             continue;
+         };
++        let locked = lock.as_ref().map(|lock| lock.get(plugin.id()));
+         let target = Target {
+             id: plugin.id(),
+             source,
++            installation_id: installation_id(registry, plugin, locked.ok().flatten()),
+         };
+-        out.push(check_one(&target, lock.as_ref()).await);
++        out.push(check_one(target, locked).await);
+     }
+     out.sort_by(|a, b| a.id.cmp(&b.id));
+     out
+ }
+ 
+-async fn check_one(target: &Target<'_>, lock: Result<&Lockfile, &anyhow::Error>) -> UpdateStatus {
++async fn check_one(
++    target: Target<'_>,
++    locked: Result<Option<&LockedPlugin>, &anyhow::Error>,
++) -> UpdateStatus {
+     if let Err(error) = super::nix_catalog::require_mutable(target.id) {
+         return failure(target, error.to_string());
+     }
+-    let lock = match lock {
+-        Ok(lock) => lock,
++    let locked = match locked {
++        Ok(Some(locked)) => locked,
++        Ok(None) => {
++            let message = format!("no lockfile entry for {}; reinstall to record one", target.id);
++            return failure(target, message);
++        }
+         Err(e) => return failure(target, format!("reading plugins.lock: {e:#}")),
+     };
+-    let Some(locked) = lock.get(target.id) else {
+-        return failure(
+-            target,
+-            format!(
+-                "no lockfile entry for {}; reinstall to record one",
+-                target.id
+-            ),
+-        );
+-    };
+ 
+     let source = PluginSource::parse(target.source);
+     // A branch-tracked plugin reports commits on both sides; every other source
+@@ -78,7 +104,7 @@ async fn check_one(target: &Target<'_>, lock: Result<&Lockfile, &anyhow::Error>)
+         _ => locked.version.clone(),
+     };
+     let available = match source {
+-        Ok(source @ PluginSource::Github { .. }) => github_available(target, &source, locked).await,
++        Ok(source @ PluginSource::Github { .. }) => github_available(&target, &source, locked).await,
+         Ok(PluginSource::Local(path)) => local_available(&path, locked).await,
+         Err(e) => Err(format!("unparseable source {:?}: {e:#}", target.source)),
+     };
+@@ -86,6 +112,7 @@ async fn check_one(target: &Target<'_>, lock: Result<&Lockfile, &anyhow::Error>)
+         Ok(available) => UpdateStatus {
+             id: target.id.to_owned(),
+             source: target.source.to_owned(),
++            installation_id: target.installation_id,
+             current,
+             needs_update: available.is_some(),
+             available,
+@@ -95,11 +122,12 @@ async fn check_one(target: &Target<'_>, lock: Result<&Lockfile, &anyhow::Error>)
+     }
+ }
+ 
+-fn failure(target: &Target<'_>, msg: String) -> UpdateStatus {
++fn failure(target: Target<'_>, msg: String) -> UpdateStatus {
+     tracing::warn!(target: "plugin.install", plugin = %target.id, error = %msg, "plugin update check failed");
+     UpdateStatus {
+         id: target.id.to_owned(),
+         source: target.source.to_owned(),
++        installation_id: target.installation_id,
+         current: String::new(),
+         available: None,
+         needs_update: false,
+@@ -292,10 +320,11 @@ mod tests {
+         let target = Target {
+             id: "p",
+             source: "gh:o/r",
++            installation_id: None,
+         };
+         let cause =
+             anyhow::anyhow!("clone https://user:hunter2@example.com/o/r failed token=hunter2");
+-        let status = check_one(&target, Err(&cause)).await;
++        let status = check_one(target, Err(&cause)).await;
+         let error = status.error.unwrap();
+         assert!(!error.contains("hunter2"), "{error}");
+         assert!(error.contains("reading plugins.lock"), "{error}");
+diff --git i/src/plugin/view.rs w/src/plugin/view.rs
+index 1d1b785995fb722b78ed928eee8ead684c4c7026..3b9fa75dcc80ceb228ba34f62c4eec6500321ca1 100644
+--- i/src/plugin/view.rs
++++ w/src/plugin/view.rs
+@@ -3,6 +3,7 @@
+ use aoe_plugin_api::{UiContribution, UiSlot};
+ use serde::Serialize;
+ 
++use super::lockfile::Lockfile;
+ use super::registry::{LoadedPlugin, PluginRegistry};
+ use super::ui_state::{TerminalPage, TerminalPageState};
+ use crate::session::Config;
+@@ -30,6 +31,15 @@ pub struct PluginView {
+     pub needs_reapproval: bool,
+ }
+ 
++#[derive(Serialize)]
++pub struct DashboardPluginView {
++    #[serde(flatten)]
++    plugin: PluginView,
++    /// Opaque identity of the installation an update check would use.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    installation_id: Option<String>,
++}
++
+ #[derive(Debug, Clone, Serialize)]
+ pub struct UiContributionView {
+     pub slot: String,
+@@ -82,6 +92,20 @@ impl PluginRegistry {
+             plugin.view(nix_grant_hash)
+         })
+     }
++
++    pub fn dashboard_views(&self) -> impl ExactSizeIterator<Item = DashboardPluginView> + '_ {
++        let lock = Lockfile::load().ok();
++        self.views()
++            .zip(self.all())
++            .map(move |(view, plugin)| DashboardPluginView {
++                plugin: view,
++                installation_id: super::update_check::installation_id(
++                    self,
++                    plugin,
++                    lock.as_ref().and_then(|lock| lock.get(plugin.id())),
++                ),
++            })
++    }
+ }
+ 
+ impl LoadedPlugin {
+diff --git i/src/server/api/plugins.rs w/src/server/api/plugins.rs
+index da9509117e4a89b38f5eacfed31a0c7be30cd93f..9441d7787bf090ef3e206e34969aa8edc810ec9b 100644
+--- i/src/server/api/plugins.rs
++++ w/src/server/api/plugins.rs
+@@ -145,7 +145,7 @@ pub async fn list_plugins(State(state): State<std::sync::Arc<AppState>>) -> Resp
+     let result = tokio::task::spawn_blocking(|| {
+         let registry = plugin::registry();
+         json!({
+-            "plugins": registry.views().collect::<Vec<_>>(),
++            "plugins": registry.dashboard_views().collect::<Vec<_>>(),
+             "load_errors": registry.load_errors(),
+         })
+     })
+diff --git a/src/tui/dialogs/plugin_manager.rs b/src/tui/dialogs/plugin_manager.rs
+--- a/src/tui/dialogs/plugin_manager.rs
++++ b/src/tui/dialogs/plugin_manager.rs
+@@ -2751,6 +2751,7 @@
+         let status = UpdateStatus {
+             id: row.id.clone(),
+             source: row.source.clone().unwrap(),
++            installation_id: None,
+             current: row.version.clone(),
+             available: Some("2.0.0".into()),
+             needs_update: true,

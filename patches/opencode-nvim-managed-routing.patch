@@ -274,7 +274,19 @@
      vim.notify(no_tui_message(), vim.log.levels.ERROR, { title = "opencode" })
 --- i/lua/opencode/quickfix.lua
 +++ w/lua/opencode/quickfix.lua
-@@ -246,27 +246,32 @@ function M.on_event(event, server)
+@@ -238,35 +238,49 @@
+   return nil
+ end
+ 
++local latest_arrival = 0
++
+ ---Fetch and populate the turn list when a session finishes.
+ ---@param event opencode.server.Event
+ ---@param server? opencode.server.Server
+-function M.on_event(event, server)
++---@param arrival? integer
++function M.on_event(event, server, arrival)
+   local session_id = finished_session(event)
    if not session_id then
      return
    end
@@ -288,6 +300,12 @@
    if not server then
      return
    end
++  if arrival then
++    if arrival <= latest_arrival then
++      return
++    end
++    latest_arrival = arrival
++  end
 +  local directory = type(event.location) == "table" and event.location.directory or nil
 +  if type(directory) ~= "string" or directory == "" then
 +    directory = server.private_endpoint and server.private_endpoint.directory or vim.fn.getcwd()
@@ -316,17 +334,37 @@
      end)
 --- i/lua/opencode/server/connection.lua
 +++ w/lua/opencode/server/connection.lua
-@@ -185,6 +185,131 @@
+@@ -172,12 +172,14 @@
+ ---Dispatch an SSE payload as an `OpencodeEvent:<type>` User autocmd.
+ ---@param response opencode.server.Event
+ ---@param srv opencode.server.Server
+-local function emit(response, srv)
++---@param arrival? integer
++local function emit(response, srv, arrival)
+   ---@type opencode.server.EventPayload
+   local payload = {
+     event = response,
+     -- Can't pass metatable through here, so listeners need to reconstruct the server object if they want to use its methods
+     url = srv.url,
++    arrival = arrival,
+   }
+   vim.api.nvim_exec_autocmds("User", {
+     pattern = "OpencodeEvent:" .. response.type,
+@@ -185,6 +187,203 @@
    })
  end
  
-+---Resolve locationless session events once per session on this stream. No lookup
-+---may dispatch into a new stream, and a session move invalidates its old scope.
++local managed_arrival = 0
++
++---Resolve locationless events on this stream, but route moves from their recorded destination.
 +local function managed_dispatch(stream)
 +  local srv = stream.server
 +  local managed = require("opencode.managed")
++  local status = require("opencode.status")
 +  local sessions = {}
 +  local pending = {}
++  local refreshing = {}
++  local snapshot_touched
 +
 +  local function is_current()
 +    return not stream.closed and active_stream == stream
@@ -339,17 +377,74 @@
 +  end
 +
 +  local function in_workspace(target)
-+    return target.scope == "local" and managed.owns(target.directory)
++    return target and target.scope == "local" and managed.owns(target.directory)
 +  end
 +
-+  local function emit_at(response, target)
++  local function emit_at(response, target, arrival)
 +    response.location = { directory = target.directory }
-+    emit(response, srv)
++    emit(response, srv, arrival)
++  end
++
++  local function restore_active()
++    local touched = {}
++    snapshot_touched = touched
++    srv
++      :request("/api/__opencode-neovim/active", "GET")
++      :next(function(result)
++        if not is_current() or type(result) ~= "table" then
++          return
++        end
++        for id, directory in pairs(result) do
++          if
++            not touched[id]
++            and type(id) == "string"
++            and type(directory) == "string"
++            and is_absolute(directory)
++            and managed.owns(directory)
++          then
++            status.mark_busy(id)
++          end
++        end
++      end)
++      :finally(function()
++        if snapshot_touched == touched then
++          snapshot_touched = nil
++        end
++      end)
++      :catch(function() end)
++  end
++
++  local function restore_moved_session(id)
++    local ticket = {}
++    refreshing[id] = ticket
++    -- The destination is already known. The public snapshot is only for execution state.
++    srv
++      :request("/api/session/active", "GET")
++      :next(function(result)
++        if not is_current() or refreshing[id] ~= ticket then
++          return
++        end
++        local active = type(result) == "table" and result.data
++        local execution = type(active) == "table" and active[id]
++        if type(execution) == "table" and execution.type == "running" then
++          status.mark_busy(id)
++        end
++      end)
++      :finally(function()
++        if refreshing[id] == ticket then
++          refreshing[id] = nil
++        end
++      end)
++      :catch(function() end)
 +  end
 +
 +  return function(response)
 +    local kind = response.type
-+    if kind == "server.connected" or kind == "global.disposed" or kind == "server.instance.disposed" then
++    if kind == "server.connected" then
++      restore_active()
++      emit(response, srv)
++      return
++    elseif kind == "global.disposed" or kind == "server.instance.disposed" then
 +      emit(response, srv)
 +      return
 +    end
@@ -370,37 +465,62 @@
 +      return
 +    end
 +
-+    local moving = kind == "session.moved"
-+    if kind == "session.created" then
-+      sessions[id], pending[id] = nil, nil
-+    elseif moving then
-+      sessions[id] = nil
-+    end
-+    local target = sessions[id]
-+    if kind == "session.deleted" then
-+      sessions[id], pending[id] = nil, nil
-+      if not target then
-+        require("opencode.status").forget(id)
-+        return
++    managed_arrival = managed_arrival + 1
++    local arrival = managed_arrival
++    if status.tracks(kind) or kind == "session.created" then
++      refreshing[id] = nil
++      if snapshot_touched then
++        snapshot_touched[id] = true
 +      end
++    end
++
++    local target = sessions[id]
++    if kind == "session.moved" then
++      local destination = location(data.location)
++      local moved = destination and {
++        directory = destination.directory,
++        scope = destination.workspaceID == nil and "local" or "nonlocal",
++      }
++      local inside = in_workspace(moved)
++      local continuous = inside and in_workspace(target)
++      if snapshot_touched and not continuous then
++        snapshot_touched[id] = true
++      end
++      sessions[id], pending[id] = moved, nil
++      if inside then
++        if not continuous then
++          restore_moved_session(id)
++        end
++        emit_at(response, moved, arrival)
++      else
++        refreshing[id] = nil
++        status.forget(id)
++      end
++      return
++    elseif kind == "session.created" then
++      sessions[id], pending[id], target = nil, nil, nil
++    elseif kind == "session.deleted" then
++      sessions[id], pending[id] = nil, nil
++      status.forget(id)
++      if in_workspace(target) then
++        emit_at(response, target, arrival)
++      end
++      return
 +    end
 +    if target then
 +      if in_workspace(target) then
-+        emit_at(response, target)
++        emit_at(response, target, arrival)
 +      end
 +      return
 +    end
 +
-+    local previous = pending[id]
-+    if previous and not moving then
-+      previous.events[#previous.events + 1] = response
++    local queued = { response = response, arrival = arrival }
++    local queue = pending[id]
++    if queue then
++      queue[#queue + 1] = queued
 +      return
 +    end
-+    local events = previous and previous.events or {}
-+    local before_move = #events
-+    events[before_move + 1] = response
-+    -- A move starts a fresh classification, invalidating any earlier result.
-+    local queue = { events = events }
++    queue = { queued }
 +    pending[id] = queue
 +    ---@diagnostic disable-next-line: deprecated
 +    srv
@@ -414,32 +534,18 @@
 +        if resolved and (resolved.scope == "local" or resolved.scope == "nonlocal") then
 +          sessions[id] = resolved
 +          if in_workspace(resolved) then
-+            -- Preserve held execution transitions without replaying old-location events to consumers.
-+            if before_move > 0 then
-+              local status = require("opencode.status")
-+              for i = 1, before_move do
-+                status.update(events[i])
-+              end
-+            end
-+            for i = before_move + 1, #events do
++            for _, item in ipairs(queue) do
 +              if not is_current() or sessions[id] ~= resolved then
 +                return
 +              end
-+              emit_at(events[i], resolved)
++              emit_at(item.response, resolved, item.arrival)
 +            end
-+            return
 +          end
-+        end
-+        if moving then
-+          require("opencode.status").forget(id)
 +        end
 +      end)
 +      :catch(function()
 +        if is_current() and pending[id] == queue then
 +          pending[id] = nil
-+          if moving then
-+            require("opencode.status").forget(id)
-+          end
 +        end
 +      end)
 +  end
@@ -448,7 +554,7 @@
  ---Subscribe to a server's SSE stream and dispatch autocmds for received events.
  ---@param srv opencode.server.Server
  ---@return Promise<opencode.server.Server> resolves on the `server.connected` event.
-@@ -206,6 +331,7 @@
+@@ -206,6 +405,7 @@
        job_id = nil,
      }
      active_stream = stream
@@ -456,7 +562,7 @@
      arm_heartbeat(stream)
  
      stream.job_id = srv:curl(
-@@ -231,7 +357,9 @@
+@@ -231,7 +431,9 @@
            handle_stream_loss(stream, response.type)
          end
  
@@ -467,7 +573,7 @@
            emit(response, srv)
          end
        end,
-@@ -306,8 +434,13 @@
+@@ -306,8 +508,13 @@
      schedule_retry()
    end
  
@@ -483,7 +589,7 @@
      :next(function(srv)
        if not is_current() or not active then
          fail()
-@@ -394,6 +527,13 @@
+@@ -394,6 +601,13 @@
    reattach("OpenCode SSE reconnected")
  end
  
@@ -507,7 +613,14 @@
  ---@field version string
  local Server = {}
  Server.__index = Server
-@@ -39,18 +40,29 @@
+@@ -33,24 +34,36 @@
+ ---@class opencode.server.EventPayload
+ ---@field event opencode.server.Event
+ ---@field url string
++---@field arrival? integer Order on the managed SSE stream before asynchronous scope resolution.
+ 
+ ---Attempt to connect to an OpenCode server and fetch its details.
+ ---Rejects if the info request fails — the last line of defense against false-positive server discovery.
  ---
  ---@param url string
  ---@param password? string
@@ -539,7 +652,7 @@
    end)
  end
  
-@@ -61,6 +73,7 @@
+@@ -61,6 +74,7 @@
  ---@field directory? string
  ---@field persistent? boolean
  ---@field on_heartbeat? fun()
@@ -547,7 +660,7 @@
  
  ---@param path string
  ---@param method opencode.server.HttpMethod
-@@ -71,6 +84,7 @@
+@@ -71,6 +85,7 @@
  ---@return number job_id
  function Server:curl(path, method, body, on_success, on_error, opts)
    local url = self.url .. path
@@ -555,7 +668,7 @@
    opts = opts or {}
  
    local cmd = {
-@@ -89,7 +103,15 @@
+@@ -89,7 +104,15 @@
      "-N",
    }
  
@@ -572,7 +685,7 @@
      -- We can always send credentials; servers with no auth set just ignore them
      table.insert(cmd, "--user")
      table.insert(cmd, "opencode:" .. self.password)
-@@ -98,7 +120,7 @@
+@@ -98,7 +121,7 @@
    -- OpenCode v2 routes instance requests by directory. Without it, a shared
    -- service answers for its own ambient cwd instead of Neovim's project.
    -- Note OpenCode will resolve closest matches, like walking up parent directories.
@@ -581,7 +694,7 @@
    if directory and directory ~= "" then
      table.insert(cmd, "-H")
      ---@diagnostic disable-next-line: deprecated
-@@ -110,6 +132,10 @@
+@@ -110,6 +133,10 @@
      table.insert(cmd, opts.max_time or 2)
    end
  
@@ -592,7 +705,7 @@
    if body ~= nil then
      -- `vim.fn.json_encode({})` encodes an empty table as `[]`, but the API expects `{}`.
      table.insert(cmd, "-d")
-@@ -130,6 +156,10 @@
+@@ -130,6 +157,10 @@
              on_success(result)
            end
          else
@@ -603,7 +716,7 @@
            local error_message = "Failed to decode response from "
              .. url
              .. "\nResponse: "
-@@ -143,7 +173,7 @@
+@@ -143,7 +174,7 @@
    end
  
    local stderr_lines = {}
@@ -612,7 +725,7 @@
      on_stdout = function(_, data)
        if not data then
          return
-@@ -166,7 +196,7 @@
+@@ -166,7 +197,7 @@
        end
      end,
      on_stderr = function(_, data)
@@ -621,7 +734,7 @@
          for _, line in ipairs(data) do
            if line ~= "" then
              table.insert(stderr_lines, line)
-@@ -176,6 +206,10 @@
+@@ -176,6 +207,10 @@
      end,
      on_exit = function(_, code)
        if code == 0 then
@@ -632,7 +745,7 @@
          if #response_buffer > 0 then
            process_response_buffer()
          elseif on_success then
-@@ -185,6 +219,10 @@
+@@ -185,6 +220,10 @@
            end)
          end
        else
@@ -643,7 +756,7 @@
          local response_message = #response_buffer > 0 and table.concat(response_buffer, "\n") or nil
          local stderr_message = #stderr_lines > 0 and table.concat(stderr_lines, "") or nil
          local status
-@@ -205,6 +243,11 @@
+@@ -205,6 +244,11 @@
        end
      end,
    })
@@ -657,7 +770,24 @@
  ---Issue a request and resolve with the decoded response body.
 --- i/lua/opencode/status.lua
 +++ w/lua/opencode/status.lua
-@@ -69,6 +69,11 @@ function M.update(event)
+@@ -56,6 +56,16 @@
+   ["session.archived"] = false,
+ }
+ 
++---Whether an event supersedes an execution snapshot for its session.
++function M.tracks(event_type)
++  return SESSION_STATUS[event_type] ~= nil
++end
++
++---Restore the active state without replaying an execution start event.
++function M.mark_busy(session_id)
++  statuses[session_id] = "busy"
++end
++
+ ---@param event opencode.server.Event
+ function M.update(event)
+   local status = SESSION_STATUS[event.type]
+@@ -69,6 +79,11 @@
    end
  end
  
@@ -671,7 +801,7 @@
    statuses = {}
 --- i/plugin/editor.lua
 +++ w/plugin/editor.lua
-@@ -28,10 +28,14 @@ vim.schedule(function()
+@@ -28,10 +28,14 @@
    -- Attach on the initialize request, not notifications/initialized: the TUI
    -- validates serverInfo before sending that notification, so don't depend on it.
    editor.on("initialize", function()
@@ -689,3 +819,18 @@
        require("opencode.server.connection").disconnect()
      end
    end)
+--- i/plugin/quickfix.lua
++++ w/plugin/quickfix.lua
+@@ -9,9 +9,9 @@
+     if not require("opencode.config").opts.quickfix.enabled then
+       return
+     end
+-    ---@type opencode.server.Event
+-    local event = args.data.event
+-    require("opencode.quickfix").on_event(event)
++    ---@type opencode.server.EventPayload
++    local payload = args.data
++    require("opencode.quickfix").on_event(payload.event, nil, payload.arrival)
+   end,
+   desc = "Populate the OpenCode turn quickfix list",
+ })
