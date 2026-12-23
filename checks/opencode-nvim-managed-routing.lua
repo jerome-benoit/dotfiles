@@ -207,6 +207,43 @@ local function run()
   until_true("driver did not receive the final mention", function()
     return vim.uv.fs_stat(root .. "/accepted") ~= nil
   end)
+
+  local quickfix = require("opencode.quickfix")
+  local resolve_diff
+  function Server:get_diff()
+    return Promise.new(function(resolve)
+      resolve_diff = resolve
+    end)
+  end
+  local finished = { type = "session.execution.succeeded", data = { sessionID = "ses_turn" } }
+  local diff = { { file = "note", patch = "@@ -1 +1 @@\n-before\n+after" } }
+
+  local old_server = assert(connection.current())
+  local old_list = vim.fn.getqflist({ id = 0 }).id
+  quickfix.on_event(finished)
+  local release_old_diff = assert(resolve_diff)
+
+  -- Pair in a different workspace through the same daemon.
+  vim.api.nvim_set_current_dir(outside)
+  managed.bind({}, {
+    launch = managed.begin(outside),
+    url = old_server.url,
+    authorization = old_server.private_endpoint.authorization,
+  })
+  until_true("SSE did not attach for the new workspace", function()
+    return attached(old_server.url) and connection.current() ~= old_server
+  end)
+
+  -- No newer turn has requested a diff; only the pairing change can discard this result.
+  release_old_diff(diff)
+  assert(vim.fn.getqflist({ id = 0 }).id == old_list, "a turn diff from the old workspace must not populate quickfix")
+
+  resolve_diff = nil
+  quickfix.on_event(finished)
+  assert(resolve_diff)(diff)
+  local list = vim.fn.getqflist({ id = 0, items = 0 })
+  assert(list.id ~= old_list and #list.items == 1, "the current workspace turn must populate quickfix")
+  assert(vim.api.nvim_buf_get_name(list.items[1].bufnr) == external_file, "the quickfix hunk must use the current workspace")
 end
 
 local ok, err = xpcall(run, debug.traceback)

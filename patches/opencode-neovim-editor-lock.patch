@@ -23,6 +23,15 @@
      const requestedDirectory = Option.getOrUndefined(input.directory)
      const requestedServer = Option.getOrUndefined(input.server)
      if (requestedDirectory !== undefined) {
+@@ -49,7 +62,7 @@
+     const server = yield* ServerConnection.resolve({
+       server: requestedServer,
+       standalone: input.standalone,
+-      mismatch: "replace",
++      mismatch: launch ? "preserve" : "replace",
+       onStart: (reason, previousVersion) => {
+         Queue.offerUnsafe(serviceStarts, { reason, previousVersion })
+         if (reason === "version-mismatch" && preflight.begin(previousVersion)) return
 @@ -116,6 +129,7 @@
          channel,
          highlights: OPENCODE_HIGHLIGHTS,
@@ -31,6 +40,169 @@
        server: {
          endpoint: server.endpoint,
          storageKey:
+--- i/packages/cli/src/services/server-connection.ts
++++ w/packages/cli/src/services/server-connection.ts
+@@ -1,4 +1,4 @@
+-import { Service, type Endpoint, type EnsureOptions } from "@opencode/client/effect/service"
++import { Service, type Endpoint, type EnsureOptions, type EffectEnsureOptions } from "@opencode/client/effect/service"
+ import { ClientError, isUnauthorizedError, OpenCode } from "@opencode/client/promise"
+ import { OPENCODE_VERSION } from "../version"
+ import { Effect, Option, Redacted } from "effect"
+@@ -11,10 +11,10 @@
+ export type Args = {
+   readonly server?: string
+   readonly standalone?: boolean
+-  readonly mismatch?: "replace" | "ignore" | "error"
++  readonly mismatch?: "replace" | "ignore" | "error" | "preserve"
+   /** Start the background service when none is running. When false, use a standalone server instead. */
+   readonly autostart?: boolean
+   readonly onStart?: EnsureOptions["onStart"]
+ }
+ 
+ export type Resolved = {
+@@ -53,19 +53,21 @@
+   }
+ 
+   const mismatch = args.mismatch ?? "ignore"
+-  const options = yield* ServiceConfig.options({ checkVersion: mismatch !== "ignore" })
++  const preserveIncumbent = mismatch === "preserve"
++  const options = yield* ServiceConfig.options({ checkVersion: mismatch !== "ignore" && !preserveIncumbent })
++  const lifecycle = { ...options, preserveIncumbent }
+   if (args.autostart === false) {
+     const endpoint = yield* Service.discover({ ...options, version: undefined })
+     if (!endpoint) return { endpoint: yield* start(), standalone: true } satisfies Resolved
+-    return { endpoint, service: managedService(options) } satisfies Resolved
++    return { endpoint, service: managedService(lifecycle) } satisfies Resolved
+   }
+   return {
+-    endpoint: yield* resolveManaged({ ...options, onStart: args.onStart }, mismatch),
+-    service: managedService(options),
++    endpoint: yield* resolveManaged({ ...lifecycle, onStart: args.onStart }, mismatch),
++    service: managedService(lifecycle),
+   } satisfies Resolved
+ })
+ 
+-function managedService(options: EnsureOptions) {
++function managedService(options: EffectEnsureOptions) {
+   const reconnectOptions = { ...options, version: undefined }
+   return {
+     reconnect: () => Service.ensure(reconnectOptions),
+@@ -86,9 +88,13 @@
+   yield* Effect.tryPromise(() => client.experimental.persistentPty.shutdown())
+ })
+ 
+-const resolveManaged = Effect.fnUntraced(function* (options: EnsureOptions, mismatch: NonNullable<Args["mismatch"]>) {
++const resolveManaged = Effect.fnUntraced(function* (
++  options: EffectEnsureOptions,
++  mismatch: NonNullable<Args["mismatch"]>,
++) {
+   if (mismatch === "replace") return yield* Service.ensure(options)
+-  if (mismatch === "ignore") return yield* Service.ensure({ ...options, version: undefined })
++  if (mismatch === "ignore" || mismatch === "preserve")
++    return yield* Service.ensure({ ...options, version: undefined })
+ 
+   const compatible = yield* Service.discover(options)
+   if (compatible !== undefined) return compatible
+--- i/packages/client/src/effect/service.ts
++++ w/packages/client/src/effect/service.ts
+@@ -11,6 +11,11 @@
+ /** Contents of the local service registration file. */
+ export type Info = typeof Info.Type
+ 
++export type EffectEnsureOptions = EnsureOptions & {
++  /** Do not replace or recover an existing live registration. */
++  readonly preserveIncumbent?: boolean
++}
++
+ // Find, start, and stop the local opencode background service.
+ //
+ // The service daemon advertises itself through a registration file in the
+@@ -46,7 +51,7 @@
+ // version-mismatched one, and otherwise spawns small contenders until a server
+ // becomes discoverable. A contender is never killed merely for slow startup.
+ /** Ensure a healthy, compatible local service is running. */
+-export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOptions = {}) {
++export const ensure = Effect.fn("service.ensure")(function* (options: EffectEnsureOptions = {}) {
+   const timing = ensureTiming(options)
+   const pool = contenderPool(timing)
+   let timeouts: { readonly info: Info; readonly count: number } | undefined
+@@ -72,7 +77,21 @@
+     const registration = yield* registered(options.file, timing.requestTimeout)
+     const info = registration.info
+     const service = registration.service
+-    if (registration.timedOut && info !== undefined) {
++    if (options.preserveIncumbent && info !== undefined && service === undefined) {
++      const alive = yield* Effect.sync(() => {
++        try {
++          process.kill(info.pid, 0)
++          return true
++        } catch (error) {
++          return (error as NodeJS.ErrnoException).code !== "ESRCH"
++        }
++      })
++      if (alive)
++        return yield* Effect.fail(
++          new Error("Cannot verify the running OpenCode daemon. Restart it explicitly, then retry."),
++        )
++    }
++    if (!options.preserveIncumbent && registration.timedOut && info !== undefined) {
+       timeouts = {
+         info,
+         count: timeouts !== undefined && same(timeouts.info, info) ? timeouts.count + 1 : 1,
+@@ -96,6 +115,8 @@
+         return Option.some(service)
+       }
+       if (decision._tag === "replace") {
++        if (options.preserveIncumbent)
++          return yield* Effect.fail(new Error("OpenCode daemon version mismatch. Restart it explicitly, then retry."))
+         yield* announce("version-mismatch", service.version)
+         if (service.state !== "ready")
+           yield* Effect.logWarning("Background service is not ready; replacement cannot preserve persistent terminals")
+--- i/packages/client/src/solid/connection.ts
++++ w/packages/client/src/solid/connection.ts
+@@ -15,6 +15,8 @@
+ 
+ export type ClientConnectionOptions = {
+   readonly reconnect?: (signal: AbortSignal) => Promise<OpenCodeClient>
++  /** Do not retry the last endpoint until reconnect has accepted it. */
++  readonly requireReconnect?: boolean
+   readonly onEvent: (event: OpenCodeEvent) => void
+   readonly flushInterval?: number
+   readonly reconnectDelay?: number
+@@ -165,15 +167,25 @@
+       setConnection({ status: "reconnecting", attempt, error: message })
+ 
+       if (options.reconnect) {
+-        const next = await options.reconnect(controller.signal).catch((error) => {
+-          if (!controller.signal.aborted)
+-            options.log?.info?.("server resolution failed", { attempt, error: errorMessage(error) })
+-        })
+-        if (abort.signal.aborted || controller.signal.aborted || !started || generation !== active) return
+-        if (next) {
+-          api = next
+-          if (attempt === 1) continue
++        let next: OpenCodeClient | void
++        for (;;) {
++          next = await options.reconnect(controller.signal).catch((error) => {
++            if (controller.signal.aborted) return
++            const message = errorMessage(error)
++            options.log?.info?.("server resolution failed", { attempt, error: message })
++            if (options.requireReconnect) setConnection({ error: message })
++          })
++          if (abort.signal.aborted || controller.signal.aborted || !started || generation !== active) return
++          if (next || !options.requireReconnect) break
++          // A rejected endpoint may still serve events at the old URL. Resolve again, never fall back to it.
++          forced = false
++          await wait(reconnectDelay, controller.signal)
++          if (abort.signal.aborted || controller.signal.aborted || !started || generation !== active) return
+         }
++        if (next) {
++          api = next
++          if (attempt === 1) continue
++        }
+       }
+       // A deliberate resync already knows the old socket is gone; reconnect without backing off.
+       if (forced) {
 --- i/packages/server/src/routes.ts
 +++ w/packages/server/src/routes.ts
 @@ -53,9 +53,10 @@
@@ -39,7 +211,7 @@
  import { FileWatch } from "@opencode/core/filesystem/file-watch"
 -import { HttpEffect, HttpRouter, UrlParams } from "effect/http"
 +import { isIP } from "node:net"
-+import { HttpEffect, HttpRouter, HttpServerResponse, UrlParams } from "effect/http"
++import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse, UrlParams } from "effect/http"
  import { HttpApiBuilder } from "effect/http-api"
 -import { Context, Effect, Layer, Option } from "effect"
 +import { Context, Effect, Layer, Option, Schema } from "effect"
@@ -55,20 +227,19 @@
  import { schemaErrorLayer } from "./middleware/schema-error"
  import { defectResponseLayer } from "./middleware/defect-response"
  import { ServerPairing } from "./pairing"
-@@ -255,6 +256,51 @@
+@@ -255,6 +256,63 @@
          ),
          ServerInfo.layer(serviceURLs, Context.get(context, Global.Service).tmp, options.app),
        )
 +      const session = Context.get(context, Session.Service)
-+      // Public Session.Info omits workspace identity. Give the local editor only the classification it needs.
-+      const editorScope = Layer.unwrap(
-+        Effect.map(ServerAuth.Config, (config) =>
-+          HttpRouter.add("GET", "/api/__opencode-neovim/session/:sessionID", (request) =>
++      const isLoopback = (value: Option.Option<string>) => {
++        const address = Option.getOrUndefined(value)?.replace(/^::ffff:/, "")
++        return address === "::1" || (address !== undefined && isIP(address) === 4 && address.startsWith("127."))
++      }
++      const editorRoutes = Layer.unwrap(
++        Effect.map(ServerAuth.Config, (config) => {
++          const guard = (request: HttpServerRequest.HttpServerRequest) =>
 +            Effect.gen(function* () {
-+              const isLoopback = (value: Option.Option<string>) => {
-+                const address = Option.getOrUndefined(value)?.replace(/^::ffff:/, "")
-+                return address === "::1" || (address !== undefined && isIP(address) === 4 && address.startsWith("127."))
-+              }
 +              if (
 +                !isLoopback(request.peerAddress) ||
 +                !isLoopback(request.remoteAddress) ||
@@ -82,6 +253,18 @@
 +                (!(yield* authorizedRequest(request, config)) || (yield* pairedRequest(request, config)))
 +              )
 +                return unauthorizedResponse(request)
++            })
++          const noStore = { headers: { "Cache-Control": "no-store" } }
++          const capability = HttpRouter.add("GET", "/api/__opencode-neovim/capability", (request) =>
++            Effect.map(guard(request), (rejection) =>
++              rejection ?? HttpServerResponse.jsonUnsafe({ editorPairing: 1 }, noStore),
++            ),
++          )
++          // Public Session.Info omits workspace identity. Give the local editor only the classification it needs.
++          const editorScope = HttpRouter.add("GET", "/api/__opencode-neovim/session/:sessionID", (request) =>
++            Effect.gen(function* () {
++              const rejection = yield* guard(request)
++              if (rejection) return rejection
 +              const { sessionID } = yield* HttpRouter.params
 +              const id = Schema.decodeUnknownOption(Session.ID)(sessionID)
 +              if (Option.isNone(id)) return HttpServerResponse.empty({ status: 404 })
@@ -95,23 +278,24 @@
 +                        scope: location.workspaceID === undefined ? "local" : "nonlocal",
 +                      },
 +                    },
-+                    { headers: { "Cache-Control": "no-store" } },
++                    noStore,
 +                  ),
 +                ),
 +                Effect.catchTag("Session.NotFoundError", () => Effect.succeed(HttpServerResponse.empty({ status: 404 }))),
 +              )
 +            }),
-+          ),
-+        ),
++          )
++          return Layer.merge(capability, editorScope)
++        }),
 +      ).pipe(Layer.provide(auth))
        const api = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(
          Layer.provide(handlers.pipe(Layer.provide(services), Layer.provide(Layer.succeed(CorsConfig, options)))),
          Layer.provide(formLocationLayer),
-@@ -266,6 +312,7 @@
+@@ -266,6 +324,7 @@
          HttpRouter.provideRequest(requestServices),
          Layer.merge(defectResponseLayer),
          Layer.merge(RemoteAccess.layer.pipe(Layer.provide(auth))),
-+        Layer.merge(editorScope),
++        Layer.merge(editorRoutes),
          Layer.provideMerge(services),
          // MCP server names are path parameters, and clients name servers longer than find-my-way's default 100 characters.
          Layer.provideMerge(
@@ -123,7 +307,7 @@
  import { PluginRouteMissing } from "./component/plugin-route-missing"
 -import { EditorContextProvider } from "./context/editor"
 +import { EditorContextProvider, useEditorContext, type ManagedEditorLock } from "./context/editor"
-+import { managedCommandHandler } from "./editor-lock"
++import { managedCommandHandler, managedEndpoint, requireManagedEditorPairing } from "./editor-lock"
  import { useEvent } from "./context/event"
  import { ClientProvider, useClient } from "./context/client"
  import { StartupLoading } from "./component/startup-loading"
@@ -135,7 +319,51 @@
    server: {
      endpoint: Endpoint
      storageKey?: string
-@@ -427,7 +429,7 @@
+@@ -224,6 +226,16 @@
+     terminalSuspend: process.platform !== "win32",
+   })
+   const headers = Service.headers(input.server.endpoint)
++  const launch = input.editorLock?.launch
++  const verifyPairing = launch
++    ? (url: string, headers: Record<string, string> | undefined, signal: AbortSignal) =>
++        requireManagedEditorPairing(managedEndpoint(launch, url, headers), signal)
++    : undefined
++  if (verifyPairing)
++    yield* Effect.tryPromise({
++      try: (signal) => verifyPairing(input.server.endpoint.url, headers, signal),
++      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
++    })
+   const options = {
+     baseUrl: input.server.endpoint.url,
+     headers,
+@@ -239,14 +251,15 @@
+   const mediaDirectory = path.join(global.cache, "media")
+   const handoff = input.terminalHandoff ? yield* Effect.promise(input.terminalHandoff) : undefined
+   const managed = input.server.service
+-  const service = managed
++  const service = managed || verifyPairing
+     ? {
+         reconnect: async (signal: AbortSignal) => {
+-          const endpoint = await managed.reconnect(signal)
++          const endpoint = managed ? await managed.reconnect(signal) : input.server.endpoint
+           const next = { baseUrl: endpoint.url, headers: Service.headers(endpoint), fetch: noTimeoutFetch }
++          if (verifyPairing) await verifyPairing(endpoint.url, next.headers, signal)
+           return { api: OpenCode.make(next), url: endpoint.url, headers: next.headers }
+         },
+-        restart: managed.restart,
++        restart: managed?.restart,
+       }
+     : undefined
+   const exit = {
+@@ -408,6 +421,7 @@
+                                               url={input.server.endpoint.url}
+                                               headers={headers}
+                                               service={service}
++                                              requireReconnect={verifyPairing !== undefined}
+                                               reconnectDelay={input.reconnectDelay}
+                                             >
+                                               <PermissionProvider>
+@@ -427,7 +441,7 @@
                                                                  <FrecencyProvider>
                                                                    <PromptHistoryProvider>
                                                                      <PromptRefProvider>
@@ -144,7 +372,7 @@
                                                                          <AttentionProvider>
                                                                            <UpdateNotificationProvider
                                                                              updater={input.updater}
-@@ -438,7 +440,11 @@
+@@ -438,7 +452,12 @@
                                                                                    packages={input.packages}
                                                                                    directories={pluginDirectories}
                                                                                  >
@@ -153,20 +381,21 @@
 +                                                                                    managedCommands={
 +                                                                                      input.editorLock?.commands
 +                                                                                    }
++                                                                                    managedPairing={verifyPairing !== undefined}
 +                                                                                  />
                                                                                  </PluginProvider>
                                                                                </MediaProvider>
                                                                              </PanelProvider>
-@@ -493,7 +499,7 @@
+@@ -493,7 +512,7 @@
    })
  })
  
 -function App() {
-+function App(props: { managedCommands?: string }) {
++function App(props: { managedCommands?: string; managedPairing: boolean }) {
    const app = useTuiApp()
    const startup = useTuiStartup()
    const config = useConfig()
-@@ -520,6 +526,38 @@
+@@ -520,6 +539,38 @@
    const plugins = usePlugin()
    const clipboard = useClipboard()
    const terminalEnvironment = useTuiTerminalEnvironment()
@@ -205,21 +434,62 @@
    let paletteTimer: ReturnType<typeof setTimeout> | undefined
    let disposed = false
    // OpenTUI draws Markdown prose natively, so the first thought or code fence would start the tree-sitter worker
+@@ -1547,7 +1598,10 @@
+       </Show>
+       <Show when={showReconnecting()}>
+-        <Reconnecting managed={client.restart !== undefined} />
++        <Reconnecting
++          managed={client.restart !== undefined}
++          error={props.managedPairing ? client.connection.error() : undefined}
++        />
+       </Show>
+       <MediaHost />
+       <MigrationOverlay />
+       <Toast />
+--- i/packages/tui/src/component/reconnecting.tsx
++++ w/packages/tui/src/component/reconnecting.tsx
+@@ -2,7 +2,7 @@
+ import { useTheme } from "../context/theme"
+ import { Spinner } from "./spinner"
+ 
+-export function Reconnecting(props: { managed?: boolean }) {
++export function Reconnecting(props: { managed?: boolean; error?: string }) {
+   const theme = useTheme()
+ 
+   return (
+@@ -28,11 +28,12 @@
+         paddingRight={2}
+         gap={1}
+       >
+-        <Spinner color={theme.text.base}>{props.managed ? "Restarting service…" : "Connection lost…"}</Spinner>
++        <Spinner color={theme.text.base}>
++          {props.managed && !props.error ? "Restarting service…" : "Connection lost…"}
++        </Spinner>
+         <text fg={theme.text.muted}>
+-          {props.managed
+-            ? "Your session will resume automatically."
+-            : "Reconnecting to the server automatically."}
++          {props.error ??
++            (props.managed ? "Your session will resume automatically." : "Reconnecting to the server automatically.")}
+         </text>
+       </box>
+     </box>
 --- i/packages/tui/src/component/prompt/autocomplete.tsx
 +++ w/packages/tui/src/component/prompt/autocomplete.tsx
 @@ -92,6 +92,7 @@
  export function Autocomplete(props: {
    value: string
    sessionID?: string
-+  acceptsEditorMention: () => boolean
++  editorMentionMode: () => "normal" | "shell" | undefined
    argumentAutocomplete?: (command: KeymapCommand) => "directory" | undefined
    directoryOptions?: (query: string) => AutocompleteOption[]
    setPrompt: (input: (prompt: PromptInfo) => void) => void
-@@ -914,7 +915,9 @@
+@@ -914,7 +915,10 @@
  
    onMount(() => {
      const unsubscribeMention = editor.onMention((mention) => {
-+      if (!editor.allowsMentionInComposer(props.sessionID, props.acceptsEditorMention)) return false
++      const accepted = editor.mentionComposerStatus(props.sessionID, props.editorMentionMode)
++      if (accepted !== true) return accepted
        insertFileMention(mention)
 +      return true
      })
@@ -267,11 +537,13 @@
  
        // Optimistic create: the data layer mints the ID client-side and admits
        // a local session record synchronously, so the navigation below happens
-@@ -2196,6 +2205,7 @@
+@@ -2196,6 +2205,9 @@
        </box>
        <Autocomplete
          sessionID={props.sessionID}
-+        acceptsEditorMention={() => !!input && !input.isDestroyed && !disabled() && props.visible !== false}
++        editorMentionMode={() =>
++          input && !input.isDestroyed && !disabled() && props.visible !== false ? store.mode : undefined
++        }
          argumentAutocomplete={(command) => (command.id === "session.cd" ? "directory" : undefined)}
          directoryOptions={(query): AutocompleteOption[] => {
            if (query !== "") return []
@@ -286,7 +558,24 @@
  import { createSimpleContext } from "./helper"
  import { createMediaCache } from "../util/media"
  import { useLog } from "./log"
-@@ -30,9 +30,8 @@
+@@ -8,7 +8,7 @@
+ 
+ type ManagedService = {
+   reconnect: (signal: AbortSignal) => Promise<{ api: OpenCodeClient; url?: string; headers?: Record<string, string> }>
+-  restart: () => Promise<void>
++  restart?: () => Promise<void>
+ }
+ 
+ type ClientEventMap = { [Type in OpenCodeEvent["type"]]: Extract<OpenCodeEvent, { type: Type }> }
+@@ -24,6 +24,7 @@
+     url?: string
+     headers?: Record<string, string>
+     service?: ManagedService
++    requireReconnect?: boolean
+     reconnectDelay?: number
+   }) => {
+     const log = useLog({ component: "client" })
+@@ -30,19 +31,19 @@
      const service = props.service
      const events = createGlobalEmitter<ClientEventMap>()
      let api = props.api
@@ -298,7 +587,9 @@
      const media = createMediaCache(() => api)
  
      const connection = createClientConnection(api, {
-@@ -41,8 +40,8 @@
++      requireReconnect: props.requireReconnect,
+       reconnectDelay: props.reconnectDelay,
+       reconnect: service
          ? async (signal) => {
              const next = await service.reconnect(signal)
              api = next.api
@@ -309,7 +600,7 @@
              if (url) persistentPty = createPersistentPtyClient(api, { url })
              return api
            }
-@@ -61,11 +60,12 @@
+@@ -61,11 +62,12 @@
        get api() {
          return api
        },
@@ -326,7 +617,7 @@
          if (!persistentPty) throw new Error("Persistent terminal server endpoint is unavailable")
 --- i/packages/tui/src/context/editor.ts
 +++ w/packages/tui/src/context/editor.ts
-@@ -1,10 +1,23 @@
+@@ -1,10 +1,24 @@
 -import { onCleanup, onMount } from "solid-js"
 +import { createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
  import { createStore } from "solid-js/store"
@@ -337,6 +628,7 @@
  import { editorIntegration } from "../editor"
 +import {
 +  deliverManagedMention,
++  managedMentionComposer,
 +  managedEditorScope,
 +  managedEndpoint,
 +  managedSessionLocation,
@@ -351,7 +643,7 @@
  
  const MCP_PROTOCOL_VERSION = "2025-11-25"
  
-@@ -109,17 +122,99 @@
+@@ -109,17 +123,102 @@
    selection?(directory: string): Promise<unknown>
  }>
  
@@ -421,7 +713,10 @@
 +            return managedEditorScope(
 +              paths.cwd,
 +              () => route.data,
-+              () => (handoff().url ? prompt.current?.homeSubmissionLocation() : undefined),
++              () =>
++                handoff().url && client.connection.status() === "connected"
++                  ? prompt.current?.homeSubmissionLocation()
++                  : undefined,
 +              (id) => {
 +                const current = lookup
 +                if (
@@ -450,11 +745,11 @@
 +    const zedTerminal =
 +      !managed && (process.env.ZED_TERM === "true" || process.env.TERM_PROGRAM?.toLowerCase() === "zed")
 +    let reportedDisconnect = false
-+    const mentionListeners = new Set<(mention: EditorMention) => boolean | void>()
++    const mentionListeners = new Set<(mention: EditorMention) => boolean | string | void>()
      const WebSocketImpl = props.WebSocketImpl ?? WebSocket
      const [store, setStore] = createStore<{
        status: "disabled" | "connecting" | "connected"
-@@ -164,17 +259,30 @@
+@@ -164,17 +263,30 @@
        socket.send(JSON.stringify({ jsonrpc: "2.0", ...payload }))
      }
  
@@ -486,7 +781,7 @@
          if (!zedTerminal) {
            setStore("status", "disabled")
            scheduleReconnect()
-@@ -221,15 +329,18 @@
+@@ -221,15 +333,18 @@
          }
  
          attempt = 0
@@ -505,7 +800,7 @@
          const message = parseMessage(event.data)
          if (!message) return
  
-@@ -239,7 +350,25 @@
+@@ -239,7 +354,25 @@
            return
          }
  
@@ -532,7 +827,7 @@
          if (Option.isSome(mention)) {
            mentionListeners.forEach((listener) => listener(mention.value))
            return
-@@ -268,6 +397,13 @@
+@@ -268,6 +401,13 @@
          pending.clear()
          if (closed) return
  
@@ -546,7 +841,7 @@
          setStore("status", "connecting")
          scheduleReconnect()
        })
-@@ -291,7 +427,7 @@
+@@ -291,7 +431,7 @@
        const resolved = nextDirectory || paths.cwd
        const sameDirectory = directory === resolved
        clearSelectionForReconnect({ resetZedSelectionKey: !sameDirectory })
@@ -555,7 +850,7 @@
  
        directory = resolved
        attempt = 0
-@@ -309,6 +445,7 @@
+@@ -309,6 +449,7 @@
      }
  
      onMount(() => {
@@ -563,13 +858,13 @@
        connect()
  
        onCleanup(() => {
-@@ -319,8 +456,12 @@
+@@ -319,8 +460,12 @@
      })
  
      return {
 +      managedCommandScope: scope ? () => (managedConnection ? scope.check() : "unavailable") : undefined,
-+      allowsMentionInComposer(sessionID: string | undefined, ready: () => boolean) {
-+        return !managed || Boolean(scope?.isActiveComposer(sessionID) && ready())
++      mentionComposerStatus(sessionID: string | undefined, mode: () => "normal" | "shell" | undefined) {
++        return !managed || managedMentionComposer(scope?.isActiveComposer(sessionID) === true, mode)
 +      },
        enabled() {
 -        return Boolean(resolveEditorConnection(directory, port, editor.connection) || (zedTerminal && editor.selection))
@@ -577,12 +872,12 @@
        },
        connected() {
          return store.status === "connected"
-@@ -344,7 +485,7 @@
+@@ -344,7 +489,7 @@
          if (!store.selection) return "none"
          return store.selectionSent ? "sent" : "pending"
        },
 -      onMention(listener: (mention: EditorMention) => void) {
-+      onMention(listener: (mention: EditorMention) => boolean | void) {
++      onMention(listener: (mention: EditorMention) => boolean | string | void) {
          mentionListeners.add(listener)
          return () => mentionListeners.delete(listener)
        },
@@ -598,7 +893,8 @@
      open,
 --- /dev/null
 +++ w/packages/tui/src/editor-lock.ts
-@@ -0,0 +1,243 @@
+@@ -0,0 +1,289 @@
++import { lookup } from "node:dns"
 +import { existsSync, readFileSync, realpathSync } from "node:fs"
 +import { get, type IncomingMessage } from "node:http"
 +import { isIP } from "node:net"
@@ -712,15 +1008,23 @@
 +  }
 +}
 +
++export function managedMentionComposer(active: boolean, mode: () => "normal" | "shell" | undefined) {
++  if (!active) return false
++  const current = mode()
++  return current === "shell" ? "OpenCode cannot insert a file mention in shell mode." : current === "normal"
++}
++
 +export function deliverManagedMention<M extends { filePath: string }>(
 +  mention: M,
 +  check: (file: string) => ScopeCheck,
-+  listeners: Iterable<(mention: M) => boolean | void>,
++  listeners: Iterable<(mention: M) => boolean | string | void>,
 +) {
 +  const rejection = scopeRejection(check(mention.filePath), "mention")
 +  if (rejection) return rejection
 +  for (const listener of listeners) {
-+    if (listener(mention)) return
++    const result = listener(mention)
++    if (result === true) return
++    if (typeof result === "string") return result
 +  }
 +  return "OpenCode mention was not inserted: no active composer is available."
 +}
@@ -743,6 +1047,27 @@
 +  return { launch, url: `http://${host}${port === 80 ? "" : `:${port}`}`, authorization }
 +}
 +
++const capabilityPath = "/api/__opencode-neovim/capability"
++const unsupportedPairing =
++  "OpenCode server does not support Neovim pairing. Restart the daemon with the updated OpenCode package, then retry."
++
++export async function requireManagedEditorPairing(endpoint: ManagedEndpoint, signal: AbortSignal): Promise<void> {
++  signal.throwIfAborted()
++  if (!endpoint.url) throw new Error("Neovim pairing requires a loopback OpenCode HTTP server.")
++  let response: Awaited<ReturnType<typeof privateRequest>>
++  try {
++    response = await privateRequest(endpoint, endpoint.url + capabilityPath, signal)
++  } catch (cause) {
++    signal.throwIfAborted()
++    throw new Error("Cannot verify Neovim pairing. Check that the OpenCode daemon is running, then retry.", { cause })
++  }
++  signal.throwIfAborted()
++  if (response.status === 401 || response.status === 403)
++    throw new Error("OpenCode server rejected Neovim pairing authentication. Check the server password, then retry.")
++  if (response.status !== 200 || !isRecord(response.body) || response.body.editorPairing !== 1)
++    throw new Error(unsupportedPairing)
++}
++
 +export async function managedSessionLocation(
 +  endpoint: ManagedEndpoint,
 +  sessionID: string,
@@ -750,8 +1075,6 @@
 +): Promise<ManagedLocation | undefined> {
 +  if (!endpoint.url || signal.aborted) return
 +  const url = `${endpoint.url}/api/__opencode-neovim/session/${encodeURIComponent(sessionID)}`
-+  const headers: Record<string, string> = { "x-opencode-neovim": "1" }
-+  if (endpoint.authorization) headers.authorization = endpoint.authorization
 +  for (const backoff of lookupBackoff) {
 +    if (backoff) {
 +      try {
@@ -761,49 +1084,67 @@
 +      }
 +    }
 +    if (signal.aborted) return
-+    const result = await readSessionLocation(url, headers, sessionID, signal)
++    const result = await readSessionLocation(endpoint, url, sessionID, signal)
 +    if (signal.aborted) return
 +    if (result !== "retry") return result
 +  }
 +}
 +
 +async function readSessionLocation(
++  endpoint: ManagedEndpoint,
 +  url: string,
-+  headers: Record<string, string>,
 +  sessionID: string,
 +  signal: AbortSignal,
 +): Promise<ManagedLocation | "retry" | undefined> {
-+  const { promise, resolve, reject } = Promise.withResolvers<IncomingMessage>()
 +  try {
-+    // A direct agent neither inherits a proxy nor follows redirects.
-+    get(
-+      url,
-+      { agent: false, headers, signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]) },
-+      resolve,
-+    ).on("error", reject)
-+    const response = await promise
-+    const status = response.statusCode
-+    if (status !== 200) {
-+      response.destroy()
-+      // An optimistic session can be absent until its create request completes.
-+      if (status === 404 || status === 408 || status === 429 || (status !== undefined && status >= 500)) return "retry"
-+      return
-+    }
-+    response.setEncoding("utf8")
-+    let body = ""
-+    for await (const chunk of response) body += chunk
-+    let result: unknown
-+    try {
-+      result = JSON.parse(body)
-+    } catch {
-+      return
-+    }
-+    if (!isRecord(result) || result.id !== sessionID || !isRecord(result.location)) return
-+    const { directory, scope } = result.location
++    const { status, body } = await privateRequest(endpoint, url, signal)
++    // An optimistic session can be absent until its create request completes.
++    if (status === 404 || status === 408 || status === 429 || (status !== undefined && status >= 500)) return "retry"
++    if (status !== 200 || !isRecord(body) || body.id !== sessionID || !isRecord(body.location)) return
++    const { directory, scope } = body.location
 +    if (typeof directory === "string" && path.isAbsolute(directory) && (scope === "local" || scope === "nonlocal"))
 +      return { directory, scope }
 +  } catch {
 +    return "retry"
++  }
++}
++
++async function privateRequest(endpoint: ManagedEndpoint, url: string, signal: AbortSignal) {
++  const headers: Record<string, string> = { "x-opencode-neovim": "1" }
++  if (endpoint.authorization) headers.authorization = endpoint.authorization
++  const { promise, resolve, reject } = Promise.withResolvers<IncomingMessage>()
++  // A direct agent neither inherits a proxy nor follows redirects.
++  get(
++    url,
++    {
++      agent: false,
++      headers,
++      signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]),
++      lookup(hostname, options, callback) {
++        lookup(hostname, { ...options, all: true }, (error, addresses) => {
++          if (error) return callback(error, "", 0)
++          const local = addresses.filter(({ address }) => address === "::1" || address.startsWith("127."))
++          if (local.length === 0) return callback(new Error("No loopback address"), "", 0)
++          if (options.all) return callback(null, local)
++          callback(null, local[0].address, local[0].family)
++        })
++      },
++    },
++    resolve,
++  ).on("error", reject)
++  const response = await promise
++  const status = response.statusCode
++  if (status !== 200) {
++    response.destroy()
++    return { status }
++  }
++  response.setEncoding("utf8")
++  let text = ""
++  for await (const chunk of response) text += chunk
++  try {
++    return { status, body: JSON.parse(text) as unknown }
++  } catch {
++    return { status }
 +  }
 +}
 +

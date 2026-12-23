@@ -604,7 +604,7 @@ index 20fb96ce6da3d403b63a26d47dc62e2a0e303740..75964a3bd63994779efe8f0581d18606
            cancelTestId="plugin-update-decline"
            onCancel={() => (needsConsent ? onDecline?.() : closeIfIdle())}
 diff --git a/src/components/settings/PluginsSettings.tsx b/src/components/settings/PluginsSettings.tsx
-index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..4012cf70714cca29d407b68f2086182b4ae6c680 100644
+index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..65940d1dd7787716c73f7b711a08b9cfd244cd56 100644
 --- a/src/components/settings/PluginsSettings.tsx
 +++ b/src/components/settings/PluginsSettings.tsx
 @@ -1,9 +1,18 @@
@@ -1034,7 +1034,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..4012cf70714cca29d407b68f2086182b
            error={updates.reviewError}
            onApprove={() => void updates.approve()}
            onDecline={review.consent ? () => void updates.decline() : undefined}
-@@ -341,99 +467,253 @@ export function PluginsSettings({
+@@ -341,99 +467,258 @@ export function PluginsSettings({
          />
        )}
  
@@ -1151,6 +1151,11 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..4012cf70714cca29d407b68f2086182b
 +    } else {
 +      takePreviewLock()?.();
 +      setError(res.message);
++      // The row menu disappears while the preview is pending, leaving focus on the body.
++      const active = document.activeElement;
++      if (renderTrigger && opener.isConnected && (!active || active === document.body)) {
++        opener.focus();
++      }
 +    }
 +  }
 +
@@ -1347,7 +1352,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..4012cf70714cca29d407b68f2086182b
              tone="danger"
            >
 diff --git a/src/components/settings/__tests__/PluginsSettings.test.tsx b/src/components/settings/__tests__/PluginsSettings.test.tsx
-index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..d200126a2559564f16580249aa139b2f096ab32e 100644
+index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..839dc8a066149bfda932375ffc52868c43edcd07 100644
 --- a/src/components/settings/__tests__/PluginsSettings.test.tsx
 +++ b/src/components/settings/__tests__/PluginsSettings.test.tsx
 @@ -1,13 +1,17 @@
@@ -2317,7 +2322,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..d200126a2559564f16580249aa139b2f
      expect(screen.queryByRole("button", { name: "More for Agent Status Detection" })).toBeNull();
      expect(screen.queryByRole("button", { name: "More for Local" })).toBeNull();
      open.mockRestore();
-@@ -571,14 +1289,297 @@ describe("uninstall and job progress", () => {
+@@ -571,14 +1289,318 @@ describe("uninstall and job progress", () => {
  
    it("leaves the user where they went while the list was still refreshing", async () => {
      onClosePlugin.mockReset();
@@ -2604,6 +2609,27 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..d200126a2559564f16580249aa139b2f
 +    const dialog = within(await screen.findByTestId("plugin-uninstall-confirm"));
 +    expect(dialog.getByText(/config entry/)).toBeTruthy();
 +    expect(dialog.queryByText(/Nix-managed copy takes over/)).toBeNull();
++  });
++
++  it.each([
++    { focusMoves: false, outcome: "restores lost focus" },
++    { focusMoves: true, outcome: "preserves moved focus" },
++  ])("$outcome when a row uninstall preview fails", async ({ focusMoves }) => {
++    const preview = Promise.withResolvers<{ kind: "error"; message: string }>();
++    api.previewPluginUninstall.mockReturnValueOnce(preview.promise);
++    renderWith([STATUS, EXAMPLE, widget]);
++    const opener = await screen.findByTestId(`plugin-open-${EXAMPLE.id}`);
++
++    fireEvent.click(rowMenu(EXAMPLE));
++    const item = screen.getByRole("menuitem", { name: "Uninstall" });
++    item.focus();
++    fireEvent.click(item);
++    const nextFocus = focusMoves ? rowMenu(widget) : opener;
++    if (focusMoves) nextFocus.focus();
++
++    await act(async () => preview.resolve({ kind: "error", message: "Uninstall preview failed." }));
++    expect(screen.getByRole("alert").textContent).toBe("Uninstall preview failed.");
++    expect(document.activeElement).toBe(nextFocus);
 +  });
 +
 +  it("blocks confirmation after a failed preview and allows a fresh preview on retry", async () => {

@@ -87,15 +87,15 @@
 -  if (Result.isSuccess(info)) return info.success
 +  if (Result.isSuccess(info)) {
 +    // Managed editors share the loopback daemon even when another service is disabled.
-+    // Only its persisted authentication credential is configurable in this channel.
-+    return OPENCODE_NEOVIM_SERVICE ? { password: info.success.password } : info.success
++    // Preserve the port override without changing the loopback binding.
++    return OPENCODE_NEOVIM_SERVICE ? { password: info.success.password, port: info.success.port } : info.success
 +  }
    const legacy = decodeLegacy(text)
    if (Option.isNone(legacy)) {
      return yield* new InvalidError({ path: configFile, issue: info.failure.message })
    }
    // Repair the file in place so every reader sees the same route.
-+  if (OPENCODE_NEOVIM_SERVICE) return { password: legacy.value.password }
++  if (OPENCODE_NEOVIM_SERVICE) return { password: legacy.value.password, port: legacy.value.port }
    const { remote: enabled, ...rest } = legacy.value
    const repaired: Info = enabled ? { ...rest, remote: { route: route() } } : rest
    yield* write(repaired)

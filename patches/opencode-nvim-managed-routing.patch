@@ -269,7 +269,7 @@
      vim.notify(no_tui_message(), vim.log.levels.ERROR, { title = "opencode" })
 --- i/lua/opencode/quickfix.lua
 +++ w/lua/opencode/quickfix.lua
-@@ -246,14 +246,14 @@ function M.on_event(event, server)
+@@ -246,27 +246,32 @@ function M.on_event(event, server)
    if not session_id then
      return
    end
@@ -277,7 +277,9 @@
 -  if type(directory) ~= "string" or directory == "" then
 -    directory = vim.fn.getcwd()
 -  end
-   server = server or require("opencode.server.connection").current()
+-  server = server or require("opencode.server.connection").current()
++  local connection = require("opencode.server.connection")
++  server = server or connection.current()
    if not server then
      return
    end
@@ -288,6 +290,25 @@
  
    request_id = request_id + 1
    local id = request_id
++  local function is_current()
++    return id == request_id and (not server.private_endpoint or connection.current() == server)
++  end
++
+   server
+     :get_diff(session_id, { directory = directory })
+     :next(function(diffs)
+-      if id ~= request_id then
++      if not is_current() then
+         return
+       end
+       M.populate(type(diffs) == "table" and diffs or {}, project_root(directory))
+     end)
+     :catch(function(err)
+-      if id == request_id and vim.g.opencode_debug then
++      if vim.g.opencode_debug and is_current() then
+         vim.notify("OpenCode turn diff failed: " .. tostring(err), vim.log.levels.DEBUG, { title = "opencode" })
+       end
+     end)
 --- i/lua/opencode/server/connection.lua
 +++ w/lua/opencode/server/connection.lua
 @@ -185,6 +185,118 @@ local function emit(response, srv)

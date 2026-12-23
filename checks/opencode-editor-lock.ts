@@ -8,8 +8,10 @@ import {
   managedEditorScope,
   managedEndpoint,
   managedHomeLocation,
+  managedMentionComposer,
   managedSessionLocation,
   readEditorLock,
+  requireManagedEditorPairing,
   type ManagedLocation,
 } from "./packages/tui/src/editor-lock"
 import type { WorkspaceSelection } from "./packages/tui/src/component/dialog-workspaces"
@@ -40,6 +42,7 @@ try {
 }
 
 const scopePath = "/api/__opencode-neovim/session/"
+const capabilityPath = "/api/__opencode-neovim/capability"
 function service(name: string, hostname = "127.0.0.1") {
   const headers = { authorization: `Basic ${btoa(`opencode:${name}`)}` }
   const requests: { path: string; directory: string; authorized: boolean }[] = []
@@ -47,18 +50,24 @@ function service(name: string, hostname = "127.0.0.1") {
   const lookups = new Map<string, () => Response | Promise<Response>>()
   const streams = new Set<ReadableStreamDefaultController<Uint8Array>>()
   let infoStatus = 200
+  let capability: (() => Response | Promise<Response>) | undefined
   const encode = (event: unknown) => new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`)
   const server = Bun.serve({
     hostname,
     port: 0,
     idleTimeout: 0,
     fetch(request) {
-      const path = new URL(request.url).pathname
+      const { pathname: path, search } = new URL(request.url)
       const authorized = request.headers.get("authorization") === headers.authorization
       const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? "")
       requests.push({ path, directory, authorized })
       if (!authorized) return new Response("Unauthorized", { status: 401 })
       if (path === "/api/info") return Response.json({ version: "test" }, { status: infoStatus })
+      if (path === capabilityPath) {
+        if (request.headers.get("x-opencode-neovim") !== "1" || request.headers.has("origin") || search)
+          return new Response(null, { status: 404 })
+        return capability?.() ?? new Response(null, { status: 404 })
+      }
       if (path === "/api/event") {
         let subscription: ReadableStreamDefaultController<Uint8Array>
         return new Response(
@@ -98,6 +107,9 @@ function service(name: string, hostname = "127.0.0.1") {
     requests,
     locations,
     lookups,
+    set capability(handler: () => Response | Promise<Response>) {
+      capability = handler
+    },
     set infoStatus(status: number) {
       infoStatus = status
     },
@@ -106,6 +118,72 @@ function service(name: string, hostname = "127.0.0.1") {
     emit(event: unknown) {
       for (const stream of streams) stream.enqueue(encode(event))
     },
+  }
+}
+
+{
+  const current = service("current-capability")
+  const replacement = service("replacement-capability")
+  const signal = new AbortController().signal
+  const verify = (fixture: typeof current, signal: AbortSignal) =>
+    requireManagedEditorPairing(managedEndpoint("launch", fixture.url, fixture.headers), signal)
+  const supported = () => Response.json({ editorPairing: 1 })
+  const restart = /does not support Neovim pairing\. Restart the daemon with the updated OpenCode package/
+  try {
+    current.capability = supported
+    await verify(current, signal)
+
+    // A replacement may report the same public version but lack the private contract.
+    for (const fixture of [current, replacement]) {
+      const health = await fetch(fixture.url + "/api/info", { headers: fixture.headers })
+      assert.deepEqual(await health.json(), { version: "test" })
+    }
+    await assert.rejects(verify(replacement, signal), restart)
+    for (const body of [{ version: "test" }, { editorPairing: "1" }, { editorPairing: 2 }]) {
+      replacement.capability = () => Response.json(body)
+      await assert.rejects(verify(replacement, signal), restart)
+    }
+    replacement.capability = () => new Response("<html></html>")
+    await assert.rejects(verify(replacement, signal), restart)
+
+    const currentCount = current.requests.length
+    replacement.capability = () => Response.redirect(current.url + capabilityPath)
+    await assert.rejects(verify(replacement, signal), restart)
+    assert.equal(current.requests.length, currentCount, "capability probe must not follow redirects")
+
+    replacement.capability = supported
+    await assert.rejects(
+      requireManagedEditorPairing(managedEndpoint("launch", replacement.url, current.headers), signal),
+      /rejected Neovim pairing authentication/,
+    )
+    await assert.rejects(
+      requireManagedEditorPairing(managedEndpoint("launch", "http://example.invalid", replacement.headers), signal),
+      /requires a loopback OpenCode HTTP server/,
+    )
+
+    const cancel = new AbortController()
+    const arrived = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<Response>()
+    replacement.capability = () => {
+      arrived.resolve()
+      return held.promise
+    }
+    const forbidden = assert.rejects(verify(replacement, cancel.signal), { name: "AbortError" })
+    await Promise.race([
+      arrived.promise,
+      forbidden.then(() => {
+        throw new Error("Capability probe was canceled before reaching the fixture")
+      }),
+    ])
+    cancel.abort()
+    held.resolve(supported())
+    await forbidden
+
+    replacement.capability = supported
+    await verify(replacement, signal)
+  } finally {
+    current.server.stop(true)
+    replacement.server.stop(true)
   }
 }
 
@@ -289,9 +367,12 @@ try {
   route = { type: "session", sessionID: "ses_inside" }
 
   let composer: string | undefined
+  let composerMode: "normal" | "shell" = "normal"
   const drafts = new Map<string, string>()
   function insertMention(mention: { filePath: string }) {
-    if (!composer || !scope.isActiveComposer(composer)) return false
+    if (!composer) return false
+    const accepted = managedMentionComposer(scope.isActiveComposer(composer), () => composerMode)
+    if (accepted !== true) return accepted
     drafts.set(composer, mention.filePath)
     return true
   }
@@ -303,6 +384,11 @@ try {
   assert.match(deliverManagedMention({ filePath: note }, scope.check, [insertMention]) ?? "", /no active composer/)
   assert.equal(drafts.has("ses_inside"), false)
   route = { type: "session", sessionID: "ses_inside" }
+  composerMode = "shell"
+  drafts.set("ses_inside", "printf 'unchanged'")
+  assert.match(deliverManagedMention({ filePath: note }, scope.check, [insertMention]) ?? "", /shell mode/)
+  assert.equal(drafts.get("ses_inside"), "printf 'unchanged'")
+  composerMode = "normal"
   assert.equal(deliverManagedMention({ filePath: note }, scope.check, [insertMention]), undefined)
   assert.equal(drafts.get("ses_inside"), note)
   drafts.clear()

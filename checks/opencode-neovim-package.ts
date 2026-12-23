@@ -1,0 +1,161 @@
+import assert from "node:assert/strict";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const cli = process.argv[2]!;
+const plugin = process.argv[3]!;
+const root = realpathSync(mkdtempSync(join(tmpdir(), "opencode-package-")));
+const state = join(root, "state");
+const project = join(root, "project");
+const env = {
+  PATH: process.env.PATH,
+  HOME: root,
+  TMPDIR: root,
+  TERM: "xterm-256color",
+  XDG_CONFIG_HOME: join(root, "config"),
+  XDG_CACHE_HOME: join(root, "cache"),
+  XDG_DATA_HOME: join(root, "data"),
+  XDG_STATE_HOME: state,
+  OPENCODE_TEST_HOME: root,
+  OPENCODE_DISABLE_AUTOUPDATE: "1",
+  OPENCODE_DISABLE_MODELS_FETCH: "1",
+  OPENCODE_DISABLE_FFF: "1",
+  CHECK_CLI: cli,
+  CHECK_PLUGIN: plugin,
+  CHECK_ROOT: root,
+};
+const options = { cwd: project, env };
+let editor: ReturnType<typeof Bun.spawn> | undefined;
+let output: Promise<string> | undefined;
+mkdirSync(project);
+
+try {
+  const listener = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: { data() {} },
+  });
+  const port = listener.port;
+  listener.stop(true);
+  const configured = Bun.spawnSync(
+    [cli, "service", "set", "port", String(port)],
+    options,
+  );
+  assert.equal(configured.exitCode, 0, configured.stderr.toString());
+
+  const script = join(root, "editor.lua");
+  writeFileSync(
+    script,
+    `
+vim.opt.runtimepath:prepend(vim.env.CHECK_PLUGIN)
+vim.g.opencode_neovim_managed = true
+vim.o.columns, vim.o.lines = 120, 40
+local editor = require('opencode.editor')
+local managed = require('opencode.managed')
+assert(editor.start())
+local ready = false
+vim.api.nvim_create_autocmd('TermRequest', {
+  callback = function(args)
+    if args.data.sequence:find('opencode-neovim-ready', 1, true) then ready = true end
+  end,
+})
+local job = vim.fn.jobstart({vim.env.CHECK_CLI}, {term = true, env = {
+  NVIM_OPENCODE_COMMANDS = '["session.list"]',
+  NVIM_OPENCODE_MANAGED_LAUNCH = managed.begin(vim.fn.getcwd()),
+  OPENCODE_EDITOR_LOCK_PATH = editor.lock_path,
+  OPENCODE_EDITOR_LOCK_PID = tostring(vim.fn.getpid()),
+}})
+assert(job > 0)
+local function screen() return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n') end
+assert(vim.wait(30000, function() return ready or screen():find('OpenCode crashed', 1, true) end, 25), screen())
+assert(ready, screen())
+vim.fn.writefile({'ready'}, vim.env.CHECK_ROOT .. '/ready')
+assert(vim.wait(30000, function() return vim.uv.fs_stat(vim.env.CHECK_ROOT .. '/done') ~= nil end, 25))
+vim.fn.jobstop(job)
+vim.cmd('qa!')
+`,
+  );
+  const child = Bun.spawn(
+    ["nvim", "--headless", "-u", "NONE", "-i", "NONE", "-l", script],
+    {
+      ...options,
+      stderr: "pipe",
+      stdout: "ignore",
+    },
+  );
+  editor = child;
+  output = new Response(child.stderr).text();
+  const ready = join(root, "ready");
+  const exit = child.exited.then(async (code) => {
+    assert.ok(
+      existsSync(ready),
+      `Packaged TUI did not start (${code}): ${await output}`,
+    );
+  });
+  await Promise.race([
+    exit,
+    (async () => {
+      while (!existsSync(ready) && child.exitCode === null) await Bun.sleep(25);
+    })(),
+  ]);
+  await (existsSync(ready) ? Promise.resolve() : exit);
+
+  const directory = join(state, "opencode");
+  const registrations = readdirSync(directory).filter((name) =>
+    /^service-neovim-.*\.json$/.test(name),
+  );
+  assert.equal(registrations.length, 1);
+  const registration = JSON.parse(
+    readFileSync(join(directory, registrations[0]!), "utf8"),
+  );
+  const url = `http://127.0.0.1:${port}`;
+  assert.equal(registration.url, url);
+  const authorization = `Basic ${btoa(`opencode:${registration.password}`)}`;
+  const headers = { authorization, "content-type": "application/json" };
+  const capability = await fetch(`${url}/api/__opencode-neovim/capability`, {
+    headers: { authorization, "x-opencode-neovim": "1" },
+  });
+  assert.equal(capability.status, 200);
+  assert.deepEqual(await capability.json(), { editorPairing: 1 });
+  const created = await fetch(`${url}/api/session`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ location: { directory: project } }),
+  });
+  assert.equal(created.status, 200);
+  const {
+    data: { id },
+  } = await created.json();
+  const scopeUrl = `${url}/api/__opencode-neovim/session/${encodeURIComponent(id)}`;
+  const scope = await fetch(scopeUrl, {
+    headers: { authorization, "x-opencode-neovim": "1" },
+  });
+  assert.equal(scope.status, 200);
+  assert.deepEqual(await scope.json(), {
+    id,
+    location: { directory: project, scope: "local" },
+  });
+  assert.equal((await fetch(scopeUrl, { headers })).status, 404);
+  writeFileSync(join(root, "done"), "done");
+  assert.equal(await child.exited, 0, await output);
+  console.log(
+    "Packaged TUI started; custom loopback port and private session scope verified",
+  );
+} finally {
+  if (editor?.exitCode === null) {
+    editor.kill();
+    await editor.exited;
+  }
+  Bun.spawnSync([cli, "service", "stop"], options);
+  rmSync(root, { recursive: true, force: true });
+}

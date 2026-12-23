@@ -182,11 +182,14 @@ let
         ];
       }
       ''
-        mkdir -p packages/tui packages/cli/src/commands/handlers packages/server/src
+        mkdir -p packages/tui packages/cli/src/commands/handlers packages/cli/src/services packages/server/src packages/client/src/{solid,effect}
         cp -R ${inputs.opencode}/packages/tui/src packages/tui/
         cp ${inputs.opencode}/packages/cli/src/commands/handlers/default.ts packages/cli/src/commands/handlers/
         cp ${inputs.opencode}/packages/server/src/routes.ts packages/server/src/
-        chmod -R u+w packages/tui/src packages/cli/src packages/server/src
+        cp ${inputs.opencode}/packages/client/src/solid/connection.ts packages/client/src/solid/
+        cp ${inputs.opencode}/packages/client/src/effect/service.ts packages/client/src/effect/
+        cp ${inputs.opencode}/packages/cli/src/services/server-connection.ts packages/cli/src/services/
+        chmod -R u+w packages/tui/src packages/cli/src packages/server/src packages/client/src
         patch -p1 --fuzz=0 < ${../patches/opencode-neovim-editor-lock.patch}
         cp -R ${inputs.opencode-nvim} opencode-nvim
         chmod -R u+w opencode-nvim
@@ -277,6 +280,24 @@ let
       enableDesktop = false;
     }).modules.development.opencode.neovimPackage;
   neovimChannelFor = opencodePackage: (neovimCliFor opencodePackage).env.OPENCODE_CHANNEL;
+  opencodeNeovimPackage =
+    pkgs.runCommand "check-opencode-neovim-package"
+      {
+        __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
+        nativeBuildInputs = [
+          pkgs.bun
+          pkgs.curl
+          pkgs.neovim-unwrapped
+          pkgs.patch
+        ];
+      }
+      ''
+        cp -R ${inputs.opencode-nvim} opencode-nvim
+        chmod -R u+w opencode-nvim
+        patch -d opencode-nvim -p1 --fuzz=0 < ${../patches/opencode-nvim-managed-routing.patch}
+        bun ${./opencode-neovim-package.ts} ${lib.getExe (neovimCliFor null)} "$PWD/opencode-nvim"
+        touch "$out"
+      '';
   privateChannel = "neovim-${opencodePackages.neovimPackage.env.OPENCODE_VERSION}";
   differentVersionCli = opencodePackages.opencodePackage.overrideAttrs (previousAttrs: {
     env = previousAttrs.env // {
@@ -415,9 +436,11 @@ pkgs.runCommand "check-development-integrations"
     buildInputs = [
       opencodeEditorLock
       opencodeStages
-    ];
+    ]
+    ++ lib.optional pkgs.stdenv.hostPlatform.isLinux opencodeNeovimPackage;
     passthru.tests = {
       opencode-editor-lock = opencodeEditorLock;
+      opencode-neovim-package = opencodeNeovimPackage;
       opencode-stages = opencodeStages;
       opencode-desktop =
         let
