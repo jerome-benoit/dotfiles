@@ -604,7 +604,7 @@ index 20fb96ce6da3d403b63a26d47dc62e2a0e303740..75964a3bd63994779efe8f0581d18606
            cancelTestId="plugin-update-decline"
            onCancel={() => (needsConsent ? onDecline?.() : closeIfIdle())}
 diff --git a/src/components/settings/PluginsSettings.tsx b/src/components/settings/PluginsSettings.tsx
-index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..ce92d91f9664766e94565417c4650e07cff4f5ae 100644
+index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..4012cf70714cca29d407b68f2086182b4ae6c680 100644
 --- a/src/components/settings/PluginsSettings.tsx
 +++ b/src/components/settings/PluginsSettings.tsx
 @@ -1,9 +1,18 @@
@@ -672,7 +672,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..ce92d91f9664766e94565417c4650e07
    readOnly = false,
    initialMarketplaceFilter,
    pluginId,
-@@ -54,123 +75,199 @@ export function PluginsSettings({
+@@ -54,123 +75,208 @@ export function PluginsSettings({
    onPluginsChanged,
    renderSettings,
  }: Props) {
@@ -699,6 +699,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..ce92d91f9664766e94565417c4650e07
    };
 -  const uninstallDialogRef = useRef<HTMLDivElement | null>(null);
 +  const [uninstallBusy, setUninstallBusy] = useState(false);
++  const uninstallLocked = useRef(false);
    const [confirmWebOff, setConfirmWebOff] = useState<PluginView | null>(null);
 -  const [job, setJob] = useState<PluginJobRef | null>(null);
 -  const updates = usePluginUpdates(setError, setJob);
@@ -840,22 +841,28 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..ce92d91f9664766e94565417c4650e07
 -    const res = await startPluginUninstall(plugin.id);
 -    if (res.kind === "ok") setJob({ id: res.jobId, title: `Uninstalling ${plugin.name}` });
 -    else setError(res.message);
-+  const onConfirmUninstall = async (id: string, name: string, plan: PluginUninstallPlan) => {
-+    const visit = shownVisit.current;
++  const lockUninstall = () => {
++    // Reserve before rendering so two triggers cannot start previews in the same commit.
++    if (uninstallLocked.current || actionsDisabled || readOnly || !visible) return null;
++    uninstallLocked.current = true;
 +    setUninstallBusy(true);
-+    try {
-+      const res = await startPluginUninstall(id, plan);
-+      if (res.kind === "ok") setJob({ id: res.jobId, title: `Uninstalling ${name}`, uninstall: { id, visit } });
-+      else setActionError(res.message);
-+    } finally {
++    setActionError(null);
++    return () => {
++      uninstallLocked.current = false;
 +      setUninstallBusy(false);
-+    }
++    };
    };
  
 -  if (!data && !error) {
 -    return <PanelMessage className="px-1">Loading plugins…</PanelMessage>;
 -  }
--
++  const onConfirmUninstall = async (id: string, name: string, plan: PluginUninstallPlan) => {
++    const visit = shownVisit.current;
++    const res = await startPluginUninstall(id, plan);
++    if (res.kind === "ok") setJob({ id: res.jobId, title: `Uninstalling ${name}`, uninstall: { id, visit } });
++    else setActionError(res.message);
++  };
+ 
    const requestToggle = (plugin: PluginView, enabled: boolean) =>
      plugin.id === WEB_PLUGIN_ID && !enabled ? setConfirmWebOff(plugin) : void onToggle(plugin, enabled);
  
@@ -894,13 +901,14 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..ce92d91f9664766e94565417c4650e07
 +            onUninstall={onUninstall}
 +          />
 +        );
-+        return readOnly || plugin.builtin || plugin.nix_managed || !plugin.source ? row() : (
++        return !visible || readOnly || plugin.builtin || plugin.nix_managed || !plugin.source ? row() : (
 +          <PluginUninstallAction
-+            key={`${plugin.id}:${plugin.source}:${plugin.version}`}
++            key={`${historyKey}:${plugin.id}:${plugin.source}:${plugin.version}`}
 +            plugin={plugin}
-+            busy={uninstallBusy || actionsDisabled}
-+            clearActionError={() => setActionError(null)}
-+            onConfirm={(plan) => void onConfirmUninstall(plugin.id, plugin.name, plan)}
++            busy={uninstallBusy}
++            actionsDisabled={actionsDisabled}
++            lock={lockUninstall}
++            onConfirm={(plan) => onConfirmUninstall(plugin.id, plugin.name, plan)}
 +            renderTrigger={(preview, disabled) => row(disabled ? undefined : preview)}
 +          />
 +        );
@@ -948,7 +956,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..ce92d91f9664766e94565417c4650e07
        )}
  
        {opened && (
-@@ -179,14 +276,23 @@ export function PluginsSettings({
+@@ -179,14 +285,24 @@ export function PluginsSettings({
            plugin={opened}
            update={updateFor(opened, updates.updates[opened.id])}
            readOnly={readOnly}
@@ -956,15 +964,16 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..ce92d91f9664766e94565417c4650e07
            toggleBusy={busy}
            updating={updates.updatingId === opened.id}
            checking={updates.checking}
-+          uninstallAction={
++          uninstallAction={visible && (
 +            <PluginUninstallAction
-+              key={historyKey}
++              key={`${historyKey}:${opened.id}:${opened.source}:${opened.version}`}
 +              plugin={opened}
-+              busy={uninstallBusy || actionsDisabled}
-+              clearActionError={() => setActionError(null)}
-+              onConfirm={(plan) => void onConfirmUninstall(opened.id, opened.name, plan)}
++              busy={uninstallBusy}
++              actionsDisabled={actionsDisabled}
++              lock={lockUninstall}
++              onConfirm={(plan) => onConfirmUninstall(opened.id, opened.name, plan)}
 +            />
-+          }
++          )}
            settings={renderSettings?.(opened.id)}
            onToggle={(enabled) => requestToggle(opened, enabled)}
 -          onCheckUpdate={() => void updates.check(data?.plugins ?? [])}
@@ -974,7 +983,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..ce92d91f9664766e94565417c4650e07
            onOpenDetail={() =>
              setDetail({
                source: opened.source ?? "",
-@@ -246,8 +352,8 @@ export function PluginsSettings({
+@@ -246,8 +362,8 @@ export function PluginsSettings({
                <button
                  type="button"
                  className={BUTTON_INLINE}
@@ -985,7 +994,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..ce92d91f9664766e94565417c4650e07
                  data-testid="plugins-check-updates"
                >
                  {updates.checking ? "Checking…" : "Check for updates"}
-@@ -260,8 +366,7 @@ export function PluginsSettings({
+@@ -260,8 +376,7 @@ export function PluginsSettings({
        {pluginId === null && tab === "marketplace" && (
          <PluginMarketplace
            market={market}
@@ -995,7 +1004,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..ce92d91f9664766e94565417c4650e07
          />
        )}
  
-@@ -312,9 +417,19 @@ export function PluginsSettings({
+@@ -312,9 +427,19 @@ export function PluginsSettings({
          </div>
        )}
  
@@ -1017,7 +1026,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..ce92d91f9664766e94565417c4650e07
          <PluginUpdateConsentModal
            key={review.plugin.id}
            consent={review.consent}
-@@ -323,6 +438,7 @@ export function PluginsSettings({
+@@ -323,6 +448,7 @@ export function PluginsSettings({
            toVersion={review.toVersion}
            changelog={review.changelog}
            busy={updates.busy}
@@ -1025,7 +1034,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..ce92d91f9664766e94565417c4650e07
            error={updates.reviewError}
            onApprove={() => void updates.approve()}
            onDecline={review.consent ? () => void updates.decline() : undefined}
-@@ -341,99 +457,231 @@ export function PluginsSettings({
+@@ -341,99 +467,253 @@ export function PluginsSettings({
          />
        )}
  
@@ -1094,43 +1103,69 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..ce92d91f9664766e94565417c4650e07
 -              const gone = opened && next && !next.plugins.some((p) => p.id === opened.id);
 -              if (gone && shownPluginRef.current === opened.id) onClosePlugin();
 -            });
+-          }}
 +          onSettled={onJobSettled}
 +          onClose={onJobClose}
-+        />
-+      )}
-+    </div>
-+  );
-+}
-+
+         />
+       )}
+     </div>
+   );
+ }
+ 
 +// A preview or confirmation belongs to one history entry, even when the plugin ID stays the same.
 +function PluginUninstallAction({
 +  plugin: { id, name },
 +  busy,
-+  clearActionError,
++  actionsDisabled,
++  lock,
 +  onConfirm,
 +  renderTrigger,
 +}: {
 +  plugin: PluginView;
 +  busy: boolean;
-+  clearActionError: () => void;
-+  onConfirm: (plan: PluginUninstallPlan) => void;
++  actionsDisabled: boolean;
++  lock: () => (() => void) | null;
++  onConfirm: (plan: PluginUninstallPlan) => Promise<void>;
 +  renderTrigger?: (preview: (opener: HTMLButtonElement) => void, disabled: boolean) => ReactNode;
 +}) {
-+  const [previewing, setPreviewing] = useState(false);
 +  const [confirmation, setConfirmation] = useState<{ plan: PluginUninstallPlan; opener: HTMLButtonElement } | null>(null);
 +  const [error, setError] = useState<string | null>(null);
++  const releasePreview = useRef<(() => void) | null>(null);
++
++  const takePreviewLock = useCallback(() => {
++    const release = releasePreview.current;
++    releasePreview.current = null;
++    return release;
++  }, []);
++  useLayoutEffect(() => () => takePreviewLock()?.(), [takePreviewLock]);
 +
 +  async function preview(opener: HTMLButtonElement) {
-+    setPreviewing(true);
++    const release = lock();
++    if (!release) return;
++    releasePreview.current = release;
 +    setError(null);
-+    clearActionError();
-+    try {
-+      const res = await previewPluginUninstall(id);
-+      if (res.kind === "ok") setConfirmation({ plan: res.plan, opener });
-+      else setError(res.message);
-+    } finally {
-+      setPreviewing(false);
++    const res = await previewPluginUninstall(id);
++    if (releasePreview.current !== release) return;
++    if (res.kind === "ok") {
++      setConfirmation({ plan: res.plan, opener });
++    } else {
++      takePreviewLock()?.();
++      setError(res.message);
 +    }
++  }
++
++  function cancel() {
++    setConfirmation(null);
++    takePreviewLock()?.();
++  }
++
++  function confirm(plan: PluginUninstallPlan) {
++    if (actionsDisabled) return;
++    const release = takePreviewLock();
++    if (!release) return;
++    setConfirmation(null);
++    // Keep the reservation through submission, even if the initiating row or page unmounts.
++    void onConfirm(plan).finally(release);
 +  }
 +
 +  return (
@@ -1140,11 +1175,11 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..ce92d91f9664766e94565417c4650e07
 +          {error}
 +        </Notice>
 +      )}
-+      {renderTrigger ? renderTrigger(preview, previewing || busy) : (
++      {renderTrigger ? renderTrigger(preview, busy || actionsDisabled) : (
 +        <button
 +          type="button"
 +          className={BUTTON_DANGER_GHOST_SM}
-+          disabled={previewing || busy}
++          disabled={busy || actionsDisabled}
 +          onClick={(event) => void preview(event.currentTarget)}
 +          data-testid={`plugin-uninstall-${id}`}
 +        >
@@ -1156,14 +1191,11 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..ce92d91f9664766e94565417c4650e07
 +          name={name}
 +          plan={confirmation.plan}
 +          opener={confirmation.opener}
-+          busy={busy}
-+          onCancel={() => setConfirmation(null)}
-+          onConfirm={() => {
-+            setConfirmation(null);
-+            onConfirm(confirmation.plan);
-           }}
-         />
-       )}
++          busy={actionsDisabled}
++          onCancel={cancel}
++          onConfirm={() => confirm(confirmation.plan)}
++        />
++      )}
 +    </>
 +  );
 +}
@@ -1230,10 +1262,10 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..ce92d91f9664766e94565417c4650e07
 +          </button>
 +        </div>
 +      </div>
-     </div>
-   );
- }
- 
++    </div>
++  );
++}
++
 +function useFrontConfirmation(
 +  dialog: RefObject<HTMLDivElement | null>,
 +  initialFocus: RefObject<HTMLButtonElement | null>,
@@ -1315,7 +1347,7 @@ index 7a6e2f27c8d48af0743a25e18bcf2bacfee05b2f..ce92d91f9664766e94565417c4650e07
              tone="danger"
            >
 diff --git a/src/components/settings/__tests__/PluginsSettings.test.tsx b/src/components/settings/__tests__/PluginsSettings.test.tsx
-index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..dce148f2e8911aae4440ac713b50ae2092daf201 100644
+index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..d200126a2559564f16580249aa139b2f096ab32e 100644
 --- a/src/components/settings/__tests__/PluginsSettings.test.tsx
 +++ b/src/components/settings/__tests__/PluginsSettings.test.tsx
 @@ -1,13 +1,17 @@
@@ -1769,7 +1801,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..dce148f2e8911aae4440ac713b50ae20
    it("discloses plugin agent commands when they are the only install access", async () => {
      if (installConsent.kind !== "ok") throw new Error("expected an install consent fixture");
      api.previewPluginInstall.mockResolvedValue({
-@@ -527,29 +781,423 @@ describe("marketplace", () => {
+@@ -527,29 +781,492 @@ describe("marketplace", () => {
    });
  });
  
@@ -2145,9 +2177,20 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..dce148f2e8911aae4440ac713b50ae20
  describe("uninstall and job progress", () => {
 -  async function uninstall() {
 -    renderWith(undefined, EXAMPLE.id);
+-    await click("plugin-uninstall-example.plugin");
+-    await screen.findByTestId("plugin-uninstall-confirm");
 +  const manualOverride = { ...EXAMPLE, nix_fallback: true };
 +  const nixFallback = { ...EXAMPLE, source: null, nix_managed: true, validation: "featured" } satisfies PluginView;
++  const widget = { ...EXAMPLE, id: "acme.widget", name: "Widget", source: WIDGET.slug };
 +
++  const rowMenu = (plugin: PluginView) => screen.getByRole("button", { name: `More for ${plugin.name}` });
++
++  function previewFromRow(plugin: PluginView) {
++    fireEvent.click(rowMenu(plugin));
++    fireEvent.click(screen.getByRole("menuitem", { name: "Uninstall" }));
+   }
+ 
+-  it("cancelling starts no job; confirming follows the job log and closes to a refreshed list", async () => {
 +  function renderManualOverride() {
 +    api.previewPluginUninstall.mockResolvedValueOnce({ kind: "ok", plan: NIX_UNINSTALL_PLAN });
 +    renderWith([STATUS, manualOverride]);
@@ -2155,11 +2198,9 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..dce148f2e8911aae4440ac713b50ae20
 +
 +  async function previewUninstall() {
 +    await click("plugin-open-example.plugin");
-     await click("plugin-uninstall-example.plugin");
--    await screen.findByTestId("plugin-uninstall-confirm");
-   }
- 
--  it("cancelling starts no job; confirming follows the job log and closes to a refreshed list", async () => {
++    await click("plugin-uninstall-example.plugin");
++  }
++
 +  it("cancelling starts no job; confirming follows the job log and refreshes the list on completion", async () => {
      api.fetchPluginJob.mockResolvedValue(jobResult("succeeded", "uninstalled example.plugin"));
 -    await uninstall();
@@ -2185,6 +2226,67 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..dce148f2e8911aae4440ac713b50ae20
 +    expect(api.discoverPlugins).not.toHaveBeenCalled();
 +  });
 +
++  it("allows only one row uninstall preview or confirmation at a time", async () => {
++    const first = Promise.withResolvers<{ kind: "ok"; plan: PluginUninstallPlan }>();
++    const submission = Promise.withResolvers<{ kind: "ok"; jobId: string }>();
++    api.previewPluginUninstall
++      .mockReturnValueOnce(first.promise)
++      .mockResolvedValueOnce({ kind: "ok", plan: NIX_UNINSTALL_PLAN });
++    api.startPluginUninstall.mockReturnValueOnce(submission.promise);
++    renderWith([STATUS, EXAMPLE, widget]);
++    const opener = await screen.findByTestId(`plugin-open-${EXAMPLE.id}`);
++
++    previewFromRow(EXAMPLE);
++    fireEvent.click(rowMenu(widget));
++    expect(screen.queryByRole("menuitem", { name: "Uninstall" })).toBeNull();
++    fireEvent.click(rowMenu(widget));
++
++    await act(async () => first.resolve({ kind: "ok", plan: UNINSTALL_PLAN }));
++    expect(screen.getByRole("dialog", { name: `Uninstall ${EXAMPLE.name}` })).toBeTruthy();
++    fireEvent.click(rowMenu(widget));
++    expect(screen.queryByRole("menuitem", { name: "Uninstall" })).toBeNull();
++    fireEvent.click(rowMenu(widget));
++    expect(api.previewPluginUninstall.mock.calls).toEqual([[EXAMPLE.id]]);
++
++    await click("plugin-uninstall-cancel");
++    expect(document.activeElement).toBe(opener);
++    previewFromRow(widget);
++    const dialog = within(await screen.findByRole("dialog", { name: `Uninstall ${widget.name}` }));
++    expect(dialog.getByText(/Nix-managed copy takes over/)).toBeTruthy();
++    fireEvent.click(dialog.getByRole("button", { name: "Uninstall" }));
++    expect(api.previewPluginUninstall.mock.calls).toEqual([[EXAMPLE.id], [widget.id]]);
++    expect(api.startPluginUninstall.mock.calls).toEqual([[widget.id, NIX_UNINSTALL_PLAN]]);
++
++    // A confirmed request keeps its reservation even when its row unmounts.
++    await click(`plugin-open-${EXAMPLE.id}`);
++    expect(screen.getByTestId<HTMLButtonElement>(`plugin-uninstall-${EXAMPLE.id}`).disabled).toBe(true);
++    await act(async () => submission.resolve({ kind: "ok", jobId: "job1" }));
++    await click("plugin-job-done");
++    expect(screen.getByTestId<HTMLButtonElement>(`plugin-uninstall-${EXAMPLE.id}`).disabled).toBe(false);
++  });
++
++  it("ignores an abandoned row preview that resolves after a detail confirmation", async () => {
++    const row = Promise.withResolvers<{ kind: "ok"; plan: PluginUninstallPlan }>();
++    const detail = Promise.withResolvers<{ kind: "ok"; plan: PluginUninstallPlan }>();
++    api.previewPluginUninstall.mockReturnValueOnce(row.promise).mockReturnValueOnce(detail.promise);
++    renderWith([STATUS, EXAMPLE, widget]);
++
++    await screen.findByTestId(`plugin-open-${EXAMPLE.id}`);
++    previewFromRow(EXAMPLE);
++    await click(`plugin-open-${widget.id}`);
++    await click(`plugin-uninstall-${widget.id}`);
++    await act(async () => detail.resolve({ kind: "ok", plan: UNINSTALL_PLAN }));
++    const dialog = screen.getByRole("dialog", { name: `Uninstall ${widget.name}` });
++
++    await act(async () => row.resolve({ kind: "ok", plan: NIX_UNINSTALL_PLAN }));
++    expect(screen.getByRole("dialog", { name: /^Uninstall / })).toBe(dialog);
++    expect(within(dialog).getByText(/removes the plugin's files/)).toBeTruthy();
++    await click("plugin-uninstall-confirm-button");
++    await screen.findByTestId("plugin-job-done");
++    expect(api.previewPluginUninstall.mock.calls).toEqual([[EXAMPLE.id], [widget.id]]);
++    expect(api.startPluginUninstall.mock.calls).toEqual([[widget.id, UNINSTALL_PLAN]]);
++  });
++
 +  it("discards an uninstall preview from an earlier visit to the same plugin", async () => {
 +    const old = Promise.withResolvers<{ kind: "ok"; plan: PluginUninstallPlan }>();
 +    api.previewPluginUninstall.mockReturnValueOnce(old.promise);
@@ -2202,7 +2304,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..dce148f2e8911aae4440ac713b50ae20
    });
  
    it("a row's ⋯ offers Uninstall, with the same confirm, and the plugin's GitHub page", async () => {
-@@ -561,9 +1209,10 @@ describe("uninstall and job progress", () => {
+@@ -561,9 +1278,10 @@ describe("uninstall and job progress", () => {
      expect(open).toHaveBeenCalledWith("https://github.com/example/plugin", "_blank", "noopener");
      fireEvent.click(screen.getByRole("button", { name: "More for Example" }));
      fireEvent.click(screen.getByRole("menuitem", { name: "Uninstall" }));
@@ -2215,7 +2317,7 @@ index 8896b4d627c83ebbf656bbf9c99ba787c82ca35d..dce148f2e8911aae4440ac713b50ae20
      expect(screen.queryByRole("button", { name: "More for Agent Status Detection" })).toBeNull();
      expect(screen.queryByRole("button", { name: "More for Local" })).toBeNull();
      open.mockRestore();
-@@ -571,14 +1220,297 @@ describe("uninstall and job progress", () => {
+@@ -571,14 +1289,297 @@ describe("uninstall and job progress", () => {
  
    it("leaves the user where they went while the list was still refreshing", async () => {
      onClosePlugin.mockReset();

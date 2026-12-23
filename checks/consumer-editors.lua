@@ -138,6 +138,10 @@ local function check()
 
   local statusline = require('opencode').statusline
   local connection = require('opencode.server.connection')
+  local quickfix = require('opencode.config').opts.quickfix
+  local quickfix_enabled = quickfix.enabled
+  -- This fixture exercises status transitions, not daemon-backed turn diffs.
+  quickfix.enabled = false
   local connected = true
   local current = connection.current
   connection.current = function() return connected and {} or nil end
@@ -167,6 +171,7 @@ local function check()
   emit('global.disposed')
   assert(statusline() ~= idle and statusline() ~= busy and statusline() ~= failure)
   connection.current = current
+  quickfix.enabled = quickfix_enabled
 end
 local ok, error = xpcall(check, debug.traceback)
 if not ok then

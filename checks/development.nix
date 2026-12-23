@@ -173,16 +173,24 @@ let
   opencodeEditorLock =
     pkgs.runCommand "check-opencode-editor-lock"
       {
+        __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
         nativeBuildInputs = [
           pkgs.bun
+          pkgs.curl
+          pkgs.neovim-unwrapped
           pkgs.patch
         ];
       }
       ''
-        mkdir -p packages/tui
+        mkdir -p packages/tui packages/cli/src/commands/handlers
         cp -R ${inputs.opencode}/packages/tui/src packages/tui/
-        chmod -R u+w packages/tui/src
+        cp ${inputs.opencode}/packages/cli/src/commands/handlers/default.ts packages/cli/src/commands/handlers/
+        chmod -R u+w packages/tui/src packages/cli/src
         patch -p1 --fuzz=0 < ${../patches/opencode-neovim-editor-lock.patch}
+        cp -R ${inputs.opencode-nvim} opencode-nvim
+        chmod -R u+w opencode-nvim
+        patch -d opencode-nvim -p1 --fuzz=0 < ${../patches/opencode-nvim-managed-routing.patch}
+        cp ${./opencode-nvim-managed-routing.lua} neovim-routing.lua
         cp ${./opencode-editor-lock.ts} regression.ts
         bun ./regression.ts
         touch "$out"
@@ -386,6 +394,7 @@ pkgs.runCommand "check-development-integrations"
       opencodeEditorLock
       opencodeStages
     ];
+    passthru.tests.opencode-editor-lock = opencodeEditorLock;
     passthru.tests.opencode-stages = opencodeStages;
     passthru.tests.opencode-desktop =
       let

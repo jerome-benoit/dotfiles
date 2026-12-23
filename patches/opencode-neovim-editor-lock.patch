@@ -1,31 +1,153 @@
 # base: anomalyco/opencode 11c56528996f4b74705e9bcaf8dae9c6f9f32a80
-# intent: pair a managed Neovim TUI with its own authenticated editor lock, not the newest workspace lock.
-# removal: replace the Neovim launch environment and drop this patch when OpenCode can pin an authenticated editor lock without discovery fallback.
+# intent: pin the managed TUI to its Neovim editor lock and report the active server over that authenticated link.
+# removal: drop when OpenCode supports explicit editor pairing and endpoint handoff on reconnect.
+--- a/packages/cli/src/commands/handlers/default.ts
++++ b/packages/cli/src/commands/handlers/default.ts
+@@ -19,6 +19,16 @@
+ 
+ export default Runtime.handler(Commands, (input) =>
+   Effect.gen(function* () {
++    const file = process.env.OPENCODE_EDITOR_LOCK_PATH
++    const pid = process.env.OPENCODE_EDITOR_LOCK_PID
++    const launch = process.env.NVIM_OPENCODE_MANAGED_LAUNCH
++    const editorLock = file !== undefined || pid !== undefined || launch !== undefined ? { file, pid, launch } : undefined
++    if (editorLock) {
++      // Only this client owns the pairing. Background servers and tools must not inherit it.
++      delete process.env.OPENCODE_EDITOR_LOCK_PATH
++      delete process.env.OPENCODE_EDITOR_LOCK_PID
++      delete process.env.NVIM_OPENCODE_MANAGED_LAUNCH
++    }
+     const requestedDirectory = Option.getOrUndefined(input.directory)
+     const requestedServer = Option.getOrUndefined(input.server)
+     if (requestedDirectory !== undefined) {
+@@ -116,6 +126,7 @@
+         channel,
+         highlights: OPENCODE_HIGHLIGHTS,
+       },
++      editorLock,
+       server: {
+         endpoint: server.endpoint,
+         storageKey:
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -53,7 +53,7 @@
+ import { DialogIntegration } from "./component/dialog-integration"
+ import { ErrorComponent } from "./component/error-component"
+ import { PluginRouteMissing } from "./component/plugin-route-missing"
+-import { EditorContextProvider } from "./context/editor"
++import { EditorContextProvider, type ManagedEditorLock } from "./context/editor"
+ import { useEvent } from "./context/event"
+ import { ClientProvider, useClient } from "./context/client"
+ import { StartupLoading } from "./component/startup-loading"
+@@ -191,6 +191,7 @@
+ 
+ export type TuiInput = {
+   app: TuiApp
++  editorLock?: ManagedEditorLock
+   server: {
+     endpoint: Endpoint
+     storageKey?: string
+@@ -427,7 +428,7 @@
+                                                                 <FrecencyProvider>
+                                                                   <PromptHistoryProvider>
+                                                                     <PromptRefProvider>
+-                                                                      <EditorContextProvider>
++                                                                      <EditorContextProvider lock={input.editorLock}>
+                                                                         <AttentionProvider>
+                                                                           <UpdateNotificationProvider
+                                                                             updater={input.updater}
+--- a/packages/tui/src/context/client.tsx
++++ b/packages/tui/src/context/client.tsx
+@@ -1,7 +1,7 @@
+ import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client"
+ import { createClientConnection, createPersistentPtyClient } from "@opencode/client/solid"
+ import { createGlobalEmitter } from "@solid-primitives/event-bus"
+-import { onCleanup } from "solid-js"
++import { createSignal, onCleanup } from "solid-js"
+ import { createSimpleContext } from "./helper"
+ import { createMediaCache } from "../util/media"
+ import { useLog } from "./log"
+@@ -30,9 +30,8 @@
+     const service = props.service
+     const events = createGlobalEmitter<ClientEventMap>()
+     let api = props.api
+-    let url = props.url
+-    let headers = props.headers
+-    let persistentPty = url ? createPersistentPtyClient(api, { url }) : undefined
++    const [endpoint, setEndpoint] = createSignal({ url: props.url, headers: props.headers })
++    let persistentPty = props.url ? createPersistentPtyClient(api, { url: props.url }) : undefined
+     const media = createMediaCache(() => api)
+ 
+     const connection = createClientConnection(api, {
+@@ -41,8 +40,8 @@
+         ? async (signal) => {
+             const next = await service.reconnect(signal)
+             api = next.api
+-            if (next.url) url = next.url
+-            headers = next.headers
++            const url = next.url ?? endpoint().url
++            setEndpoint({ url, headers: next.headers })
+             if (url) persistentPty = createPersistentPtyClient(api, { url })
+             return api
+           }
+@@ -61,11 +60,12 @@
+       get api() {
+         return api
+       },
++      endpoint,
+       get url() {
+-        return url
++        return endpoint().url
+       },
+       get headers() {
+-        return headers
++        return endpoint().headers
+       },
+       get persistentPty() {
+         if (!persistentPty) throw new Error("Persistent terminal server endpoint is unavailable")
 --- a/packages/tui/src/context/editor.ts
 +++ b/packages/tui/src/context/editor.ts
-@@ -5,6 +5,8 @@
+@@ -1,10 +1,13 @@
+-import { onCleanup, onMount } from "solid-js"
++import { createEffect, onCleanup, onMount } from "solid-js"
+ import { createStore } from "solid-js/store"
+ import { Option, Schema, SchemaGetter } from "effect"
+ import { isRecord } from "../util/record"
  import { useTuiPaths } from "./runtime"
  import { createSimpleContext } from "./helper"
  import { editorIntegration } from "../editor"
-+import { readEditorLock } from "../editor-lock"
++import { managedEndpoint, readEditorLock } from "../editor-lock"
 +import { useToast } from "../ui/toast"
++import { useClient } from "./client"
  
  const MCP_PROTOCOL_VERSION = "2025-11-25"
  
-@@ -118,7 +120,22 @@
+@@ -109,16 +112,33 @@
+   selection?(directory: string): Promise<unknown>
+ }>
+ 
++export type ManagedEditorLock = Readonly<{ file?: string; pid?: string; launch?: string }>
++
+ export const { use: useEditorContext, provider: EditorContextProvider } = createSimpleContext({
+   name: "EditorContext",
+-  init: (props: { integration?: EditorIntegration; WebSocketImpl?: typeof WebSocket }) => {
++  init: (props: { integration?: EditorIntegration; WebSocketImpl?: typeof WebSocket; lock?: ManagedEditorLock }) => {
+     const paths = useTuiPaths()
+     const editor = props.integration ?? editorIntegration
+     const value = process.env.CLAUDE_CODE_SSE_PORT || process.env.OPENCODE_EDITOR_SSE_PORT
      const parsedPort = value ? Number.parseInt(value, 10) : undefined
      const port =
        parsedPort && Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : undefined
 -    const zedTerminal = process.env.ZED_TERM === "true" || process.env.TERM_PROGRAM?.toLowerCase() === "zed"
-+    const lockPath = process.env.OPENCODE_EDITOR_LOCK_PATH
-+    const lockPid = process.env.OPENCODE_EDITOR_LOCK_PID
-+    const managed = lockPath !== undefined || lockPid !== undefined
++    const launch = props.lock?.launch
++    const managed = props.lock !== undefined
 +    const toast = managed ? useToast() : undefined
++    const client = launch ? useClient() : undefined
 +    let managedConnection: EditorConnection | undefined
 +    let managedError: unknown
 +    if (managed) {
 +      try {
-+        managedConnection = readEditorLock(lockPath ?? "", Number(lockPid))
++        managedConnection = readEditorLock(props.lock?.file ?? "", Number(props.lock?.pid))
 +      } catch (error) {
 +        managedError = error
 +      }
@@ -36,7 +158,23 @@
      const mentionListeners = new Set<(mention: EditorMention) => void>()
      const WebSocketImpl = props.WebSocketImpl ?? WebSocket
      const [store, setStore] = createStore<{
-@@ -170,11 +187,15 @@
+@@ -164,17 +184,31 @@
+       socket.send(JSON.stringify({ jsonrpc: "2.0", ...payload }))
+     }
+ 
++    const publishEndpoint = () => {
++      if (!launch || !client) return
++      const { url, headers } = client.endpoint()
++      if (socket?.readyState === 1) {
++        send({ method: "neovim/endpoint", params: managedEndpoint(launch, url, headers) })
++      }
++    }
++
++    if (client) createEffect(publishEndpoint)
++
+     const request = (method: string, params?: unknown) => {
+       requestID += 1
+       pending.set(requestID, method)
        send({ id: requestID, method, params })
      }
  
@@ -53,7 +191,7 @@
          if (!zedTerminal) {
            setStore("status", "disabled")
            scheduleReconnect()
-@@ -221,6 +242,7 @@
+@@ -221,15 +255,18 @@
          }
  
          attempt = 0
@@ -61,7 +199,18 @@
          setStore("status", "connected")
          request("initialize", {
            protocolVersion: MCP_PROTOCOL_VERSION,
-@@ -268,6 +290,13 @@
+           capabilities: {},
+           clientInfo: { name: "opencode", version: "0.0.0" },
+         })
++        publishEndpoint()
+       })
+ 
+       current.addEventListener("message", (event) => {
++        if (socket !== current) return
+         const message = parseMessage(event.data)
+         if (!message) return
+ 
+@@ -268,6 +305,13 @@
          pending.clear()
          if (closed) return
  
@@ -75,7 +224,16 @@
          setStore("status", "connecting")
          scheduleReconnect()
        })
-@@ -309,6 +338,7 @@
+@@ -291,7 +335,7 @@
+       const resolved = nextDirectory || paths.cwd
+       const sameDirectory = directory === resolved
+       clearSelectionForReconnect({ resetZedSelectionKey: !sameDirectory })
+-      if (sameDirectory) return
++      if (sameDirectory || managed) return
+ 
+       directory = resolved
+       attempt = 0
+@@ -309,6 +353,7 @@
      }
  
      onMount(() => {
@@ -83,7 +241,7 @@
        connect()
  
        onCleanup(() => {
-@@ -320,7 +350,7 @@
+@@ -320,7 +365,7 @@
  
      return {
        enabled() {
@@ -94,9 +252,14 @@
          return store.status === "connected"
 --- /dev/null
 +++ b/packages/tui/src/editor-lock.ts
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,43 @@
 +import { readFileSync } from "node:fs"
 +import path from "node:path"
++
++/** Forward only endpoint authentication, not unrelated SDK headers. */
++export function managedEndpoint(launch: string, url?: string, headers?: Record<string, string>) {
++  return { launch, url, authorization: headers?.authorization }
++}
 +
 +/** Read the launching Neovim's lock once, so reconnects cannot adopt a replacement at the same port. */
 +export function readEditorLock(file: string, pid: number) {

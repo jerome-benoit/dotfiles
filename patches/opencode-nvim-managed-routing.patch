@@ -1,0 +1,354 @@
+# base: NickvanDyke/opencode.nvim c944a699f88c02e6025b1caf275b111595ec19ff
+# intent: send mentions to the managed client only and subscribe to the endpoint it actually uses.
+# removal: drop when opencode.nvim supports explicit client and endpoint routing scoped to a launch workspace.
+--- a/lua/opencode/editor/init.lua
++++ b/lua/opencode/editor/init.lua
+@@ -193,12 +193,14 @@
+     end,
+     on_message = function(client, text)
+       local rpc = require("opencode.editor.rpc")
+-      local response, event = rpc.handle(text)
++      local response, event, params = rpc.handle(text)
+       if response then
+         ws:send_json(client, response)
+       end
+       if event == "initialize" then
+         emit("initialize", client)
++      elseif event == "neovim/endpoint" and vim.g.opencode_neovim_managed then
++        require("opencode.managed").bind(client, params)
+       end
+     end,
+   })
+--- a/lua/opencode/editor/rpc.lua
++++ b/lua/opencode/editor/rpc.lua
+@@ -10,7 +10,8 @@
+ ---Handle one JSON-RPC message.
+ ---@param text string
+ ---@return table? response JSON-RPC response, if the message is a request.
+----@return "initialize"? event Event name: `"initialize"` on an initialize request.
++---@return ("initialize" | "neovim/endpoint")? event
++---@return table? params
+ function M.handle(text)
+   local ok, message = pcall(vim.json.decode, text)
+   if not ok or type(message) ~= "table" then
+@@ -37,6 +38,8 @@
+       },
+     },
+       "initialize"
++  elseif method == "neovim/endpoint" and id == nil then
++    return nil, "neovim/endpoint", message.params
+   elseif method == "notifications/initialized" then
+     return nil, nil
+   elseif method == "tools/list" then
+--- /dev/null
++++ b/lua/opencode/managed.lua
+@@ -0,0 +1,110 @@
++---Routing for Neovim-owned OpenCode terminals, independent of discovery registrations.
++local M = {}
++
++local launch
++
++function M.reset()
++  launch = nil
++  require("opencode.server.connection").disconnect()
++end
++
++---@param cwd string
++---@return string token
++function M.begin(cwd)
++  local directory = assert(vim.uv.fs_realpath(cwd))
++  local random = assert(vim.uv.random(32))
++  local token = (random:gsub(".", function(byte)
++    return ("%02x"):format(byte:byte())
++  end))
++  M.reset()
++  launch = {
++    token = token,
++    directory = directory,
++    folders = require("opencode.editor.lockfile").workspace_folders(directory),
++    retired = setmetatable({}, { __mode = "k" }),
++  }
++  return token
++end
++
++function M.owns(path)
++  return launch ~= nil and require("opencode.editor.lockfile").contains(launch.folders, path)
++end
++
++function M.allows_command()
++  if not M.owns(vim.fn.getcwd()) then
++    return false
++  end
++  local name = vim.api.nvim_buf_get_name(0)
++  return vim.bo.buftype ~= "" or name == "" or M.owns(name)
++end
++
++local function local_url(url)
++  if type(url) ~= "string" then
++    return false
++  end
++  local host, port = url:match("^http://([^/]+):(%d+)/?$")
++  port = tonumber(port)
++  return (host == "127.0.0.1" or host == "localhost" or host == "[::1]") and port ~= nil and port > 0 and port <= 65535
++end
++
++---Bind the authenticated editor socket carrying this launch's private token.
++function M.bind(client, params)
++  if not launch or launch.retired[client] or type(params) ~= "table" or params.launch ~= launch.token then
++    return
++  end
++  if launch.client and launch.client ~= client then
++    launch.retired[launch.client] = true
++  end
++  launch.client = client
++
++  local connection = require("opencode.server.connection")
++  local url, authorization = params.url, params.authorization
++  if not local_url(url)
++    or (authorization ~= nil and (type(authorization) ~= "string" or not authorization:match("^Basic [A-Za-z0-9+/]+=*$")))
++  then
++    launch.url, launch.authorization = nil, nil
++    connection.disconnect()
++    return
++  end
++  url = url:gsub("/$", "")
++  if launch.url == url and launch.authorization == authorization then
++    return
++  end
++  launch.url, launch.authorization = url, authorization
++  connection.attach()
++end
++
++function M.unbind(client)
++  if launch and launch.client == client then
++    launch.client, launch.url, launch.authorization = nil, nil, nil
++    require("opencode.server.connection").disconnect()
++  end
++end
++
++function M.server()
++  if not launch or not launch.url then
++    return require("opencode.promise").reject("Managed OpenCode endpoint unavailable")
++  end
++  return require("opencode.server").new(launch.url, nil, {
++    directory = launch.directory,
++    authorization = launch.authorization,
++  })
++end
++
++function M.send_mention(mention)
++  if not launch then
++    return false, "Open managed OpenCode with <leader>ot first."
++  end
++  if not M.owns(vim.fn.getcwd()) or not M.owns(mention.filePath) then
++    return false, "OpenCode mention is outside the managed terminal's launch workspace."
++  end
++  local editor = require("opencode.editor")
++  if
++    launch.url and launch.client and editor.server and editor.server:send_json(launch.client, editor.at_mentioned(mention))
++  then
++    return true
++  end
++  return false, "Managed OpenCode has not connected to this editor yet."
++end
++
++return M
+--- a/lua/opencode/mention.lua
++++ b/lua/opencode/mention.lua
+@@ -120,6 +120,14 @@
+     end
+     return nil
+   end
++  if vim.g.opencode_neovim_managed then
++    local sent, reason = require("opencode.managed").send_mention(mention)
++    if not sent then
++      vim.notify(reason, vim.log.levels.ERROR, { title = "opencode" })
++      return nil
++    end
++    return mention
++  end
+   local editor = require("opencode.editor")
+   if not editor.has_client() then
+     vim.notify(no_tui_message(), vim.log.levels.ERROR, { title = "opencode" })
+--- a/lua/opencode/quickfix.lua
++++ b/lua/opencode/quickfix.lua
+@@ -246,14 +246,14 @@
+   if not session_id then
+     return
+   end
+-  local directory = type(event.location) == "table" and event.location.directory or nil
+-  if type(directory) ~= "string" or directory == "" then
+-    directory = vim.fn.getcwd()
+-  end
+   server = server or require("opencode.server.connection").current()
+   if not server then
+     return
+   end
++  local directory = type(event.location) == "table" and event.location.directory or nil
++  if type(directory) ~= "string" or directory == "" then
++    directory = server.private_endpoint and server.private_endpoint.directory or vim.fn.getcwd()
++  end
+ 
+   request_id = request_id + 1
+   local id = request_id
+--- a/lua/opencode/server/connection.lua
++++ b/lua/opencode/server/connection.lua
+@@ -166,6 +166,9 @@
+       return true
+     end
+   end
++  if vim.g.opencode_neovim_managed then
++    return require("opencode.managed").owns(directory)
++  end
+   return require("opencode.editor").owns_directory(directory)
+ end
+ 
+@@ -306,8 +309,13 @@
+     schedule_retry()
+   end
+ 
+-  require("opencode.server.discovery")
+-    .find()
++  local candidate
++  if vim.g.opencode_neovim_managed then
++    candidate = require("opencode.managed").server()
++  else
++    candidate = require("opencode.server.discovery").find()
++  end
++  candidate
+     :next(function(srv)
+       if not is_current() or not active then
+         fail()
+--- a/lua/opencode/server/init.lua
++++ b/lua/opencode/server/init.lua
+@@ -4,6 +4,7 @@
+ ---@class opencode.server.Server
+ ---@field url string
+ ---@field password? string
++---@field private_endpoint? { directory: string, authorization?: string }
+ ---@field version string
+ local Server = {}
+ Server.__index = Server
+@@ -39,13 +40,15 @@
+ ---
+ ---@param url string
+ ---@param password? string
++---@param private_endpoint? { directory: string, authorization?: string }
+ ---@return Promise<opencode.server.Server>
+ ---@nodiscard
+-function Server.new(url, password)
++function Server.new(url, password, private_endpoint)
+   local self = setmetatable({}, Server)
+   url = url:gsub("/$", "")
+   self.url = url
+   self.password = password
++  self.private_endpoint = private_endpoint
+ 
+   local Promise = require("opencode.promise")
+   return self:get_info():next(function(info)
+@@ -71,6 +74,7 @@
+ ---@return number job_id
+ function Server:curl(path, method, body, on_success, on_error, opts)
+   local url = self.url .. path
++  local private_endpoint = self.private_endpoint
+   opts = opts or {}
+ 
+   local cmd = {
+@@ -89,7 +93,15 @@
+     "-N",
+   }
+ 
+-  if self.password and self.password ~= "" then
++  local authorization = private_endpoint and private_endpoint.authorization
++  if private_endpoint then
++    -- Ignore curlrc and proxies. Pass the Authorization header via stdin, not argv.
++    table.insert(cmd, 2, "-q")
++    vim.list_extend(cmd, { "--noproxy", "*" })
++    if authorization then
++      vim.list_extend(cmd, { "--header", "@-" })
++    end
++  elseif self.password and self.password ~= "" then
+     -- We can always send credentials; servers with no auth set just ignore them
+     table.insert(cmd, "--user")
+     table.insert(cmd, "opencode:" .. self.password)
+@@ -98,7 +110,7 @@
+   -- OpenCode v2 routes instance requests by directory. Without it, a shared
+   -- service answers for its own ambient cwd instead of Neovim's project.
+   -- Note OpenCode will resolve closest matches, like walking up parent directories.
+-  local directory = opts.directory or vim.fn.getcwd()
++  local directory = opts.directory or (private_endpoint and private_endpoint.directory) or vim.fn.getcwd()
+   if directory and directory ~= "" then
+     table.insert(cmd, "-H")
+     ---@diagnostic disable-next-line: deprecated
+@@ -130,6 +142,10 @@
+             on_success(result)
+           end
+         else
++          if private_endpoint then
++            on_error("Invalid response from the managed OpenCode endpoint", -1)
++            return
++          end
+           local error_message = "Failed to decode response from "
+             .. url
+             .. "\nResponse: "
+@@ -143,7 +159,7 @@
+   end
+ 
+   local stderr_lines = {}
+-  return vim.fn.jobstart(cmd, {
++  local job = vim.fn.jobstart(cmd, {
+     on_stdout = function(_, data)
+       if not data then
+         return
+@@ -166,7 +182,7 @@
+       end
+     end,
+     on_stderr = function(_, data)
+-      if data then
++      if not private_endpoint and data then
+         for _, line in ipairs(data) do
+           if line ~= "" then
+             table.insert(stderr_lines, line)
+@@ -185,6 +201,10 @@
+           end)
+         end
+       else
++        if private_endpoint then
++          on_error("Managed OpenCode request failed with exit code: " .. code, code)
++          return
++        end
+         local response_message = #response_buffer > 0 and table.concat(response_buffer, "\n") or nil
+         local stderr_message = #stderr_lines > 0 and table.concat(stderr_lines, "") or nil
+         local status
+@@ -205,6 +225,11 @@
+       end
+     end,
+   })
++  if authorization and job > 0 then
++    vim.fn.chansend(job, "Authorization: " .. authorization .. "\n")
++    vim.fn.chanclose(job, "stdin")
++  end
++  return job
+ end
+ 
+ ---Issue a request and resolve with the decoded response body.
+--- a/plugin/editor.lua
++++ b/plugin/editor.lua
+@@ -28,10 +28,14 @@
+   -- Attach on the initialize request, not notifications/initialized: the TUI
+   -- validates serverInfo before sending that notification, so don't depend on it.
+   editor.on("initialize", function()
+-    require("opencode.server.connection").attach()
++    if not vim.g.opencode_neovim_managed then
++      require("opencode.server.connection").attach()
++    end
+   end)
+-  editor.on("disconnect", function()
+-    if not editor.has_client() then
++  editor.on("disconnect", function(client)
++    if vim.g.opencode_neovim_managed then
++      require("opencode.managed").unbind(client)
++    elseif not editor.has_client() then
+       require("opencode.server.connection").disconnect()
+     end
+   end)

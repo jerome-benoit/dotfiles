@@ -20,6 +20,7 @@ let
     pname = "opencode-nvim";
     version = config.modules.core.lib.mkUnstableVersion inputs.opencode-nvim;
     src = inputs.opencode-nvim;
+    patches = [ ../../../patches/opencode-nvim-managed-routing.patch ];
     meta = with lib; {
       homepage = "https://github.com/NickvanDyke/opencode.nvim";
       description = "OpenCode integration for Neovim";
@@ -383,6 +384,9 @@ let
 
   nvimOpencodeConfig = lib.optionalString cfg.plugins.opencode.enable ''
     -- OpenCode AI Integration
+    vim.g.opencode_neovim_managed = true
+    local managed = require("opencode.managed")
+
     -- Use the pinned CLI for this terminal even if the ordinary CLI is overridden.
     local opencode_cmd = { ${
       if opencode.neovimPackage == null then
@@ -438,6 +442,10 @@ let
     local opencode_toggle = function()
       local terminal = opencode_get_terminal()
       if terminal then
+        if not managed.owns(vim.fn.getcwd()) then
+          vim.notify("Managed OpenCode is still open in its launch workspace. Return there to use it.", vim.log.levels.ERROR)
+          return
+        end
         terminal:toggle()
         return
       end
@@ -455,10 +463,13 @@ let
       end
 
       opencode_prepare_plugin()
-      opencode_terminal = require("snacks.terminal").open(opencode_cmd, {
-        cwd = vim.fn.getcwd(0),
+      local cwd = vim.fn.getcwd()
+      local launch = managed.begin(cwd)
+      local opened, window = pcall(require("snacks.terminal").open, opencode_cmd, {
+        cwd = cwd,
         env = {
           NVIM_OPENCODE_COMMANDS = opencode_commands,
+          NVIM_OPENCODE_MANAGED_LAUNCH = launch,
           OPENCODE_EDITOR_LOCK_PATH = editor.lock_path,
           OPENCODE_EDITOR_LOCK_PID = tostring(vim.fn.getpid()),
         },
@@ -467,6 +478,12 @@ let
           enter = false,
         },
       })
+      if not opened then
+        managed.reset()
+        vim.notify("Cannot open the managed OpenCode terminal", vim.log.levels.ERROR)
+        return
+      end
+      opencode_terminal = window
     end
 
     vim.keymap.set("n", "<leader>ot", opencode_toggle, { desc = "OpenCode: Toggle terminal", silent = true })
@@ -480,6 +497,10 @@ let
         local terminal, channel = opencode_get_terminal()
         if not terminal then
           vim.notify("Open OpenCode with <leader>ot first", vim.log.levels.ERROR)
+          return
+        end
+        if not managed.allows_command() then
+          vim.notify("OpenCode action is outside the managed terminal's launch workspace", vim.log.levels.ERROR)
           return
         end
         if not vim.b[terminal.buf].opencode_ready then
@@ -506,6 +527,14 @@ let
     })
 
     local opencode_events_group = vim.api.nvim_create_augroup("OpencodeEvents", { clear = true })
+    vim.api.nvim_create_autocmd("TermClose", {
+      group = opencode_events_group,
+      callback = function(args)
+        if opencode_terminal and args.buf == opencode_terminal.buf then
+          managed.reset()
+        end
+      end,
+    })
     vim.api.nvim_create_autocmd("TermRequest", {
       group = opencode_events_group,
       callback = function(args)
