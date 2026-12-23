@@ -273,6 +273,32 @@ try {
   const outside = join(root, "project-neighbor")
   const note = join(project, "note")
   const oscSubmit = "\x1b]777;opencode-neovim-command;1\x07"
+  const oscCycle = "\x1b]777;opencode-neovim-command;2\x07"
+  for (const scopeChanged of [false, true]) {
+    const firstScope = Promise.withResolvers<{ current: () => boolean }>()
+    const secondScope = Promise.withResolvers<{ current: () => boolean }>()
+    let current = true
+    let checks = 0
+    const dispatched: string[] = []
+    const rejected: string[] = []
+    const input = managedCommandHandler(
+      ["prompt.submit", "agent.cycle"],
+      () => (checks++ === 0 ? firstScope : secondScope).promise,
+      (command) => dispatched.push(command),
+      (error) => rejected.push(error),
+    )
+    assert.equal(input(oscCycle), true)
+    assert.equal(input(oscSubmit), true)
+    assert.equal(checks, 2, "both scopes must be captured on receipt")
+    secondScope.resolve({ current: () => current })
+    await secondScope.promise
+    current = !scopeChanged
+    firstScope.resolve({ current: () => true })
+    await until("ordered editor actions", () => dispatched.length + rejected.length === 2)
+    assert.deepEqual(dispatched, scopeChanged ? ["agent.cycle"] : ["agent.cycle", "prompt.submit"])
+    if (scopeChanged) assert.match(rejected[0] ?? "", /cannot verify the current workspace/)
+    else assert.deepEqual(rejected, [])
+  }
   const firstEndpoint = managedEndpoint(launch.token, first.url, first.headers)
   assert.deepEqual(
     managedEndpoint(launch.token, "http://0.0.0.0:80/", { ...first.headers, unrelated: "do not forward" }),

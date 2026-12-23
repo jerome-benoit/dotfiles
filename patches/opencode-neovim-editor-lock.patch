@@ -1204,7 +1204,7 @@
      open,
 --- /dev/null
 +++ w/packages/tui/src/editor-lock.ts
-@@ -0,0 +1,333 @@
+@@ -0,0 +1,338 @@
 +import { AsyncLocalStorage } from "node:async_hooks"
 +import { lookup } from "node:dns"
 +import { existsSync, readFileSync, realpathSync } from "node:fs"
@@ -1325,18 +1325,23 @@
 +  dispatch: (command: string) => void,
 +  reject: (message: string) => void,
 +) {
++  let ordered = Promise.resolve()
 +  return (sequence: string) => {
 +    const match = /^\x1b\]777;opencode-neovim-command;(\d+)(?:\x07|\x1b\\)$/.exec(sequence)
 +    if (!match) return false
 +    const command = commands[Number(match[1]) - 1]
-+    if (command)
-+      void check().then((result) => {
++    if (command) {
++      // Capture the scope on receipt, but dispatch in key order.
++      const checked = check().catch(() => "unavailable" as const)
++      ordered = ordered.then(async () => {
++        const result = await checked
 +        const rejection = scopeRejection(result, "action")
 +        if (rejection) return reject(rejection)
 +        const target = typeof result === "string" ? undefined : result.session
 +        if (target) actionTarget.run(target, () => dispatch(command))
 +        else dispatch(command)
 +      })
++    }
 +    return true
 +  }
 +}
