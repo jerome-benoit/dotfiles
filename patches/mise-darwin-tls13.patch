@@ -2,10 +2,25 @@
 # intent: route Sigstore TUF through mise_tls::build_client, which selects rustls on Apple.
 # upstream: https://github.com/jdx/mise/pull/15829 and https://github.com/jdx/mise/pull/16410 (both in v2026.12.2).
 # removal: remove when the locked Darwin package contains both fixes and default TUF verification passes without this patch.
+# tests: use embedded roots for artifact fixtures and exercise the default TUF selector.
 diff --git a/crates/mise-sigstore/src/tests/certificate.rs b/crates/mise-sigstore/src/tests/certificate.rs
 --- a/crates/mise-sigstore/src/tests/certificate.rs
 +++ b/crates/mise-sigstore/src/tests/certificate.rs
-@@ -375,3 +375,13 @@
+@@ -105,12 +105,11 @@
+ 
+ #[tokio::test]
+ async fn fixture_bundles_verify_against_their_artifact() {
+-    let _tuf_root = TUF_ROOT_LOCK.lock().await;
+     // mise-v2026.9.12-linux-x64.tar.gz, which both fixtures attest.
+     let digest =
+         Sha256Hash::from_hex("b4058dece685259910d3aba5782445996eea79dbdb3cf952a6eb81aadf0373ff")
+             .unwrap();
+-    let mut trust_roots = TrustRoots::default();
++    let mut trust_roots = TrustRoots::with_sigstore_root(embedded_sigstore_root());
+     for json in [
+         include_str!("../../tests/fixtures/github_build_provenance_jdx_mise.json"),
+         include_str!("../../tests/fixtures/github_release_attestation_jdx_mise.json"),
+@@ -375,3 +374,13 @@
  
      assert!(err.contains("Workflow verification failed"));
  }
@@ -16,31 +31,47 @@ diff --git a/crates/mise-sigstore/src/tests/certificate.rs b/crates/mise-sigstor
 +    // on a system with no CA certificates, so even the default config needs
 +    // mise's (#15774).
 +    let default = TufConfig::production();
-+    let with_client = crate::trust::with_http_client(TufConfig::production(), None).unwrap();
-+    assert_ne!(format!("{default:?}"), format!("{with_client:?}"));
++    let selected = select_tuf_config(None).unwrap();
++    assert_ne!(format!("{default:?}"), format!("{selected:?}"));
 +}
+diff --git a/crates/mise-sigstore/src/tests/cosign.rs b/crates/mise-sigstore/src/tests/cosign.rs
+--- a/crates/mise-sigstore/src/tests/cosign.rs
++++ b/crates/mise-sigstore/src/tests/cosign.rs
+@@ -270,7 +270,6 @@
+ 
+ #[tokio::test]
+ async fn keyless_bundle_verification_enforces_signer_identity() {
+-    let _tuf_root = TUF_ROOT_LOCK.lock().await;
+     // mise-v2026.9.12-linux-x64.tar.gz, attested by the fixture bundle.
+     let digest =
+         Sha256Hash::from_hex("b4058dece685259910d3aba5782445996eea79dbdb3cf952a6eb81aadf0373ff")
+@@ -279,7 +278,7 @@
+         "../../tests/fixtures/github_build_provenance_jdx_mise.json"
+     ))
+     .unwrap();
+-    let mut roots = TrustRoots::default();
++    let mut roots = TrustRoots::with_sigstore_root(embedded_sigstore_root());
+ 
+     let real_signer = CosignIdentity {
+         identity: Some(FIXTURE_IDENTITY.to_string()),
 diff --git a/crates/mise-sigstore/src/trust.rs b/crates/mise-sigstore/src/trust.rs
 --- a/crates/mise-sigstore/src/trust.rs
 +++ b/crates/mise-sigstore/src/trust.rs
-@@ -36,13 +36,14 @@
+@@ -36,13 +36,11 @@
      Ok(config)
  }
  
 -/// The TUF client picks its own HTTP client unless it is given one, and that
 -/// one connects over either IP family, so `config` gets mise's when the mirror
 -/// needs credentials or `ipv4_only` is on.
--fn with_http_client(config: TufConfig, credentials: Option<HeaderValue>) -> Result<TufConfig> {
--    if credentials.is_none() && !mise_tls::ipv4_only() {
--        return Ok(config);
--    }
 +/// The TUF client picks its own HTTP client unless it is given one. That one
 +/// connects over either IP family, sends no mirror credentials, and cannot fall
 +/// back to the bundled roots when the system has no CA certificates, so
 +/// `config` always gets mise's.
-+pub(crate) fn with_http_client(
-+    config: TufConfig,
-+    credentials: Option<HeaderValue>,
-+) -> Result<TufConfig> {
+ fn with_http_client(config: TufConfig, credentials: Option<HeaderValue>) -> Result<TufConfig> {
+-    if credentials.is_none() && !mise_tls::ipv4_only() {
+-        return Ok(config);
+-    }
      Ok(config.with_http_client(tuf_http_client(credentials)?))
  }
  
