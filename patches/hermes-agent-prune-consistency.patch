@@ -164,11 +164,11 @@ diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
          return 0
 -    return release_unheld_media(store, orphans) if orphans else 0
 +    released = release_unheld_media(store, orphans) if orphans else 0
-+    return released + _sweep_kept_encode_staging(root, cutoff)
++    return released + _sweep_kept_encodes(root, cutoff)
  
  
  def collect_unheld_api_images(store):
-@@ -708,22 +711,120 @@
+@@ -708,22 +711,135 @@
          return 0
  
  
@@ -198,22 +198,37 @@ diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
 +_kept_encode_staging = set()  # Active temporary paths, guarded by _lease_lock.
  
  
-+def _sweep_kept_encode_staging(root, cutoff):
-+    """Collect abandoned atomic writes, never published encodes."""
++def _sweep_kept_encodes(root, cutoff):
++    """Collect stale stages and published encodes whose source digest entry is gone."""
 +    folder = root / _KEPT_ENCODE_DIR
 +    released = 0
 +    with _lease_lock:
 +        try:
 +            if not stat.S_ISDIR(folder.lstat().st_mode):
 +                return 0
-+            for path in folder.glob('.tmp_*.tmp'):
-+                if path in _kept_encode_staging:
++            for path in folder.iterdir():
++                suffix = path.suffix
++                stem = path.stem
++                if suffix == '.tmp' and stem.startswith('.tmp_'):
++                    if path in _kept_encode_staging:
++                        continue
++                elif suffix != '.mp4' or not _SHA256_NAME.fullmatch(stem):
 +                    continue
-+                with suppress(OSError):
++                try:
 +                    info = path.lstat()
-+                    if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
-+                        path.unlink()
-+                        released += 1
++                    if not (stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff):
++                        continue
++                    if suffix == '.mp4':
++                        try:
++                            (root / stem).lstat()
++                        except FileNotFoundError:
++                            pass
++                        else:
++                            continue
++                    path.unlink()
++                except OSError:
++                    continue
++                released += 1
 +        except OSError:
 +            pass
 +    return released
@@ -297,7 +312,7 @@ diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
      """Unlink each reference outside *held* that no capture lease, *touched* path or held file
      identity keeps; the count."""
      released = 0
-@@ -738,18 +839,24 @@
+@@ -738,18 +854,24 @@
                          or path.parent.resolve() != path.parent
                          or _file_identity(path) in identities):
                      continue
@@ -328,7 +343,7 @@ diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
      """Delete unowned references, preserving accepted admission and retained transcript owners.
  
      The history owner check is one read-snapshot pass over messages, outside the write lock; under
-@@ -758,9 +865,10 @@
+@@ -758,9 +880,10 @@
      lock) or from a copied row (branch/compress insert, caught by the range). *store* is a storage
      interface handle: the held set is computed under its writer and the unlinks follow its commit,
      skipping every path a capture published, reused or ended a lease on since the release began: an
@@ -341,7 +356,7 @@ diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
      if not references:
          return 0
      touched = set()
-@@ -776,7 +884,11 @@
+@@ -776,7 +899,11 @@
          found = store.admissions.unheld_media(references, after_id=last_id, retain_history=retain_history,
                                                media_root=str(root))
          identities = _held_file_identities(found.held, root)

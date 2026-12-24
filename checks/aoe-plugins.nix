@@ -631,23 +631,18 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         def rpc_smoke(work, with_xdg):
             env = dict(os.environ, TMUX_TMPDIR=work, FREEBUFF_CONFIG_DIR=str(provider),
                        LC_ALL="en_US.UTF-8" if platform == "darwin" else "C.UTF-8")
+            daemon_data = Path(work).resolve() / "daemon desks"
             if with_xdg:
                 config_home = Path(env["XDG_CONFIG_HOME"])
                 expected_bin = Path(binary).resolve()
+                # Workers start in the plugin tree, not the daemon or pane directory.
+                env["DESK_DATA_DIR"] = os.path.relpath(daemon_data, desks_root.resolve())
             else:
                 env.pop("XDG_CONFIG_HOME")
+                env.pop("DESK_DATA_DIR", None)
                 env["HOME"] = work
                 config_home = Path(work) / ".config"
-                # Check that the actual child sees an unset variable, not an empty value,
-                # while exercising the explicit AOE_BIN override.
                 expected_bin = Path(work) / "aoe override"
-                expected_bin.write_text(
-                    f"#!{sys.executable}\n"
-                    "import os, sys\n"
-                    "assert 'XDG_CONFIG_HOME' not in os.environ, os.environ['XDG_CONFIG_HOME']\n"
-                    f"os.execv({binary!r}, [{binary!r}, *sys.argv[1:]])\n"
-                )
-                expected_bin.chmod(0o700)
                 env["AOE_BIN"] = str(expected_bin)
 
             app = config_home / "agent-of-empires"
@@ -664,14 +659,45 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
             socket_path = app.resolve() / ("s" * (120 - len(os.fsencode(app.resolve()))))
             assert len(os.fsencode(socket_path)) == 121, socket_path
             env["AOE_TMUX_SOCKET"] = socket_path.name
+            if not with_xdg:
+                # The actual child must see neither stale override. Use the existing
+                # AOE_BIN seam to run Desks' own attach check and signed action there.
+                probe_result = Path(work) / "desks probe"
+                expected_bin.write_text(f"#!{sys.executable}\n" + textwrap.dedent(f"""\
+                    import json
+                    import os
+                    import sys
+                    from pathlib import Path
+
+                    assert "XDG_CONFIG_HOME" not in os.environ
+                    assert "DESK_DATA_DIR" not in os.environ
+                    binary = {binary!r}
+                    result = Path({str(probe_result)!r})
+                    if sys.argv[1:5] != ["plugin", "call", "${desks}", "desks.view"] or result.exists():
+                        os.execv(binary, [binary, *sys.argv[1:]])
+
+                    sys.path.insert(0, {str(desks_root)!r})
+                    from desk_terminal import aoe
+
+                    os.environ["AOE_BIN"] = binary
+                    output = aoe.aoe(*sys.argv[1:])
+                    if json.loads(output).get("ok"):
+                        assert os.environ["TMUX"].split(",", 1)[0] == {socket_path.name!r}
+                        attach = aoe.attach("missing")
+                        action = aoe.act(dict(method="desk.rename", desk="missing"))
+                        result.write_text(json.dumps([attach, action]))
+                    sys.stdout.write(output)
+                """))
+                expected_bin.chmod(0o700)
             assert shutil.which("aoe", path=env["PATH"]) is None, env["PATH"]
             tmux = ["tmux", "-u", "-S", socket_path.name, "-f", "/dev/null"]
             stale_config = Path(work) / "tmux config"
             stale_config.mkdir()
             stale_home = Path(work) / "tmux home"
             stale_home.mkdir()
+            stale_data = Path(work) / "tmux desks"
             server_env = dict(env, HOME=str(stale_home), XDG_CONFIG_HOME=str(stale_config),
-                              AOE_BIN=str(Path(work) / "stale-aoe"))
+                              AOE_BIN=str(Path(work) / "stale-aoe"), DESK_DATA_DIR=str(stale_data))
             subprocess.run([*tmux, "new-session", "-d", "-s", "seed", "sleep", "300"],
                            cwd=app, env=server_env, check=True, timeout=10)
             if not with_xdg:
@@ -719,6 +745,9 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                         f"XDG_CONFIG_HOME={stale_config}"
                     )
                     assert tmux_output("show-environment", "-g", "HOME") == f"HOME={stale_home}"
+                    assert tmux_output("show-environment", "-g", "DESK_DATA_DIR") == (
+                        f"DESK_DATA_DIR={stale_data}"
+                    )
                     view = request(endpoint, "/api/plugins/${desks}/pages/desks/terminal",
                                    {"size": {"cols": 100, "rows": 24}})
                     assert view["status"] == "created", view
@@ -735,9 +764,21 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                         return screen if "Choose your desks" in screen else None
 
                     wait_for("Desks did not render the worker's view", rendered_desks)
+                    if with_xdg:
+                        name, _, value = tmux_output(
+                            "show-environment", "-t", target, "DESK_DATA_DIR"
+                        ).partition("=")
+                        assert name == "DESK_DATA_DIR" and Path(value).is_absolute(), (name, value)
+                        assert Path(value).resolve() == daemon_data, value
+                        assert (daemon_data / "terminal.key").is_file(), daemon_data
+                    else:
+                        assert json.loads(probe_result.read_text()) == [
+                            "Press Ctrl+Q and then Tab for full screen first",
+                            ["Nothing sent: that desk is gone.", ""],
+                        ]
                     mode = "set" if with_xdg else "unset"
-                    print(f"AoE daemon: Desks rendered with daemon XDG_CONFIG_HOME {mode} "
-                          "and no aoe on PATH")
+                    print(f"AoE daemon: Desks rendered with daemon XDG_CONFIG_HOME and "
+                          f"DESK_DATA_DIR {mode} and no aoe on PATH")
                     if not with_xdg:
                         return
 

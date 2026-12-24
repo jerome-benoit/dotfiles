@@ -191,7 +191,7 @@ diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_se
  from types import SimpleNamespace
  
  import pytest
-@@ -19,55 +25,294 @@
+@@ -19,55 +25,338 @@
              raise self._error
          return self._outcome
  
@@ -371,7 +371,7 @@ diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_se
 +            assert not kept.exists()
 +            # Even a sweep whose cutoff passes the stage's mtime must leave it alone.
 +            stage, = kept.parent.glob(".tmp_*.tmp")
-+            assert media._sweep_kept_encode_staging(kept.parent.parent, stage.stat().st_mtime + 1) == 0
++            assert media._sweep_kept_encodes(kept.parent.parent, stage.stat().st_mtime + 1) == 0
 +            assert stage.read_bytes() == b"encoded"
 +            if retire_source:
 +                assert media.release_unheld_media(retained_video_store, [reference]) == 1
@@ -387,7 +387,7 @@ diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_se
 +        assert kept.read_bytes() == b"encoded"
 +
 +
-+def test_sweep_removes_stale_video_staging_only(tmp_path, retained_video_store):
++def test_sweep_removes_stale_video_staging_and_orphan_encodes(tmp_path, retained_video_store):
 +    from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
 +    from gateway import session_ingress_media as media
 +
@@ -396,17 +396,61 @@ diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_se
 +    media.store_kept_encode(kept, b"encoded")
 +    stale = kept.with_name(".tmp_abandoned.tmp")
 +    fresh = kept.with_name(".tmp_inflight.tmp")
++    orphan = kept.with_name(f"{'a' * 64}.mp4")
++    fresh_orphan = kept.with_name(f"{'b' * 64}.mp4")
++    foreign = kept.with_name("notes.mp4")
++    wrong_case = kept.with_name(f"{'C' * 64}.mp4")
++    alias = kept.with_name(f"{'d' * 64}.mp4")
++    alias.symlink_to(kept)
 +    now = 1_000_000_000
 +    cutoff = now - MEDIA_CACHE_MAX_AGE_HOURS * 3600
 +    for path in (stale, fresh):
 +        path.write_bytes(b"private staging bytes")
-+    os.utime(stale, (cutoff - 1, cutoff - 1))
-+    os.utime(fresh, (cutoff, cutoff))
-+    os.utime(kept, (cutoff - 1, cutoff - 1))
++    for path in (orphan, fresh_orphan, foreign, wrong_case):
++        path.write_bytes(b"published bytes")
++    for path in (stale, kept, orphan, foreign, wrong_case):
++        os.utime(path, (cutoff - 1, cutoff - 1))
++    for path in (fresh, fresh_orphan):
++        os.utime(path, (cutoff, cutoff))
 +
-+    assert media.sweep_settled_media(retained_video_store, now=now) == 1
++    assert media.sweep_settled_media(retained_video_store, now=now) == 2
 +    assert not stale.exists()
++    assert not orphan.exists()
 +    assert fresh.read_bytes() == b"private staging bytes"
++    assert kept.read_bytes() == b"encoded"
++    for path in (fresh_orphan, foreign, wrong_case):
++        assert path.read_bytes() == b"published bytes"
++    assert alias.is_symlink()
++
++
++@pytest.mark.parametrize("source_error", [False, True], ids=["dangling-source-link", "unreadable-source"])
++def test_sweep_keeps_video_encode_when_source_absence_is_unconfirmed(
++    monkeypatch, tmp_path, retained_video_store, source_error
++):
++    from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
++    from gateway import session_ingress_media as media
++
++    root = media.native_inputs_store()
++    source = root / ("a" * 64)
++    kept = root / ".video-encodes" / f"{source.name}.mp4"
++    kept.parent.mkdir(parents=True)
++    kept.write_bytes(b"encoded")
++    now = 1_000_000_000
++    old = now - MEDIA_CACHE_MAX_AGE_HOURS * 3600 - 1
++    os.utime(kept, (old, old))
++    if source_error:
++        lstat = Path.lstat
++
++        def fail_source_lstat(path):
++            if path == source:
++                raise PermissionError("cannot inspect source")
++            return lstat(path)
++
++        monkeypatch.setattr(Path, "lstat", fail_source_lstat)
++    else:
++        source.symlink_to(tmp_path / "missing", target_is_directory=True)
++
++    assert media.sweep_settled_media(retained_video_store, now=now) == 0
 +    assert kept.read_bytes() == b"encoded"
 +
 +
