@@ -22,11 +22,16 @@ in
         let
           mise = mkPlatformPackage "mise" { nixOn = "all"; };
         in
-        # Workaround: route Sigstore TUF through mise's rustls client on Darwin.
         if isDarwin then
           mise.overrideAttrs (previousAttrs: {
             patches = (previousAttrs.patches or [ ]) ++ [
+              # Workaround: Sigstore TUF defaults to Secure Transport, which lacks TLS 1.3.
               ../../../patches/mise-darwin-tls13.patch
+            ];
+            # The backported regressions live outside mise and mise-util.
+            cargoTestFlags = previousAttrs.cargoTestFlags ++ [
+              "--package=mise-sigstore"
+              "--package=mise-tls"
             ];
           })
         else
