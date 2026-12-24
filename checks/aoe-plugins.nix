@@ -34,6 +34,7 @@ let
       inherit package;
       pluginGrants = { };
     };
+  desks = "agent-of-empires.desks";
   freebuf = "agent-of-empires.aoe-freebuf";
   github = "agent-of-empires.github";
   kanban = "agent-of-empires.kanban";
@@ -41,6 +42,7 @@ let
   package = configure {
     enableWeb = true;
     pluginGrants = {
+      ${desks} = packages.${desks}.treeHash;
       ${freebuf} = packages.${freebuf}.treeHash;
       ${kanban} = packages.${kanban}.treeHash;
       "agent-of-empires.cron" = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
@@ -371,7 +373,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                 "source": featured[plugin]["source"],
             }, (plugin, metadata)
 
-        approved = {"${freebuf}", "${kanban}"}
+        approved = {"${desks}", "${freebuf}", "${kanban}"}
 
         def aoe(*args):
             return subprocess.run([binary, "plugin", *args], check=True, capture_output=True, text=True)
@@ -406,7 +408,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
             for source_file in extension_sources:
                 assert (root / source_file).is_file(), (plugin, source_file)
 
-        # Board and FreeBuf get a real host below.
+        # Board, Desks and FreeBuf get a real host below.
         probe_env = {key: os.environ[key] for key in
                      ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "TMPDIR")}
         probe_env["PATH"] = ""
@@ -569,13 +571,18 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                 self.sock.settimeout(self.timeout)
                 self.sock.connect(str(self.path))
 
-        def get(path, route):
+        def request(path, route, payload=None):
             connection = UnixConnection(path)
             try:
-                connection.request("GET", route)
+                if payload is None:
+                    connection.request("GET", route)
+                else:
+                    connection.request("POST", route, json.dumps(payload),
+                                       {"Content-Type": "application/json"})
                 response = connection.getresponse()
-                assert response.status == 200, (route, response.status)
-                return json.load(response)
+                data = response.read()
+                assert response.status == 200, (route, response.status, data)
+                return json.loads(data)
             finally:
                 connection.close()
 
@@ -637,6 +644,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
             env = dict(os.environ, AOE_TMUX_SOCKET=socket_path.name,
                        TMUX_TMPDIR=work, FREEBUFF_CONFIG_DIR=str(provider),
                        LC_ALL="en_US.UTF-8" if platform == "darwin" else "C.UTF-8")
+            assert shutil.which("aoe", path=env["PATH"]) is None, env["PATH"]
             tmux = ["tmux", "-u", "-S", socket_path.name, "-f", "/dev/null"]
             log_path = project.parent / "aoe-daemon.log"
             hook = None
@@ -654,12 +662,12 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                         except (ConnectionError, FileNotFoundError, TimeoutError):
                             pass
                         time.sleep(0.1)
-                    worker_logs = (app / "plugin-workers").glob("*${freebuf}*.log")
+                    worker_logs = (app / "plugin-workers").glob("*.log")
                     raise AssertionError((description, log_path.read_text(),
                                           [log.read_text() for log in worker_logs]))
 
                 def board_ready():
-                    snapshot = get(endpoint, "/api/plugins/ui-state")
+                    snapshot = request(endpoint, "/api/plugins/ui-state")
                     return snapshot if any(
                         entry["plugin_id"] == "${kanban}" and entry["slot"] == "page"
                         and entry["id"] == "board" for entry in snapshot["entries"]
@@ -667,8 +675,9 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
 
                 try:
                     snapshot = wait_for("Board did not publish its page", board_ready)
-                    assert all(entry["plugin_id"] == "${kanban}" for entry in snapshot["entries"]), snapshot
-                    views = {plugin["id"]: plugin for plugin in get(endpoint, "/api/plugins")["plugins"]}
+                    assert all(entry["plugin_id"] in {"${desks}", "${kanban}"}
+                               for entry in snapshot["entries"]), snapshot
+                    views = {plugin["id"]: plugin for plugin in request(endpoint, "/api/plugins")["plugins"]}
                     assert {key for key in expected if views[key]["granted"]} == approved, views
                     for key, metadata in expected.items():
                         assert views[key].get("nix_grant_hash") == (
@@ -699,6 +708,30 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                         cwd=app, env=env, capture_output=True, timeout=10,
                     )
                     assert absolute.returncode != 0, absolute
+
+                    # Use the Daemon's real view RPC with an existing tmux server. Its own
+                    # PTY must render data from desks.view without an aoe command on PATH.
+                    def tmux_output(*args):
+                        return subprocess.check_output([*tmux, *args], cwd=app, env=env,
+                                                       text=True, timeout=10).strip()
+
+                    tmux_path = tmux_output("show-environment", "-g", "PATH")
+                    assert tmux_path.startswith("PATH="), tmux_path
+                    assert shutil.which("aoe", path=tmux_path[len("PATH="):]) is None, tmux_path
+                    view = request(endpoint, "/api/plugins/${desks}/pages/desks/terminal",
+                                   {"size": {"cols": 100, "rows": 24}})
+                    assert view["status"] == "created", view
+                    target = f'={view["tmux_session"]}'
+                    assert tmux_output("show-environment", "-t", target, "AOE_BIN") == (
+                        f"AOE_BIN={Path(binary).resolve()}"
+                    ), view
+
+                    def rendered_desks():
+                        screen = tmux_output("capture-pane", "-p", "-t", f"{target}:")
+                        return screen if "Choose your desks" in screen else None
+
+                    wait_for("Desks did not render the worker's view", rendered_desks)
+                    print("AoE daemon: Desks rendered its worker view in tmux with no aoe on PATH")
 
                     report_path = hook / "integration-${freebuf}.json"
                     def captured_prompt():

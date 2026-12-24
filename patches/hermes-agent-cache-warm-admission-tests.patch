@@ -1016,3 +1016,70 @@ index f70d20ca..bfe1caa9 100644
 -        warmer._send(run)
 +    assert _refresh_once(warmer, run, monkeypatch) is None
      assert len(sent) == 1 and agent._anthropic_api_key == ARMED
+diff --git a/tests/agent/test_audio_route_safety.py b/tests/agent/test_audio_route_safety.py
+--- a/tests/agent/test_audio_route_safety.py
++++ b/tests/agent/test_audio_route_safety.py
+@@ -192,3 +192,63 @@
+     compacted = [history[-1]]  # compaction summarised the two older turns away
+     out, count = retire_outbound_audio(compacted, retired, budget_seconds=one * 1.5)
+     assert count == 0 and out[0]["content"][1]["type"] == "input_audio"
++
++
++@pytest.mark.parametrize("count, markers", [("0", 0), ("2", 1), ("33", 33), ("100", 0)])
++def test_invalid_saved_video_frame_count_does_not_consume_markers(count, markers):
++    from agent.image_replay import _AUDIO_MARKER, _saved_videos
++
++    bad = f"[Video frames from example.mp4 | {count} frames in order, sample]"
++    good = "[Video frames from earlier.mp4 | 1 frame in order, sample]"
++    lines = [bad, *(["[screenshot]"] * markers), _AUDIO_MARKER, good, "[screenshot]", _AUDIO_MARKER]
++    assert _saved_videos(lines) == [(markers + 2, len(lines), "earlier.mp4")]
++
++
++def test_413_retires_a_replayed_video_with_a_shortened_label(tmp_path, monkeypatch):
++    from hashlib import sha256
++
++    from agent import image_replay
++    from gateway import session_ingress_media
++    from session_rules.turns import _durable_content
++
++    data = b"small retained fixture"
++    root = tmp_path.resolve() / "native-inputs"
++    retained = root / sha256(data).hexdigest() / "example.mp4"
++    retained.parent.mkdir(parents=True)
++    retained.write_bytes(data)
++    alias = root.parent / "files" / next(session_ingress_media._short_names(retained))[0]
++    alias.parent.mkdir()
++    alias.hardlink_to(retained)
++    monkeypatch.setattr(session_ingress_media, "native_inputs_root", lambda: root)
++    monkeypatch.setattr("terminal_backends.credential_files.to_agent_visible_cache_path", lambda path: path)
++
++    label = f"[Video frames from {retained} | 1 frame in order, sample]"
++    parts = [{"type": "text", "text": label},
++             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,QUJD"}}]
++    photo = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,REVG"}}
++    durable = _durable_content(parts)
++    agent = SimpleNamespace(provider="test", model="first", base_url="",
++                            _clip_replay={"attached": frozenset({str(retained)})})
++    monkeypatch.setattr(image_replay, "_rebuild_clip", lambda *_: parts)
++
++    def replay():
++        rows = [{"role": "user", "content": durable}, {"role": "user", "content": [photo]}]
++        image_replay.replay_newest_clips(agent, rows)
++        return rows
++
++    wire = replay()
++    image_replay.shorten_attachment_notes(wire, agent=agent)
++    assert wire[0]["content"][0]["text"] == label.replace(str(retained), str(alias))
++    assert parts[0]["text"] == label
++    alias.unlink()
++    wire[0]["content"][1]["image_url"]["url"] = "data:image/jpeg;base64,WA=="  # shrunk before 413 recovery
++
++    assert not image_replay.recover_replay_too_large(agent, 400, wire)
++    assert image_replay.recover_replay_too_large(agent, 413, wire)
++    assert len(wire[0]["content"]) == 1
++    assert "not visible in this request" in wire[0]["content"][0]["text"]
++    assert wire[1]["content"] == [photo]
++    assert "not visible in this request" in replay()[0]["content"]
++
++    agent.model = "other"
++    assert replay()[0]["content"] == parts

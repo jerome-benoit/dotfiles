@@ -331,6 +331,8 @@ pkgs.runCommand "check-hermes-agent"
         ],
         "agent/test_audio_route_safety.py": [
             "test_audio_too_large_400_retires_and_retries_once",
+            "test_invalid_saved_video_frame_count_does_not_consume_markers",
+            "test_413_retires_a_replayed_video_with_a_shortened_label",
         ],
         "providers/test_google_cutover_surface.py": [
             "test_core_helpers_vertex_and_env_blocklist_work_without_google_plugin",
@@ -394,6 +396,7 @@ pkgs.runCommand "check-hermes-agent"
             "test_prune_keeps_shared_encode_and_legacy_attachment",
             "test_sweep_removes_stale_video_staging_only",
             "test_sweep_does_not_follow_video_staging_directory_alias",
+            "test_video_scratch_survives_live_prune_then_cleans_up",
             "test_prune_retries_failed_video_sidecar_unlink",
         ],
         "persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py": [

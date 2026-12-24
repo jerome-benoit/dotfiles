@@ -190,7 +190,7 @@ index 872f7dd..acee49c 100644
  from types import SimpleNamespace
  
  import pytest
-@@ -19,55 +23,202 @@ class _Maintenance:
+@@ -19,55 +23,245 @@ class _Maintenance:
              raise self._error
          return self._outcome
  
@@ -377,6 +377,49 @@ index 872f7dd..acee49c 100644
 +
 +    assert media.sweep_settled_media(retained_video_store, now=now) == 0
 +    assert stale.read_bytes() == b"outside staging bytes"
++
++
++@pytest.mark.parametrize("hard_stop", [False, True], ids=["normal", "hard-stop"])
++def test_video_scratch_survives_live_prune_then_cleans_up(monkeypatch, tmp_path, hard_stop):
++    import subprocess
++    import sys
++
++    from hermes_constants import prune_scratch_dir
++
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    child = r"""
++import os
++import sys
++from pathlib import Path
++from types import SimpleNamespace
++
++import hermes_constants
++from agent import media_input, native_video
++
++hermes_constants._prune_scratch_dir_once = lambda _: None
++scratch = hermes_constants.get_scratch_dir()
++
++def encode(cmd, **kwargs):
++    output = Path(cmd[-1])
++    assert output.parent.parent == scratch
++    output.write_bytes(b"private MP4")
++    for path in (*output.parent.iterdir(), output.parent):
++        os.utime(path, (1, 1))
++    assert hermes_constants.prune_scratch_dir(scratch) == 0
++    assert output.read_bytes() == b"private MP4"
++    if sys.argv[1] == "hard-stop":
++        os._exit(79)
++    return SimpleNamespace(returncode=0)
++
++media_input._require_ffmpeg = lambda: "ffmpeg"
++media_input._run = encode
++assert native_video._shrink(Path("source.mov"), 100_000, 1, False) == b"private MP4"
++"""
++    proc = subprocess.run([sys.executable, "-c", child, "hard-stop" if hard_stop else "normal"], timeout=20, env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
++    assert proc.returncode == (79 if hard_stop else 0)
++    scratch = tmp_path / "cache" / "scratch"
++    assert prune_scratch_dir(scratch) == int(hard_stop)
++    assert not list(scratch.iterdir())
 +
 +
 +@pytest.mark.parametrize("failure", [PermissionError, KeyboardInterrupt])

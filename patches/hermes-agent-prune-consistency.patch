@@ -24,7 +24,6 @@ index 40f8dec..a7400bf 100644
          # a whole-JSON pass can eat a string's closing quote and the dump would be dropped.
          from agent.redact_structured import omit_base64, redact_structured
 diff --git a/agent/native_video.py b/agent/native_video.py
-index 06c5850..8eba58e 100644
 --- a/agent/native_video.py
 +++ b/agent/native_video.py
 @@ -11,8 +11,8 @@ requests repeat the same history and the provider's prompt cache holds. It chang
@@ -38,7 +37,11 @@ index 06c5850..8eba58e 100644
  """
  
  from __future__ import annotations
-@@ -28,7 +28,7 @@ import tempfile
+@@ -24,11 +24,10 @@ import json
+ import logging
+ import re
+ import subprocess
+-import tempfile
  from pathlib import Path
  from typing import Any, NamedTuple, Optional
  
@@ -47,7 +50,7 @@ index 06c5850..8eba58e 100644
  
  logger = logging.getLogger(__name__)
  
-@@ -153,7 +153,7 @@ def _mp4_within(path: str, cap: int) -> Optional[bytes]:
+@@ -153,7 +152,7 @@ def _mp4_within(path: str, cap: int) -> Optional[bytes]:
      """The clip as an MP4 of at most *cap* bytes: the file itself when it already is one, else one
      re-encode. None when it is gone, unreadable, not a video, or too long to fit."""
      from agent.media_input import MediaUnavailable, _check_readable, _probe
@@ -56,7 +59,7 @@ index 06c5850..8eba58e 100644
  
      p = Path(path)
      try:
-@@ -169,7 +169,7 @@ def _mp4_within(path: str, cap: int) -> Optional[bytes]:
+@@ -169,7 +168,7 @@ def _mp4_within(path: str, cap: int) -> Optional[bytes]:
          data = _shrink(p, cap, probe.duration, probe.has_audio)
          if data and kept:
              with contextlib.suppress(OSError):
@@ -65,6 +68,22 @@ index 06c5850..8eba58e 100644
          return data
      except (MediaUnavailable, OSError, subprocess.SubprocessError) as exc:
          logger.info("video kept as frames: %s", type(exc).__name__)
+@@ -179,12 +178,13 @@ def _shrink(p: Path, cap: int, duration: Optional[float], has_audio: bool) -> Optional[bytes]:
+ def _shrink(p: Path, cap: int, duration: Optional[float], has_audio: bool) -> Optional[bytes]:
+     from agent.media_input import _require_ffmpeg, _run
++    from hermes_constants_scratch import owned_scratch_directory
+ 
+     if not duration:
+         return None
+     ffmpeg = _require_ffmpeg()
+     kbps = min(int(cap * 8 * 0.9 / duration / 1000) - (_AUDIO_KBPS if has_audio else 0), _MAX_VIDEO_KBPS)
+-    with tempfile.TemporaryDirectory(prefix="hermes_video_") as td:
+-        out = Path(td) / "clip.mp4"
++    with owned_scratch_directory(prefix="hermes_video_") as td:
++        out = td / "clip.mp4"
+         for rate in (kbps, int(kbps * 0.7)):  # a single-pass encode can overshoot its target once
+             if rate < _MIN_VIDEO_KBPS:
+                 return None
 diff --git a/agent/session_persistence.py b/agent/session_persistence.py
 index 3e8d6f33..629ef794 100644
 --- a/agent/session_persistence.py
@@ -383,6 +402,69 @@ index 40ebc5c8..ae5fdce4 100644
 +            result['incomplete'] = True
      retire_live_sessions(authority, list(outcome.deleted_ids))
      return result
+diff --git a/hermes_constants_scratch.py b/hermes_constants_scratch.py
+--- a/hermes_constants_scratch.py
++++ b/hermes_constants_scratch.py
+@@ -16,7 +16,9 @@
+ import logging
+ import os
+ import shutil
++import stat
+ import subprocess
++import tempfile
+ import time
+ from logging.handlers import RotatingFileHandler
+ from pathlib import Path
+@@ -36,7 +38,40 @@
+ # Paths and process names go in with %r: a control character (a newline in a legal POSIX name)
+ # is written escaped, so it cannot split a record or forge one.
+ 
++_OWNER_LOCK = ".hermes-scratch-owner"
++
++
++@contextlib.contextmanager
++def owned_scratch_directory(*, prefix: str):
++    """Keep live staging out of idle prune; a hard stop releases the lock."""
++    from hermes_constants import get_scratch_dir
++    from pm.filesystem import lock_fd
++
++    with tempfile.TemporaryDirectory(prefix=prefix, dir=get_scratch_dir()) as name:
++        entry = Path(name)
++        with (entry / _OWNER_LOCK).open("x+b") as owner:
++            if not lock_fd(owner.fileno(), wait=False):
++                raise OSError("could not lock scratch entry")
++            yield entry
++
++
++def _scratch_entry_owned(entry: Path) -> bool:
++    if entry.is_symlink() or not entry.is_dir():
++        return False
++    from pm.filesystem import lock_fd
++
++    marker = entry / _OWNER_LOCK
++    try:
++        if stat.S_ISREG(marker.lstat().st_mode):
++            with marker.open("r+b") as owner:
++                return not lock_fd(owner.fileno(), wait=False)
++    except FileNotFoundError:
++        pass
++    except OSError:
++        return True  # An unreadable lock cannot establish that the owner is gone.
++    return False
++
+ 
+ class _PruneLogHandler(RotatingFileHandler):
+     """Rollover that tolerates a concurrent prune of the same home rotating first: its rename
+     of ``scratch-prune.log`` can land between this handler's existence check and its own
+@@ -467,7 +502,7 @@
+     doomed = []
+     for e in entries:
+         state, denied_dir = _scan_subtree(e, cutoff)
+-        if state == _IDLE:
++        if state == _IDLE and not _scratch_entry_owned(e):
+             doomed.append(e)
+         elif denied_dir is not None and stuck.tracking_supported():
+             # A dir this user may not list (root-owned 0700) fails every idle scan: kept
 diff --git a/hermes_cli/sessions_cmd.py b/hermes_cli/sessions_cmd.py
 index 8e77c215..a75d3afb 100644
 --- a/hermes_cli/sessions_cmd.py
