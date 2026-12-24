@@ -45,6 +45,103 @@ diff --git a/aoe-daemon-client/src/error.rs b/aoe-daemon-client/src/error.rs
              PluginInactive,
              PluginTerminalNotFound,
              PluginTerminalFailed,
+diff --git a/src/acp/adapters.rs b/src/acp/adapters.rs
+--- a/src/acp/adapters.rs
++++ b/src/acp/adapters.rs
+@@ -682,10 +682,17 @@
+     grant.adapter_digests.get(agent_id).cloned()
+ }
+ 
+-/// Whether config still lists `plugin_id`. An update moves its tree aside first; an
+-/// unreadable config counts as listed.
+-fn plugin_is_listed(plugin_id: &str) -> bool {
+-    crate::session::Config::load().map_or(true, |config| config.plugins.contains_key(plugin_id))
++/// A manual install keeps its source in config while an update moves its tree aside.
++/// Settings for a Nix fallback do not keep the manual install's adapters alive.
++/// An unreadable config is treated as a manual install.
++fn plugin_has_manual_source(plugin_id: &str) -> bool {
++    crate::session::Config::load().map_or(true, |config| {
++        config
++            .plugins
++            .get(plugin_id)
++            .and_then(|entry| entry.source.as_deref())
++            .is_some_and(|source| !source.is_empty())
++    })
+ }
+ 
+ /// One version of an adapter to build from `files`, staged side by side.
+@@ -1113,7 +1120,7 @@
+ }
+ 
+ /// With `wait` false (the orphan sweep), a binary dir is skipped when its install lock is
+-/// held or, once the lock is taken, config lists the plugin again.
++/// held or, once the lock is taken, config still records a manual source.
+ fn remove_plugin_adapters_inner(app_dir: &Path, plugin_id: &str, wait: bool) {
+     let Some(root) = plugin_adapters_dir(app_dir, plugin_id) else {
+         return;
+@@ -1142,7 +1149,7 @@
+                     install_lock.try_lock().is_ok()
+                 };
+                 if !locked
+-                    || (!wait && plugin_is_listed(plugin_id))
++                    || (!wait && plugin_has_manual_source(plugin_id))
+                     || clean_locked_binary_dir(&parent, &install_lock)
+                 {
+                     break;
+@@ -1742,10 +1749,10 @@
+         drop(lease);
+     }
+ 
+-    /// Uninstalling a plugin keeps a version a runner leases and removes the rest.
++    /// Uninstall keeps a leased version; the sweep reaps it after release even with fallback settings.
+     #[test]
+     #[serial_test::serial]
+-    fn uninstall_sweep_keeps_a_leased_plugin_version() {
++    fn uninstall_sweep_reaps_released_adapter_with_nix_fallback_settings() {
+         let _app = crate::session::test_support::isolate_app_dir();
+         let app_dir = crate::session::get_app_dir().unwrap();
+         let root = plugin_adapters_dir(&app_dir, "acme").unwrap();
+@@ -1761,11 +1768,20 @@
+         std::fs::write(parent.join(".install.lock"), b"").unwrap();
+         let lease = hold_version_lease(&leased).unwrap();
+ 
++        // Uninstall preserves settings but clears the source before removing adapters.
++        crate::session::update_config(|config| {
++            let entry = config.plugins.entry("acme".into()).or_default();
++            entry.settings.insert("color".into(), toml::Value::String("blue".into()));
++        })
++        .unwrap();
+         remove_plugin_adapters(&app_dir, "acme");
+         assert!(leased.exists() && !unused.exists());
+ 
++        sweep_orphaned_plugin_adapters(&app_dir);
++        assert!(leased.exists(), "the sweep must also respect the lease");
++
+         drop(lease);
+-        remove_plugin_adapters(&app_dir, "acme");
++        sweep_orphaned_plugin_adapters(&app_dir);
+         assert!(!root.exists());
+     }
+ 
+@@ -1799,7 +1815,7 @@
+     }
+ 
+     /// The sweep clears an uninstalled plugin's leftover install and keeps an installed one's,
+-    /// and one whose tree an update moved aside while config still lists it.
++    /// including one whose update moved its tree aside while config still records its source.
+     #[test]
+     #[serial_test::serial]
+     fn sweep_removes_adapters_of_uninstalled_plugins_only() {
+@@ -1820,7 +1836,8 @@
+         let (orphan, kept, updating) = (version("gone"), version("here"), version("updating"));
+         std::fs::create_dir_all(crate::plugin::plugins_dir_in(&app_dir).join("here")).unwrap();
+         crate::session::update_config(|config| {
+-            config.plugins.insert("updating".into(), Default::default())
++            let entry = config.plugins.entry("updating".into()).or_default();
++            entry.source = Some("gh:acme/updating".into());
+         })
+         .unwrap();
+         let lease = hold_version_lease(&orphan).unwrap();
 diff --git a/src/acp/client/http.rs b/src/acp/client/http.rs
 --- a/src/acp/client/http.rs
 +++ b/src/acp/client/http.rs

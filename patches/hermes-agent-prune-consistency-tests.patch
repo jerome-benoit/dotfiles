@@ -176,7 +176,7 @@ index 95c66bff..c124cff7 100644
      store = backend.open(scope_a)
      spill = tmp_path / "cache" / "spillover"
 diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_session_prune_cleanup.py
-index 872f7dd..3a5e762 100644
+index 872f7dd..acee49c 100644
 --- a/tests/gateway/test_session_prune_cleanup.py
 +++ b/tests/gateway/test_session_prune_cleanup.py
 @@ -3,6 +3,9 @@ even when the post-delete cleanup raises, and still runs that cleanup when nothi
@@ -189,7 +189,7 @@ index 872f7dd..3a5e762 100644
  from types import SimpleNamespace
  
  import pytest
-@@ -19,55 +22,104 @@ class _Maintenance:
+@@ -19,55 +22,160 @@ class _Maintenance:
              raise self._error
          return self._outcome
  
@@ -277,44 +277,100 @@ index 872f7dd..3a5e762 100644
 +    assert calls.media == 1
 +
 +
-+def test_prune_retries_failed_video_sidecar_unlink(monkeypatch, tmp_path):
-+    from gateway import session_ingress_media as media
++@pytest.fixture
++def retained_video_store(monkeypatch, tmp_path):
++    from persistence.sqlite import SQLiteBackend
++    from persistence_assembly import profile_scope
 +
-+    digest = "a" * 64
-+    source = tmp_path / digest / "video.mp4"
-+    source.parent.mkdir()
-+    source.write_bytes(b"source")
-+    sidecar = source.with_name(media._KEPT_ENCODE_NAME)
-+    sidecar.write_bytes(b"encode")
-+    reference = {"path": str(source), "sha256": digest}
-+    admissions = SimpleNamespace(
-+        unheld_media=lambda candidates, **_: SimpleNamespace(candidates=candidates, held=set())
-+    )
-+    store = SimpleNamespace(admissions=admissions)
-+    monkeypatch.setattr(media, "_media_root", lambda: tmp_path.resolve())
-+    failures = []
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    scope = profile_scope(home=tmp_path)
++    backend = SQLiteBackend({scope.hermes_home_key: tmp_path / "state.db"})
++    try:
++        yield backend.open(scope)
++    finally:
++        backend.close()
++
++
++def _capture_video(tmp_path, name):
++    from gateway.session_ingress_media import capture_native_media
++
++    staged = tmp_path / name
++    staged.write_bytes(b"original video bytes")
++    return capture_native_media([staged])[0]
++
++
++def test_prune_keeps_shared_encode_and_legacy_attachment(monkeypatch, tmp_path, retained_video_store):
++    from agent import media_input, native_video
++    from gateway import session_ingress_media as media
++    from session_retention import collect_retired_media
++    from tests.fixtures.storage_seed import seed_messages, seed_session
++
++    store = retained_video_store
++    first = _capture_video(tmp_path, "clip.mov")
++    legacy = _capture_video(tmp_path, ".sent.mp4")
++    source, named = Path(first["path"]), Path(legacy["path"])
++    for sid, path in (("clip", source), ("legacy", named)):
++        seed_session(store, sid, "telegram")
++        seed_messages(store, sid, {"role": "user", "content": f"It is saved at: {path}"})
++
++    monkeypatch.setattr(media_input, "_probe", lambda _: SimpleNamespace(has_video=True, duration=1, has_audio=False))
++    monkeypatch.setattr(native_video, "_shrink", lambda *_: b"encoded")
++    assert native_video._mp4_within(str(source), 64) == b"encoded"
++    kept = media.kept_encode_path(source)
++    assert kept.read_bytes() == b"encoded"
++    media.restore_native_media([legacy])
++    monkeypatch.setattr(native_video, "_shrink", lambda *_: b"new encode")
++    assert native_video._mp4_within(str(source), 64) == b"encoded"
++
++    store.admissions.record_retired_media([first, legacy])
++    store.sessions.delete("clip", media_root=str(media.native_inputs_root()))
++    assert not collect_retired_media(store, tmp_path)
++    assert not source.exists()
++    assert named.read_bytes() == b"original video bytes"
++    assert kept.read_bytes() == b"encoded"
++
++    store.sessions.delete("legacy", media_root=str(media.native_inputs_root()))
++    assert not collect_retired_media(store, tmp_path)
++    assert not named.exists()
++    assert not kept.exists()
++    assert not store.admissions.retired_candidates("media")
++
++
++@pytest.mark.parametrize("failure", [PermissionError, KeyboardInterrupt])
++def test_prune_retries_failed_video_sidecar_unlink(monkeypatch, tmp_path, retained_video_store, failure):
++    from gateway import session_ingress_media as media
++    from session_retention import collect_retired_media
++
++    store = retained_video_store
++    reference = _capture_video(tmp_path, "clip.mov")
++    source = Path(reference["path"])
++    kept = media.kept_encode_path(source)
++    media.store_kept_encode(kept, b"encoded")
++    store.admissions.record_retired_media([reference])
 +
 +    unlink = Path.unlink
 +
 +    def fail_sidecar(path, *args, **kwargs):
-+        if path == sidecar:
-+            raise PermissionError("transient video sidecar unlink failure")
++        if path == kept:
++            raise failure("interrupted video encode cleanup")
 +        return unlink(path, *args, **kwargs)
-+
-+    def release():
-+        return media.release_unheld_media(
-+            store, [reference], retain_history=False, on_failure=lambda: failures.append(True)
-+        )
 +
 +    with monkeypatch.context() as transient:
 +        transient.setattr(Path, "unlink", fail_sidecar)
-+        assert release() == 0
-+    assert failures == [True]
-+    assert source.is_file() and sidecar.is_file()
++        if failure is KeyboardInterrupt:
++            with pytest.raises(KeyboardInterrupt, match="interrupted video encode cleanup"):
++                collect_retired_media(store, tmp_path)
++        else:
++            assert collect_retired_media(store, tmp_path)
 +
-+    assert release() == 1
-+    assert not source.parent.exists()
-+    assert failures == [True]
++    assert source.read_bytes() == b"original video bytes"
++    assert kept.read_bytes() == b"encoded"
++    assert store.admissions.retired_candidates("media")
++
++    assert not collect_retired_media(store, tmp_path)
++    assert not source.exists()
++    assert not kept.exists()
++    assert not store.admissions.retired_candidates("media")
 diff --git a/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py b/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
 index 28632a12..2508752a 100644
 --- a/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py

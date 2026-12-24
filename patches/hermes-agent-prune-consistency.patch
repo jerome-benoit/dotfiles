@@ -1,9 +1,10 @@
 # base: NousResearch/hermes-agent 50deabc2083cf16e103438ed4bfc3db58cfff0fc
 # prerequisites: none
-# intent: preserve whole conversations, report committed batches across interruption, and resume incomplete pruning and transcript cleanup.
+# intent: preserve whole conversations and retained attachments, report committed batches across interruption, and resume incomplete cleanup.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/165053 tracks failed transcript cleanup that is not retried.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/167631 and https://github.com/NousResearch/hermes-agent/pull/167936 track incomplete pruning reported as success.
-# removal: remove when all prune paths preserve conversations and resume deletion and transcript cleanup with durable receipts and dashboard retry without waiting for unrelated maintenance.
+# upstream: https://github.com/NousResearch/hermes-agent/pull/175783 introduced video encodes alongside captured attachments.
+# removal: remove when all prune paths preserve conversations, store generated encodes separately from attachments, and retry incomplete cleanup without waiting for unrelated maintenance.
 diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
 index 40f8dec..a7400bf 100644
 --- a/agent/agent_runtime_helpers.py
@@ -22,6 +23,48 @@ index 40f8dec..a7400bf 100644
          # Redact secrets first (this fires on every API error with the full request body), leaf-wise:
          # a whole-JSON pass can eat a string's closing quote and the dump would be dropped.
          from agent.redact_structured import omit_base64, redact_structured
+diff --git a/agent/native_video.py b/agent/native_video.py
+index 06c5850..8eba58e 100644
+--- a/agent/native_video.py
++++ b/agent/native_video.py
+@@ -11,8 +11,8 @@ requests repeat the same history and the provider's prompt cache holds. It chang
+ clip needs the room and earlier ones hold over a quarter of it, those go back to frames together.
+ 
+ Request bodies are capped (Nous Portal: 10 MB), so a clip over its share, or not an MP4, is re-encoded once to
+-fit. A clip that cannot fit at a watchable bitrate stays as frames. The encode is kept beside the retained
+-attachment: encoding again gives other bytes, and an agent built for a later turn must repeat the first ones.
++fit. A clip that cannot fit at a watchable bitrate stays as frames. Encodes of retained attachments are
++cached: encoding again gives other bytes, and an agent built for a later turn must repeat the first ones.
+ """
+ 
+ from __future__ import annotations
+@@ -28,7 +28,7 @@ import tempfile
+ from pathlib import Path
+ from typing import Any, NamedTuple, Optional
+ 
+-from utils import atomic_write_bytes, base_url_host_matches
++from utils import base_url_host_matches
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -153,7 +153,7 @@ def _mp4_within(path: str, cap: int) -> Optional[bytes]:
+     """The clip as an MP4 of at most *cap* bytes: the file itself when it already is one, else one
+     re-encode. None when it is gone, unreadable, not a video, or too long to fit."""
+     from agent.media_input import MediaUnavailable, _check_readable, _probe
+-    from gateway.session_ingress_media import kept_encode_path
++    from gateway.session_ingress_media import kept_encode_path, store_kept_encode
+ 
+     p = Path(path)
+     try:
+@@ -169,7 +169,7 @@ def _mp4_within(path: str, cap: int) -> Optional[bytes]:
+         data = _shrink(p, cap, probe.duration, probe.has_audio)
+         if data and kept:
+             with contextlib.suppress(OSError):
+-                atomic_write_bytes(kept, data, mode=0o600)
++                store_kept_encode(kept, data)
+         return data
+     except (MediaUnavailable, OSError, subprocess.SubprocessError) as exc:
+         logger.info("video kept as frames: %s", type(exc).__name__)
 diff --git a/agent/session_persistence.py b/agent/session_persistence.py
 index 3e8d6f33..629ef794 100644
 --- a/agent/session_persistence.py
@@ -55,7 +98,7 @@ index 3e8d6f33..629ef794 100644
      """May the persist override replace ``content``? A plain-text override must not replace native image/audio
      blocks (a list override is the clean multimodal payload and does), nor a message MERGED with a compaction
 diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
-index 61bf598..033859f 100644
+index 61bf598..bd7f42e 100644
 --- a/gateway/session_ingress_media.py
 +++ b/gateway/session_ingress_media.py
 @@ -6,7 +6,7 @@ native bytes are released by ``release_admission_media`` once their row is
@@ -67,6 +110,15 @@ index 61bf598..033859f 100644
  from contextvars import ContextVar
  import hashlib
  import json
+@@ -23,7 +23,7 @@ from hermes_dir_acl import make_user_dir
+ from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
+ from persistence.core.errors import AuthorityRefusal
+ from session_rules.api_payloads import carries_audio
+-from utils import fsync_directory
++from utils import atomic_write_bytes, fsync_directory
+ 
+ logger = logging.getLogger(__name__)
+ 
 @@ -445,7 +445,7 @@ def _short_path(path, *, publish=False):
          try:
              if _file_identity(alias) == source_id:
@@ -76,7 +128,16 @@ index 61bf598..033859f 100644
              continue
      return None
  
-@@ -708,9 +708,22 @@ def collect_unheld_api_images(store):
+@@ -668,7 +668,7 @@ def _sweep_unadmitted_media(store, cutoff, *, settled):
+             return 0
+         for path in (root.glob('*/*') if root.is_dir() else ()):
+             if (str(path) in settled or not _SHA256_NAME.fullmatch(path.parent.name)
+-                    or _API_IMAGE_NAME.fullmatch(path.name) or path.name == _KEPT_ENCODE_NAME):
++                    or _API_IMAGE_NAME.fullmatch(path.name)):
+                 continue
+             try:
+                 if path.stat(follow_symlinks=False).st_mtime < cutoff:
+@@ -708,22 +708,61 @@ def collect_unheld_api_images(store):
          return 0
  
  
@@ -101,30 +162,65 @@ index 61bf598..033859f 100644
 +    return eligible
  
  
- _KEPT_ENCODE_NAME = '.sent.mp4'
-@@ -723,7 +736,7 @@ def kept_encode_path(path):
-     return folder / _KEPT_ENCODE_NAME if folder.is_dir() and path.name != _KEPT_ENCODE_NAME else None
+-_KEPT_ENCODE_NAME = '.sent.mp4'
++def _kept_encode_path(folder):
++    # A non-digest directory cannot be mistaken for an attachment's digest directory.
++    return folder.parent / '.video-encodes' / f'{folder.name}.mp4'
+ 
+ 
+ def kept_encode_path(path):
+-    """Where the re-encoded copy sent for a retained video is kept: in the retained file's own directory, which
+-    ``_unlink_unheld`` empties with it. *path* may be the short name; ``None`` for a file this store does not hold."""
++    """Find the encode slot shared by retained files with the same bytes, including short names."""
+     folder = native_inputs_root() / _sha256(path.resolve())
+-    return folder / _KEPT_ENCODE_NAME if folder.is_dir() and path.name != _KEPT_ENCODE_NAME else None
++    kept = _kept_encode_path(folder)
++    # A flat legacy .sent.mp4 can be a real attachment. Never adopt it as an encode.
++    if folder.is_dir() and kept.parent.resolve() == kept.parent and not kept.is_symlink():
++        return kept
++    return None
  
  
 -def _unlink_unheld(references, held, identities, touched):
++def store_kept_encode(kept, data):
++    """Publish only while at least one source remains; encoding runs outside the release lock."""
++    folder = kept.parent.parent / kept.stem
++    with _lease_lock:
++        if next(folder.iterdir(), None) is not None and kept.parent.resolve() == kept.parent and not kept.is_symlink():
++            atomic_write_bytes(kept, data, mode=0o600)
++
++
++def _unlink_last_encode(path):
++    """Remove a shared encode only when no other retained name can still need it."""
++    kept = _kept_encode_path(path.parent)
++    try:
++        kept.lstat()
++    except FileNotFoundError:
++        return
++    if not any(other != path for other in path.parent.iterdir()):
++        if kept.parent.resolve() != kept.parent:
++            raise ValueError('foreign retained encode directory')
++        kept.unlink(missing_ok=True)
++
++
 +def _unlink_unheld(references, held, identities, touched, on_failure):
      """Unlink each reference outside *held* that no capture lease, *touched* path or held file
      identity keeps; the count."""
      released = 0
-@@ -738,18 +751,24 @@ def _unlink_unheld(references, held, identities, touched):
+@@ -738,18 +777,24 @@ def _unlink_unheld(references, held, identities, touched):
                          or path.parent.resolve() != path.parent
                          or _file_identity(path) in identities):
                      continue
 -                if alias := short_media_path(path):
++                # Keep the last source discoverable for retry until its shared encode is gone.
++                _unlink_last_encode(path)
 +                if alias := _short_path(path):
                      alias.unlink(missing_ok=True)
--                path.unlink()
-+                # Keep the source discoverable for retry until its sidecar is gone.
-                 path.with_name(_KEPT_ENCODE_NAME).unlink(missing_ok=True)
+                 path.unlink()
+-                path.with_name(_KEPT_ENCODE_NAME).unlink(missing_ok=True)
 -            released += 1
 -            path.parent.rmdir()
 -        except (OSError, ValueError):
-+                path.unlink()
 +        except FileNotFoundError:
              continue
 +        except (OSError, ValueError, RuntimeError, NotImplementedError):
@@ -142,7 +238,7 @@ index 61bf598..033859f 100644
      """Delete unowned references, preserving accepted admission and retained transcript owners.
  
      The history owner check is one read-snapshot pass over messages, outside the write lock; under
-@@ -758,9 +777,10 @@ def release_unheld_media(store, references, *, retain_history=True):
+@@ -758,9 +803,10 @@ def release_unheld_media(store, references, *, retain_history=True):
      lock) or from a copied row (branch/compress insert, caught by the range). *store* is a storage
      interface handle: the held set is computed under its writer and the unlinks follow its commit,
      skipping every path a capture published, reused or ended a lease on since the release began: an
@@ -155,7 +251,7 @@ index 61bf598..033859f 100644
      if not references:
          return 0
      touched = set()
-@@ -776,7 +796,11 @@ def release_unheld_media(store, references, *, retain_history=True):
+@@ -776,7 +822,11 @@ def release_unheld_media(store, references, *, retain_history=True):
          found = store.admissions.unheld_media(references, after_id=last_id, retain_history=retain_history,
                                                media_root=str(root))
          identities = _held_file_identities(found.held, root)

@@ -391,6 +391,7 @@ pkgs.runCommand "check-hermes-agent"
             "test_cleanup_error_after_a_clean_prune_still_retires_the_deleted_ids",
             "test_cleanup_error_after_a_partial_prune_still_retires_the_committed_ids",
             "test_a_prune_that_deleted_nothing_still_collects_retired_media",
+            "test_prune_keeps_shared_encode_and_legacy_attachment",
             "test_prune_retries_failed_video_sidecar_unlink",
         ],
         "persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py": [
