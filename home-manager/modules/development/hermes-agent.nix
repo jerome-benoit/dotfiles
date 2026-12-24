@@ -61,6 +61,8 @@ let
           # Workaround: keep-alive renewal can outlast admission or misattribute a 401.
           # Remove when upstream preserves retry admission and budgets, adopts .env credentials
           # atomically, attributes 401s before pool recovery, and uses per-attempt cache timing.
+          # Keep replay hunks until upstream bounds frame parsing and retires oversized clips
+          # after shortening attachment paths.
           ../../../patches/hermes-agent-cache-warm-admission.patch
           # Workaround: the wheel omits the storage I/O guard allowlist.
           # Remove when upstream ships the allowlist beside its loader.

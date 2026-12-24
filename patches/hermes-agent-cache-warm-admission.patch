@@ -1,8 +1,8 @@
 # base: NousResearch/hermes-agent 50deabc2083cf16e103438ed4bfc3db58cfff0fc
 # prerequisites: none
-# intent: preserve keep-alive admission, credential attribution and cache timing across retries.
+# intent: preserve keep-alive admission, credential attribution and cache timing across retries; bound video replay and retire oversized clips.
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794 (admission); https://github.com/NousResearch/hermes-agent/issues/164087 (401 attribution); https://github.com/NousResearch/hermes-agent/issues/164088 (.env adoption); https://github.com/NousResearch/hermes-agent/issues/164089 (retry timing); https://github.com/NousResearch/hermes-agent/issues/164090 (Nous bearer recovery).
-# removal: remove when upstream preserves retry admission and budgets, adopts .env credentials atomically, attributes 401s before pool recovery, and uses per-attempt cache timing.
+# removal: remove admission and credential hunks when upstream preserves retry budgets, adopts .env credentials atomically, attributes 401s before pool recovery, and uses per-attempt cache timing. Retire replay hunks separately when upstream bounds saved frame parsing and removes oversized clips after path shortening.
 diff --git a/agent/client_lifecycle.py b/agent/client_lifecycle.py
 index 6f15872c..6a78d478 100644
 --- a/agent/client_lifecycle.py

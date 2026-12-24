@@ -587,15 +587,6 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                 connection.close()
 
         profile = "freebuf-smoke"
-        app = Path(os.environ["XDG_CONFIG_HOME"]) / "agent-of-empires"
-        (app / "profiles" / "default").mkdir(parents=True, exist_ok=True)
-        (app / "profiles" / profile).mkdir()
-        (app / "config.toml").write_text(
-            'default_profile = "default"\n[updates]\nupdate_check_mode = "off"\n'
-        )
-        endpoint = app / "daemon/api.sock"
-        assert len(os.fsencode(endpoint.resolve())) < 104, endpoint.resolve()
-
         project = Path(os.environ["TMPDIR"]) / "smoke-project"
         project.mkdir()
         provider = project.parent / "freebuff-state"
@@ -636,17 +627,51 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         """), encoding="utf-8")
         received = project.parent / "keys"
 
-        # Only the relative -S path fits in sockaddr_un. AoE resolves it from
-        # the app directory, not the daemon or worker cwd.
-        with tempfile.TemporaryDirectory(prefix="af-", dir="/tmp") as work:
+        def rpc_smoke(work, with_xdg):
+            env = dict(os.environ, TMUX_TMPDIR=work, FREEBUFF_CONFIG_DIR=str(provider),
+                       LC_ALL="en_US.UTF-8" if platform == "darwin" else "C.UTF-8")
+            if with_xdg:
+                config_home = Path(env["XDG_CONFIG_HOME"])
+                expected_bin = Path(binary).resolve()
+            else:
+                env.pop("XDG_CONFIG_HOME")
+                env["HOME"] = work
+                config_home = Path(work) / ".config"
+                # Check that the actual child sees an unset variable, not an empty value,
+                # while exercising the explicit AOE_BIN override.
+                expected_bin = Path(work) / "aoe override"
+                expected_bin.write_text(
+                    f"#!{sys.executable}\n"
+                    "import os, sys\n"
+                    "assert 'XDG_CONFIG_HOME' not in os.environ, os.environ['XDG_CONFIG_HOME']\n"
+                    f"os.execv({binary!r}, [{binary!r}, *sys.argv[1:]])\n"
+                )
+                expected_bin.chmod(0o700)
+                env["AOE_BIN"] = str(expected_bin)
+
+            app = config_home / "agent-of-empires"
+            (app / "profiles" / "default").mkdir(parents=True, exist_ok=True)
+            (app / "profiles" / profile).mkdir()
+            (app / "config.toml").write_text(
+                'default_profile = "default"\n[updates]\nupdate_check_mode = "off"\n'
+            )
+            endpoint = app / "daemon/api.sock"
+            assert len(os.fsencode(endpoint.resolve())) < 104, endpoint.resolve()
+
+            # Only the relative -S path fits in sockaddr_un. AoE resolves it from
+            # the app directory, not the daemon or worker cwd.
             socket_path = app.resolve() / ("s" * (120 - len(os.fsencode(app.resolve()))))
             assert len(os.fsencode(socket_path)) == 121, socket_path
-            env = dict(os.environ, AOE_TMUX_SOCKET=socket_path.name,
-                       TMUX_TMPDIR=work, FREEBUFF_CONFIG_DIR=str(provider),
-                       LC_ALL="en_US.UTF-8" if platform == "darwin" else "C.UTF-8")
+            env["AOE_TMUX_SOCKET"] = socket_path.name
             assert shutil.which("aoe", path=env["PATH"]) is None, env["PATH"]
             tmux = ["tmux", "-u", "-S", socket_path.name, "-f", "/dev/null"]
-            log_path = project.parent / "aoe-daemon.log"
+            stale_config = Path(work) / "tmux config"
+            stale_config.mkdir()
+            server_env = dict(env, XDG_CONFIG_HOME=str(stale_config),
+                              AOE_BIN=str(Path(work) / "stale-aoe"))
+            subprocess.run([*tmux, "new-session", "-d", "-s", "seed", "sleep", "300"],
+                           cwd=app, env=server_env, check=True, timeout=10)
+            log_path = Path(work) / "aoe-daemon.log"
             hook = None
             with log_path.open("w") as log, subprocess.Popen(
                 [binary, "--profile", profile, "serve", "--foreground", "--core-only"],
@@ -675,6 +700,37 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
 
                 try:
                     snapshot = wait_for("Board did not publish its page", board_ready)
+                    # Use the daemon's real view RPC with an existing tmux server. The
+                    # page must reach its worker rather than the server's stale config root.
+                    def tmux_output(*args):
+                        return subprocess.check_output([*tmux, *args], cwd=app, env=env,
+                                                       text=True, timeout=10).strip()
+
+                    tmux_path = tmux_output("show-environment", "-g", "PATH")
+                    assert tmux_path.startswith("PATH="), tmux_path
+                    assert shutil.which("aoe", path=tmux_path[len("PATH="):]) is None, tmux_path
+                    assert tmux_output("show-environment", "-g", "XDG_CONFIG_HOME") == (
+                        f"XDG_CONFIG_HOME={stale_config}"
+                    )
+                    view = request(endpoint, "/api/plugins/${desks}/pages/desks/terminal",
+                                   {"size": {"cols": 100, "rows": 24}})
+                    assert view["status"] == "created", view
+                    target = f'={view["tmux_session"]}'
+                    assert tmux_output("show-environment", "-t", target, "AOE_BIN") == (
+                        f"AOE_BIN={expected_bin}"
+                    ), view
+
+                    def rendered_desks():
+                        screen = tmux_output("capture-pane", "-p", "-t", f"{target}:")
+                        return screen if "Choose your desks" in screen else None
+
+                    wait_for("Desks did not render the worker's view", rendered_desks)
+                    mode = "set" if with_xdg else "unset"
+                    print(f"AoE daemon: Desks rendered with daemon XDG_CONFIG_HOME {mode} "
+                          "and no aoe on PATH")
+                    if not with_xdg:
+                        return
+
                     assert all(entry["plugin_id"] in {"${desks}", "${kanban}"}
                                for entry in snapshot["entries"]), snapshot
                     views = {plugin["id"]: plugin for plugin in request(endpoint, "/api/plugins")["plugins"]}
@@ -708,30 +764,6 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                         cwd=app, env=env, capture_output=True, timeout=10,
                     )
                     assert absolute.returncode != 0, absolute
-
-                    # Use the Daemon's real view RPC with an existing tmux server. Its own
-                    # PTY must render data from desks.view without an aoe command on PATH.
-                    def tmux_output(*args):
-                        return subprocess.check_output([*tmux, *args], cwd=app, env=env,
-                                                       text=True, timeout=10).strip()
-
-                    tmux_path = tmux_output("show-environment", "-g", "PATH")
-                    assert tmux_path.startswith("PATH="), tmux_path
-                    assert shutil.which("aoe", path=tmux_path[len("PATH="):]) is None, tmux_path
-                    view = request(endpoint, "/api/plugins/${desks}/pages/desks/terminal",
-                                   {"size": {"cols": 100, "rows": 24}})
-                    assert view["status"] == "created", view
-                    target = f'={view["tmux_session"]}'
-                    assert tmux_output("show-environment", "-t", target, "AOE_BIN") == (
-                        f"AOE_BIN={Path(binary).resolve()}"
-                    ), view
-
-                    def rendered_desks():
-                        screen = tmux_output("capture-pane", "-p", "-t", f"{target}:")
-                        return screen if "Choose your desks" in screen else None
-
-                    wait_for("Desks did not render the worker's view", rendered_desks)
-                    print("AoE daemon: Desks rendered its worker view in tmux with no aoe on PATH")
 
                     report_path = hook / "integration-${freebuf}.json"
                     def captured_prompt():
@@ -780,6 +812,10 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                         subprocess.run([*tmux, "kill-server"], cwd=app, env=env, timeout=10)
                     if hook is not None and hook.exists():
                         shutil.rmtree(hook)
+
+        for with_xdg in (True, False):
+            with tempfile.TemporaryDirectory(prefix="af-", dir="/tmp") as work:
+                rpc_smoke(work, with_xdg)
         PY
         touch "$out"
       '';

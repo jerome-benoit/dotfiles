@@ -170,6 +170,14 @@ let
       // settings;
     }).config;
   opencodePackages = (desktop { }).modules.development.opencode;
+  opencodeInputPackages = inputs.opencode.packages.${pkgs.stdenv.hostPlatform.system};
+  explicitCli = opencodeInputPackages.default;
+  explicitDesktop = (desktop { opencodePackage = explicitCli; }).modules.development.opencode;
+  desktopBundlesCli =
+    package: cli:
+    builtins.hasAttr (builtins.unsafeDiscardStringContext cli.drvPath) (
+      builtins.getContext package.postInstall
+    );
   opencodeEditorLock =
     pkgs.runCommand "check-opencode-editor-lock"
       {
@@ -381,14 +389,21 @@ let
   );
 in
 assert !(builtins.tryEval mismatchedDesktop).success;
+assert
+  overridden.modules.development.opencode.opencodePackage.outPath == alternateChannelCli.outPath;
 assert overridden.modules.development.opencode.desktopPackage == pkgs.hello;
 assert builtins.elem pkgs.hello overridden.home.packages;
 assert optedOut.modules.development.opencode.desktopPackage == null;
 assert map toString optedOut.home.packages == map toString disabled.home.packages;
 assert opencodePackages.neovimPackage.outPath == opencodePackages.opencodePackage.outPath;
-assert
-  neovimChannelFor inputs.opencode.packages.${pkgs.stdenv.hostPlatform.system}.default
-  == privateChannel;
+assert explicitDesktop.opencodePackage.outPath == explicitCli.outPath;
+assert explicitCli.outPath == opencodeInputPackages.opencode.outPath;
+assert explicitCli.node_modules.outPath == opencodePackages.opencodePackage.node_modules.outPath;
+assert explicitCli.node_modules.outPath == explicitDesktop.neovimPackage.node_modules.outPath;
+assert desktopBundlesCli opencodePackages.desktopPackage opencodePackages.opencodePackage;
+assert desktopBundlesCli explicitDesktop.desktopPackage explicitCli;
+assert desktopBundlesCli opencodeInputPackages.opencode-desktop explicitCli;
+assert explicitDesktop.neovimPackage.env.OPENCODE_CHANNEL == privateChannel;
 assert neovimChannelFor alternateChannelCli == privateChannel;
 assert neovimChannelFor differentVersionCli == privateChannel;
 assert neovimChannelFor pkgs.hello == privateChannel;

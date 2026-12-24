@@ -10,28 +10,11 @@ let
   system = pkgs.stdenv.hostPlatform.system;
   upstreamPackages = inputs.opencode.packages.${system} or { };
   upstreamCli = upstreamPackages.default or null;
-  # Workaround: the pin removes htmlparser2 but retains the old node_modules hashes.
-  # Remove when the selected source's hash table matches its frozen Bun install.
-  nodeModulesHashes =
-    lib.optionalAttrs ((inputs.opencode.rev or null) == "1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac")
-      {
-        x86_64-linux = "sha256-u0NodUxGoQkOKMe+t7CG75X/5EN0oYXjVJGAMWkS9w4=";
-        aarch64-darwin = "sha256-3mdGatmm5RSkOw8WVxxfSQRE1HXqefOEXBHPnvMHMlk=";
-      };
   patchedCli =
     if upstreamCli == null then
       null
     else
-      let
-        cli =
-          if nodeModulesHashes ? ${system} then
-            upstreamCli.override {
-              node_modules = upstreamCli.node_modules.override { hash = nodeModulesHashes.${system}; };
-            }
-          else
-            upstreamCli;
-      in
-      cli.overrideAttrs (previousAttrs: {
+      upstreamCli.overrideAttrs (previousAttrs: {
         patches = (previousAttrs.patches or [ ]) ++ [ ../../../patches/opencode-neovim-editor-lock.patch ];
       });
   neovimCli =

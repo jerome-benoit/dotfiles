@@ -176,21 +176,22 @@ index 95c66bff..c124cff7 100644
      store = backend.open(scope_a)
      spill = tmp_path / "cache" / "spillover"
 diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_session_prune_cleanup.py
-index 872f7dd..acee49c 100644
 --- a/tests/gateway/test_session_prune_cleanup.py
 +++ b/tests/gateway/test_session_prune_cleanup.py
-@@ -3,6 +3,10 @@ even when the post-delete cleanup raises, and still runs that cleanup when nothi
+@@ -3,6 +3,12 @@
  
  from __future__ import annotations
  
 +import asyncio
 +import os
++from concurrent.futures import ThreadPoolExecutor
 +from contextlib import contextmanager
 +from pathlib import Path
++from threading import Event
  from types import SimpleNamespace
  
  import pytest
-@@ -19,55 +23,245 @@ class _Maintenance:
+@@ -19,55 +25,294 @@
              raise self._error
          return self._outcome
  
@@ -335,6 +336,55 @@ index 872f7dd..acee49c 100644
 +    assert not named.exists()
 +    assert not kept.exists()
 +    assert not store.admissions.retired_candidates("media")
++
++
++@pytest.mark.parametrize("retire_source", [False, True], ids=["source-retained", "source-retired"])
++def test_kept_encode_staging_allows_lease_activity(monkeypatch, tmp_path, retained_video_store, retire_source):
++    from gateway import session_ingress_media as media
++
++    reference = _capture_video(tmp_path, "clip.mov")
++    source = Path(reference["path"])
++    kept = media.kept_encode_path(source)
++    scratch_input = tmp_path / "other.mov"
++    scratch_input.write_bytes(b"other video bytes")
++    staged = Event()
++    resume = Event()
++    fsync = os.fsync
++
++    def pause_fsync(fd):
++        if not staged.is_set():
++            staged.set()
++            assert resume.wait(timeout=10)
++        fsync(fd)
++
++    def capture_other():
++        with media.capture_lease() as lease:
++            other = media.capture_native_media([scratch_input])[0]
++            assert other["path"] in lease
++
++    monkeypatch.setattr(media.os, "fsync", pause_fsync)
++    with ThreadPoolExecutor(max_workers=2) as workers:
++        publishing = workers.submit(media.store_kept_encode, kept, b"encoded")
++        try:
++            assert staged.wait(timeout=5)
++            workers.submit(capture_other).result(timeout=5)
++            assert not kept.exists()
++            # Even a sweep whose cutoff passes the stage's mtime must leave it alone.
++            stage, = kept.parent.glob(".tmp_*.tmp")
++            assert media._sweep_kept_encode_staging(kept.parent.parent, stage.stat().st_mtime + 1) == 0
++            assert stage.read_bytes() == b"encoded"
++            if retire_source:
++                assert media.release_unheld_media(retained_video_store, [reference]) == 1
++                assert not source.exists()
++        finally:
++            resume.set()
++        publishing.result(timeout=5)
++
++    assert not list(kept.parent.glob(".tmp_*.tmp"))
++    if retire_source:
++        assert not kept.exists()
++    else:
++        assert kept.read_bytes() == b"encoded"
 +
 +
 +def test_sweep_removes_stale_video_staging_only(tmp_path, retained_video_store):

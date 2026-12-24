@@ -15779,7 +15779,6 @@ index 52caed7..cd84806 100644
          UninstallPlan {
              nix_fallback: true,
 diff --git a/src/plugin/page_terminal.rs b/src/plugin/page_terminal.rs
-index a6b28b9..89f0ec4 100644
 --- a/src/plugin/page_terminal.rs
 +++ b/src/plugin/page_terminal.rs
 @@ -2,6 +2,7 @@
@@ -15858,7 +15857,7 @@ index a6b28b9..89f0ec4 100644
      let pane = probe_pane(&name);
      match pane {
          PaneProbe::Alive if !restart => {
-@@ -141,23 +178,55 @@ pub fn open(
+@@ -141,23 +178,64 @@ pub fn open(
          .chain(&command[1..])
          .map(|word| shell_escape(word))
          .collect();
@@ -15904,11 +15903,20 @@ index a6b28b9..89f0ec4 100644
 +) -> Result<()> {
 +    let mut tmux = crate::tmux::tmux_command();
 +    tmux.arg("new-session");
++    let mut command = command.to_owned();
 +    if let Some(aoe_bin) = aoe_bin {
 +        // The server may already be running with a different environment.
 +        let mut assignment = OsString::from("AOE_BIN=");
 +        assignment.push(aoe_bin);
 +        tmux.arg("-e").arg(assignment);
++        if let Some(xdg_config_home) = std::env::var_os("XDG_CONFIG_HOME") {
++            let mut assignment = OsString::from("XDG_CONFIG_HOME=");
++            assignment.push(xdg_config_home);
++            tmux.arg("-e").arg(assignment);
++        } else {
++            // Do not let a stale server value override the daemon's default config root.
++            command.insert_str(0, "unset XDG_CONFIG_HOME; ");
++        }
 +    }
      // Not the plugin's folder, which an update replaces under a running view.
      let cwd = dirs::home_dir().unwrap_or_else(|| "/".into());
@@ -15919,7 +15927,9 @@ index a6b28b9..89f0ec4 100644
      args.push(cwd.to_string_lossy().into_owned());
      if let Some((cols, rows)) = size {
          args.extend(["-x".into(), cols.to_string(), "-y".into(), rows.to_string()]);
-@@ -166,7 +235,7 @@ fn start(name: &str, command: &str, size: Option<(u16, u16)>, config: &Config) -
+@@ -165,8 +243,8 @@ fn start(name: &str, command: &str, size: Option<(u16, u16)>, config: &Config) -
+-    args.push(command.to_owned());
++    args.push(command);
      let target = format!("={name}:");
      append_session_setup_args(&mut args, &target, config, None);
      append_session_kind_args(&mut args, &target, SessionKind::Page);
@@ -15928,7 +15938,7 @@ index a6b28b9..89f0ec4 100644
      if !output.status.success() {
          bail!(
              "tmux could not start the terminal view: {}",
-@@ -225,7 +294,7 @@ fn views(prefix: &str) -> Result<Option<HashMap<String, bool>>> {
+@@ -225,7 +303,7 @@ fn views(prefix: &str) -> Result<Option<HashMap<String, bool>>> {
  
  /// Name the tmux session of each page whose program runs, and mark those whose program ended.
  /// Clients poll this, so it asks tmux only when a view may run.
@@ -15937,7 +15947,7 @@ index a6b28b9..89f0ec4 100644
      if !*lock() {
          return;
      }
-@@ -234,7 +303,10 @@ pub fn mark_views(pages: &mut [TerminalPage]) {
+@@ -234,7 +312,10 @@ pub fn mark_views(pages: &mut [TerminalPage]) {
          return;
      };
      for page in pages {
@@ -15949,7 +15959,7 @@ index a6b28b9..89f0ec4 100644
          match views.get(&name) {
              Some(false) => page.tmux_session = Some(name),
              Some(true) if page.state == TerminalPageState::Ready => {
-@@ -302,9 +374,9 @@ fn undeclared<'a>(prefix: &str, running: &[&'a str]) -> Result<Vec<&'a str>> {
+@@ -302,9 +383,9 @@ fn undeclared<'a>(prefix: &str, running: &[&'a str]) -> Result<Vec<&'a str>> {
          .collect();
      let declared: HashSet<String> = registry
          .active()
@@ -15961,7 +15971,7 @@ index a6b28b9..89f0ec4 100644
          .collect();
      Ok(running
          .iter()
-@@ -425,7 +497,7 @@ mod tests {
+@@ -425,7 +506,7 @@ mod tests {
  
          // Another app dir's view on the same tmux server.
          let foreign = TmuxTestSession::from_name(format!("{PAGE_PREFIX}00000000_x"));
@@ -15970,7 +15980,7 @@ index a6b28b9..89f0ec4 100644
          // Both hold `PANES`, so a tmux that hangs must not hang them.
          let bounded = crate::tmux::TMUX_COMMAND_EXECUTIONS.get();
          let _ = fork_probe::take();
-@@ -475,7 +547,8 @@ mod tests {
+@@ -475,7 +556,8 @@ mod tests {
          };
          let state = || {
              let mut pages = [page.clone()];
@@ -15980,7 +15990,7 @@ index a6b28b9..89f0ec4 100644
              let [page] = pages;
              (page.state, page.tmux_session)
          };
-@@ -530,8 +603,8 @@ mod tests {
+@@ -530,8 +612,8 @@ mod tests {
          install_as(ID, &["v"], true, false);
          install_as(&format!("{ID}.bak"), &["v"], true, true);
          let view = |id: &str| {

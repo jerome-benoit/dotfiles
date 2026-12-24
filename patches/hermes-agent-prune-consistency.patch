@@ -117,10 +117,9 @@ index 3e8d6f33..629ef794 100644
      """May the persist override replace ``content``? A plain-text override must not replace native image/audio
      blocks (a list override is the clean multimodal payload and does), nor a message MERGED with a compaction
 diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
-index 61bf598..bd7f42e 100644
 --- a/gateway/session_ingress_media.py
 +++ b/gateway/session_ingress_media.py
-@@ -6,7 +6,7 @@ native bytes are released by ``release_admission_media`` once their row is
+@@ -6,7 +6,7 @@
  terminal and no live native input or retained API image context still holds them.
  """
  from collections import Counter
@@ -129,16 +128,7 @@ index 61bf598..bd7f42e 100644
  from contextvars import ContextVar
  import hashlib
  import json
-@@ -23,7 +23,7 @@ from hermes_dir_acl import make_user_dir
- from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
- from persistence.core.errors import AuthorityRefusal
- from session_rules.api_payloads import carries_audio
--from utils import fsync_directory
-+from utils import atomic_write_bytes, fsync_directory
- 
- logger = logging.getLogger(__name__)
- 
-@@ -445,7 +445,7 @@ def _short_path(path, *, publish=False):
+@@ -445,7 +445,7 @@
          try:
              if _file_identity(alias) == source_id:
                  return alias
@@ -147,7 +137,9 @@ index 61bf598..bd7f42e 100644
              continue
      return None
  
-@@ -668,17 +668,20 @@ def _sweep_unadmitted_media(store, cutoff, *, settled):
+@@ -666,18 +666,21 @@
+         # Compare before enumeration: resolving first would silently adopt another profile's tree.
+         if root.resolve() != root:
              return 0
 -        for path in (root.glob('*/*') if root.is_dir() else ()):
 -            if (str(path) in settled or not _SHA256_NAME.fullmatch(path.parent.name)
@@ -176,8 +168,7 @@ index 61bf598..bd7f42e 100644
  
  
  def collect_unheld_api_images(store):
-     """Collect retained API images no admission holds any more: deleting a chat retires its
-@@ -708,22 +711,83 @@ def collect_unheld_api_images(store):
+@@ -708,22 +711,120 @@
          return 0
  
  
@@ -204,8 +195,9 @@ index 61bf598..bd7f42e 100644
  
 -_KEPT_ENCODE_NAME = '.sent.mp4'
 +_KEPT_ENCODE_DIR = '.video-encodes'
-+
-+
++_kept_encode_staging = set()  # Active temporary paths, guarded by _lease_lock.
+ 
+ 
 +def _sweep_kept_encode_staging(root, cutoff):
 +    """Collect abandoned atomic writes, never published encodes."""
 +    folder = root / _KEPT_ENCODE_DIR
@@ -215,6 +207,8 @@ index 61bf598..bd7f42e 100644
 +            if not stat.S_ISDIR(folder.lstat().st_mode):
 +                return 0
 +            for path in folder.glob('.tmp_*.tmp'):
++                if path in _kept_encode_staging:
++                    continue
 +                with suppress(OSError):
 +                    info = path.lstat()
 +                    if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
@@ -228,8 +222,8 @@ index 61bf598..bd7f42e 100644
 +def _kept_encode_path(folder):
 +    # A non-digest directory cannot be mistaken for an attachment's digest directory.
 +    return folder.parent / _KEPT_ENCODE_DIR / f'{folder.name}.mp4'
- 
- 
++
++
  def kept_encode_path(path):
 -    """Where the re-encoded copy sent for a retained video is kept: in the retained file's own directory, which
 -    ``_unlink_unheld`` empties with it. *path* may be the short name; ``None`` for a file this store does not hold."""
@@ -245,11 +239,45 @@ index 61bf598..bd7f42e 100644
  
 -def _unlink_unheld(references, held, identities, touched):
 +def store_kept_encode(kept, data):
-+    """Publish only while at least one source remains; encoding runs outside the release lock."""
++    """Stage private bytes outside the lease lock; publish only while a retained source remains."""
++    from hermes_constants import mkdir_under_hermes_home
++
 +    folder = kept.parent.parent / kept.stem
++    if kept.parent.resolve() != kept.parent or kept.is_symlink():
++        return
++    mkdir_under_hermes_home(kept.parent)
 +    with _lease_lock:
-+        if next(folder.iterdir(), None) is not None and kept.parent.resolve() == kept.parent and not kept.is_symlink():
-+            atomic_write_bytes(kept, data, mode=0o600)
++        if kept.parent.resolve() != kept.parent or kept.is_symlink():
++            return
++        fd, name = tempfile.mkstemp(prefix='.tmp_', suffix='.tmp', dir=kept.parent)
++        staged = Path(name)
++        _kept_encode_staging.add(staged)
++    try:
++        with os.fdopen(fd, 'wb') as stream:
++            if hasattr(os, 'fchmod'):
++                os.fchmod(stream.fileno(), 0o600)
++            stream.write(data)
++            stream.flush()
++            os.fsync(stream.fileno())
++        with _lease_lock:
++            if (kept.parent.resolve() != kept.parent or kept.is_symlink()
++                    or folder.resolve() != folder):
++                return
++            try:
++                if next(folder.iterdir(), None) is None:
++                    return
++            except (FileNotFoundError, NotADirectoryError):
++                return
++            # The stage is beside the target. Never fall back to copying under the lock.
++            os.replace(staged, kept)
++    finally:
++        try:
++            with suppress(OSError):
++                if staged.parent.resolve() == staged.parent:
++                    staged.unlink(missing_ok=True)
++        finally:
++            with _lease_lock:
++                _kept_encode_staging.remove(staged)
 +
 +
 +def _unlink_last_encode(path):
@@ -269,7 +297,7 @@ index 61bf598..bd7f42e 100644
      """Unlink each reference outside *held* that no capture lease, *touched* path or held file
      identity keeps; the count."""
      released = 0
-@@ -738,18 +802,24 @@ def _unlink_unheld(references, held, identities, touched):
+@@ -738,18 +839,24 @@
                          or path.parent.resolve() != path.parent
                          or _file_identity(path) in identities):
                      continue
@@ -300,7 +328,7 @@ index 61bf598..bd7f42e 100644
      """Delete unowned references, preserving accepted admission and retained transcript owners.
  
      The history owner check is one read-snapshot pass over messages, outside the write lock; under
-@@ -758,9 +828,10 @@ def release_unheld_media(store, references, *, retain_history=True):
+@@ -758,9 +865,10 @@
      lock) or from a copied row (branch/compress insert, caught by the range). *store* is a storage
      interface handle: the held set is computed under its writer and the unlinks follow its commit,
      skipping every path a capture published, reused or ended a lease on since the release began: an
@@ -313,7 +341,7 @@ index 61bf598..bd7f42e 100644
      if not references:
          return 0
      touched = set()
-@@ -776,7 +847,11 @@ def release_unheld_media(store, references, *, retain_history=True):
+@@ -776,7 +884,11 @@
          found = store.admissions.unheld_media(references, after_id=last_id, retain_history=retain_history,
                                                media_root=str(root))
          identities = _held_file_identities(found.held, root)

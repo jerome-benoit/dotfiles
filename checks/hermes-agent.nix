@@ -394,6 +394,7 @@ pkgs.runCommand "check-hermes-agent"
             "test_cleanup_error_after_a_partial_prune_still_retires_the_committed_ids",
             "test_a_prune_that_deleted_nothing_still_collects_retired_media",
             "test_prune_keeps_shared_encode_and_legacy_attachment",
+            "test_kept_encode_staging_allows_lease_activity",
             "test_sweep_removes_stale_video_staging_only",
             "test_sweep_does_not_follow_video_staging_directory_alias",
             "test_video_scratch_survives_live_prune_then_cleans_up",
