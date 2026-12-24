@@ -315,6 +315,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
     pkgs.runCommand "check-aoe-plugins"
       {
         nativeBuildInputs = [
+          pkgs.fish
           pkgs.python3
           pkgs.tmux
         ];
@@ -667,10 +668,15 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
             tmux = ["tmux", "-u", "-S", socket_path.name, "-f", "/dev/null"]
             stale_config = Path(work) / "tmux config"
             stale_config.mkdir()
-            server_env = dict(env, XDG_CONFIG_HOME=str(stale_config),
+            stale_home = Path(work) / "tmux home"
+            stale_home.mkdir()
+            server_env = dict(env, HOME=str(stale_home), XDG_CONFIG_HOME=str(stale_config),
                               AOE_BIN=str(Path(work) / "stale-aoe"))
             subprocess.run([*tmux, "new-session", "-d", "-s", "seed", "sleep", "300"],
                            cwd=app, env=server_env, check=True, timeout=10)
+            if not with_xdg:
+                subprocess.run([*tmux, "set-option", "-g", "default-shell", shutil.which("fish")],
+                               cwd=app, env=env, check=True, timeout=10)
             log_path = Path(work) / "aoe-daemon.log"
             hook = None
             with log_path.open("w") as log, subprocess.Popen(
@@ -712,12 +718,16 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                     assert tmux_output("show-environment", "-g", "XDG_CONFIG_HOME") == (
                         f"XDG_CONFIG_HOME={stale_config}"
                     )
+                    assert tmux_output("show-environment", "-g", "HOME") == f"HOME={stale_home}"
                     view = request(endpoint, "/api/plugins/${desks}/pages/desks/terminal",
                                    {"size": {"cols": 100, "rows": 24}})
                     assert view["status"] == "created", view
                     target = f'={view["tmux_session"]}'
                     assert tmux_output("show-environment", "-t", target, "AOE_BIN") == (
                         f"AOE_BIN={expected_bin}"
+                    ), view
+                    assert tmux_output("show-environment", "-t", target, "HOME") == (
+                        f'HOME={env["HOME"]}'
                     ), view
 
                     def rendered_desks():

@@ -15857,7 +15857,7 @@ diff --git a/src/plugin/page_terminal.rs b/src/plugin/page_terminal.rs
      let pane = probe_pane(&name);
      match pane {
          PaneProbe::Alive if !restart => {
-@@ -141,23 +178,64 @@ pub fn open(
+@@ -141,23 +178,68 @@ pub fn open(
          .chain(&command[1..])
          .map(|word| shell_escape(word))
          .collect();
@@ -15901,13 +15901,19 @@ diff --git a/src/plugin/page_terminal.rs b/src/plugin/page_terminal.rs
 +    config: &Config,
 +    aoe_bin: Option<OsString>,
 +) -> Result<()> {
++    // Not the plugin's folder, which an update replaces under a running view.
++    let cwd = dirs::home_dir().unwrap_or_else(|| "/".into());
 +    let mut tmux = crate::tmux::tmux_command();
 +    tmux.arg("new-session");
 +    let mut command = command.to_owned();
++    let nix_desks = aoe_bin.is_some();
 +    if let Some(aoe_bin) = aoe_bin {
 +        // The server may already be running with a different environment.
 +        let mut assignment = OsString::from("AOE_BIN=");
 +        assignment.push(aoe_bin);
++        tmux.arg("-e").arg(assignment);
++        let mut assignment = OsString::from("HOME=");
++        assignment.push(&cwd);
 +        tmux.arg("-e").arg(assignment);
 +        if let Some(xdg_config_home) = std::env::var_os("XDG_CONFIG_HOME") {
 +            let mut assignment = OsString::from("XDG_CONFIG_HOME=");
@@ -15918,8 +15924,8 @@ diff --git a/src/plugin/page_terminal.rs b/src/plugin/page_terminal.rs
 +            command.insert_str(0, "unset XDG_CONFIG_HOME; ");
 +        }
 +    }
-     // Not the plugin's folder, which an update replaces under a running view.
-     let cwd = dirs::home_dir().unwrap_or_else(|| "/".into());
+-    // Not the plugin's folder, which an update replaces under a running view.
+-    let cwd = dirs::home_dir().unwrap_or_else(|| "/".into());
 -    let mut args: Vec<String> = ["new-session", "-d", "-s", name, "-c"]
 -        .map(str::to_owned)
 -        .into();
@@ -15927,8 +15933,12 @@ diff --git a/src/plugin/page_terminal.rs b/src/plugin/page_terminal.rs
      args.push(cwd.to_string_lossy().into_owned());
      if let Some((cols, rows)) = size {
          args.extend(["-x".into(), cols.to_string(), "-y".into(), rows.to_string()]);
-@@ -165,8 +243,8 @@ fn start(name: &str, command: &str, size: Option<(u16, u16)>, config: &Config) -
+@@ -165,8 +247,12 @@ fn start(name: &str, command: &str, size: Option<(u16, u16)>, config: &Config) -
 -    args.push(command.to_owned());
++    // The Desks command uses POSIX quoting and may unset inherited XDG_CONFIG_HOME.
++    if nix_desks {
++        args.extend(["/bin/sh".into(), "-c".into()]);
++    }
 +    args.push(command);
      let target = format!("={name}:");
      append_session_setup_args(&mut args, &target, config, None);
@@ -15938,7 +15948,7 @@ diff --git a/src/plugin/page_terminal.rs b/src/plugin/page_terminal.rs
      if !output.status.success() {
          bail!(
              "tmux could not start the terminal view: {}",
-@@ -225,7 +303,7 @@ fn views(prefix: &str) -> Result<Option<HashMap<String, bool>>> {
+@@ -225,7 +311,7 @@ fn views(prefix: &str) -> Result<Option<HashMap<String, bool>>> {
  
  /// Name the tmux session of each page whose program runs, and mark those whose program ended.
  /// Clients poll this, so it asks tmux only when a view may run.
@@ -15947,7 +15957,7 @@ diff --git a/src/plugin/page_terminal.rs b/src/plugin/page_terminal.rs
      if !*lock() {
          return;
      }
-@@ -234,7 +312,10 @@ pub fn mark_views(pages: &mut [TerminalPage]) {
+@@ -234,7 +320,10 @@ pub fn mark_views(pages: &mut [TerminalPage]) {
          return;
      };
      for page in pages {
@@ -15959,7 +15969,7 @@ diff --git a/src/plugin/page_terminal.rs b/src/plugin/page_terminal.rs
          match views.get(&name) {
              Some(false) => page.tmux_session = Some(name),
              Some(true) if page.state == TerminalPageState::Ready => {
-@@ -302,9 +383,9 @@ fn undeclared<'a>(prefix: &str, running: &[&'a str]) -> Result<Vec<&'a str>> {
+@@ -302,9 +391,9 @@ fn undeclared<'a>(prefix: &str, running: &[&'a str]) -> Result<Vec<&'a str>> {
          .collect();
      let declared: HashSet<String> = registry
          .active()
@@ -15971,7 +15981,7 @@ diff --git a/src/plugin/page_terminal.rs b/src/plugin/page_terminal.rs
          .collect();
      Ok(running
          .iter()
-@@ -425,7 +506,7 @@ mod tests {
+@@ -425,7 +514,7 @@ mod tests {
  
          // Another app dir's view on the same tmux server.
          let foreign = TmuxTestSession::from_name(format!("{PAGE_PREFIX}00000000_x"));
@@ -15980,7 +15990,7 @@ diff --git a/src/plugin/page_terminal.rs b/src/plugin/page_terminal.rs
          // Both hold `PANES`, so a tmux that hangs must not hang them.
          let bounded = crate::tmux::TMUX_COMMAND_EXECUTIONS.get();
          let _ = fork_probe::take();
-@@ -475,7 +556,8 @@ mod tests {
+@@ -475,7 +564,8 @@ mod tests {
          };
          let state = || {
              let mut pages = [page.clone()];
@@ -15990,7 +16000,7 @@ diff --git a/src/plugin/page_terminal.rs b/src/plugin/page_terminal.rs
              let [page] = pages;
              (page.state, page.tmux_session)
          };
-@@ -530,8 +612,8 @@ mod tests {
+@@ -530,8 +620,8 @@ mod tests {
          install_as(ID, &["v"], true, false);
          install_as(&format!("{ID}.bak"), &["v"], true, true);
          let view = |id: &str| {
