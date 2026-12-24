@@ -3,6 +3,7 @@
 # upstream: https://github.com/jdx/mise/pull/15829 and https://github.com/jdx/mise/pull/16410 (both in v2026.12.2).
 # removal: remove when the locked Darwin package contains both fixes and default TUF verification passes without this patch.
 # tests: use embedded roots for artifact fixtures and exercise the default TUF selector.
+# tests: validate loopback HTTPS against the fixture CA without system trust services.
 diff --git a/crates/mise-sigstore/src/tests/certificate.rs b/crates/mise-sigstore/src/tests/certificate.rs
 --- a/crates/mise-sigstore/src/tests/certificate.rs
 +++ b/crates/mise-sigstore/src/tests/certificate.rs
@@ -261,7 +262,7 @@ diff --git a/crates/mise-tls/src/lib.rs b/crates/mise-tls/src/lib.rs
          .unwrap()
          .with_no_client_auth()
          .with_single_cert(
-@@ -434,7 +471,11 @@
+@@ -434,13 +471,22 @@
          backends.push(("native-tls", || {
              Client::builder().no_proxy().tls_backend_native()
          }));
@@ -274,7 +275,26 @@ diff --git a/crates/mise-tls/src/lib.rs b/crates/mise-tls/src/lib.rs
          backends.push(("rustls", || {
              Client::builder().no_proxy().tls_backend_rustls()
          }));
-@@ -477,6 +518,25 @@
+         backends
+     }
+ 
++    fn with_fixture_roots(builder: ClientBuilder) -> ClientBuilder {
++        // The extra CA is merged by build_client; no system trust service is needed.
++        builder.tls_certs_only([])
++    }
++
+     /// Holds `CLIENT_BUILD_LOCK`, so no other test builds a client while the
+     /// extra CA certificates are set.
+     #[tokio::test]
+@@ -452,6 +498,7 @@
+             let clients = backends()
+                 .into_iter()
+                 .map(|(name, make)| {
++                    let make = || with_fixture_roots(make());
+                     set_extra_ca_certs(None);
+                     let without = build_client(make);
+                     set_extra_ca_certs(Some(&ca));
+@@ -477,6 +524,27 @@
          }
      }
  
@@ -289,7 +309,9 @@ diff --git a/crates/mise-tls/src/lib.rs b/crates/mise-tls/src/lib.rs
 +        let client = {
 +            let _lock = CLIENT_BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 +            set_extra_ca_certs(Some(&ca));
-+            let client = build_client(|| Client::builder().no_proxy().tls_backend_native());
++            let client = build_client(|| {
++                with_fixture_roots(Client::builder().no_proxy().tls_backend_native())
++            });
 +            set_extra_ca_certs(None);
 +            client.unwrap()
 +        };
