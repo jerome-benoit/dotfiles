@@ -3,7 +3,7 @@
 # intent: preserve whole conversations and retained attachments, report committed batches across interruption, and resume incomplete cleanup.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/165053 tracks failed transcript cleanup that is not retried.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/167631 and https://github.com/NousResearch/hermes-agent/pull/167936 track incomplete pruning reported as success.
-# upstream: https://github.com/NousResearch/hermes-agent/pull/175783 introduced video encodes alongside captured attachments.
+# upstream: https://github.com/NousResearch/hermes-agent/issues/175989 tracks attachments lost during video encode cleanup after https://github.com/NousResearch/hermes-agent/pull/175783.
 # removal: remove when all prune paths preserve conversations, store generated encodes separately from attachments, and retry incomplete cleanup without waiting for unrelated maintenance.
 diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
 index 40f8dec..a7400bf 100644
