@@ -126,7 +126,6 @@ in
       pkgs.codex
       pkgs.ghidra
       pkgs.gitleaks
-      pkgs.godot
       pkgs.lychee
       pkgs.nerd-fonts.jetbrains-mono
       pkgs.nil
@@ -166,6 +165,7 @@ in
       pkgs.gnutar
       pkgs.go
       pkgs.go-task
+      pkgs.godot
       pkgs.golangci-lint
       pkgs.google-chrome
       pkgs.gopls
