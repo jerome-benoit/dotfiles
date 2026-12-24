@@ -1,12 +1,81 @@
-# base: jdx/mise v2026.11.6
-# prerequisites: none
-# intent: use rustls for every mise HTTPS client on Apple platforms, replacing Secure Transport which stops at TLS 1.2.
-# upstream: jdx/mise#16409 and #16410; nixpkgs PR #605148 updates to v2026.12.14.
-# removal: remove when the selected mise releases 2026.12.14 or newer.
+# base: jdx/mise v2026.11.6 (9d5aec80ebfbf8856c9fd035725c0dc317263f1b)
+# intent: route Sigstore TUF through mise_tls::build_client, which selects rustls on Apple.
+# upstream: https://github.com/jdx/mise/pull/15829 and https://github.com/jdx/mise/pull/16410 (both in v2026.12.2).
+# removal: remove when the locked Darwin package contains both fixes and default TUF verification passes without this patch.
+diff --git a/crates/mise-sigstore/src/tests/certificate.rs b/crates/mise-sigstore/src/tests/certificate.rs
+--- a/crates/mise-sigstore/src/tests/certificate.rs
++++ b/crates/mise-sigstore/src/tests/certificate.rs
+@@ -375,3 +375,13 @@
+ 
+     assert!(err.contains("Workflow verification failed"));
+ }
++
++#[test]
++fn select_tuf_config_always_uses_mises_http_client() {
++    // The TUF client's own default client cannot fall back to the bundled roots
++    // on a system with no CA certificates, so even the default config needs
++    // mise's (#15774).
++    let default = TufConfig::production();
++    let with_client = crate::trust::with_http_client(TufConfig::production(), None).unwrap();
++    assert_ne!(format!("{default:?}"), format!("{with_client:?}"));
++}
+diff --git a/crates/mise-sigstore/src/trust.rs b/crates/mise-sigstore/src/trust.rs
+--- a/crates/mise-sigstore/src/trust.rs
++++ b/crates/mise-sigstore/src/trust.rs
+@@ -36,13 +36,14 @@
+     Ok(config)
+ }
+ 
+-/// The TUF client picks its own HTTP client unless it is given one, and that
+-/// one connects over either IP family, so `config` gets mise's when the mirror
+-/// needs credentials or `ipv4_only` is on.
+-fn with_http_client(config: TufConfig, credentials: Option<HeaderValue>) -> Result<TufConfig> {
+-    if credentials.is_none() && !mise_tls::ipv4_only() {
+-        return Ok(config);
+-    }
++/// The TUF client picks its own HTTP client unless it is given one. That one
++/// connects over either IP family, sends no mirror credentials, and cannot fall
++/// back to the bundled roots when the system has no CA certificates, so
++/// `config` always gets mise's.
++pub(crate) fn with_http_client(
++    config: TufConfig,
++    credentials: Option<HeaderValue>,
++) -> Result<TufConfig> {
+     Ok(config.with_http_client(tuf_http_client(credentials)?))
+ }
+ 
+diff --git a/crates/mise-tls/Cargo.toml b/crates/mise-tls/Cargo.toml
+--- a/crates/mise-tls/Cargo.toml
++++ b/crates/mise-tls/Cargo.toml
+@@ -11,6 +11,11 @@
+ reqwest = { version = "0.13", default-features = false }
+ webpki-root-certs = { version = "1", optional = true }
+ 
++# `build_client` always uses rustls on Apple platforms, whatever the features:
++# native-tls is Secure Transport there, which stops at TLS 1.2.
++[target.'cfg(target_vendor = "apple")'.dependencies]
++reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
++
+ [dev-dependencies]
+ rcgen = { version = "0.14", default-features = false, features = [
+   "aws_lc_rs",
 diff --git a/crates/mise-tls/src/lib.rs b/crates/mise-tls/src/lib.rs
 --- a/crates/mise-tls/src/lib.rs
 +++ b/crates/mise-tls/src/lib.rs
-@@ -44,7 +44,8 @@
+@@ -1,5 +1,11 @@
+-//! Trust roots for HTTPS clients.
++//! TLS setup for HTTPS clients.
+ //!
++//! On Apple platforms [`build_client`] always uses rustls, including in builds
++//! with the `native-tls` feature. native-tls is Secure Transport there, which
++//! stops at TLS 1.2, so it cannot reach a server that requires TLS 1.3, such as
++//! Sigstore's TUF repository. rustls verifies certificates against the same
++//! keychain.
++//!
+ //! With rustls, reqwest verifies certificates against the operating system's
+ //! trust store and refuses to build a client when that store has no roots, for
+ //! example in a minimal container without `ca-certificates`, or when
+@@ -44,7 +50,8 @@
      #[cfg(any(
          feature = "native-tls",
          feature = "rustls",
@@ -16,7 +85,17 @@ diff --git a/crates/mise-tls/src/lib.rs b/crates/mise-tls/src/lib.rs
      ))]
      certs: Vec<reqwest::Certificate>,
  }
-@@ -115,7 +116,8 @@
+@@ -91,7 +98,8 @@
+     any(
+         feature = "native-tls",
+         feature = "rustls",
+-        feature = "rustls-native-roots"
++        feature = "rustls-native-roots",
++        target_vendor = "apple"
+     )
+ ))]
+ fn extra_ca_certs_error() -> Option<String> {
+@@ -115,7 +123,8 @@
  #[cfg(any(
      feature = "native-tls",
      feature = "rustls",
@@ -26,7 +105,17 @@ diff --git a/crates/mise-tls/src/lib.rs b/crates/mise-tls/src/lib.rs
  ))]
  fn load_extra_ca_certs(extra: &mut ExtraCaCerts, path: &Path) -> Result<(), String> {
      let pem = std::fs::read(path).map_err(|err| err.to_string())?;
-@@ -140,7 +142,8 @@
+@@ -130,7 +139,8 @@
+ #[cfg(not(any(
+     feature = "native-tls",
+     feature = "rustls",
+-    feature = "rustls-native-roots"
++    feature = "rustls-native-roots",
++    target_vendor = "apple"
+ )))]
+ fn load_extra_ca_certs(_extra: &mut ExtraCaCerts, _path: &Path) -> Result<(), String> {
+     Err("this build of mise has no TLS support".to_string())
+@@ -140,7 +150,8 @@
  #[cfg(any(
      feature = "native-tls",
      feature = "rustls",
@@ -36,7 +125,23 @@ diff --git a/crates/mise-tls/src/lib.rs b/crates/mise-tls/src/lib.rs
  ))]
  fn with_extra_ca_certs(builder: ClientBuilder) -> ClientBuilder {
      let mut extra = EXTRA_CA_CERTS.lock().unwrap_or_else(|e| e.into_inner());
-@@ -183,7 +186,7 @@
+@@ -158,7 +169,8 @@
+ #[cfg(not(any(
+     feature = "native-tls",
+     feature = "rustls",
+-    feature = "rustls-native-roots"
++    feature = "rustls-native-roots",
++    target_vendor = "apple"
+ )))]
+ fn with_extra_ca_certs(builder: ClientBuilder) -> ClientBuilder {
+     let mut extra = EXTRA_CA_CERTS.lock().unwrap_or_else(|e| e.into_inner());
+@@ -179,11 +191,13 @@
+ /// (`?private_token=`, a signed URL), to every host a request is redirected
+ /// to, and mise has no use for the header.
+ ///
++/// On Apple platforms the client uses rustls, whatever backend `make` chose.
++///
+ /// With [`set_ipv4_only`] on, the client connects over IPv4 only, and it trusts
  /// the certificates [`set_extra_ca_certs`] read as well as its usual roots.
  pub fn build_client(make: impl Fn() -> ClientBuilder) -> reqwest::Result<Client> {
      let make = |extra_ca_certs: bool| {
@@ -45,7 +150,7 @@ diff --git a/crates/mise-tls/src/lib.rs b/crates/mise-tls/src/lib.rs
          let builder = if extra_ca_certs {
              with_extra_ca_certs(builder)
          } else {
-@@ -217,12 +220,25 @@
+@@ -217,12 +231,25 @@
      }
  }
  
@@ -72,7 +177,17 @@ diff --git a/crates/mise-tls/src/lib.rs b/crates/mise-tls/src/lib.rs
      ))]
      {
          let extra = EXTRA_CA_CERTS.lock().unwrap_or_else(|e| e.into_inner());
-@@ -247,7 +263,8 @@
+@@ -231,7 +258,8 @@
+     #[cfg(not(any(
+         feature = "native-tls",
+         feature = "rustls",
+-        feature = "rustls-native-roots"
++        feature = "rustls-native-roots",
++        target_vendor = "apple"
+     )))]
+     false
+ }
+@@ -247,7 +275,8 @@
      #[cfg(any(
          feature = "native-tls",
          feature = "rustls",
@@ -82,3 +197,75 @@ diff --git a/crates/mise-tls/src/lib.rs b/crates/mise-tls/src/lib.rs
      ))]
      extra.certs.clear();
      let mut message = err.to_string();
+@@ -343,7 +372,8 @@
+     any(
+         feature = "native-tls",
+         feature = "rustls",
+-        feature = "rustls-native-roots"
++        feature = "rustls-native-roots",
++        target_vendor = "apple"
+     )
+ ))]
+ mod extra_ca_certs_tests {
+@@ -362,6 +392,13 @@
+     /// Serves HTTPS on a loopback port with a certificate signed by a new CA
+     /// that nothing trusts. Returns that CA as PEM and the server's URL.
+     fn serve_https() -> (String, String) {
++        serve_https_with(rustls::DEFAULT_VERSIONS)
++    }
++
++    /// [`serve_https`] for a server that speaks only `versions`.
++    fn serve_https_with(
++        versions: &[&'static rustls::SupportedProtocolVersion],
++    ) -> (String, String) {
+         let now = time::OffsetDateTime::now_utc();
+         let ca_key = rcgen::KeyPair::generate().unwrap();
+         let mut ca_params = rcgen::CertificateParams::default();
+@@ -392,7 +429,7 @@
+         let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+             rustls::crypto::aws_lc_rs::default_provider(),
+         ))
+-        .with_safe_default_protocol_versions()
++        .with_protocol_versions(versions)
+         .unwrap()
+         .with_no_client_auth()
+         .with_single_cert(
+@@ -434,7 +471,11 @@
+         backends.push(("native-tls", || {
+             Client::builder().no_proxy().tls_backend_native()
+         }));
+-        #[cfg(any(feature = "rustls", feature = "rustls-native-roots"))]
++        #[cfg(any(
++            feature = "rustls",
++            feature = "rustls-native-roots",
++            target_vendor = "apple"
++        ))]
+         backends.push(("rustls", || {
+             Client::builder().no_proxy().tls_backend_rustls()
+         }));
+@@ -477,6 +518,25 @@
+         }
+     }
+ 
++    /// Asking for native-tls still gets a client that speaks TLS 1.3. Holds
++    /// `CLIENT_BUILD_LOCK`, so no other test builds a client while the extra CA
++    /// certificates are set.
++    #[cfg(all(target_vendor = "apple", feature = "native-tls"))]
++    #[tokio::test]
++    async fn reaches_a_server_that_requires_tls_1_3() {
++        let (ca, url) = serve_https_with(&[&rustls::version::TLS13]);
++        let ca = temp_file("tls13-ca.pem", ca.as_bytes());
++        let client = {
++            let _lock = CLIENT_BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
++            set_extra_ca_certs(Some(&ca));
++            let client = build_client(|| Client::builder().no_proxy().tls_backend_native());
++            set_extra_ca_certs(None);
++            client.unwrap()
++        };
++        let response = client.get(&url).send().await;
++        assert!(response.is_ok(), "{:?}", response.err());
++    }
++
+     /// A client that fails to build for a reason of its own leaves the bundle
+     /// for later clients. Holds `CLIENT_BUILD_LOCK`, so no other test builds a
+     /// client while the extra CA certificates are set.

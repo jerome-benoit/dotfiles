@@ -22,9 +22,7 @@ in
         let
           mise = mkPlatformPackage "mise" { nixOn = "all"; };
         in
-        # Workaround: Secure Transport stops at TLS 1.2, so attestation and
-        # Sigstore TUF fetches fail against servers requiring TLS 1.3.
-        # Remove when the selected mise releases 2026.12.14 or newer.
+        # Workaround: route Sigstore TUF through mise's rustls client on Darwin.
         if isDarwin then
           mise.overrideAttrs (previousAttrs: {
             patches = (previousAttrs.patches or [ ]) ++ [
