@@ -1,0 +1,84 @@
+# base: jdx/mise v2026.11.6
+# prerequisites: none
+# intent: use rustls for every mise HTTPS client on Apple platforms, replacing Secure Transport which stops at TLS 1.2.
+# upstream: jdx/mise#16409 and #16410; nixpkgs PR #605148 updates to v2026.12.14.
+# removal: remove when the selected mise releases 2026.12.14 or newer.
+diff --git a/crates/mise-tls/src/lib.rs b/crates/mise-tls/src/lib.rs
+--- a/crates/mise-tls/src/lib.rs
++++ b/crates/mise-tls/src/lib.rs
+@@ -44,7 +44,8 @@
+     #[cfg(any(
+         feature = "native-tls",
+         feature = "rustls",
+-        feature = "rustls-native-roots"
++        feature = "rustls-native-roots",
++        target_vendor = "apple"
+     ))]
+     certs: Vec<reqwest::Certificate>,
+ }
+@@ -115,7 +116,8 @@
+ #[cfg(any(
+     feature = "native-tls",
+     feature = "rustls",
+-    feature = "rustls-native-roots"
++    feature = "rustls-native-roots",
++    target_vendor = "apple"
+ ))]
+ fn load_extra_ca_certs(extra: &mut ExtraCaCerts, path: &Path) -> Result<(), String> {
+     let pem = std::fs::read(path).map_err(|err| err.to_string())?;
+@@ -140,7 +142,8 @@
+ #[cfg(any(
+     feature = "native-tls",
+     feature = "rustls",
+-    feature = "rustls-native-roots"
++    feature = "rustls-native-roots",
++    target_vendor = "apple"
+ ))]
+ fn with_extra_ca_certs(builder: ClientBuilder) -> ClientBuilder {
+     let mut extra = EXTRA_CA_CERTS.lock().unwrap_or_else(|e| e.into_inner());
+@@ -183,7 +186,7 @@
+ /// the certificates [`set_extra_ca_certs`] read as well as its usual roots.
+ pub fn build_client(make: impl Fn() -> ClientBuilder) -> reqwest::Result<Client> {
+     let make = |extra_ca_certs: bool| {
+-        let builder = make().referer(false);
++        let builder = with_tls_backend(make().referer(false));
+         let builder = if extra_ca_certs {
+             with_extra_ca_certs(builder)
+         } else {
+@@ -217,12 +220,25 @@
+     }
+ }
+ 
++/// Replaces Secure Transport, which cannot speak TLS 1.3, with rustls.
++#[cfg(target_vendor = "apple")]
++fn with_tls_backend(builder: ClientBuilder) -> ClientBuilder {
++    builder.tls_backend_rustls()
++}
++
++/// Elsewhere the backend reqwest or the caller picked stays.
++#[cfg(not(target_vendor = "apple"))]
++fn with_tls_backend(builder: ClientBuilder) -> ClientBuilder {
++    builder
++}
++
+ /// Whether [`set_extra_ca_certs`] loaded certificates that clients still add.
+ fn has_extra_ca_certs() -> bool {
+     #[cfg(any(
+         feature = "native-tls",
+         feature = "rustls",
+-        feature = "rustls-native-roots"
++        feature = "rustls-native-roots",
++        target_vendor = "apple"
+     ))]
+     {
+         let extra = EXTRA_CA_CERTS.lock().unwrap_or_else(|e| e.into_inner());
+@@ -247,7 +263,8 @@
+     #[cfg(any(
+         feature = "native-tls",
+         feature = "rustls",
+-        feature = "rustls-native-roots"
++        feature = "rustls-native-roots",
++        target_vendor = "apple"
+     ))]
+     extra.certs.clear();
+     let mut message = err.to_string();
