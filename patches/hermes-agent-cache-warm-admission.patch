@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 60e42a94480c6635f5ccd10f857e9a186c9d08f0
+# base: NousResearch/hermes-agent 50deabc2083cf16e103438ed4bfc3db58cfff0fc
 # prerequisites: none
 # intent: preserve keep-alive admission, credential attribution and cache timing across retries.
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794 (admission); https://github.com/NousResearch/hermes-agent/issues/164087 (401 attribution); https://github.com/NousResearch/hermes-agent/issues/164088 (.env adoption); https://github.com/NousResearch/hermes-agent/issues/164089 (retry timing); https://github.com/NousResearch/hermes-agent/issues/164090 (Nous bearer recovery).
@@ -199,7 +199,7 @@ index 285e1d8f..153500a7 100644
  
  
 diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecycle/warmer.py
-index 6c3d3aca..46457b22 100644
+index cd356ae..794ec64 100644
 --- a/agent/prompt_cache_lifecycle/warmer.py
 +++ b/agent/prompt_cache_lifecycle/warmer.py
 @@ -3,6 +3,7 @@ warming, the first-miss stop), the cache-edge claim, and the agent-facing seams.
@@ -540,10 +540,10 @@ index 51f0532d..0eb4d496 100644
              raise
          finally:
 diff --git a/agent/turn_api_call.py b/agent/turn_api_call.py
-index 7cebcac0..e6361aa4 100644
+index 94b30a4..2450823 100644
 --- a/agent/turn_api_call.py
 +++ b/agent/turn_api_call.py
-@@ -95,6 +95,16 @@ def perform_api_call(
+@@ -104,6 +104,16 @@ def perform_api_call(
          thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
  
      _use_streaming = _should_stream(agent)
@@ -559,17 +559,17 @@ index 7cebcac0..e6361aa4 100644
 +        return agent._interruptible_api_call(next_api_kwargs)
  
      def _perform_api_call(next_api_kwargs):
-         if agent.api_mode == "codex_responses":
-@@ -105,6 +115,8 @@ def perform_api_call(
-                 sanitize_harmony_tokens=agent._is_codex_backend(),
+         from hermes_cli.middleware import llm_execution_middleware_active
+@@ -118,6 +128,8 @@ def perform_api_call(
              )
+         _observe_sent_request(agent, next_api_kwargs, untouched=untouched)
          if _use_streaming:
 +            if agent.provider == "nous":
 +                _capture_request_auth(next_api_kwargs)
              return agent._interruptible_streaming_api_call(
                  next_api_kwargs, on_first_delta=_stop_spinner
              )
-@@ -112,7 +124,7 @@ def perform_api_call(
+@@ -125,7 +137,7 @@ def perform_api_call(
  
          return relay_llm.execute(
              next_api_kwargs,
@@ -578,7 +578,7 @@ index 7cebcac0..e6361aa4 100644
              session_id=str(agent.session_id or ""),
              name=str(agent.provider or "provider"),
              model_name=str(agent.model or ""),
-@@ -146,6 +158,15 @@ def perform_api_call(
+@@ -159,6 +171,15 @@ def perform_api_call(
              provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
              api_call_count=api_call_count, middleware_trace=list(_llm_middleware_trace),
          )
@@ -607,10 +607,10 @@ index 5b8be2dc..5efd5b24 100644
      if _recovered:
          return _verdict("continue")
 diff --git a/agent/turn_recovery.py b/agent/turn_recovery.py
-index 8929a2a3..3f04cc89 100644
+index dca1ffa..c28ecb8 100644
 --- a/agent/turn_recovery.py
 +++ b/agent/turn_recovery.py
-@@ -14,12 +14,13 @@ import locale
+@@ -14,6 +14,7 @@ import locale
  import math
  import re
  import time
@@ -618,14 +618,16 @@ index 8929a2a3..3f04cc89 100644
  from dataclasses import dataclass
  from typing import Any, Dict, List, Optional, Tuple
  
- from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
+@@ -21,7 +22,7 @@ from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STA
  from agent.audio_eviction_policy import recover_audio_too_large
+ from agent.image_replay import recover_replay_too_large
+ from agent.native_video import recover_video_refused
 -from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 +from agent.credential_auth_recovery import key_was_judged, refresh_after_401, replay_replaced_nous_bearer
  from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
  from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
  from agent.native_compaction import is_native_compaction_rejection, native_compaction_enabled
-@@ -410,11 +411,12 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
+@@ -412,11 +413,12 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
  
  
  def _refresh_credentials_after_401(
@@ -640,7 +642,7 @@ index 8929a2a3..3f04cc89 100644
      for kind, text in outcome.notes:
          _AUTH_REFRESH_NOTES[kind](agent, api_error, text)
      return outcome.refreshed
-@@ -694,13 +696,14 @@ def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bo
+@@ -696,13 +698,15 @@ def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bo
  def recover_after_classification(
      agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *,
      status_code: Optional[int], error_context: Any, messages: list[dict[str, Any]],
@@ -649,16 +651,18 @@ index 8929a2a3..3f04cc89 100644
  ) -> tuple[bool, bool]:
      """One-shot recovery chain that runs AFTER ``classify_api_error`` and before the
      generic retry path. Order is load-bearing (each branch may ``return`` early):
-     welcome-tier repair → credit-limited 402 output-cap clamp → ``reasoning.context`` opt-out → Nous paid-entitlement refresh →
+-    welcome-tier repair → credit-limited 402 output-cap clamp → ``reasoning.context`` opt-out → refused video file → Nous paid-entitlement refresh →
 -    Codex stale-reasoning strip on 401 ``token_expired`` → credential-pool rotation → image shrink → multimodal-tool-content strip → corrupt-image
 -    strip → Anthropic OAuth 1M-beta disable → per-provider 401 credential refresh →
-+    Codex stale-reasoning strip → Nous stale-bearer replay → credential-pool rotation →
-+    image shrink → decoded-audio eviction → multimodal-tool-content strip → corrupt-image strip →
++    welcome-tier repair → credit-limited 402 output-cap clamp → ``reasoning.context`` opt-out →
++    refused video file → Codex stale-reasoning strip → Nous paid-entitlement refresh →
++    Nous stale-bearer replay → credential-pool rotation → image shrink →
++    decoded-audio/replayed-media eviction → multimodal-tool-content strip → corrupt-image strip →
 +    Anthropic OAuth 1M-beta disable → per-provider 401 credential refresh →
      format-recovery strips.
      Returns ``(retry_now, recovered_with_pool)``; the latter feeds the Nous rate-limit guard."""
      from agent.conversation_loop import _is_nous_inference_route
-@@ -733,10 +736,18 @@ def recover_after_classification(
+@@ -740,10 +744,18 @@ def recover_after_classification(
              _vlines(agent, "🔐 Nous paid access verified — refreshed runtime credentials and retrying request...")
              return True, False
  
@@ -680,7 +684,7 @@ index 8929a2a3..3f04cc89 100644
      if recovered_with_pool:
          return True, recovered_with_pool
  
-@@ -801,7 +812,9 @@ def recover_after_classification(
+@@ -809,7 +821,9 @@ def recover_after_classification(
              _vlines(agent, "🔕 OAuth subscription doesn't support the 1M-context beta — disabled for this session and retrying...")
              return True, recovered_with_pool
  

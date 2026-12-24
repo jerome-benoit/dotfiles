@@ -517,6 +517,11 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         # Mirrors rewrite_catalog_integration_commands in src/plugin/nix_catalog.rs.
         desks_root = catalog / "plugins/agent-of-empires.desks"
         desks_manifest = tomllib.loads((desks_root / "aoe-plugin.toml").read_text())
+        desks_page = next(
+            entry for entry in desks_manifest["ui"]
+            if entry["slot"] == "page" and entry["id"] == "desks"
+        )
+        terminal_program, *terminal_args = desks_page["terminal"]
         desks_command = desks_manifest["agent_integrations"][0]["command"]
         assert 'for d in "$XDG_CONFIG_HOME/agent-of-empires"' in desks_command, desks_command
         assert "plugins/agent-of-empires.desks/" in desks_command, desks_command
@@ -531,7 +536,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         )
         desks_rewritten = desks_command.replace("for d in ", f'for d in "{escaped_catalog}" ', 1)
         for label, argv in (
-            ("desk-terminal wrapper", [str(desks_root / ".aoe-build/bin/desk-terminal")]),
+            ("desk-terminal page", [str(desks_root / terminal_program), *terminal_args]),
             ("desk-terminal catalog integration", ["/bin/sh", "-c", desks_rewritten]),
         ):
             with tempfile.TemporaryDirectory() as home:

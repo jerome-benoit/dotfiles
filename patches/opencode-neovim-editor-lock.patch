@@ -1,4 +1,4 @@
-# base: anomalyco/opencode 325012a1f9dba4c89d2adf9e713eec84a1932e67
+# base: anomalyco/opencode 1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
 # intent: pin the managed TUI to its Neovim editor lock and report the active server over that authenticated link.
 # removal: drop when OpenCode supports explicit editor pairing and endpoint handoff on reconnect.
 --- i/packages/cli/src/commands/handlers/default.ts
@@ -205,7 +205,7 @@
        if (forced) {
 --- i/packages/core/src/session/execution.ts
 +++ w/packages/core/src/session/execution.ts
-@@ -24,6 +24,8 @@
+@@ -23,6 +23,8 @@
  export interface Interface {
    /** Snapshots active execution owned by this process. */
    readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
@@ -214,7 +214,7 @@
    /** Checks process-local ownership, including interruption cleanup and terminal settlement. */
    readonly isActive: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
    /**
-@@ -101,6 +103,25 @@
+@@ -100,6 +102,25 @@
      const jobs = yield* Job.Service
      const inbox = yield* SessionInbox.Service
      const scope = yield* Effect.scope
@@ -240,7 +240,7 @@
      const db = (yield* Database.Service).db
      const logLifecycle = <A>(sessionID: SessionSchema.ID, effect: Effect.Effect<A>) =>
        effect.pipe(
-@@ -347,6 +368,7 @@
+@@ -338,6 +359,7 @@
      interruption = coordinator.interruption
      return Service.of({
        active: coordinator.active,
@@ -343,7 +343,7 @@
      const execution = yield* SessionExecution.Service
      const llm = yield* AI.Service
      const transport = yield* SessionModelTransport.Service
-@@ -545,7 +546,7 @@
+@@ -548,7 +549,7 @@
          )
        }),
        command: Effect.fn("Session.command")(function* (input) {

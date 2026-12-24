@@ -309,6 +309,13 @@ pkgs.runCommand "check-hermes-agent"
         "agent/prompt_cache_lifecycle/test_warmer.py": [
             "test_replay_is_the_original_request_capped_at_one_token",
         ],
+        "agent/prompt_cache_lifecycle/test_miss.py": [
+            "test_a_session_switch_on_a_reused_agent_starts_the_new_chats_ledger_and_resume_restores_the_old",
+            "test_the_miss_ledger_observes_the_request_execution_middleware_sent",
+        ],
+        "agent/test_request_dump_structured_redaction.py": [
+            "test_request_dump_keeps_no_attached_media",
+        ],
         "agent/prompt_cache_lifecycle/test_warmer_races.py": [
             "test_a_refresh_from_before_a_reset_stays_out_of_the_new_sessions_totals",
             "test_a_reset_never_lands_between_the_epoch_check_and_the_add",
@@ -384,6 +391,7 @@ pkgs.runCommand "check-hermes-agent"
             "test_cleanup_error_after_a_clean_prune_still_retires_the_deleted_ids",
             "test_cleanup_error_after_a_partial_prune_still_retires_the_committed_ids",
             "test_a_prune_that_deleted_nothing_still_collects_retired_media",
+            "test_prune_retries_failed_video_sidecar_unlink",
         ],
         "persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py": [
             "test_ghost_sweep_keeps_the_reset_ancestor_of_a_kept_compression_segment",

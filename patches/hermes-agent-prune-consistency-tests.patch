@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 60e42a94480c6635f5ccd10f857e9a186c9d08f0
+# base: NousResearch/hermes-agent 50deabc2083cf16e103438ed4bfc3db58cfff0fc
 # prerequisites: none (applied to the check source, not the wheel)
 # intent: verify prune and request-dump cleanup against the patched Python package.
 # removal: keep the regressions active until equivalent upstream tests run against the installed package.
@@ -176,7 +176,7 @@ index 95c66bff..c124cff7 100644
      store = backend.open(scope_a)
      spill = tmp_path / "cache" / "spillover"
 diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_session_prune_cleanup.py
-index 872f7dd6..3e26d089 100644
+index 872f7dd..3a5e762 100644
 --- a/tests/gateway/test_session_prune_cleanup.py
 +++ b/tests/gateway/test_session_prune_cleanup.py
 @@ -3,6 +3,9 @@ even when the post-delete cleanup raises, and still runs that cleanup when nothi
@@ -189,7 +189,7 @@ index 872f7dd6..3e26d089 100644
  from types import SimpleNamespace
  
  import pytest
-@@ -19,55 +22,64 @@ class _Maintenance:
+@@ -19,55 +22,104 @@ class _Maintenance:
              raise self._error
          return self._outcome
  
@@ -275,6 +275,46 @@ index 872f7dd6..3e26d089 100644
 +    assert asyncio.run(_apply(authority, {"older_than_days": 30}, None)) == {"deleted": 0}
      assert calls.cleanup == [[]]
 +    assert calls.media == 1
++
++
++def test_prune_retries_failed_video_sidecar_unlink(monkeypatch, tmp_path):
++    from gateway import session_ingress_media as media
++
++    digest = "a" * 64
++    source = tmp_path / digest / "video.mp4"
++    source.parent.mkdir()
++    source.write_bytes(b"source")
++    sidecar = source.with_name(media._KEPT_ENCODE_NAME)
++    sidecar.write_bytes(b"encode")
++    reference = {"path": str(source), "sha256": digest}
++    admissions = SimpleNamespace(
++        unheld_media=lambda candidates, **_: SimpleNamespace(candidates=candidates, held=set())
++    )
++    store = SimpleNamespace(admissions=admissions)
++    monkeypatch.setattr(media, "_media_root", lambda: tmp_path.resolve())
++    failures = []
++
++    unlink = Path.unlink
++
++    def fail_sidecar(path, *args, **kwargs):
++        if path == sidecar:
++            raise PermissionError("transient video sidecar unlink failure")
++        return unlink(path, *args, **kwargs)
++
++    def release():
++        return media.release_unheld_media(
++            store, [reference], retain_history=False, on_failure=lambda: failures.append(True)
++        )
++
++    with monkeypatch.context() as transient:
++        transient.setattr(Path, "unlink", fail_sidecar)
++        assert release() == 0
++    assert failures == [True]
++    assert source.is_file() and sidecar.is_file()
++
++    assert release() == 1
++    assert not source.parent.exists()
++    assert failures == [True]
 diff --git a/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py b/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
 index 28632a12..2508752a 100644
 --- a/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py

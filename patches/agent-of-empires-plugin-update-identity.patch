@@ -1,4 +1,4 @@
-# base: agent-of-empires/agent-of-empires fee85f8078bdf9b89c0c985e8f77a990b0891612
+# base: agent-of-empires/agent-of-empires a9112c43efeacc16dd6c6ffa703a54f662bfe104
 # prerequisites: apply agent-of-empires-nix-plugin-catalog.patch first.
 # intent: bind update results to the exact daemon baseline and installed copy, even if a check overlaps publication or a reinstall keeps the same revision.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7916 fixes issue #7898 for a reinstall that changes the installed revision.
@@ -180,7 +180,7 @@ diff --git a/src/server/api/plugins.rs b/src/server/api/plugins.rs
 diff --git a/src/tui/dialogs/plugin_manager.rs b/src/tui/dialogs/plugin_manager.rs
 --- a/src/tui/dialogs/plugin_manager.rs
 +++ b/src/tui/dialogs/plugin_manager.rs
-@@ -2775,6 +2775,7 @@
+@@ -2780,6 +2780,7 @@
          let status = UpdateStatus {
              id: row.id.clone(),
              source: row.source.clone().unwrap(),
