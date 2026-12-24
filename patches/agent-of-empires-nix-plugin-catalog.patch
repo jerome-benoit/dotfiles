@@ -15639,3 +15639,295 @@ diff --git a/src/tui/settings/render.rs b/src/tui/settings/render.rs
                  self.render_select_field(
                      canvas,
                      value_area,
+diff --git i/src/plugin/install.rs w/src/plugin/install.rs
+index 52caed7..cd84806 100644
+--- i/src/plugin/install.rs
++++ w/src/plugin/install.rs
+@@ -6166,6 +6166,134 @@ else:
+         }
+     }
+ 
++    #[cfg(unix)]
++    #[tokio::test]
++    #[serial]
++    async fn nix_catalog_uninstall_hands_off_running_terminal() {
++        use crate::plugin::page_terminal::{mark_views, open, with_test_registry, OpenError};
++        use crate::tmux::test_helpers::{require_tmux, TmuxTestSession};
++        use crate::tmux::utils::{probe_pane, PaneProbe};
++        use std::os::unix::fs::PermissionsExt;
++
++        require_tmux!();
++        let _reload = super::super::ReloadRegistryOnDrop;
++        let home = isolate_app_dir();
++        let id = "acme.board";
++        let source = tempfile::tempdir().unwrap();
++        let catalog = tempfile::tempdir().unwrap();
++        let packaged = catalog.path().join("plugins").join(id);
++        let write_plugin = |dir: &Path, id: &str, version: &str, marker: &Path| {
++            std::fs::create_dir_all(dir).unwrap();
++            std::fs::write(
++                dir.join("aoe-plugin.toml"),
++                format!(
++                    "id = \"{id}\"\nname = \"Board\"\nversion = \"{version}\"\napi_version = {}\n\
++                     capabilities = [\"process.spawn\"]\n\n[[ui]]\nslot = \"page\"\nid = \"board\"\n\
++                     title = \"Board\"\nentry = \"board.html\"\nterminal = [\"view\", {marker:?}]\n",
++                    aoe_plugin_api::API_VERSION
++                ),
++            )
++            .unwrap();
++            std::fs::write(dir.join("board.html"), "<p>board</p>").unwrap();
++            let program = dir.join("view");
++            std::fs::write(&program, "#!/bin/sh\n: > \"$1\"\nexec sleep 600\n").unwrap();
++            std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
++        };
++        let manual_marker = home.path().join("manual-ran");
++        let nix_marker = home.path().join("nix-ran");
++        write_plugin(source.path(), id, "1.0.0", &manual_marker);
++        write_plugin(&packaged, id, "2.0.0", &nix_marker);
++        let other_id = "acme.other";
++        let other = tempfile::tempdir().unwrap();
++        write_plugin(
++            other.path(),
++            other_id,
++            "1.0.0",
++            &home.path().join("other-ran"),
++        );
++
++        let pinned = super::super::integrity::tree_hash(&packaged).unwrap();
++        std::fs::write(
++            catalog.path().join("grants.json"),
++            serde_json::to_vec(&std::collections::BTreeMap::from([(id, &pinned)])).unwrap(),
++        )
++        .unwrap();
++        let index = format!(
++            "[plugins.\"{id}\"]\nsource = \"gh:acme/fallback\"\nversions = {{ \"2.0.0\" = \"{pinned}\" }}"
++        );
++        install(source.path().to_str().unwrap(), true, false)
++            .await
++            .unwrap();
++        install(other.path().to_str().unwrap(), true, false)
++            .await
++            .unwrap();
++
++        let root = catalog.path().to_owned();
++        let load = move |config: &Config| {
++            super::super::PluginRegistry::load_from(
++                config,
++                super::super::plugins_dir_path(),
++                Some(&root),
++                FeaturedIndex::from_toml_str(&index),
++            )
++        };
++        let wait_for = |marker: &Path| {
++            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
++            while !marker.exists() {
++                assert!(
++                    std::time::Instant::now() < deadline,
++                    "{marker:?} was not written"
++                );
++                std::thread::sleep(std::time::Duration::from_millis(20));
++            }
++        };
++        let load_for_panes = load.clone();
++        with_test_registry(load_for_panes, || {
++            let (manual, started, _) = open(id, "board", None, false, false).unwrap();
++            let _manual = TmuxTestSession::from_name(&manual);
++            assert!(started);
++            wait_for(&manual_marker);
++            let manual_pane = open(id, "board", None, false, true).unwrap().2.unwrap();
++            let (other, _, _) = open(other_id, "board", None, false, false).unwrap();
++            let _other = TmuxTestSession::from_name(&other);
++
++            let mut fallback = None;
++            let plan = nix_uninstall_plan();
++            let reload = || {
++                let config = Config::load().unwrap();
++                let registry = Arc::new(load(&config));
++                let plugin = registry.get(id).unwrap();
++                assert!(plugin.nix_managed() && plugin.active());
++
++                // An open can land after the fallback becomes visible but before cleanup.
++                assert!(matches!(
++                    open(id, "board", None, false, true),
++                    Err(OpenError::NotRunning(_))
++                ));
++                let mut pages: Vec<_> = plugin.terminal_pages(&config).collect();
++                mark_views(&registry, &mut pages);
++                assert_eq!(pages[0].tmux_session, None);
++
++                let (name, started, _) = open(id, "board", None, false, false).unwrap();
++                fallback = Some(TmuxTestSession::from_name(&name));
++                assert!(started);
++                wait_for(&nix_marker);
++                mark_views(&registry, &mut pages);
++                assert_eq!(pages[0].tmux_session.as_deref(), Some(name.as_str()));
++                registry
++            };
++            uninstall_with_catalog(id, || plan, Some(plan), None, reload).unwrap();
++
++            assert_eq!(probe_pane(&manual), PaneProbe::Missing);
++            assert_eq!(probe_pane(&other), PaneProbe::Alive);
++            let fallback = fallback.unwrap();
++            let (name, started, pane) = open(id, "board", None, false, true).unwrap();
++            assert_eq!(name, fallback.name());
++            assert!(!started);
++            assert_ne!(pane.unwrap(), manual_pane);
++        });
++    }
++
+     fn nix_uninstall_plan() -> UninstallPlan {
+         UninstallPlan {
+             nix_fallback: true,
+diff --git i/src/plugin/page_terminal.rs w/src/plugin/page_terminal.rs
+index a6b28b9..7cc136e 100644
+--- i/src/plugin/page_terminal.rs
++++ w/src/plugin/page_terminal.rs
+@@ -44,10 +44,43 @@ fn plugins_on_disk() -> Result<(Config, PluginRegistry)> {
+     let config = Config::load()?;
+     #[cfg(any(test, debug_assertions))]
+     super::fetch::test_gate::reach(&super::plugins_dir()?, "terminal-config-read");
++    #[cfg(test)]
++    if let Some(registry) =
++        TEST_REGISTRY.with(|load| load.borrow().as_ref().map(|load| load(&config)))
++    {
++        return Ok((config, registry));
++    }
+     let registry = PluginRegistry::load(&config);
+     Ok((config, registry))
+ }
+ 
++#[cfg(test)]
++type TestRegistryLoader = Box<dyn Fn(&Config) -> PluginRegistry>;
++
++#[cfg(test)]
++std::thread_local! {
++    static TEST_REGISTRY: std::cell::RefCell<Option<TestRegistryLoader>> = const {
++        std::cell::RefCell::new(None)
++    };
++}
++
++#[cfg(test)]
++pub(super) fn with_test_registry(
++    load: impl Fn(&Config) -> PluginRegistry + 'static,
++    run: impl FnOnce(),
++) {
++    struct Reset;
++    impl Drop for Reset {
++        fn drop(&mut self) {
++            TEST_REGISTRY.with(|load| load.borrow_mut().take());
++        }
++    }
++
++    assert!(TEST_REGISTRY.with(|slot| slot.borrow_mut().replace(Box::new(load)).is_none()));
++    let _reset = Reset;
++    run();
++}
++
+ fn digest(parts: &[&str], len: usize) -> String {
+     use sha2::{Digest, Sha256};
+     let hash = Sha256::digest(parts.join("\0"));
+@@ -75,9 +108,12 @@ fn plugin_prefix(prefix: &str, plugin_id: &str) -> String {
+     )
+ }
+ 
+-fn session_name(prefix: &str, plugin_id: &str, page_id: &str) -> String {
++fn session_name(prefix: &str, plugin_id: &str, page_id: &str, nix_managed: bool) -> String {
++    // Keep the legacy name for manual installs. A Nix fallback must not attach to its pane.
++    // Key by ownership, not version, so updates still preserve the terminal.
++    let owner = if nix_managed { "-nix" } else { "" };
+     format!(
+-        "{}_{}",
++        "{}{owner}_{}",
+         plugin_prefix(prefix, plugin_id),
+         digest(&[page_id], 12)
+     )
+@@ -105,7 +141,7 @@ pub fn open(
+     }
+     super::install::check_recovery_evidence()
+         .context("plugin terminal view fenced pending manual recovery")?;
+-    let name = session_name(&name_prefix()?, plugin_id, page_id);
++    let name = session_name(&name_prefix()?, plugin_id, page_id, plugin.nix_managed());
+     let pane = probe_pane(&name);
+     match pane {
+         PaneProbe::Alive if !restart => {
+@@ -225,7 +261,7 @@ fn views(prefix: &str) -> Result<Option<HashMap<String, bool>>> {
+ 
+ /// Name the tmux session of each page whose program runs, and mark those whose program ended.
+ /// Clients poll this, so it asks tmux only when a view may run.
+-pub fn mark_views(pages: &mut [TerminalPage]) {
++pub fn mark_views(registry: &PluginRegistry, pages: &mut [TerminalPage]) {
+     if !*lock() {
+         return;
+     }
+@@ -234,7 +270,10 @@ pub fn mark_views(pages: &mut [TerminalPage]) {
+         return;
+     };
+     for page in pages {
+-        let name = session_name(&prefix, &page.plugin_id, &page.id);
++        let Some(plugin) = registry.get(&page.plugin_id) else {
++            continue;
++        };
++        let name = session_name(&prefix, &page.plugin_id, &page.id, plugin.nix_managed());
+         match views.get(&name) {
+             Some(false) => page.tmux_session = Some(name),
+             Some(true) if page.state == TerminalPageState::Ready => {
+@@ -302,9 +341,9 @@ fn undeclared<'a>(prefix: &str, running: &[&'a str]) -> Result<Vec<&'a str>> {
+         .collect();
+     let declared: HashSet<String> = registry
+         .active()
+-        .flat_map(|p| p.manifest.ui.iter().map(move |u| (p.id(), u)))
++        .flat_map(|p| p.manifest.ui.iter().map(move |u| (p, u)))
+         .filter(|(_, u)| u.slot == UiSlot::Page && !u.terminal.is_empty())
+-        .map(|(id, u)| session_name(prefix, id, &u.id))
++        .map(|(p, u)| session_name(prefix, p.id(), &u.id, p.nix_managed()))
+         .collect();
+     Ok(running
+         .iter()
+@@ -475,7 +514,8 @@ mod tests {
+         };
+         let state = || {
+             let mut pages = [page.clone()];
+-            mark_views(&mut pages);
++            let (_, registry) = plugins_on_disk().unwrap();
++            mark_views(&registry, &mut pages);
+             let [page] = pages;
+             (page.state, page.tmux_session)
+         };
+@@ -530,7 +570,7 @@ mod tests {
+         install_as(ID, &["v"], true, false);
+         install_as(&format!("{ID}.bak"), &["v"], true, true);
+         let view = |id: &str| {
+-            let session = TmuxTestSession::from_name(session_name(&prefix, id, "board"));
++            let session = TmuxTestSession::from_name(session_name(&prefix, id, "board", false));
+             start(session.name(), "exec sleep 600", None, &Config::default()).unwrap();
+             session
+         };
+diff --git a/src/server/api/plugins.rs b/src/server/api/plugins.rs
+--- a/src/server/api/plugins.rs
++++ b/src/server/api/plugins.rs
+@@ -741,7 +741,7 @@ pub async fn plugin_ui_state(
+     let mut terminal_pages = Vec::new();
+     if authorize(principal.as_deref(), Capability::NativeInteraction) {
+         terminal_pages.extend(enabled().flat_map(|p| p.terminal_pages(&config)));
+-        terminal_pages = with_stopped_pages(&state, terminal_pages).await;
++        terminal_pages = with_stopped_pages(&state, registry, terminal_pages).await;
+     }
+     let empty = || json!({ "entries": [], "notifications": [] });
+     let mut body = match state.plugin_host.as_ref().map(|h| h.ui_snapshot()) {
+@@ -789,6 +789,7 @@ pub async fn plugin_ui_state(
+ /// Marks the pages whose worker gave up or whose program ended, and names the running views.
+ async fn with_stopped_pages(
+     state: &AppState,
++    registry: std::sync::Arc<plugin::PluginRegistry>,
+     mut pages: Vec<plugin::ui_state::TerminalPage>,
+ ) -> Vec<plugin::ui_state::TerminalPage> {
+     use plugin::ui_state::TerminalPageState;
+@@ -805,7 +806,7 @@ async fn with_stopped_pages(
+     }
+     let unmarked = pages.clone();
+     tokio::task::spawn_blocking(move || {
+-        plugin::page_terminal::mark_views(&mut pages);
++        plugin::page_terminal::mark_views(&registry, &mut pages);
+         pages
+     })
+     .await

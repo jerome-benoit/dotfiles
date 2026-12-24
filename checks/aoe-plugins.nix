@@ -185,6 +185,7 @@ let
             settings_profile_agent_choices_follow_effective_command \
             session_events_reach_only_the_published_copy_after_nix_fallback \
             same_manifest_update_is_reconciled_once \
+            plugin::page_terminal::tests::a_view_runs_only_for_an_approved_plugin_and_ends_with_it \
             installed_selection_follows_nix_fallback_then_clamps_when_id_disappears \
             committed_disable_recovers_crashed_worker_during_another_restart \
             legacy_dev_install_unlinks_only_a_corroborated_entry \

@@ -179,17 +179,18 @@ diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_se
 index 872f7dd..acee49c 100644
 --- a/tests/gateway/test_session_prune_cleanup.py
 +++ b/tests/gateway/test_session_prune_cleanup.py
-@@ -3,6 +3,9 @@ even when the post-delete cleanup raises, and still runs that cleanup when nothi
+@@ -3,6 +3,10 @@ even when the post-delete cleanup raises, and still runs that cleanup when nothi
  
  from __future__ import annotations
  
 +import asyncio
++import os
 +from contextlib import contextmanager
 +from pathlib import Path
  from types import SimpleNamespace
  
  import pytest
-@@ -19,55 +22,160 @@ class _Maintenance:
+@@ -19,55 +23,202 @@ class _Maintenance:
              raise self._error
          return self._outcome
  
@@ -334,6 +335,48 @@ index 872f7dd..acee49c 100644
 +    assert not named.exists()
 +    assert not kept.exists()
 +    assert not store.admissions.retired_candidates("media")
++
++
++def test_sweep_removes_stale_video_staging_only(tmp_path, retained_video_store):
++    from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
++    from gateway import session_ingress_media as media
++
++    reference = _capture_video(tmp_path, "clip.mov")
++    kept = media.kept_encode_path(Path(reference["path"]))
++    media.store_kept_encode(kept, b"encoded")
++    stale = kept.with_name(".tmp_abandoned.tmp")
++    fresh = kept.with_name(".tmp_inflight.tmp")
++    now = 1_000_000_000
++    cutoff = now - MEDIA_CACHE_MAX_AGE_HOURS * 3600
++    for path in (stale, fresh):
++        path.write_bytes(b"private staging bytes")
++    os.utime(stale, (cutoff - 1, cutoff - 1))
++    os.utime(fresh, (cutoff, cutoff))
++    os.utime(kept, (cutoff - 1, cutoff - 1))
++
++    assert media.sweep_settled_media(retained_video_store, now=now) == 1
++    assert not stale.exists()
++    assert fresh.read_bytes() == b"private staging bytes"
++    assert kept.read_bytes() == b"encoded"
++
++
++def test_sweep_does_not_follow_video_staging_directory_alias(tmp_path, retained_video_store):
++    from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
++    from gateway import session_ingress_media as media
++
++    root = media.native_inputs_store()
++    root.mkdir(parents=True, exist_ok=True)
++    outside = tmp_path / "outside"
++    outside.mkdir()
++    (root / ".video-encodes").symlink_to(outside, target_is_directory=True)
++    stale = outside / ".tmp_abandoned.tmp"
++    stale.write_bytes(b"outside staging bytes")
++    now = 1_000_000_000
++    cutoff = now - MEDIA_CACHE_MAX_AGE_HOURS * 3600
++    os.utime(stale, (cutoff - 1, cutoff - 1))
++
++    assert media.sweep_settled_media(retained_video_store, now=now) == 0
++    assert stale.read_bytes() == b"outside staging bytes"
 +
 +
 +@pytest.mark.parametrize("failure", [PermissionError, KeyboardInterrupt])
