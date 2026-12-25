@@ -603,7 +603,7 @@ diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
 index 76fa104f..58eae981 100644
 --- a/persistence/core/artifacts.py
 +++ b/persistence/core/artifacts.py
-@@ -7,29 +7,58 @@ Layout includes ``<id>.json`` and ``<id>.jsonl`` (the transcript pair), ``sessio
+@@ -7,29 +7,59 @@ Layout includes ``<id>.json`` and ``<id>.jsonl`` (the transcript pair), ``sessio
  
  from __future__ import annotations
  
@@ -643,7 +643,8 @@ index 76fa104f..58eae981 100644
 -    tail_room = len(body) - len(_DUMP_SUFFIX)
 -    return any(ch == "_" and i < tail_room and body[:i] in ids for i, ch in enumerate(body))
 +def _dump_id(session_id: str) -> str:
-+    return _DUMP_ID_PREFIX + hashlib.sha256(session_id.encode("utf-8", errors="surrogatepass")).hexdigest()
++    raw = str(session_id or "")
++    return _DUMP_ID_PREFIX + hashlib.sha256(raw.encode("utf-8", errors="surrogatepass")).hexdigest()
 +
 +
 +def request_dump_filename(session_id: str, timestamp: str) -> str:
