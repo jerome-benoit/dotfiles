@@ -1,4 +1,4 @@
-# base: agent-of-empires/agent-of-empires fee85f8078bdf9b89c0c985e8f77a990b0891612
+# base: agent-of-empires/agent-of-empires a9112c43efeacc16dd6c6ffa703a54f662bfe104
 # prerequisites: no prior patches.
 # intent: refuse to publish a new daemon PID when the previous serve.url cannot be cleared.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7789

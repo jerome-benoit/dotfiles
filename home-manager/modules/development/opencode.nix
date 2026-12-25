@@ -40,7 +40,7 @@ let
       # Workaround: the pinned Desktop hash table lacks the Rune revision in Cargo.lock.
       # Remove when the selected source includes that revision's hash.
       desktopHashOverride =
-        lib.optionalAttrs ((inputs.opencode.rev or null) == "325012a1f9dba4c89d2adf9e713eec84a1932e67")
+        lib.optionalAttrs ((inputs.opencode.rev or null) == "1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac")
           {
             desktopHashes =
               let

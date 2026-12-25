@@ -309,6 +309,13 @@ pkgs.runCommand "check-hermes-agent"
         "agent/prompt_cache_lifecycle/test_warmer.py": [
             "test_replay_is_the_original_request_capped_at_one_token",
         ],
+        "agent/prompt_cache_lifecycle/test_miss.py": [
+            "test_a_session_switch_on_a_reused_agent_starts_the_new_chats_ledger_and_resume_restores_the_old",
+            "test_the_miss_ledger_observes_the_request_execution_middleware_sent",
+        ],
+        "agent/test_request_dump_structured_redaction.py": [
+            "test_request_dump_keeps_no_attached_media",
+        ],
         "agent/prompt_cache_lifecycle/test_warmer_races.py": [
             "test_a_refresh_from_before_a_reset_stays_out_of_the_new_sessions_totals",
             "test_a_reset_never_lands_between_the_epoch_check_and_the_add",
@@ -324,6 +331,8 @@ pkgs.runCommand "check-hermes-agent"
         ],
         "agent/test_audio_route_safety.py": [
             "test_audio_too_large_400_retires_and_retries_once",
+            "test_invalid_saved_video_frame_count_does_not_consume_markers",
+            "test_413_retires_a_replayed_video_with_a_shortened_label",
         ],
         "providers/test_google_cutover_surface.py": [
             "test_core_helpers_vertex_and_env_blocklist_work_without_google_plugin",
@@ -384,6 +393,13 @@ pkgs.runCommand "check-hermes-agent"
             "test_cleanup_error_after_a_clean_prune_still_retires_the_deleted_ids",
             "test_cleanup_error_after_a_partial_prune_still_retires_the_committed_ids",
             "test_a_prune_that_deleted_nothing_still_collects_retired_media",
+            "test_prune_keeps_shared_encode_and_legacy_attachment",
+            "test_kept_encode_staging_allows_lease_activity",
+            "test_sweep_removes_stale_video_staging_and_orphan_encodes",
+            "test_sweep_keeps_video_encode_when_source_absence_is_unconfirmed",
+            "test_sweep_does_not_follow_video_staging_directory_alias",
+            "test_video_scratch_survives_live_prune_then_cleans_up",
+            "test_prune_retries_failed_video_sidecar_unlink",
         ],
         "persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py": [
             "test_ghost_sweep_keeps_the_reset_ancestor_of_a_kept_compression_segment",

@@ -61,13 +61,15 @@ let
           # Workaround: keep-alive renewal can outlast admission or misattribute a 401.
           # Remove when upstream preserves retry admission and budgets, adopts .env credentials
           # atomically, attributes 401s before pool recovery, and uses per-attempt cache timing.
+          # Keep replay hunks until upstream bounds frame parsing and retires oversized clips
+          # after shortening attachment paths.
           ../../../patches/hermes-agent-cache-warm-admission.patch
           # Workaround: the wheel omits the storage I/O guard allowlist.
           # Remove when upstream ships the allowlist beside its loader.
           ../../../patches/hermes-agent-io-guard-allowlist.patch
-          # Workaround: batched pruning can split conversations or lose cleanup.
-          # Remove when upstream preserves conversations and resumes incomplete prunes
-          # and cleanup without waiting for unrelated maintenance.
+          # Workaround: batched pruning can split conversations, lose cleanup, or delete retained media.
+          # Remove when upstream preserves conversations, retries incomplete cleanup without
+          # waiting for unrelated maintenance, and keeps video encodes separate from attachments.
           ../../../patches/hermes-agent-prune-consistency.patch
         ]
         ++ lib.optionals miseEnabled [
