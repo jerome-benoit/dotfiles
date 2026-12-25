@@ -1,8 +1,8 @@
 # base: NousResearch/hermes-agent 50deabc2083cf16e103438ed4bfc3db58cfff0fc
 # prerequisites: none (applied to the check source, not the wheel)
-# intent: exercise keep-alive admission, credential attribution and per-attempt timing.
+# intent: exercise keep-alive admission, credential attribution and per-attempt timing; bound saved video frame counts and retire oversized replay labels.
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794 https://github.com/NousResearch/hermes-agent/issues/164087 https://github.com/NousResearch/hermes-agent/issues/164088 https://github.com/NousResearch/hermes-agent/issues/164089 https://github.com/NousResearch/hermes-agent/issues/164090
-# removal: keep these regressions active when retiring the runtime patch; remove the test patch only with equivalent upstream tests and updated check selectors.
+# removal: keep these regressions active when retiring the runtime patch; retire the replay regressions separately when upstream bounds saved frame parsing and removes oversized clips after path shortening; remove the test patch only with equivalent upstream tests and updated check selectors.
 diff --git a/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py b/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py
 index e012f777..ac4b1ae8 100644
 --- a/tests/agent/prompt_cache_lifecycle/test_backtest_rulings.py

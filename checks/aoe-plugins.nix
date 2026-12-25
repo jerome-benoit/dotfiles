@@ -315,7 +315,6 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
     pkgs.runCommand "check-aoe-plugins"
       {
         nativeBuildInputs = [
-          pkgs.fish
           pkgs.python3
           pkgs.tmux
         ];
@@ -700,9 +699,6 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                               AOE_BIN=str(Path(work) / "stale-aoe"), DESK_DATA_DIR=str(stale_data))
             subprocess.run([*tmux, "new-session", "-d", "-s", "seed", "sleep", "300"],
                            cwd=app, env=server_env, check=True, timeout=10)
-            if not with_xdg:
-                subprocess.run([*tmux, "set-option", "-g", "default-shell", shutil.which("fish")],
-                               cwd=app, env=env, check=True, timeout=10)
             log_path = Path(work) / "aoe-daemon.log"
             hook = None
             with log_path.open("w") as log, subprocess.Popen(
