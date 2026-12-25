@@ -1,4 +1,4 @@
-# base: agent-of-empires/agent-of-empires a9112c43efeacc16dd6c6ffa703a54f662bfe104
+# base: agent-of-empires/agent-of-empires 875f256453b03fa9df88a0825dbe4cea714c9d4c
 # prerequisites: apply agent-of-empires-serve-url-safety.patch first.
 # intent: load read-only Nix-managed plugins and their pinned capability grants without overriding manual installations.
 # removal: drop the Nix OMP launch adapters when upstream provides equivalent native-launch attestation and wrapped-command resolution for Nix-managed plugins; retire the Desks terminal handoff, worker data-directory and relative-socket hunks when upstream keeps manual uninstall from stopping a Nix terminal and resolves Desks state and tmux sockets from the worker's context; retire the orphan adapter sweep when upstream releases retired manual adapters after their last lease.

@@ -23,9 +23,9 @@ let
   version = pins.version;
   src = pins.src;
 
-  # beautifulsoup4's Sphinx hook requires Python >=3.12.
-  # Isolate test fixes in Prime's Python package set.
-  py = pkgs.python312.override (previousArgs: {
+  # Workaround: beautifulsoup4's Sphinx hook selects Sphinx 9.2, which is broken on Python 3.12.
+  # Remove when nixpkgs' Sphinx supports 3.12 again or Prime no longer needs the hook.
+  py = pkgs.python313.override (previousArgs: {
     self = py;
     packageOverrides = lib.composeExtensions (previousArgs.packageOverrides or (_: _: { })) (
       _: pythonPrev: {

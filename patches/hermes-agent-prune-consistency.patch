@@ -1,10 +1,10 @@
-# base: NousResearch/hermes-agent 50deabc2083cf16e103438ed4bfc3db58cfff0fc
+# base: NousResearch/hermes-agent 1261676a9f96ed9251117f53439177242f39067b
 # prerequisites: none
-# intent: preserve whole conversations and retained attachments, report committed batches across interruption, and resume incomplete cleanup.
+# intent: preserve whole conversations, report committed batches across interruption, and resume incomplete cleanup.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/165053 tracks failed transcript cleanup that is not retried.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/167631 and https://github.com/NousResearch/hermes-agent/pull/167936 track incomplete pruning reported as success.
-# upstream: https://github.com/NousResearch/hermes-agent/issues/175989 tracks attachments lost during video encode cleanup after https://github.com/NousResearch/hermes-agent/pull/175783.
-# removal: remove when all prune paths preserve conversations, store generated encodes separately from attachments, and retry incomplete cleanup without waiting for unrelated maintenance.
+# upstream: https://github.com/NousResearch/hermes-agent/pull/175783 and https://github.com/NousResearch/hermes-agent/issues/175989 landed the shared encode namespace in 1261676a; the carried media hunks were removed.
+# removal: remove when all prune paths preserve conversations and retry incomplete deletion, transcript cleanup and retired-media collection without waiting for unrelated maintenance.
 diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
 index 40f8dec..a7400bf 100644
 --- a/agent/agent_runtime_helpers.py
@@ -116,259 +116,6 @@ index 3e8d6f33..629ef794 100644
  def _override_replaces_content(msg: dict, content: Any, override: Any) -> bool:
      """May the persist override replace ``content``? A plain-text override must not replace native image/audio
      blocks (a list override is the clean multimodal payload and does), nor a message MERGED with a compaction
-diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
---- a/gateway/session_ingress_media.py
-+++ b/gateway/session_ingress_media.py
-@@ -6,7 +6,7 @@
- terminal and no live native input or retained API image context still holds them.
- """
- from collections import Counter
--from contextlib import contextmanager
-+from contextlib import contextmanager, suppress
- from contextvars import ContextVar
- import hashlib
- import json
-@@ -445,7 +445,7 @@
-         try:
-             if _file_identity(alias) == source_id:
-                 return alias
--        except (FileNotFoundError, ValueError):
-+        except (FileNotFoundError, NotADirectoryError, ValueError):
-             continue
-     return None
- 
-@@ -666,18 +666,21 @@
-         # Compare before enumeration: resolving first would silently adopt another profile's tree.
-         if root.resolve() != root:
-             return 0
--        for path in (root.glob('*/*') if root.is_dir() else ()):
--            if (str(path) in settled or not _SHA256_NAME.fullmatch(path.parent.name)
--                    or _API_IMAGE_NAME.fullmatch(path.name) or path.name == _KEPT_ENCODE_NAME):
-+        for folder in (root.iterdir() if root.is_dir() else ()):
-+            if not _SHA256_NAME.fullmatch(folder.name) or folder.is_symlink():
-                 continue
--            try:
--                if path.stat(follow_symlinks=False).st_mtime < cutoff:
--                    orphans.append({'path': str(path), 'sha256': path.parent.name})
--            except OSError:
--                continue
-+            for path in folder.glob('*'):
-+                if str(path) in settled or _API_IMAGE_NAME.fullmatch(path.name):
-+                    continue
-+                try:
-+                    if path.stat(follow_symlinks=False).st_mtime < cutoff:
-+                        orphans.append({'path': str(path), 'sha256': folder.name})
-+                except OSError:
-+                    continue
-     except OSError:
-         return 0
--    return release_unheld_media(store, orphans) if orphans else 0
-+    released = release_unheld_media(store, orphans) if orphans else 0
-+    return released + _sweep_kept_encodes(root, cutoff)
- 
- 
- def collect_unheld_api_images(store):
-@@ -708,22 +711,135 @@
-         return 0
- 
- 
--def _collectable(references, root):
--    return [reference for reference in references if Path(reference['path']).parent.parent == root
--            and Path(reference['path']).parent.name == reference['sha256'] and Path(reference['path']).exists()]
-+def _collectable(references, root, on_failure):
-+    eligible = []
-+    for reference in references:
-+        path = Path(reference['path'])
-+        if path.parent.parent != root or path.parent.name != reference['sha256']:
-+            continue
-+        try:
-+            path.lstat()
-+        except (FileNotFoundError, NotADirectoryError):
-+            continue
-+        except (OSError, ValueError):
-+            if on_failure is not None:
-+                on_failure()
-+        else:
-+            eligible.append(reference)
-+    return eligible
- 
- 
--_KEPT_ENCODE_NAME = '.sent.mp4'
-+_KEPT_ENCODE_DIR = '.video-encodes'
-+_kept_encode_staging = set()  # Active temporary paths, guarded by _lease_lock.
- 
- 
-+def _sweep_kept_encodes(root, cutoff):
-+    """Collect stale stages and published encodes whose source digest entry is gone."""
-+    folder = root / _KEPT_ENCODE_DIR
-+    released = 0
-+    with _lease_lock:
-+        try:
-+            if not stat.S_ISDIR(folder.lstat().st_mode):
-+                return 0
-+            for path in folder.iterdir():
-+                suffix = path.suffix
-+                stem = path.stem
-+                if suffix == '.tmp' and stem.startswith('.tmp_'):
-+                    if path in _kept_encode_staging:
-+                        continue
-+                elif suffix != '.mp4' or not _SHA256_NAME.fullmatch(stem):
-+                    continue
-+                try:
-+                    info = path.lstat()
-+                    if not (stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff):
-+                        continue
-+                    if suffix == '.mp4':
-+                        try:
-+                            (root / stem).lstat()
-+                        except FileNotFoundError:
-+                            pass
-+                        else:
-+                            continue
-+                    path.unlink()
-+                except OSError:
-+                    continue
-+                released += 1
-+        except OSError:
-+            pass
-+    return released
-+
-+
-+def _kept_encode_path(folder):
-+    # A non-digest directory cannot be mistaken for an attachment's digest directory.
-+    return folder.parent / _KEPT_ENCODE_DIR / f'{folder.name}.mp4'
-+
-+
- def kept_encode_path(path):
--    """Where the re-encoded copy sent for a retained video is kept: in the retained file's own directory, which
--    ``_unlink_unheld`` empties with it. *path* may be the short name; ``None`` for a file this store does not hold."""
-+    """Find the encode slot shared by retained files with the same bytes, including short names."""
-     folder = native_inputs_root() / _sha256(path.resolve())
--    return folder / _KEPT_ENCODE_NAME if folder.is_dir() and path.name != _KEPT_ENCODE_NAME else None
-+    kept = _kept_encode_path(folder)
-+    # A flat legacy .sent.mp4 can be a real attachment. Never adopt it as an encode.
-+    if folder.is_dir() and kept.parent.resolve() == kept.parent and not kept.is_symlink():
-+        return kept
-+    return None
- 
- 
--def _unlink_unheld(references, held, identities, touched):
-+def store_kept_encode(kept, data):
-+    """Stage private bytes outside the lease lock; publish only while a retained source remains."""
-+    from hermes_constants import mkdir_under_hermes_home
-+
-+    folder = kept.parent.parent / kept.stem
-+    if kept.parent.resolve() != kept.parent or kept.is_symlink():
-+        return
-+    mkdir_under_hermes_home(kept.parent)
-+    with _lease_lock:
-+        if kept.parent.resolve() != kept.parent or kept.is_symlink():
-+            return
-+        fd, name = tempfile.mkstemp(prefix='.tmp_', suffix='.tmp', dir=kept.parent)
-+        staged = Path(name)
-+        _kept_encode_staging.add(staged)
-+    try:
-+        with os.fdopen(fd, 'wb') as stream:
-+            if hasattr(os, 'fchmod'):
-+                os.fchmod(stream.fileno(), 0o600)
-+            stream.write(data)
-+            stream.flush()
-+            os.fsync(stream.fileno())
-+        with _lease_lock:
-+            if (kept.parent.resolve() != kept.parent or kept.is_symlink()
-+                    or folder.resolve() != folder):
-+                return
-+            try:
-+                if next(folder.iterdir(), None) is None:
-+                    return
-+            except (FileNotFoundError, NotADirectoryError):
-+                return
-+            # The stage is beside the target. Never fall back to copying under the lock.
-+            os.replace(staged, kept)
-+    finally:
-+        try:
-+            with suppress(OSError):
-+                if staged.parent.resolve() == staged.parent:
-+                    staged.unlink(missing_ok=True)
-+        finally:
-+            with _lease_lock:
-+                _kept_encode_staging.remove(staged)
-+
-+
-+def _unlink_last_encode(path):
-+    """Remove a shared encode only when no other retained name can still need it."""
-+    kept = _kept_encode_path(path.parent)
-+    try:
-+        kept.lstat()
-+    except FileNotFoundError:
-+        return
-+    if not any(other != path for other in path.parent.iterdir()):
-+        if kept.parent.resolve() != kept.parent:
-+            raise ValueError('foreign retained encode directory')
-+        kept.unlink(missing_ok=True)
-+
-+
-+def _unlink_unheld(references, held, identities, touched, on_failure):
-     """Unlink each reference outside *held* that no capture lease, *touched* path or held file
-     identity keeps; the count."""
-     released = 0
-@@ -738,18 +854,24 @@
-                         or path.parent.resolve() != path.parent
-                         or _file_identity(path) in identities):
-                     continue
--                if alias := short_media_path(path):
-+                # Keep the last source discoverable for retry until its shared encode is gone.
-+                _unlink_last_encode(path)
-+                if alias := _short_path(path):
-                     alias.unlink(missing_ok=True)
-                 path.unlink()
--                path.with_name(_KEPT_ENCODE_NAME).unlink(missing_ok=True)
--            released += 1
--            path.parent.rmdir()
--        except (OSError, ValueError):
-+        except FileNotFoundError:
-             continue
-+        except (OSError, ValueError, RuntimeError, NotImplementedError):
-+            if on_failure is not None:
-+                on_failure()
-+            continue
-+        released += 1
-+        with suppress(OSError):
-+            path.parent.rmdir()
-     return released
- 
- 
--def release_unheld_media(store, references, *, retain_history=True):
-+def release_unheld_media(store, references, *, retain_history=True, on_failure=None):
-     """Delete unowned references, preserving accepted admission and retained transcript owners.
- 
-     The history owner check is one read-snapshot pass over messages, outside the write lock; under
-@@ -758,9 +880,10 @@
-     lock) or from a copied row (branch/compress insert, caught by the range). *store* is a storage
-     interface handle: the held set is computed under its writer and the unlinks follow its commit,
-     skipping every path a capture published, reused or ended a lease on since the release began: an
--    admission that committed after the held set was read held such a lease until its commit."""
-+    admission that committed after the held set was read held such a lease until its commit.
-+    *on_failure*, when provided, reports media that could not be safely inspected or unlinked."""
-     root = _media_root()
--    references = _collectable(references or (), root)
-+    references = _collectable(references or (), root, on_failure)
-     if not references:
-         return 0
-     touched = set()
-@@ -776,7 +899,11 @@
-         found = store.admissions.unheld_media(references, after_id=last_id, retain_history=retain_history,
-                                               media_root=str(root))
-         identities = _held_file_identities(found.held, root)
--        return 0 if identities is None else _unlink_unheld(found.candidates, found.held, identities, touched)
-+        if identities is None:
-+            if found.candidates and on_failure is not None:
-+                on_failure()
-+            return 0
-+        return _unlink_unheld(found.candidates, found.held, identities, touched, on_failure)
-     finally:
-         with _lease_lock:
-             del _releases[id(touched)]
 diff --git a/gateway/session_prune.py b/gateway/session_prune.py
 index 40ebc5c8..ae5fdce4 100644
 --- a/gateway/session_prune.py
@@ -865,7 +612,7 @@ index 782ba9b8..cf92ec0c 100644
          ...
  
      def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
-         """Delete every ended, untitled ``GHOST_SESSION_SOURCE`` row that started more than ``GHOST_SESSION_MIN_AGE`` ago and holds no message row, skipping rows whose ledger holds work, in one write; return the deleted ids. ``media_root`` as for ``SessionRepository.delete``."""
+         """Delete every ended, untitled ``GHOST_SESSION_SOURCE`` row that started more than ``GHOST_SESSION_MIN_AGE`` ago and holds no message row, skipping rows whose ledger holds work, in one write; spared: pinned rows (and continuations of a pinned segment), as every bulk sweep keeps a pin. ``media_root`` as for ``SessionRepository.delete``."""
          ...
  
 -    def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
@@ -1348,35 +1095,39 @@ index 42a53bc2..1ae89be9 100644
  
  # caplog tests pin the "hermes_state" logger name.
  logger = logging.getLogger("hermes_state")
-@@ -64,8 +66,8 @@ def remove_session_files(sessions_dir: Optional[Path], session_ids: Sequence[str
+@@ -64,8 +64,8 @@
          SessionArtifacts(Path(sessions_dir)).remove_for(SessionId(sid) for sid in session_ids)
  
  
 -def collect_retired_spillover(store, store_home) -> None:
--    """Unlink retired archives (spillover, and the proactive prune's originals) no surviving message references (a branch or compression sibling sharing the pointer keeps it until it dies too), then drop the collected candidates. A candidate is a spillover basename or a ``cache/pruned/<name>`` reference. Unknown reference set for a directory: keep its files and candidates."""
+-    """Unlink retired archives (spillover, and the proactive prune's originals) no surviving message references (a branch or compression sibling sharing the pointer keeps it until it dies too), then drop the collected candidates. A candidate is a spillover basename or a ``cache/pruned/<name>`` reference. A collected prune original also retires the spills it links to. Unknown reference set for a directory: keep its files and candidates."""
 +def collect_retired_spillover(store, store_home) -> bool:
-+    """Unlink retired unreferenced archives. Return whether any need a retry."""
++    """Unlink retired unreferenced archives, including spills linked from a collected prune original. Return whether any need a retry."""
      from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR
-     from tools.results import referenced_spillover_names
-     by_dir: dict[str, list[tuple[str, str]]] = {}
-@@ -73,31 +75,47 @@ def collect_retired_spillover(store, store_home) -> None:
+     from tools.results import referenced_spillover_names, spills_linked_from
+     by_dir: dict[str, list[tuple[Optional[str], str]]] = {PRUNED_SUBDIR: [], SPILLOVER_SUBDIR: []}  # originals first: they link to spills
+@@ -73,11 +73,13 @@
          subdir, name = (PRUNED_SUBDIR, ref[len(PRUNED_SUBDIR) + 1:]) if ref.startswith(PRUNED_SUBDIR + "/") else (SPILLOVER_SUBDIR, ref)
-         by_dir.setdefault(subdir, []).append((key, name))
+         by_dir[subdir].append((key, name))
      done = []
 +    needs_retry = False
      for subdir, rows in by_dir.items():
          archive_dir = Path(store_home) / subdir
+         if not rows:
+             continue
          if (referenced := referenced_spillover_names(archive_dir)) is None:
 +            needs_retry = True
              continue
          for key, name in rows:
              try:
-                 if name not in referenced:
+@@ -86,23 +88,37 @@
                      (archive_dir / name).unlink(missing_ok=True)
+                     by_dir[SPILLOVER_SUBDIR].extend((None, spill) for spill in linked)
              except OSError:
 +                needs_retry = True
                  continue  # stays a candidate for the next delete/prune pass
-             done.append(key)
+             if key is not None:
+                 done.append(key)
      if done:
          store.admissions.drop_retired_candidates(done)
 +    return needs_retry

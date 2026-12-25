@@ -393,13 +393,7 @@ pkgs.runCommand "check-hermes-agent"
             "test_cleanup_error_after_a_clean_prune_still_retires_the_deleted_ids",
             "test_cleanup_error_after_a_partial_prune_still_retires_the_committed_ids",
             "test_a_prune_that_deleted_nothing_still_collects_retired_media",
-            "test_prune_keeps_shared_encode_and_legacy_attachment",
-            "test_kept_encode_staging_allows_lease_activity",
-            "test_sweep_removes_stale_video_staging_and_orphan_encodes",
-            "test_sweep_keeps_video_encode_when_source_absence_is_unconfirmed",
-            "test_sweep_does_not_follow_video_staging_directory_alias",
             "test_video_scratch_survives_live_prune_then_cleans_up",
-            "test_prune_retries_failed_video_sidecar_unlink",
         ],
         "persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py": [
             "test_ghost_sweep_keeps_the_reset_ancestor_of_a_kept_compression_segment",

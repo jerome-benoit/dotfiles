@@ -1,4 +1,4 @@
-# base: agent-of-empires/agent-of-empires a9112c43efeacc16dd6c6ffa703a54f662bfe104
+# base: agent-of-empires/agent-of-empires 875f256453b03fa9df88a0825dbe4cea714c9d4c
 # prerequisites: no prior web patches; the daemon needs agent-of-empires-nix-plugin-catalog.patch and agent-of-empires-plugin-update-identity.patch.
 # intent: show Nix-managed plugin ownership and capability approval in the dashboard, and keep Marketplace discovery independent of the installed list.
 # removal: remove with agent-of-empires-nix-plugin-catalog.patch when upstream exposes package management in the dashboard.

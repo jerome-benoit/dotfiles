@@ -182,40 +182,7 @@
           ) input.packages;
         };
 
-      opencodeInput =
-        let
-          input = withUnzipPkgs inputs.opencode;
-          # Workaround: this pin removes htmlparser2 but retains the old node_modules hashes.
-          # Remove when the selected source's hash table matches its frozen Bun install.
-          nodeModulesHashes =
-            nixpkgs.lib.optionalAttrs ((input.rev or null) == "1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac")
-              {
-                x86_64-linux = "sha256-u0NodUxGoQkOKMe+t7CG75X/5EN0oYXjVJGAMWkS9w4=";
-                aarch64-darwin = "sha256-3mdGatmm5RSkOw8WVxxfSQRE1HXqefOEXBHPnvMHMlk=";
-              };
-        in
-        input
-        // {
-          packages = nixpkgs.lib.mapAttrs (
-            arch: packages:
-            if nodeModulesHashes ? ${arch} then
-              let
-                cli = packages.default.override {
-                  node_modules = packages.default.node_modules.override { hash = nodeModulesHashes.${arch}; };
-                };
-                desktop = packages.desktop.override { opencode = cli; };
-              in
-              packages
-              // {
-                default = cli;
-                opencode = cli;
-                inherit desktop;
-                opencode-desktop = desktop;
-              }
-            else
-              packages
-          ) input.packages;
-        };
+      opencodeInput = withUnzipPkgs inputs.opencode;
 
       packageInputs = inputs // {
         agent-of-empires = withUnzipPkgs inputs.agent-of-empires;

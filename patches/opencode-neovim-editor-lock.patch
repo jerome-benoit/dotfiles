@@ -1,4 +1,4 @@
-# base: anomalyco/opencode 1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
+# base: anomalyco/opencode 990ce89a6a615c017e76714a9612e4e5ae9bcf53
 # intent: pin the managed TUI to its Neovim editor lock and report the active server over that authenticated link.
 # removal: drop when OpenCode supports explicit editor pairing and endpoint handoff on reconnect.
 --- i/packages/cli/src/commands/handlers/default.ts
@@ -498,9 +498,8 @@
  import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
  import { Watcher } from "@opencode/core/filesystem/watcher"
  import { FileWatch } from "@opencode/core/filesystem/file-watch"
--import { HttpEffect, HttpRouter, UrlParams } from "effect/http"
 +import { isIP } from "node:net"
-+import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse, UrlParams } from "effect/http"
+ import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse, UrlParams } from "effect/http"
  import { HttpApiBuilder } from "effect/http-api"
 -import { Context, Effect, Layer, Option } from "effect"
 +import { Context, Effect, Layer, Option, Schema } from "effect"

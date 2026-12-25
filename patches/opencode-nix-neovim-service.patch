@@ -1,4 +1,4 @@
-# base: anomalyco/opencode 1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
+# base: anomalyco/opencode 990ce89a6a615c017e76714a9612e4e5ae9bcf53
 # intent: isolate the registered Neovim service without splitting ownership of its session database.
 # removal: drop when OpenCode can select an isolated service and database together.
 --- a/packages/cli/src/commands/handlers/default.ts
