@@ -29,7 +29,7 @@ index b260705..64dfdcd 100644
  }
  /** Newest first, unique, at most 1000: the owner's typed prompts from every surface. */
  export interface PromptHistoryListResult {
-@@ -8092,7 +8094,7 @@ export interface CanonicalRpcMethods {
+@@ -8093,7 +8095,7 @@ export interface CanonicalRpcMethods {
    'session.list': { params: CanonicalListParams; result: CanonicalListResult }
    /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
    'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
@@ -42,7 +42,7 @@ diff --git a/apps/shared/src/gateway-contract.openrpc.json b/apps/shared/src/gat
 index 0cf451e..800f5da 100644
 --- a/apps/shared/src/gateway-contract.openrpc.json
 +++ b/apps/shared/src/gateway-contract.openrpc.json
-@@ -45263,7 +45263,7 @@
+@@ -45275,7 +45275,7 @@
        },
        "SessionPruneParams": {
          "additionalProperties": false,
@@ -51,7 +51,7 @@ index 0cf451e..800f5da 100644
          "properties": {
            "filters": {
              "anyOf": [
-@@ -45316,6 +45316,18 @@
+@@ -45328,6 +45328,18 @@
              ],
              "default": null,
              "title": "Empty"
@@ -70,7 +70,7 @@ index 0cf451e..800f5da 100644
            }
          },
          "title": "SessionPruneParams",
-@@ -45366,6 +45378,18 @@
+@@ -45378,6 +45390,18 @@
              ],
              "default": null,
              "title": "Skipped Ids"
@@ -89,7 +89,7 @@ index 0cf451e..800f5da 100644
            }
          },
          "required": [
-@@ -57798,7 +57822,7 @@
+@@ -57810,7 +57834,7 @@
      },
      {
        "name": "session.prune",

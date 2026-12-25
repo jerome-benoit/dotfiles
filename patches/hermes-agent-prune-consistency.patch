@@ -9,7 +9,7 @@ diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
 index 40f8dec..a7400bf 100644
 --- a/agent/agent_runtime_helpers.py
 +++ b/agent/agent_runtime_helpers.py
-@@ -1095,11 +1095,8 @@ def dump_api_request_debug(
+@@ -1094,11 +1094,8 @@ def dump_api_request_debug(
          }
          if error is not None:
              dump_payload["error"] = _api_error_debug_info(error)
@@ -680,7 +680,7 @@ index c6dfcd75..2132218a 100644
  # Back off from read-only opens after one fails: not per query, but short enough that
  # transient fd pressure doesn't strand the read pool.
  _READ_OPEN_RETRY_SECONDS = 60.0
-@@ -1019,13 +1046,15 @@ class StoreHolder:
+@@ -1024,13 +1051,15 @@ class StoreHolder:
          return conn
  
      def _execute_write(  # health: allow CC -- lock retry, rollback and repair share one deadline
@@ -698,7 +698,7 @@ index c6dfcd75..2132218a 100644
          check_storage_io("write")
          self._log_reopen_notice("write")
          if patience_s is None:
-@@ -1060,7 +1089,13 @@ class StoreHolder:
+@@ -1065,7 +1094,13 @@ class StoreHolder:
                      try:
                          fn_started = True
                          result = fn(conn)
@@ -713,7 +713,7 @@ index c6dfcd75..2132218a 100644
                      except BaseException:
                          try:
                              conn.rollback()
-@@ -1069,10 +1104,12 @@ class StoreHolder:
+@@ -1074,10 +1109,12 @@ class StoreHolder:
                          raise
                  # Success — periodic best-effort checkpoint + FTS merge.
                  self._write_count += 1
@@ -841,7 +841,7 @@ index d00d4e32..4252519c 100644
  
  
  def _group_lineage_batches(
-@@ -364,7 +402,8 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -365,7 +403,8 @@ class SQLiteSessionMaintenance(SessionPortability):
  
      def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *,
                         criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False,
@@ -851,7 +851,7 @@ index d00d4e32..4252519c 100644
          filters = asdict(criteria)
          if filters.get("include_open"):
              # Deletion is not reversible, so the ended-session guard is structural here: the
-@@ -376,13 +415,10 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -377,13 +416,10 @@ class SQLiteSessionMaintenance(SessionPortability):
          with _prune_progress(removed_ids):
              with translated():
                  holder = self._store.holder()
@@ -869,7 +869,7 @@ index d00d4e32..4252519c 100644
                  # Phase 2: commit each batch in its own short write transaction so concurrent writers
                  # (turn-lease refreshes, heartbeats, active turns) interleave between batches.
                  try:
-@@ -410,20 +446,18 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -411,20 +447,18 @@ class SQLiteSessionMaintenance(SessionPortability):
                                  conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({ph})", chunk)
                                  conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
                                  conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
@@ -894,7 +894,7 @@ index d00d4e32..4252519c 100644
                  except sqlite3.OperationalError as exc:
                      if not removed_ids or not is_sqlite_lock_error(exc):
                          raise
-@@ -432,19 +466,75 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -433,19 +467,75 @@ class SQLiteSessionMaintenance(SessionPortability):
          return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids),
                             incomplete=incomplete)
  
@@ -977,7 +977,7 @@ index d00d4e32..4252519c 100644
                      def _do_batch(conn, _batch=batch):
                          still_empty = _select_matching_ids(
                              conn, _batch,
-@@ -463,22 +553,25 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -464,22 +554,25 @@ class SQLiteSessionMaintenance(SessionPortability):
                              cph = _placeholders(chunk)
                              conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({cph})", chunk)
                              conn.execute(f"DELETE FROM sessions WHERE id IN ({cph})", chunk)
@@ -1006,7 +1006,7 @@ index d00d4e32..4252519c 100644
          cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
          srcs = STALE_OPEN_EMPTY_SOURCES
          removed_ids: list[str] = []
-@@ -491,46 +584,33 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -492,46 +585,33 @@ class SQLiteSessionMaintenance(SessionPortability):
                  "AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
              )
              stale_params = (*srcs, cutoff, cutoff)
@@ -1163,7 +1163,7 @@ index 42a53bc2..1ae89be9 100644
  
  
  def after_sessions_removed(store, store_home, removed_ids: Sequence[str], *, reason: str, primary: Optional[str] = None,
-@@ -111,27 +129,114 @@ def after_sessions_removed(store, store_home, removed_ids: Sequence[str], *, rea
+@@ -116,27 +134,114 @@ def after_sessions_removed(store, store_home, removed_ids: Sequence[str], *, rea
              remove_session_files(sessions_dir, removed_ids)
  
  
@@ -1295,7 +1295,7 @@ index 42a53bc2..1ae89be9 100644
  
  
  def archive_sessions(store, store_home, older_than_days: Optional[float] = None, source: Optional[str] = None, *,
-@@ -226,9 +331,10 @@ def run_auto_prune_and_vacuum(
+@@ -231,9 +336,10 @@ def run_auto_prune_and_vacuum(
          # watchdog's CPU fallback misreads as a parked deadlock; the lease is renewed per step.
          report_startup_progress(900.0, phase="state_db_auto_prune")
          try:
@@ -1309,7 +1309,7 @@ index 42a53bc2..1ae89be9 100644
              result["pruned"] = len(getattr(exc, "committed_ids", ()))
              raise
          result["pruned"] = pruned = outcome.count
-@@ -238,17 +344,42 @@ def run_auto_prune_and_vacuum(
+@@ -243,17 +349,42 @@ def run_auto_prune_and_vacuum(
          # open row keeps weighing on every live-session iteration. Isolated like the VACUUM step:
          # a failing reap must not starve the sweep or the throttle stamp below it.
          report_startup_progress(900.0, phase="state_db_auto_open_empty_reap")
@@ -1361,7 +1361,7 @@ index 42a53bc2..1ae89be9 100644
          result["reaped_open_empty"] = reaped_count = len(reaped)
          report_startup_progress(900.0, phase="state_db_auto_sweep")
          closed = store.maintenance.sweep_orphaned_sessions(
-@@ -286,9 +417,11 @@ def run_auto_prune_and_vacuum(
+@@ -291,9 +422,11 @@ def run_auto_prune_and_vacuum(
                  logger.debug("state.db auto-maintenance: skipping VACUUM, only "
                               "%.1f%% of pages reclaimable (threshold %.0f%%)",
                               ratio * 100.0, min_vacuum_freelist_ratio * 100.0)

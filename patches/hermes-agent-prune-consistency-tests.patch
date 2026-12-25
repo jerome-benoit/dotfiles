@@ -85,7 +85,7 @@ index 4c5c684b..5c5bd179 100644
      def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
          cutoff = datetime.now(UTC) - GHOST_SESSION_MIN_AGE
          sessions = self._backend.sessions
-@@ -383,7 +411,8 @@ class InMemoryMaintenance:
+@@ -385,7 +413,8 @@ class InMemoryMaintenance:
              sessions._retire_staged(staged.scope, staged.authority, ghosts, media_root)
          return tuple(SessionId(sid) for sid in ghosts)
  
@@ -95,7 +95,7 @@ index 4c5c684b..5c5bd179 100644
          cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
          sessions = self._backend.sessions
          transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
-@@ -406,6 +435,9 @@ class InMemoryMaintenance:
+@@ -408,6 +437,9 @@ class InMemoryMaintenance:
                  and all(sessions._ledger_idle(staged.authority, x) for x in whole)
              ]
              sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
@@ -133,7 +133,7 @@ index 95c66bff..c124cff7 100644
  
  
  # ── collect_retired_media and collect_retired_spillover ──────────────────────
-@@ -385,6 +387,41 @@ def test_collect_retired_media_releases_unheld_media_and_drops_collected_candida
+@@ -385,6 +387,37 @@ def test_collect_retired_media_releases_unheld_media_and_drops_collected_candida
      assert [value["path"] for _key, value in store.admissions.retired_candidates("media")] == [refs["mentioned.png"]["path"]]
  
  
@@ -146,15 +146,13 @@ index 95c66bff..c124cff7 100644
 +    path.parent.mkdir(parents=True)
 +    path.write_bytes(b"x")
 +    reference = {"path": str(path), "sha256": path.parent.name, "size": 1}
-+    failures = []
 +
 +    def fail_alias_lookup(_path):
 +        raise OSError("alias inspection failed")
 +
-+    monkeypatch.setattr(media, "_short_path", fail_alias_lookup)
-+    assert media._unlink_unheld([reference], set(), set(), set(), lambda: failures.append("retry")) == 0
++    monkeypatch.setattr(media, "short_media_path", fail_alias_lookup)
++    assert media._unlink_unheld([reference], set(), set(), set()) == 0
 +    assert path.read_bytes() == b"x"
-+    assert failures == ["retry"]
 +
 +
 +def test_unlink_unheld_removes_file_when_alias_parent_is_not_a_directory(tmp_path):
@@ -165,11 +163,9 @@ index 95c66bff..c124cff7 100644
 +    path.write_bytes(b"x")
 +    (tmp_path / "files").touch()
 +    reference = {"path": str(path), "sha256": path.parent.name, "size": 1}
-+    failures = []
 +
-+    assert _unlink_unheld([reference], set(), set(), set(), lambda: failures.append("retry")) == 1
++    assert _unlink_unheld([reference], set(), set(), set()) == 1
 +    assert not path.exists()
-+    assert not failures
 +
 +
  def test_collect_retired_spillover_unlinks_unreferenced_archives(backend, scope_a, tmp_path, monkeypatch):
@@ -189,7 +185,7 @@ diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_se
  from types import SimpleNamespace
  
  import pytest
-@@ -19,55 +23,106 @@
+@@ -19,55 +23,108 @@
              raise self._error
          return self._outcome
  
@@ -275,6 +271,8 @@ diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_se
 +    assert asyncio.run(_apply(authority, {"older_than_days": 30}, None)) == {"deleted": 0}
      assert calls.cleanup == [[]]
 +    assert calls.media == 1
++
++
 +@pytest.mark.parametrize("hard_stop", [False, True], ids=["normal", "hard-stop"])
 +def test_video_scratch_survives_live_prune_then_cleans_up(monkeypatch, tmp_path, hard_stop):
 +    import subprocess
