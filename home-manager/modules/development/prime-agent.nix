@@ -23,24 +23,10 @@ let
   version = pins.version;
   src = pins.src;
 
-  # Workaround: beautifulsoup4's Sphinx hook selects Sphinx 9.2, which is broken on Python 3.12.
+  # Workaround: beautifulsoup4's Sphinx hook selects Sphinx 9.2, which requires Python >=3.13.
   # Remove when nixpkgs' Sphinx supports 3.12 again or Prime no longer needs the hook.
-  py = pkgs.python313.override (previousArgs: {
+  py = pkgs.python313.override (_: {
     self = py;
-    packageOverrides = lib.composeExtensions (previousArgs.packageOverrides or (_: _: { })) (
-      _: pythonPrev: {
-        # Workaround: real-time Trio cancellation tests expire during HTTP/2 initialization on loaded builders.
-        # Remove when the nixpkgs httpcore2 source checks use the virtual clock from httpx2#1231.
-        httpcore2 = pythonPrev.httpcore2.overridePythonAttrs (previousAttrs: {
-          patches = (previousAttrs.patches or [ ]) ++ [
-            (pkgs.fetchurl {
-              url = "https://github.com/pydantic/httpx2/commit/fc32b34daa5e070917979ae36b8dd91913897379.patch";
-              hash = "sha256-3dG2g6WOL/xCXpXr4vz3Wz4sfS1vzeqGV29LGzrnelA=";
-            })
-          ];
-        });
-      }
-    );
   });
   runtimeRoot = "${src}/prime-agent-runtime";
   runtimeProject = "${runtimeRoot}/pyproject.toml";

@@ -3,7 +3,7 @@
 # intent: preserve whole conversations, report committed batches across interruption, and resume incomplete cleanup.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/165053 tracks failed transcript cleanup that is not retried.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/167631 and https://github.com/NousResearch/hermes-agent/pull/167936 track incomplete pruning reported as success.
-# upstream: https://github.com/NousResearch/hermes-agent/pull/175783 and https://github.com/NousResearch/hermes-agent/issues/175989 landed the shared encode namespace in 1261676a; the carried media hunks were removed.
+# upstream: https://github.com/NousResearch/hermes-agent/pull/175783 (merged 2026-12-24) landed the shared encode namespace in 1261676a; https://github.com/NousResearch/hermes-agent/issues/175989 is the open bug report. The carried encode hunks were removed; the local on_failure retry hook remains.
 # removal: remove when all prune paths preserve conversations and retry incomplete deletion, transcript cleanup and retired-media collection without waiting for unrelated maintenance.
 diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
 index 40f8dec..a7400bf 100644
@@ -23,67 +23,6 @@ index 40f8dec..a7400bf 100644
          # Redact secrets first (this fires on every API error with the full request body), leaf-wise:
          # a whole-JSON pass can eat a string's closing quote and the dump would be dropped.
          from agent.redact_structured import omit_base64, redact_structured
-diff --git a/agent/native_video.py b/agent/native_video.py
---- a/agent/native_video.py
-+++ b/agent/native_video.py
-@@ -11,8 +11,8 @@ requests repeat the same history and the provider's prompt cache holds. It chang
- clip needs the room and earlier ones hold over a quarter of it, those go back to frames together.
- 
- Request bodies are capped (Nous Portal: 10 MB), so a clip over its share, or not an MP4, is re-encoded once to
--fit. A clip that cannot fit at a watchable bitrate stays as frames. The encode is kept beside the retained
--attachment: encoding again gives other bytes, and an agent built for a later turn must repeat the first ones.
-+fit. A clip that cannot fit at a watchable bitrate stays as frames. Encodes of retained attachments are
-+cached: encoding again gives other bytes, and an agent built for a later turn must repeat the first ones.
- """
- 
- from __future__ import annotations
-@@ -24,11 +24,10 @@ import json
- import logging
- import re
- import subprocess
--import tempfile
- from pathlib import Path
- from typing import Any, NamedTuple, Optional
- 
--from utils import atomic_write_bytes, base_url_host_matches
-+from utils import base_url_host_matches
- 
- logger = logging.getLogger(__name__)
- 
-@@ -153,7 +152,7 @@ def _mp4_within(path: str, cap: int) -> Optional[bytes]:
-     """The clip as an MP4 of at most *cap* bytes: the file itself when it already is one, else one
-     re-encode. None when it is gone, unreadable, not a video, or too long to fit."""
-     from agent.media_input import MediaUnavailable, _check_readable, _probe
--    from gateway.session_ingress_media import kept_encode_path
-+    from gateway.session_ingress_media import kept_encode_path, store_kept_encode
- 
-     p = Path(path)
-     try:
-@@ -169,7 +168,7 @@ def _mp4_within(path: str, cap: int) -> Optional[bytes]:
-         data = _shrink(p, cap, probe.duration, probe.has_audio)
-         if data and kept:
-             with contextlib.suppress(OSError):
--                atomic_write_bytes(kept, data, mode=0o600)
-+                store_kept_encode(kept, data)
-         return data
-     except (MediaUnavailable, OSError, subprocess.SubprocessError) as exc:
-         logger.info("video kept as frames: %s", type(exc).__name__)
-@@ -179,12 +178,13 @@ def _shrink(p: Path, cap: int, duration: Optional[float], has_audio: bool) -> Optional[bytes]:
- def _shrink(p: Path, cap: int, duration: Optional[float], has_audio: bool) -> Optional[bytes]:
-     from agent.media_input import _require_ffmpeg, _run
-+    from hermes_constants_scratch import owned_scratch_directory
- 
-     if not duration:
-         return None
-     ffmpeg = _require_ffmpeg()
-     kbps = min(int(cap * 8 * 0.9 / duration / 1000) - (_AUDIO_KBPS if has_audio else 0), _MAX_VIDEO_KBPS)
--    with tempfile.TemporaryDirectory(prefix="hermes_video_") as td:
--        out = Path(td) / "clip.mp4"
-+    with owned_scratch_directory(prefix="hermes_video_") as td:
-+        out = td / "clip.mp4"
-         for rate in (kbps, int(kbps * 0.7)):  # a single-pass encode can overshoot its target once
-             if rate < _MIN_VIDEO_KBPS:
-                 return None
 diff --git a/agent/session_persistence.py b/agent/session_persistence.py
 index 3e8d6f33..629ef794 100644
 --- a/agent/session_persistence.py
@@ -116,6 +55,72 @@ index 3e8d6f33..629ef794 100644
  def _override_replaces_content(msg: dict, content: Any, override: Any) -> bool:
      """May the persist override replace ``content``? A plain-text override must not replace native image/audio
      blocks (a list override is the clean multimodal payload and does), nor a message MERGED with a compaction
+diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
+--- a/gateway/session_ingress_media.py
++++ b/gateway/session_ingress_media.py
+@@ -716,8 +716,16 @@ def _sha256(path):
+ 
+ 
+-def _collectable(references, root):
+-    return [reference for reference in references if Path(reference['path']).parent.parent == root
+-            and Path(reference['path']).parent.name == reference['sha256'] and Path(reference['path']).exists()]
++def _collectable(references, root, on_failure=None):
++    kept = []
++    for reference in references:
++        path = Path(reference['path'])
++        try:
++            if path.parent.parent == root and path.parent.name == reference['sha256'] and path.exists():
++                kept.append(reference)
++        except (OSError, ValueError):
++            if on_failure is not None:
++                on_failure()
++    return kept
+ 
+ 
+ _KEPT_ENCODE_SUFFIX = '.sent.mp4'
+@@ -744,7 +752,7 @@ def kept_encode_path(path):
+     return _encode_beside(folder) if folder.is_dir() else None
+ 
+ 
+-def _unlink_unheld(references, held, identities, touched):
++def _unlink_unheld(references, held, identities, touched, on_failure=None):
+     """Unlink each reference outside *held* that no capture lease, *touched* path or held file
+     identity keeps; the count."""
+     released = 0
+@@ -767,7 +775,9 @@ def _unlink_unheld(references, held, identities, touched):
+                 path.parent.rmdir()
+                 _encode_beside(path.parent).unlink(missing_ok=True)
+         except (OSError, ValueError):
++            if on_failure is not None:
++                on_failure()
+             continue
+     return released
+ 
+ 
+@@ -774,6 +784,6 @@ def _unlink_unheld(references, held, identities, touched, on_failure):
+-def release_unheld_media(store, references, *, retain_history=True):
++def release_unheld_media(store, references, *, retain_history=True, on_failure=None):
+     """Delete unowned references, preserving accepted admission and retained transcript owners.
+ 
+     The history owner check is one read-snapshot pass over messages, outside the write lock; under
+     the lock only rows inserted after that snapshot (an indexed id range) are re-checked. A new
+     transcript mention of a retained image comes from an admission holding it (re-checked under the
+@@ -782,7 +790,7 @@ def release_unheld_media(store, references, *, retain_history=True):
+     skipping every path a capture published, reused or ended a lease on since the release began: an
+     admission that committed after the held set was read held such a lease until its commit."""
+     root = _media_root()
+-    references = _collectable(references or (), root)
++    references = _collectable(references or (), root, on_failure)
+     if not references:
+         return 0
+     touched = set()
+@@ -800,5 +808,5 @@ def release_unheld_media(store, references, *, retain_history=True):
+         identities = _held_file_identities(found.held, root)
+-        return 0 if identities is None else _unlink_unheld(found.candidates, found.held, identities, touched)
++        return 0 if identities is None else _unlink_unheld(found.candidates, found.held, identities, touched, on_failure)
+     finally:
+         with _lease_lock:
+             del _releases[id(touched)]
 diff --git a/gateway/session_prune.py b/gateway/session_prune.py
 index 40ebc5c8..ae5fdce4 100644
 --- a/gateway/session_prune.py
