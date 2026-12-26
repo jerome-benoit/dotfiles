@@ -23,10 +23,24 @@ let
   version = pins.version;
   src = pins.src;
 
-  # Workaround: beautifulsoup4's Sphinx hook selects Sphinx 9.2, which requires Python >=3.13.
-  # Remove when nixpkgs' Sphinx supports 3.12 again or Prime no longer needs the hook.
-  py = pkgs.python313.override (_: {
+  # Keep Python 3.12 for existing dill snapshots: restored functions crash on 3.13.
+  py = pkgs.python312.override (_: {
     self = py;
+    packageOverrides = _final: prev: {
+      # Sphinx 9.2 requires Python >=3.13. Pin compatible doc tooling for
+      # BeautifulSoup and test dependencies without changing their checks.
+      sphinx = prev.sphinx.overridePythonAttrs (old: rec {
+        version = "9.1.1";
+        meta = old.meta // {
+          problems = builtins.removeAttrs old.meta.problems [ "unsupportedPython" ];
+        };
+        src = pkgs.fetchPypi {
+          inherit (old) pname;
+          inherit version;
+          hash = "sha256-SLYn8CkI8ixgGzupx7FyZbTzFd0FyLxkzU2kEYP0T7w=";
+        };
+      });
+    };
   });
   runtimeRoot = "${src}/prime-agent-runtime";
   runtimeProject = "${runtimeRoot}/pyproject.toml";

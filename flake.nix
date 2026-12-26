@@ -183,36 +183,21 @@
         );
       };
 
-      # Workaround: Poetry 2.5.3 requires findpython < 0.9.0, while the pinned
-      # Nixpkgs selects findpython 0.9.0. Pin findpython 0.8.0 for Poetry only.
-      # Remove when Poetry requires findpython >= 0.9.0 or Nixpkgs pins 0.8.0.
-      findpythonOverlay =
-        _: prev:
-        let
-          findpython08 = prev.python3Packages.findpython.overrideAttrs rec {
-            version = "0.8.0";
-            src = prev.fetchPypi {
-              pname = "findpython";
-              inherit version;
-              hash = "sha256-U7MiZIdN+lmQvQnXF4GThtjbMUnYn+IPiP4QeN4oa64=";
-            };
-          };
-        in
-        {
-          poetry = prev.poetry.overridePythonAttrs (old: {
-            pythonRelaxDeps = (old.pythonRelaxDeps or [ ]) ++ [ "findpython" ];
-            dependencies = map (dep: if dep.pname or "" == "findpython" then findpython08 else dep) (
-              old.dependencies or [ ]
-            );
-          });
-        };
+      # Backport Nixpkgs #607300: relax Poetry's findpython bound so it can
+      # use the pinned Nixpkgs findpython 0.9.0.
+      # Remove when the pinned Nixpkgs includes the fix or Poetry accepts 0.9.0.
+      poetryOverlay = _: prev: {
+        poetry = prev.poetry.overridePythonAttrs (old: {
+          pythonRelaxDeps = old.pythonRelaxDeps ++ [ "findpython" ];
+        });
+      };
 
       baseOverlays = [
         unzipOverlay
         nixdOverlay
         otelFastapiOverlay
         podmanOverlay
-        findpythonOverlay
+        poetryOverlay
       ];
 
       unzipPkgs = nixpkgs.lib.mapAttrs (_: pkgs: pkgs.appendOverlays baseOverlays) nixpkgs.legacyPackages;

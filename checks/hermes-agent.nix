@@ -380,6 +380,7 @@ pkgs.runCommand "check-hermes-agent"
         ],
         "agent/test_clip_replay.py": [
             "test_a_reencoded_clip_is_the_same_bytes_for_every_agent_and_leaves_with_its_last_copy",
+            "test_inherited_shared_encode_is_reused_and_both_formats_leave_with_last_source",
             "test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name",
             "test_an_encode_v1_1_1_left_beside_a_clip_goes_with_it_and_blocks_no_attachment",
         ],
@@ -403,6 +404,7 @@ pkgs.runCommand "check-hermes-agent"
             "test_a_prune_that_deleted_nothing_still_collects_retired_media",
             "test_video_scratch_survives_live_prune_then_cleans_up",
             "test_native_video_sweep_keeps_live_publish_and_removes_abandoned_stages",
+            "test_encode_publish_and_sweep_require_known_source_state",
         ],
         "persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py": [
             "test_ghost_sweep_keeps_the_reset_ancestor_of_a_kept_compression_segment",

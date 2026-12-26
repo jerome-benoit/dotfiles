@@ -2,10 +2,10 @@
 # prerequisites: none (applied to the check source, not the wheel)
 # intent: verify prune and request-dump cleanup against the patched Python package.
 # removal: keep the regressions active until equivalent upstream tests run against the installed package.
-diff --git a/tests/agent/test_clip_replay.py b/tests/agent/test_clip_replay.py
-index 2aed9190..c4407341 100644
---- a/tests/agent/test_clip_replay.py
-+++ b/tests/agent/test_clip_replay.py
+diff --git i/tests/agent/test_clip_replay.py w/tests/agent/test_clip_replay.py
+index 2aed9190..136db31a 100644
+--- i/tests/agent/test_clip_replay.py
++++ w/tests/agent/test_clip_replay.py
 @@ -28,6 +28,7 @@ def chat(tmp_path, monkeypatch):
      monkeypatch.setattr(media_input, "_probe", lambda p: media_input._Probe(2.0, p.suffix != ".wav", True))
      monkeypatch.setattr(media_input, "_extract_frames", lambda _ff, src, _out, _dur: ([frame(src, n) for n in range(4)], 2.0))
@@ -14,10 +14,53 @@ index 2aed9190..c4407341 100644
      _config()
      db = storage_handle(tmp_path)
      epoch = db.runtime.begin_epoch(instance_id="owner")
-diff --git a/tests/agent/test_run_agent.py b/tests/agent/test_run_agent.py
+@@ -152,6 +153,30 @@ def test_a_reencoded_clip_is_the_same_bytes_for_every_agent_and_leaves_with_its_
+     assert not list(native_inputs_root().iterdir())
+ 
+ 
++def test_inherited_shared_encode_is_reused_and_both_formats_leave_with_last_source(chat, encoder, monkeypatch):
++    clip, twin = chat.attach("old.mov"), chat.attach("twin.mov", sid="other")
++    folder = Path(clip).parent
++    inherited = folder.parent / ".video-encodes" / (folder.name + ".mp4")
++    inherited.parent.mkdir()
++    inherited.write_bytes(b"already encoded")
++    kept = folder.with_name(folder.name + ".sent.mp4")
++    chat.say(_live("replay", video_paths=[clip]))
++
++    def unexpected_encode(*_args):
++        pytest.fail("an inherited encode must be reused")
++
++    monkeypatch.setattr(native_video, "_shrink", unexpected_encode)
++    assert encoder.sent() == ["data:video/mp4;base64," + base64.b64encode(b"already encoded").decode()]
++    assert kept.read_bytes() == b"already encoded"
++    assert not inherited.exists()
++
++    inherited.write_bytes(b"second format")
++    encoder.drop("other", twin)
++    assert kept.exists() and inherited.exists()
++    encoder.drop("s", clip)
++    assert not kept.exists() and not inherited.exists()
++
++
+ def test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name(chat, encoder):
+     """#175989: ``.sent.mp4`` was where the encode went."""
+     clip, named = chat.attach("phone.mov"), chat.attach(".sent.mp4", sid="other")
+@@ -161,6 +186,11 @@ def test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name(c
+     assert Path(named).read_bytes() == b"clip"
+     encoder.drop("s", clip)
+     assert Path(named).read_bytes() == b"clip"
++    folder = Path(named).parent
++    kept = folder.with_name(folder.name + ".sent.mp4")
++    assert kept.exists()
++    encoder.drop("other", named)
++    assert not kept.exists()
+ 
+ 
+ def test_an_encode_v1_1_1_left_beside_a_clip_goes_with_it_and_blocks_no_attachment(chat, encoder, tmp_path):
+diff --git i/tests/agent/test_run_agent.py w/tests/agent/test_run_agent.py
 index 4d382c6d..f3070377 100644
---- a/tests/agent/test_run_agent.py
-+++ b/tests/agent/test_run_agent.py
+--- i/tests/agent/test_run_agent.py
++++ w/tests/agent/test_run_agent.py
 @@ -392,7 +392,7 @@ class TestSessionFilenameSafety:
          # The sanitizer is the chokepoint: every session-ID-derived artifact
          # path goes through it, so it must always yield a single, traversal-free
@@ -27,10 +70,10 @@ index 4d382c6d..f3070377 100644
          for raw in ("../../etc/passwd", "/abs/path", "..\\win\\trav", "a/b/c"):
              out = f(raw)
              assert "/" not in out and "\\" not in out and ".." not in out, out
-diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/contracts/_reference/housekeeping/maintenance.py
+diff --git i/tests/contracts/_reference/housekeeping/maintenance.py w/tests/contracts/_reference/housekeeping/maintenance.py
 index a65af86a..2b0cde4b 100644
---- a/tests/contracts/_reference/housekeeping/maintenance.py
-+++ b/tests/contracts/_reference/housekeeping/maintenance.py
+--- i/tests/contracts/_reference/housekeeping/maintenance.py
++++ w/tests/contracts/_reference/housekeeping/maintenance.py
 @@ -12,7 +12,9 @@ import hashlib
  import json
  import math
@@ -117,10 +160,10 @@ index a65af86a..2b0cde4b 100644
              for row in staged.scope.get("sessions", {}).values():
                  if row["parent_session_id"] in doomed:
                      row["parent_session_id"] = None
-diff --git a/tests/contracts/housekeeping/test_session_retention.py b/tests/contracts/housekeeping/test_session_retention.py
-index 95c66bff..1a02c111 100644
---- a/tests/contracts/housekeeping/test_session_retention.py
-+++ b/tests/contracts/housekeeping/test_session_retention.py
+diff --git i/tests/contracts/housekeeping/test_session_retention.py w/tests/contracts/housekeeping/test_session_retention.py
+index 95c66bff..71992cfa 100644
+--- i/tests/contracts/housekeeping/test_session_retention.py
++++ w/tests/contracts/housekeeping/test_session_retention.py
 @@ -349,15 +349,17 @@ def test_run_auto_prune_survives_a_failing_cleanup_after_the_reap(backend, scope
      store = backend.open(scope_a)
      _seed(store, _cron_open("s-dead-cron", NOW - 3 * DAY), _payload("s-open-cli", NOW - 100 * DAY))
@@ -145,7 +188,7 @@ index 95c66bff..1a02c111 100644
  
  
  # ── collect_retired_media and collect_retired_spillover ──────────────────────
-@@ -385,6 +387,73 @@ def test_collect_retired_media_releases_unheld_media_and_drops_collected_candida
+@@ -385,6 +387,80 @@ def test_collect_retired_media_releases_unheld_media_and_drops_collected_candida
      assert [value["path"] for _key, value in store.admissions.retired_candidates("media")] == [refs["mentioned.png"]["path"]]
  
  
@@ -180,7 +223,7 @@ index 95c66bff..1a02c111 100644
 +    assert not path.exists()
 +
 +
-+@pytest.mark.parametrize("failing_encode", ["legacy", "shared"])
++@pytest.mark.parametrize("failing_encode", ["legacy", "shared", "inherited", "misplaced_candidate"])
 +def test_unlink_unheld_removes_encodes_before_the_last_source(tmp_path, monkeypatch, failing_encode):
 +    import gateway.session_ingress_media as media
 +    from gateway.session_ingress_media import _unlink_unheld
@@ -193,12 +236,19 @@ index 95c66bff..1a02c111 100644
 +    legacy.write_bytes(b"legacy")
 +    kept = media._encode_beside(folder)
 +    kept.write_bytes(b"encoded")
-+    reference = {"path": str(path), "sha256": folder.name, "size": 8}
++    inherited = media._inherited_encode(folder)
++    inherited.parent.mkdir()
++    inherited.write_bytes(b"inherited")
++    if failing_encode == "misplaced_candidate":
++        path.unlink()
++        path = legacy
++    original = path.read_bytes()
++    reference = {"path": str(path), "sha256": folder.name, "size": len(original)}
 +    failures = []
 +
 +    unlink = Path.unlink
 +
-+    failed = legacy if failing_encode == "legacy" else kept
++    failed = {"legacy": legacy, "shared": kept, "inherited": inherited, "misplaced_candidate": kept}[failing_encode]
 +
 +    def fail_encode(target, *args, **kwargs):
 +        if target == failed:
@@ -208,21 +258,21 @@ index 95c66bff..1a02c111 100644
 +    with monkeypatch.context() as patch:
 +        patch.setattr(Path, "unlink", fail_encode)
 +        assert _unlink_unheld([reference], set(), set(), set(), lambda: failures.append(True)) == 0
-+    assert path.read_bytes() == b"original"
++    assert path.read_bytes() == original
 +    assert failed.exists()
 +    assert failures == [True]
 +
 +    assert _unlink_unheld([reference], set(), set(), set()) == 1
-+    assert not any(p.exists() for p in (path, kept, legacy, folder))
++    assert not any(p.exists() for p in (path, kept, legacy, inherited, folder))
 +
 +
  def test_collect_retired_spillover_unlinks_unreferenced_archives(backend, scope_a, tmp_path, monkeypatch):
      store = backend.open(scope_a)
      spill = tmp_path / "cache" / "spillover"
-diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_session_prune_cleanup.py
-index 872f7dd6..10dd2a66 100644
---- a/tests/gateway/test_session_prune_cleanup.py
-+++ b/tests/gateway/test_session_prune_cleanup.py
+diff --git i/tests/gateway/test_session_prune_cleanup.py w/tests/gateway/test_session_prune_cleanup.py
+index 872f7dd6..455474c2 100644
+--- i/tests/gateway/test_session_prune_cleanup.py
++++ w/tests/gateway/test_session_prune_cleanup.py
 @@ -3,6 +3,10 @@ even when the post-delete cleanup raises, and still runs that cleanup when nothi
  
  from __future__ import annotations
@@ -234,7 +284,7 @@ index 872f7dd6..10dd2a66 100644
  from types import SimpleNamespace
  
  import pytest
-@@ -19,55 +23,169 @@ class _Maintenance:
+@@ -19,55 +23,213 @@ class _Maintenance:
              raise self._error
          return self._outcome
  
@@ -365,6 +415,50 @@ index 872f7dd6..10dd2a66 100644
 +    assert not list(scratch.iterdir())
 +
 +
++@pytest.mark.parametrize("directory", ["absent", "empty", "misplaced", "unknown"])
++def test_encode_publish_and_sweep_require_known_source_state(monkeypatch, tmp_path, directory):
++    from gateway import session_ingress_media as media
++
++    folder = tmp_path / ("c" * 64)
++    kept = media._encode_beside(folder)
++    inherited = media._inherited_encode(folder)
++    inherited.parent.mkdir()
++    if directory != "absent":
++        folder.mkdir()
++    if directory == "misplaced":
++        (folder / ".sent.mp4").write_bytes(b"not the source")
++
++    if directory == "unknown":
++        candidate = folder / "source.mov"
++        candidate.write_bytes(b"source")
++        lstat = Path.lstat
++
++        def fail_source_stat(path, *args, **kwargs):
++            if path == folder:
++                raise PermissionError("cannot inspect sources")
++            return lstat(path, *args, **kwargs)
++
++        monkeypatch.setattr(Path, "lstat", fail_source_stat)
++        with pytest.raises(PermissionError, match="cannot inspect sources"):
++            media.publish_kept_encode(kept, b"new")
++    else:
++        media.publish_kept_encode(kept, b"new")
++
++    assert not kept.exists()
++    kept.write_bytes(b"shared")
++    inherited.write_bytes(b"inherited")
++    os.utime(inherited, (1, 1))
++
++    assert media._sweep_kept_encodes(tmp_path, 2) == (0 if directory == "unknown" else 2)
++    assert kept.exists() == inherited.exists() == (directory == "unknown")
++    if directory == "unknown":
++        reference = {"path": str(candidate), "sha256": folder.name}
++        failures = []
++        assert media._unlink_unheld([reference], set(), set(), set(), lambda: failures.append(True)) == 0
++        assert failures == [True]
++        assert candidate.exists() and kept.exists() and inherited.exists()
++
++
 +def test_native_video_sweep_keeps_live_publish_and_removes_abandoned_stages(monkeypatch, tmp_path):
 +    import hashlib
 +    import subprocess
@@ -425,10 +519,10 @@ index 872f7dd6..10dd2a66 100644
 +    assert not list(root.glob(".video-encode-*"))
 +    assert fresh.read_bytes() == b"recent" and source.read_bytes() == b"source"
 +
-diff --git a/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py b/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
+diff --git i/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py w/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
 index 28632a12..2508752a 100644
---- a/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
-+++ b/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
+--- i/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
++++ w/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
 @@ -7,7 +7,21 @@ from __future__ import annotations
  import json
  import time
@@ -473,10 +567,10 @@ index 28632a12..2508752a 100644
      old = time.time() - 3 * 86400
      assert store.maintenance.import_sessions([
          _ghost("comp-parent", old, end_reason="compression"),
-diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
+diff --git i/tests/test_session_retention.py w/tests/test_session_retention.py
 index 0f880085..c81b591a 100644
---- a/tests/test_session_retention.py
-+++ b/tests/test_session_retention.py
+--- i/tests/test_session_retention.py
++++ w/tests/test_session_retention.py
 @@ -6,11 +6,28 @@ a PATTERN: its own dumps were left behind and another session's could be matched
  
  from __future__ import annotations
