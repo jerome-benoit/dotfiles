@@ -175,8 +175,12 @@ diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
      """Unlink each reference outside *held* that no capture lease, *touched* path or held file
      identity keeps; the count."""
      released = 0
-@@ -762,12 +770,17 @@ def _unlink_unheld(references, held, identities, touched):
+@@ -762,12 +770,19 @@ def _unlink_unheld(references, held, identities, touched):
 -                if alias := short_media_path(path):
++                # Remove shared and legacy encodes before the last source so a failed
++                # unlink leaves that source discoverable for retry.
++                _drop_misplaced_encode(path.parent)
++                _encode_beside(path.parent).unlink(missing_ok=True)
 +                if alias := _short_path(path):
                      alias.unlink(missing_ok=True)
                  path.unlink()
@@ -194,8 +198,6 @@ diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
 +        released += 1
 +        with suppress(OSError):
 +            path.parent.rmdir()
-+            _drop_misplaced_encode(path.parent)
-+            _encode_beside(path.parent).unlink(missing_ok=True)
      return released
  
  

@@ -171,6 +171,45 @@ index 95c66bff..c124cff7 100644
  def test_collect_retired_spillover_unlinks_unreferenced_archives(backend, scope_a, tmp_path, monkeypatch):
      store = backend.open(scope_a)
      spill = tmp_path / "cache" / "spillover"
+@@ -385,6 +419,38 @@ def test_collect_retired_media_releases_unheld_media_and_drops_collected_candida
+     assert [value["path"] for _key, value in store.admissions.retired_candidates("media")] == [refs["mentioned.png"]["path"]]
+ 
+ 
++def test_unlink_unheld_removes_encodes_before_the_last_source(tmp_path, monkeypatch):
++    import gateway.session_ingress_media as media
++    from gateway.session_ingress_media import _unlink_unheld
++
++    folder = tmp_path / ("c" * 64)
++    folder.mkdir()
++    path = folder / "clip.mp4"
++    path.write_bytes(b"original")
++    legacy = folder / ".sent.mp4"
++    legacy.write_bytes(b"legacy")
++    kept = media._encode_beside(folder)
++    kept.write_bytes(b"encoded")
++    reference = {"path": str(path), "sha256": folder.name, "size": 8}
++    failures = []
++
++    unlink = Path.unlink
++
++    def fail_kept(target, *args, **kwargs):
++        if target == kept:
++            raise OSError("interrupted encode cleanup")
++        return unlink(target, *args, **kwargs)
++
++    monkeypatch.setattr(Path, "unlink", fail_kept)
++    assert _unlink_unheld([reference], set(), set(), set(), lambda: failures.append(True)) == 0
++    assert path.exists() and kept.exists()
++    assert failures == [True]
++
++    monkeypatch.undo()
++    assert _unlink_unheld([reference], set(), set(), set()) == 1
++    assert not any(p.exists() for p in (path, kept, legacy, folder))
++
++
+ def test_collect_retired_spillover_unlinks_unreferenced_archives(backend, scope_a, tmp_path, monkeypatch):
+     store = backend.open(scope_a)
+     spill = tmp_path / "cache" / "spillover"
 diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_session_prune_cleanup.py
 --- a/tests/gateway/test_session_prune_cleanup.py
 +++ b/tests/gateway/test_session_prune_cleanup.py
