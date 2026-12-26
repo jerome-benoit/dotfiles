@@ -180,6 +180,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 - **tyro's completion tests flake on aarch64-darwin.** Needs evidence — The guard skips all of tyro's source checks on Darwin. Capture the selected Python 3.12 sandbox failures before publishing or narrowing the skip.
 - **tyro's completion tests need `compgen` in the Nix build shell.** Partial — One test is skipped on Python 3.13 and later. Remove the Bash input when the selected recipe provides a shell with `compgen`.
 - **Sphinx 9.2 in nixpkgs `c6886d43` requires Python 3.13.** Local — select Sphinx 9.1.1 in Prime's private Python package set. Keep the kernel on Python 3.12 so it can resume existing dill snapshots. Remove when the documentation dependencies build on the selected kernel's Python without the override.
+- **The time-machine UUID test assumes the system UUID generator tracks the wall clock.** Local — backport the test fix from [time-machine #723](https://github.com/adamchainz/time-machine/pull/723) in Prime's Python package set. Remove when the selected time-machine source includes the fix.
 - **installer-funnel and TUI updates ignore Nix ownership.** See [`prime-agent-nix-self-update.patch`](prime-agent-nix-self-update.patch).
 - **Darwin's /bin/ps probe can fail in the Nix sandbox.** See [`prime-agent-darwin-tests.patch`](prime-agent-darwin-tests.patch).
 - **compatible daemons can keep running a previous Nix executable.** See [`prime-agent-nix-daemon-generation.patch`](prime-agent-nix-daemon-generation.patch).

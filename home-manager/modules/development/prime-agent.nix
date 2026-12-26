@@ -27,6 +27,18 @@ let
   py = pkgs.python312.override (_: {
     self = py;
     packageOverrides = _final: prev: {
+      # Workaround: the system UUID generator can lag behind the wall clock.
+      # Remove when the pinned time-machine tests include upstream #723's UUID fix.
+      time-machine = prev.time-machine.overridePythonAttrs (old: {
+        patches = (old.patches or [ ]) ++ [
+          (pkgs.fetchpatch {
+            name = "time-machine-uuid-after-travel.patch";
+            url = "https://github.com/adamchainz/time-machine/commit/96d1b627826d956c4cb197a300d55020ac57c10a.patch";
+            includes = [ "tests/test_time_machine.py" ];
+            hash = "sha256-jQxFRG5aU0jd+nVFYe12ugdx0JbMm6hmia1wJqnzy7E=";
+          })
+        ];
+      });
       # Sphinx 9.2 cannot run on Prime's Python 3.12.
       sphinx = prev.sphinx.overridePythonAttrs (old: rec {
         version = "9.1.1";
