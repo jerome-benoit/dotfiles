@@ -376,6 +376,19 @@ pkgs.runCommand "check-hermes-agent"
         "contracts/housekeeping/test_session_retention.py": [
             "test_unlink_unheld_keeps_file_when_alias_lookup_fails",
             "test_unlink_unheld_removes_file_when_alias_parent_is_not_a_directory",
+            "test_unlink_unheld_removes_encodes_before_the_last_source",
+        ],
+        "agent/test_clip_replay.py": [
+            "test_a_reencoded_clip_is_the_same_bytes_for_every_agent_and_leaves_with_its_last_copy",
+            "test_inherited_shared_encode_is_reused_and_both_formats_leave_with_last_source",
+            "test_readable_inherited_encode_is_reused_when_rename_fails",
+            "test_inherited_encode_within_cap_leaves_larger_canonical_intact",
+            "test_repeated_tight_caps_reuse_the_smaller_canonical_encode",
+            "test_cached_encode_read_is_bounded_and_rejects_size_changes",
+            "test_concurrent_migration_reuses_the_canonical_encode",
+            "test_concurrent_fitting_publish_wins_over_the_local_encode",
+            "test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name",
+            "test_an_encode_v1_1_1_left_beside_a_clip_goes_with_it_and_blocks_no_attachment",
         ],
         "test_session_retention.py": [
             "test_removing_many_sessions_lists_the_transcript_directory_once",
@@ -388,18 +401,32 @@ pkgs.runCommand "check-hermes-agent"
             "test_partial_prune_keeps_original_interrupt_when_notification_fails",
             "test_second_interrupt_during_prune_cleanup_retains_committed_ids",
             "test_expired_prune_fence_survives_until_its_receipt_is_acknowledged",
+            "test_prune_retries_linked_spillover_from_its_original",
+            "test_retired_video_candidate_survives_failed_encode_unlink",
+            "test_retired_video_candidate_with_nondirectory_parent_needs_no_retry",
+            "test_release_unheld_media_reports_failure_when_identities_are_unavailable",
         ],
         "gateway/test_session_prune_cleanup.py": [
             "test_cleanup_error_after_a_clean_prune_still_retires_the_deleted_ids",
             "test_cleanup_error_after_a_partial_prune_still_retires_the_committed_ids",
             "test_a_prune_that_deleted_nothing_still_collects_retired_media",
-            "test_prune_keeps_shared_encode_and_legacy_attachment",
-            "test_kept_encode_staging_allows_lease_activity",
-            "test_sweep_removes_stale_video_staging_and_orphan_encodes",
-            "test_sweep_keeps_video_encode_when_source_absence_is_unconfirmed",
-            "test_sweep_does_not_follow_video_staging_directory_alias",
             "test_video_scratch_survives_live_prune_then_cleans_up",
-            "test_prune_retries_failed_video_sidecar_unlink",
+            "test_native_video_sweep_keeps_live_publish_and_removes_abandoned_stages",
+            "test_video_sweep_lists_cache_directories_without_the_lease_lock",
+            "test_video_sweep_rechecks_inherited_directory_before_unlink",
+            "test_video_sweep_does_not_follow_cache_or_stage_directory_aliases",
+            "test_encode_publish_and_sweep_require_known_source_state",
+            "test_encode_publish_verifies_legacy_source_outside_the_lock",
+            "test_prune_keeps_shared_encode_and_legacy_attachment",
+            "test_last_source_retirement_ignores_optional_encode_removed_during_hash",
+        ],
+        "gateway/test_unadmitted_media_retention.py": [
+            "test_the_sweep_collects_an_encode_whose_clip_is_gone",
+            "test_collecting_an_encode_never_takes_the_one_a_new_capture_uses[release]",
+            "test_collecting_an_encode_never_takes_the_one_a_new_capture_uses[sweep]",
+            "test_capture_hashes_legacy_only_outside_the_lease_lock",
+            "test_capture_preserves_legacy_attachment_replacing_an_old_encode",
+            "test_retiring_twins_hashes_a_legacy_attachment_once_outside_the_lock",
         ],
         "persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py": [
             "test_ghost_sweep_keeps_the_reset_ancestor_of_a_kept_compression_segment",
@@ -441,13 +468,16 @@ pkgs.runCommand "check-hermes-agent"
             "__init__.py",
             "agent/__init__.py",
             "agent/prompt_cache_lifecycle/__init__.py",
+            "agent/test_image_replay.py",
             "agent/test_run_agent.py",
             "contracts/_scopes.py",
             "contracts/_reference/housekeeping/maintenance.py",
             "contracts/housekeeping/test_session_retention.py",
             "hermes_cli/test_auth_nous_provider.py",
             "fixtures/__init__.py",
+            "fixtures/storage_read.py",
             "fixtures/storage_seed.py",
+            "gateway/fixtures/storage_handles.py",
         )
         for relative in (*cases, *helpers):
             test = root / "tests" / relative
@@ -458,10 +488,12 @@ pkgs.runCommand "check-hermes-agent"
             "${../patches/hermes-agent-cache-warm-admission-tests.patch}",
             "${../patches/hermes-agent-prune-consistency-tests.patch}",
         ):
-            subprocess.run(
+            applied = subprocess.run(
                 ["${pkgs.patch}/bin/patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i", test_patch],
-                cwd=root, check=True,
+                cwd=root, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             )
+            if "offset" in applied.stdout:
+                raise RuntimeError(f"{test_patch} does not match the pinned test source:\n{applied.stdout}")
         for relative, selectors in cases.items():
             test = root / "tests" / relative
             environment = {

@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 50deabc2083cf16e103438ed4bfc3db58cfff0fc
+# base: NousResearch/hermes-agent 1261676a9f96ed9251117f53439177242f39067b
 # prerequisites: none
 # intent: ship the gateway storage I/O allowlist beside its loader in the wheel.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/165051 tracks the missing wheel data.

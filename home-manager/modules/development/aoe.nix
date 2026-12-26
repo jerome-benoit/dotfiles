@@ -79,6 +79,8 @@ let
             ../../../patches/agent-of-empires-nix-plugin-catalog.patch
             # Bind in-flight checks to the exact installation and baseline the daemon checked.
             ../../../patches/agent-of-empires-plugin-update-identity.patch
+            # Delayed clears can dismiss newer alerts without a shared sequence.
+            ../../../patches/agent-of-empires-session-push-order.patch
           ];
           env = (previousAttrs.env or { }) // {
             NIX_STORE_DIR = builtins.storeDir;

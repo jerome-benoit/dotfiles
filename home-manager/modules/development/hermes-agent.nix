@@ -67,9 +67,8 @@ let
           # Workaround: the wheel omits the storage I/O guard allowlist.
           # Remove when upstream ships the allowlist beside its loader.
           ../../../patches/hermes-agent-io-guard-allowlist.patch
-          # Workaround: batched pruning can split conversations, lose cleanup, or delete retained media.
-          # Remove when upstream preserves conversations, retries incomplete cleanup without
-          # waiting for unrelated maintenance, and keeps video encodes separate from attachments.
+          # Batched pruning can split conversations or leave cleanup incomplete.
+          # See patches/README.md for the prune, archive, and encode removal criteria.
           ../../../patches/hermes-agent-prune-consistency.patch
         ]
         ++ lib.optionals miseEnabled [
@@ -142,14 +141,13 @@ let
           );
     }
     // lib.optionalAttrs isLinux {
-      # Workaround: PM applies a 0.19.2 patch to nixpkgs' patchelf 0.15.2.
-      # patchelfUnstable already contains PM's header-overlap fix (patchelf#672).
-      # Remove when upstream selects a compatible patchelf with the header-overlap fix.
+      # Workaround: PM reapplies the header-overlap fix already in Nixpkgs' patchelf (patchelf#672).
+      # Use Nixpkgs' patchelf directly. Remove when PM stops reapplying the fix.
       pmPackages = lib.mapAttrs (
         _: package:
         package.overrideAttrs (previousAttrs: {
           nativeBuildInputs = map (
-            input: if (input.pname or null) == "patchelf" then pkgs.buildPackages.patchelfUnstable else input
+            input: if (input.pname or null) == "patchelf" then pkgs.buildPackages.patchelf else input
           ) previousAttrs.nativeBuildInputs;
         })
       ) (pkgs.callPackage "${inputs.hermes-agent}/nix/pm-packages.nix" { });

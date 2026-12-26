@@ -212,16 +212,15 @@ Hermes Agent configuration:
 - Declare extra service tools with `services.hermes-agent.extraPackages`. Put user-specific PATH exports in non-interactive login files, not interactive-only shell setup.
 - Unsupported shells fail explicitly; login startup must not require a TTY. No PATH entry is added to credentials or the global service-manager environment.
 - Extra dependency groups use upstream package/module merging; runtime wrappers retain PortAudio and applicable CUDA libraries. Linux wrappers include `ld` and `objdump` for Python's PortAudio discovery without a compiler.
-- Linux PM artifacts use the build-platform `patchelfUnstable`, whose pinned source includes the executable-header overlap fix. This replaces only their patchelf build input; other PM inputs and Darwin remain unchanged.
+- Linux PM artifacts use the build-platform `patchelf`, which includes the executable-header overlap fix. This avoids applying the fix twice.
 - Icon generation uses the unpatched minimal interpreter, so terminal PATH fixes do not invalidate web or Desktop renderer builds.
 
 ### prime-agent.nix
 
-- Uses a private recursive Python 3.12 package set for the pinned runtime and its build dependencies. The rest of the configuration retains the unmodified nixpkgs Python package sets.
+- Uses a private recursive Python 3.12 package set to preserve kernel snapshot compatibility. The Sphinx 9.1.1 override applies only to Prime's package set.
 - Rust compilation is separate from Python, catalog and launcher assembly. Python or catalog updates retain the native build; final executable copies preserve daemon-generation identity.
-- Backports [httpx2#1231](https://github.com/pydantic/httpx2/pull/1231) only to that package set's `httpcore2`. Its Trio virtual-clock fixture prevents the cancellation tests' real 10 ms deadline from expiring during HTTP/2 initialization on loaded builders. Assertions, asyncio/Trio coverage and the existing RISC-V exclusions remain unchanged. Remove the patch when the pinned nixpkgs includes that fix or a release containing it.
-- The patched `httpcore2` 2.13.1 is required through Starlette's build checks; the runtime retains its separately pinned 2.12.0 wheel. This test fix does not close the separate initialization-cancellation cleanup gap.
-- OpenAI and LiteLLM use the unmodified nixpkgs recipes. OpenAI's upstream 15-second mTLS test budget remains a cold-build limitation; using the stock recipe does not fix that upstream test.
+- Nixpkgs `httpcore2` 2.18.1 uses the [upstream virtual-clock fixture](https://github.com/pydantic/httpx2/pull/1231) for its tests. Prime's runtime uses a separately pinned `httpcore2` 2.16.0 wheel.
+- OpenAI's mTLS tests have a 15-second timeout on cold builds. LiteLLM's dependency checks use the FastAPI test exclusions and Podman URL comparison backport in [`patches/README.md`](../../patches/README.md).
 
 ### aoe.nix
 
@@ -276,7 +275,7 @@ OpenCode AI assistant:
 ### omp.nix
 
 - Linux preloads the C++ runtime through `DT_NEEDED`; `OMP_NATIVE_LIBRARY_PATH` supplies worker search paths without changing user subprocess `LD_LIBRARY_PATH`.
-- Build-platform Python repairs Bun's `DT_VERDEF` after autoPatchelf and before native completion generation. ELF repair and pyelftools are build-time only.
+- patchelf 0.19.3 relocates `DT_VERDEF` during autoPatchelf.
 - Native install checks verify version and completions; Linux checks also verify runtime resolution by soname and absolute path.
 
 ### caveman.nix

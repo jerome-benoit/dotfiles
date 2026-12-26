@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 50deabc2083cf16e103438ed4bfc3db58cfff0fc
+# base: NousResearch/hermes-agent 1261676a9f96ed9251117f53439177242f39067b
 # prerequisites: none (applied to the check source, not the wheel)
 # intent: exercise keep-alive admission, credential attribution and per-attempt timing; bound saved video frame counts and retire oversized replay labels.
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794 https://github.com/NousResearch/hermes-agent/issues/164087 https://github.com/NousResearch/hermes-agent/issues/164088 https://github.com/NousResearch/hermes-agent/issues/164089 https://github.com/NousResearch/hermes-agent/issues/164090

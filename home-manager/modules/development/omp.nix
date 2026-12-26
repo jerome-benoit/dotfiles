@@ -20,8 +20,6 @@ let
 
   version = pins.version;
 
-  elfPython = pkgs.buildPackages.python3.withPackages (ps: [ ps.pyelftools ]);
-
   # Preload the C++ runtime for main-process addons; workers also need its search path.
   # Supply autoPatchelfHook's baseline without changing user subprocess library paths.
   nativeLibraries =
@@ -54,10 +52,7 @@ let
           pkgs.makeBinaryWrapper
         ]
         ++ lib.optionals hp.isElf [ pkgs.autoPatchelfHook ]
-        ++ lib.optionals hp.isLinux [
-          pkgs.buildPackages.patchelf
-          elfPython
-        ];
+        ++ lib.optionals hp.isLinux [ pkgs.buildPackages.patchelf ];
 
         buildInputs = nativeLibraries;
 
@@ -77,32 +72,23 @@ let
           runHook postInstall
         '';
 
-        preFixup =
-          lib.optionalString hp.isLinux ''
-            # Workaround: patchelf leaves DT_VERDEF stale after relocation (NixOS/patchelf#664).
-            # Remove when the selected patchelf contains the fix from PR #665.
-            repairOmpVersionDefinitions() {
-              ${elfPython}/bin/python3 ${./omp-fix-dt-verdef.py} "$out/bin/.omp-wrapped"
-            }
-            postFixupHooks+=(repairOmpVersionDefinitions)
-          ''
-          + lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
-            installOmpCompletions() {
-              local completionDir
-              completionDir=$(mktemp -d)
-              HOME="$completionDir" XDG_CACHE_HOME="$completionDir/cache" XDG_CONFIG_HOME="$completionDir/config" \
-                $out/bin/omp completions bash > "$completionDir/omp.bash"
-              HOME="$completionDir" XDG_CACHE_HOME="$completionDir/cache" XDG_CONFIG_HOME="$completionDir/config" \
-                $out/bin/omp completions fish > "$completionDir/omp.fish"
-              HOME="$completionDir" XDG_CACHE_HOME="$completionDir/cache" XDG_CONFIG_HOME="$completionDir/config" \
-                $out/bin/omp completions zsh > "$completionDir/omp.zsh"
-              installShellCompletion --cmd omp \
-                --bash "$completionDir/omp.bash" \
-                --fish "$completionDir/omp.fish" \
-                --zsh "$completionDir/omp.zsh"
-            }
-            postFixupHooks+=(installOmpCompletions)
-          '';
+        preFixup = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+          installOmpCompletions() {
+            local completionDir
+            completionDir=$(mktemp -d)
+            HOME="$completionDir" XDG_CACHE_HOME="$completionDir/cache" XDG_CONFIG_HOME="$completionDir/config" \
+              $out/bin/omp completions bash > "$completionDir/omp.bash"
+            HOME="$completionDir" XDG_CACHE_HOME="$completionDir/cache" XDG_CONFIG_HOME="$completionDir/config" \
+              $out/bin/omp completions fish > "$completionDir/omp.fish"
+            HOME="$completionDir" XDG_CACHE_HOME="$completionDir/cache" XDG_CONFIG_HOME="$completionDir/config" \
+              $out/bin/omp completions zsh > "$completionDir/omp.zsh"
+            installShellCompletion --cmd omp \
+              --bash "$completionDir/omp.bash" \
+              --fish "$completionDir/omp.fish" \
+              --zsh "$completionDir/omp.zsh"
+          }
+          postFixupHooks+=(installOmpCompletions)
+        '';
 
         doInstallCheck = stdenv.buildPlatform.canExecute stdenv.hostPlatform;
         nativeInstallCheckInputs = [ pkgs.versionCheckHook ];

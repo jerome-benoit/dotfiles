@@ -134,9 +134,79 @@
         };
       };
 
-      unzipPkgs = nixpkgs.lib.mapAttrs (
-        _: pkgs: pkgs.appendOverlays [ unzipOverlay ]
-      ) nixpkgs.legacyPackages;
+      # LLVM 23.1.7's ParseCommandLineOptions is incompatible with nixd 2.9.4.
+      # Remove when the pin carries the LLVM 21 fix (Nixpkgs 147dcafcd2).
+      nixdOverlay = _: prev: {
+        nixd = prev.nixd.override { llvmPackages = prev.llvmPackages_21; };
+      };
+
+      # FastAPI's native spans break the instrumentation span-count tests (Nixpkgs #607096).
+      # Remove when the pin includes the exclusions or the tests pass without them.
+      otelFastapiOverlay = _: prev: {
+        python3Packages = prev.python3Packages.overrideScope (
+          _self: super: {
+            opentelemetry-instrumentation-fastapi =
+              super.opentelemetry-instrumentation-fastapi.overrideAttrs
+                (old: {
+                  disabledTestPaths = (old.disabledTestPaths or [ ]) ++ [
+                    "instrumentation/opentelemetry-instrumentation-fastapi/tests/test_fastapi_instrumentation.py::TestFastAPIManualInstrumentation::test_sub_app_fastapi_call"
+                    "instrumentation/opentelemetry-instrumentation-fastapi/tests/test_fastapi_instrumentation.py::TestFastAPIManualInstrumentation::test_uninstrument_app"
+                    "instrumentation/opentelemetry-instrumentation-fastapi/tests/test_fastapi_instrumentation.py::TestFastAPIManualInstrumentation::test_uninstrument_app_after_instrument"
+                    "instrumentation/opentelemetry-instrumentation-fastapi/tests/test_fastapi_instrumentation.py::TestFastAPIFallback::test_no_instrumentation"
+                    "instrumentation/opentelemetry-instrumentation-fastapi/tests/test_fastapi_instrumentation.py::TestFastAPIHostHeaderURL::test_sub_app_fastapi_call"
+                    "instrumentation/opentelemetry-instrumentation-fastapi/tests/test_fastapi_instrumentation.py::TestFastAPIHostHeaderURLNewSemconv::test_sub_app_fastapi_call"
+                    "instrumentation/opentelemetry-instrumentation-fastapi/tests/test_fastapi_instrumentation.py::TestFastAPIHostHeaderURLBothSemconv::test_sub_app_fastapi_call"
+                  ];
+                });
+          }
+        );
+      };
+
+      # urllib3 2.8 uppercases socket URL escapes that podman-py 5.8.0 tests expect lowercase.
+      # Remove when the pinned source or recipe normalizes the test comparisons.
+      podmanOverlay = _: prev: {
+        python3Packages = prev.python3Packages.overrideScope (
+          _self: super: {
+            podman = super.podman.overridePythonAttrs (old: {
+              patches = (old.patches or [ ]) ++ [
+                (prev.fetchpatch {
+                  url = "https://github.com/containers/podman-py/commit/649e91b8fd462d2c1fce54c1d905d3b11c41f7af.patch";
+                  hash = "sha256-YC8hOE7z1SX7dqh71DkOk385H274Ws5trEyu6HofFGE=";
+                })
+              ];
+            });
+          }
+        );
+      };
+
+      # Poetry rejects the selected findpython version (Nixpkgs #607300).
+      # Remove when the pinned Poetry recipe accepts it.
+      poetryOverlay = _: prev: {
+        poetry = prev.poetry.overridePythonAttrs (old: {
+          pythonRelaxDeps = old.pythonRelaxDeps ++ [ "findpython" ];
+        });
+      };
+
+      # Renovate's recipe forbids the Node.js runtime shared with pnpm.
+      # Remove when the pin includes Nixpkgs 9d661538.
+      renovateOverlay = _: prev: {
+        renovate = prev.renovate.overrideAttrs (old: {
+          disallowedRequisites = builtins.filter (
+            dep: dep != prev.pnpm_11.nodejs-slim
+          ) old.disallowedRequisites;
+        });
+      };
+
+      baseOverlays = [
+        unzipOverlay
+        nixdOverlay
+        otelFastapiOverlay
+        podmanOverlay
+        poetryOverlay
+        renovateOverlay
+      ];
+
+      unzipPkgs = nixpkgs.lib.mapAttrs (_: pkgs: pkgs.appendOverlays baseOverlays) nixpkgs.legacyPackages;
 
       # Inject the overlay into upstream recipes that read legacyPackages.
       withUnzipPkgs =
@@ -182,40 +252,7 @@
           ) input.packages;
         };
 
-      opencodeInput =
-        let
-          input = withUnzipPkgs inputs.opencode;
-          # Workaround: this pin removes htmlparser2 but retains the old node_modules hashes.
-          # Remove when the selected source's hash table matches its frozen Bun install.
-          nodeModulesHashes =
-            nixpkgs.lib.optionalAttrs ((input.rev or null) == "1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac")
-              {
-                x86_64-linux = "sha256-u0NodUxGoQkOKMe+t7CG75X/5EN0oYXjVJGAMWkS9w4=";
-                aarch64-darwin = "sha256-3mdGatmm5RSkOw8WVxxfSQRE1HXqefOEXBHPnvMHMlk=";
-              };
-        in
-        input
-        // {
-          packages = nixpkgs.lib.mapAttrs (
-            arch: packages:
-            if nodeModulesHashes ? ${arch} then
-              let
-                cli = packages.default.override {
-                  node_modules = packages.default.node_modules.override { hash = nodeModulesHashes.${arch}; };
-                };
-                desktop = packages.desktop.override { opencode = cli; };
-              in
-              packages
-              // {
-                default = cli;
-                opencode = cli;
-                inherit desktop;
-                opencode-desktop = desktop;
-              }
-            else
-              packages
-          ) input.packages;
-        };
+      opencodeInput = withUnzipPkgs inputs.opencode;
 
       packageInputs = inputs // {
         agent-of-empires = withUnzipPkgs inputs.agent-of-empires;
@@ -247,8 +284,7 @@
         };
       };
 
-      localOverlays = [
-        unzipOverlay
+      localOverlays = baseOverlays ++ [
         (
           _: prev:
           nixpkgs.lib.optionalAttrs prev.stdenv.hostPlatform.isDarwin {
