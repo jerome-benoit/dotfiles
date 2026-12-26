@@ -3,7 +3,7 @@
 # intent: order session alerts and lifecycle clears at their source, and retry pending notifications after a failed sequence reservation.
 # compatibility: on first upgrade after clock rollback, there is no saved sequence ceiling. A browser service worker can still reject new alerts for a tag if it retained a higher legacy timestamp.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7970#pullrequestreview-6501485443 reports the ordering race.
-# removal: remove when the pinned daemon orders status, wake and sandbox-login alerts against stop, archive and delete clears, retries failed sequence reservations, and preserves wire order across restarts after clock rollback.
+# removal: remove when the pinned daemon orders status, wake and sandbox-login alerts against stop, archive and delete clears, retries failed sequence reservations, and assigns higher sequence numbers after restarts even if the clock rolls back.
 diff --git i/src/acp/protocol.rs w/src/acp/protocol.rs
 index b9e5e13..c61992a 100644
 --- i/src/acp/protocol.rs
@@ -1638,7 +1638,7 @@ index 9e0a7a5..d72b0b9 100644
  pub mod restart;
 diff --git i/src/session/push_order.rs w/src/session/push_order.rs
 new file mode 100644
-index 0000000..e62d51a
+index 0000000..3d69593
 --- /dev/null
 +++ w/src/session/push_order.rs
 @@ -0,0 +1,201 @@
@@ -1761,7 +1761,7 @@ index 0000000..e62d51a
 +    Some(clock.lock().unwrap_or_else(|error| error.into_inner()))
 +}
 +
-+/// Stamp at the producer before queueing work. Only a disabled allocator returns `None`.
++/// Record source order before queueing. Return `None` if the allocator is not initialized.
 +pub fn record_session_push_order() -> Option<PushOrder> {
 +    Some(clock()?.record(Timestamp::now().as_millis()))
 +}

@@ -168,7 +168,6 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 ### [`home-manager/modules/development/opencode.nix`](../home-manager/modules/development/opencode.nix)
 
-- **The pinned hashes cover Bun's dependency tree and Desktop's Rune revision.** See the [hash table](https://github.com/anomalyco/opencode/blob/9f32911e6118a351912930564629498d342c0039/nix/hashes.json) and [`e3ad53a`](https://github.com/anomalyco/opencode/commit/e3ad53a7484968cc8db88b403a812d405170fef1).
 - **OpenCode discovers the newest IDE lock for the workspace rather than the Neovim instance that opened the TUI.** See [`opencode-neovim-editor-lock.patch`](opencode-neovim-editor-lock.patch) and [`opencode-nvim-managed-routing.patch`](opencode-nvim-managed-routing.patch).
 - **An adopted Nix CLI wrapper can execute outside its stage.** See [`opencode-nix-cli-stages.patch`](opencode-nix-cli-stages.patch).
 - **The macOS installer links the CLI to a removable app bundle.** See [`opencode-nix-managed-cli.patch`](opencode-nix-managed-cli.patch).

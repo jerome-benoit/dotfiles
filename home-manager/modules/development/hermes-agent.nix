@@ -141,8 +141,8 @@ let
           );
     }
     // lib.optionalAttrs isLinux {
-      # PM reapplies the header-overlap fix already in Nixpkgs' patchelf (patchelf#672).
-      # Use the unmodified package until PM stops reapplying the fix.
+      # Workaround: PM reapplies the header-overlap fix already in Nixpkgs' patchelf (patchelf#672).
+      # Use Nixpkgs' patchelf directly. Remove when PM stops reapplying the fix.
       pmPackages = lib.mapAttrs (
         _: package:
         package.overrideAttrs (previousAttrs: {
