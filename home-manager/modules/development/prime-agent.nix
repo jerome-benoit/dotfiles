@@ -27,8 +27,7 @@ let
   py = pkgs.python312.override (_: {
     self = py;
     packageOverrides = _final: prev: {
-      # Sphinx 9.2 requires Python 3.13 or later. Keep the docs and tests
-      # enabled for dependencies in Prime's Python 3.12 package set.
+      # Sphinx 9.2 cannot run on Prime's Python 3.12.
       sphinx = prev.sphinx.overridePythonAttrs (old: rec {
         version = "9.1.1";
         meta = old.meta // {

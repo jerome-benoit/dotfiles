@@ -313,8 +313,8 @@ index 1e87f246..21cca5ef 100644
 +
 +def _has_encode_source(folder, *, excluding=None, defer_ambiguous=False):
 +    """Whether a retained source remains. Inspection failures propagate rather than imply absence."""
++    # Do not follow symlinks when deciding whether a retained source exists.
 +    if not _is_encode_directory(folder):
-+        # A non-directory cannot own sources. Do not follow symlinks.
 +        return False
 +    with os.scandir(folder) as entries:
 +        for entry in entries:
@@ -409,7 +409,7 @@ index 1e87f246..21cca5ef 100644
 +                if 0 < os.fstat(source.fileno()).st_size <= cap:
 +                    cached = source
 +            if cached is None:
-+                # A smaller usable encode also fits every cap the old one served.
++                # Cache the smaller encode to avoid re-encoding at the same cap.
 +                os.replace(temporary, kept)
 +                return data
 +        with suppress(OSError, ValueError):

@@ -142,9 +142,8 @@
       };
 
       # Workaround: FastAPI 0.162 emits native OpenTelemetry spans, breaking the
-      # span-count assertions in opentelemetry-instrumentation-fastapi 0.64b0.
-      # Backport the disabledTestPaths list from upstream nixpkgs PR #607096.
-      # Remove when the pinned Nixpkgs includes that fix or the pair is compatible.
+      # span-count assertions in opentelemetry-instrumentation-fastapi 0.64b0 (#607096).
+      # Remove when the pinned Nixpkgs includes the fix or the pair is compatible.
       otelFastapiOverlay = _: prev: {
         python3Packages = prev.python3Packages.overrideScope (
           _self: super: {
