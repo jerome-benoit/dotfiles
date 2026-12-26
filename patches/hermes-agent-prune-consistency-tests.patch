@@ -150,7 +150,7 @@ index 95c66bff..c124cff7 100644
 +    def fail_alias_lookup(_path):
 +        raise OSError("alias inspection failed")
 +
-+    monkeypatch.setattr(media, "short_media_path", fail_alias_lookup)
++    monkeypatch.setattr(media, "_short_path", fail_alias_lookup)
 +    assert media._unlink_unheld([reference], set(), set(), set()) == 0
 +    assert path.read_bytes() == b"x"
 +
@@ -692,7 +692,7 @@ index 0f880085..1b9bfb47 100644
 +    candidate = {"path": str(root / ("c" * 64) / "a.png"), "sha256": "c" * 64}
 +    store = SimpleNamespace(admissions=SimpleNamespace(
 +        history_mentions=lambda refs: (0, set()),
-+        unheld_media=lambda refs, after_id, retain_history: SimpleNamespace(candidates=[candidate], held=set()),
++        unheld_media=lambda refs, after_id, retain_history, media_root: SimpleNamespace(candidates=[candidate], held=set()),
 +    ))
 +    calls = []
 +    monkeypatch.setattr(media, "_media_root", lambda: root)

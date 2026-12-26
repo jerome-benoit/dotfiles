@@ -134,16 +134,19 @@
         };
       };
 
-      unzipPkgs = nixpkgs.lib.mapAttrs (
-        _: pkgs: pkgs.appendOverlays [ unzipOverlay ]
-      ) nixpkgs.legacyPackages;
-
       # Workaround: nixd 2.9.4 fails to compile against LLVM 23.1.7's
       # ParseCommandLineOptions signature. Backport upstream commit 147dcafcd2.
       # Remove when the pinned Nixpkgs pins llvmPackages_21 for nixd.
       nixdOverlay = _: prev: {
         nixd = prev.nixd.override { llvmPackages = prev.llvmPackages_21; };
       };
+
+      baseOverlays = [
+        unzipOverlay
+        nixdOverlay
+      ];
+
+      unzipPkgs = nixpkgs.lib.mapAttrs (_: pkgs: pkgs.appendOverlays baseOverlays) nixpkgs.legacyPackages;
 
       # Inject the overlay into upstream recipes that read legacyPackages.
       withUnzipPkgs =
@@ -221,9 +224,7 @@
         };
       };
 
-      localOverlays = [
-        unzipOverlay
-        nixdOverlay
+      localOverlays = baseOverlays ++ [
         (
           _: prev:
           nixpkgs.lib.optionalAttrs prev.stdenv.hostPlatform.isDarwin {
