@@ -14,7 +14,7 @@ index 2aed9190..136db31a 100644
      _config()
      db = storage_handle(tmp_path)
      epoch = db.runtime.begin_epoch(instance_id="owner")
-@@ -152,6 +153,125 @@ def test_a_reencoded_clip_is_the_same_bytes_for_every_agent_and_leaves_with_its_
+@@ -152,6 +153,157 @@ def test_a_reencoded_clip_is_the_same_bytes_for_every_agent_and_leaves_with_its_
      assert not list(native_inputs_root().iterdir())
  
  
@@ -73,6 +73,38 @@ index 2aed9190..136db31a 100644
 +        assert native_video._mp4_within(clip, cap) == b"small"
 +    assert calls == [5]
 +    assert kept.read_bytes() == b"small"
++
++
++@pytest.mark.parametrize(
++    ("initial", "replacement", "cap", "expected"),
++    (
++        pytest.param(b"clip", None, 10 * 1024 * 1024, b"clip", id="small-cache-hit"),
++        pytest.param(b"clip", None, 4, b"clip", id="exact-cap"),
++        pytest.param(b"", None, 4, None, id="empty"),
++        pytest.param(b"large", None, 4, None, id="oversize"),
++        pytest.param(b"clip", b"clip grows", 4, None, id="grow-past-cap"),
++        pytest.param(b"clip", b"clip grows", 16, None, id="grow-within-cap"),
++        pytest.param(b"clip", b"cl", 16, None, id="truncate"),
++    ),
++)
++def test_cached_encode_read_is_bounded_and_rejects_size_changes(tmp_path, initial, replacement, cap, expected):
++    from gateway import session_ingress_media as media
++
++    kept = tmp_path / "cached.mp4"
++    kept.write_bytes(initial)
++    with kept.open("rb") as source:
++        class ObservedSource:
++            def fileno(self):
++                return source.fileno()
++
++            def read(self, size):
++                assert 0 < len(initial) <= cap
++                assert 0 < size <= len(initial) + 1
++                if replacement is not None:
++                    kept.write_bytes(replacement)
++                return source.read(size)
++
++        assert media._read_encode_bytes(ObservedSource(), cap) == expected
 +
 +
 +def test_concurrent_migration_reuses_the_canonical_encode(chat, monkeypatch):
@@ -140,7 +172,7 @@ index 2aed9190..136db31a 100644
  def test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name(chat, encoder):
      """#175989: ``.sent.mp4`` was where the encode went."""
      clip, named = chat.attach("phone.mov"), chat.attach(".sent.mp4", sid="other")
-@@ -161,6 +281,11 @@ def test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name(c
+@@ -161,6 +313,11 @@ def test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name(c
      assert Path(named).read_bytes() == b"clip"
      encoder.drop("s", clip)
      assert Path(named).read_bytes() == b"clip"
@@ -544,7 +576,7 @@ index 872f7dd..211f3e6 100644
  from types import SimpleNamespace
  
  import pytest
-@@ -19,55 +23,381 @@ class _Maintenance:
+@@ -19,55 +23,449 @@ class _Maintenance:
              raise self._error
          return self._outcome
  
@@ -763,6 +795,74 @@ index 872f7dd..211f3e6 100644
 +    else:
 +        assert kept.read_bytes() == b"encoded"
 +        assert attachment.read_bytes() == b"clip"
++
++
++def test_video_sweep_lists_cache_directories_without_the_lease_lock(monkeypatch, tmp_path):
++    from gateway import session_ingress_media as media
++
++    home = tmp_path / "profile"
++    monkeypatch.setenv("HERMES_HOME", str(home))
++    root = media.native_inputs_root()
++    inherited = media._inherited_encode(root / ("a" * 64))
++    inherited.parent.mkdir(parents=True)
++    kept = media._encode_beside(root / ("b" * 64))
++    paths = {kept, inherited, root / ".tmp_old.tmp", inherited.parent / ".tmp_old.tmp"}
++    for path in paths:
++        path.write_bytes(b"fixture")
++        os.utime(path, (1, 1))
++
++    scandir = os.scandir
++    unlink = Path.unlink
++    scanned = set()
++    directories = {str(root), str(inherited.parent)}
++
++    def scan_unlocked(path="."):
++        name = os.path.normpath(str(path))
++        if name in directories:
++            assert not media._lease_lock.locked()
++            scanned.add(name)
++        return scandir(path)
++
++    def unlink_locked(path, *args, **kwargs):
++        if path in paths:
++            assert media._lease_lock.locked()
++        return unlink(path, *args, **kwargs)
++
++    monkeypatch.setattr(os, "scandir", scan_unlocked)
++    monkeypatch.setattr(Path, "unlink", unlink_locked)
++    store = SimpleNamespace(scope=SimpleNamespace(profile_dir=home.resolve()))
++    assert media._sweep_unadmitted_media(store, 2, settled=()) == len(paths)
++    assert scanned == directories
++    assert not any(path.exists() for path in paths)
++
++
++@pytest.mark.parametrize("name", [".tmp_old.tmp", "c" * 64 + ".mp4"], ids=["temporary", "encode"])
++def test_video_sweep_rechecks_inherited_directory_before_unlink(monkeypatch, tmp_path, name):
++    from gateway import session_ingress_media as media
++
++    directory = media._inherited_encode(tmp_path / ("c" * 64)).parent
++    path = directory / name
++    outside = tmp_path / "outside"
++    moved = tmp_path / "moved"
++    directory.mkdir()
++    outside.mkdir()
++    for entry in (path, outside / name):
++        entry.write_bytes(b"fixture")
++        os.utime(entry, (1, 1))
++    glob = Path.glob
++
++    def redirect_after_listing(folder, pattern):
++        for entry in glob(folder, pattern):
++            if entry == path:
++                directory.rename(moved)
++                directory.symlink_to(outside, target_is_directory=True)
++            yield entry
++
++    monkeypatch.setattr(Path, "glob", redirect_after_listing)
++    assert media._sweep_kept_encodes(tmp_path, 2) == 0
++    assert directory.is_symlink()
++    assert (outside / name).read_bytes() == b"fixture"
++    assert (moved / name).read_bytes() == b"fixture"
 +
 +
 +def test_video_sweep_does_not_follow_cache_or_stage_directory_aliases(monkeypatch, tmp_path):
