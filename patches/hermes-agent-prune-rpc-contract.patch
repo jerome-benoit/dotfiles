@@ -4,7 +4,7 @@
 # upstream: none (generated from the carried prune fix).
 # removal: remove with the local prune RPC changes.
 diff --git a/apps/shared/src/gateway-contract.generated.ts b/apps/shared/src/gateway-contract.generated.ts
-index b260705..64dfdcd 100644
+index 6ca2324..9535921 100644
 --- a/apps/shared/src/gateway-contract.generated.ts
 +++ b/apps/shared/src/gateway-contract.generated.ts
 @@ -5362,18 +5362,20 @@ export interface SessionMutateResult {
@@ -39,7 +39,7 @@ index b260705..64dfdcd 100644
    'session.redirect': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
    'session.resume': { params: CanonicalResumeParams; result: CanonicalSnapshot }
 diff --git a/apps/shared/src/gateway-contract.openrpc.json b/apps/shared/src/gateway-contract.openrpc.json
-index 0cf451e..800f5da 100644
+index c184d34..4403224 100644
 --- a/apps/shared/src/gateway-contract.openrpc.json
 +++ b/apps/shared/src/gateway-contract.openrpc.json
 @@ -45275,7 +45275,7 @@

@@ -44,16 +44,6 @@ let
       throw "OpenCode Desktop: set modules.development.opencode.desktopPackage to match the selected CLI, or disable enableDesktop. The generated package requires the upstream CLI channel."
     else
       (desktop.override { opencode = cfg.opencodePackage; }).overrideAttrs (previousAttrs: {
-        nativeBuildInputs =
-          (previousAttrs.nativeBuildInputs or [ ])
-          # Workaround: the Darwin build calls nmedit, which the upstream recipe omits.
-          # Remove when the pinned recipe provides nmedit.
-          ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin (
-            pkgs.runCommandLocal "cctools-nmedit" { } ''
-              mkdir -p "$out/bin"
-              ln -s ${lib.getExe' pkgs.cctools "nmedit"} "$out/bin/nmedit"
-            ''
-          );
         patches =
           (previousAttrs.patches or [ ])
           # Preserve adopted stages when the process executable resolves into the Nix store.

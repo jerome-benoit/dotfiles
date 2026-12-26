@@ -153,7 +153,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 - **The wheel omits the storage I/O guard allowlist.** See [`hermes-agent-io-guard-allowlist.patch`](hermes-agent-io-guard-allowlist.patch).
 - **Batched pruning can split conversations or leave cleanup incomplete.** See the [carried patch register](#carried-patches) for prune consistency, dashboard, and RPC coverage.
 - **local login profiles can put their tools ahead of inherited shims.** See [`hermes-agent-terminal-mise-shims.patch`](hermes-agent-terminal-mise-shims.patch).
-- **Hermes PM still applies the patchelf 0.19.2 header-overlap patch.** Tracked — [#154275](https://github.com/NousResearch/hermes-agent/issues/154275) and [#152542](https://github.com/NousResearch/hermes-agent/pull/152542). Patchelf 0.19.3 includes the [header-overlap](https://github.com/NixOS/patchelf/pull/672) and [DT_VERDEF](https://github.com/NixOS/patchelf/pull/665) fixes, so OMP needs no ELF repair. Remove the PM workaround when Hermes stops reapplying the old patch to patchelf 0.19.3 or later.
+- **Hermes PM reapplies the patchelf header-overlap fix.** Tracked — [#154275](https://github.com/NousResearch/hermes-agent/issues/154275) and [#152542](https://github.com/NousResearch/hermes-agent/pull/152542). Use the pinned Nixpkgs patchelf 0.19.3, which includes the [fix](https://github.com/NixOS/patchelf/pull/672). Remove the substitution when Hermes stops reapplying it.
 - **Upstream omits voice runtime library paths and Linux discovery tools.** Partial — [hermes-agent #150087](https://github.com/NousResearch/hermes-agent/issues/150087) (open). Remove when wrappers expose PortAudio, the driver on Linux CUDA, cuBLAS on x86_64 CUDA, and binutils on Linux.
 - **mkStateScript quotes mkdir but not the other state destinations.** Tracked — [hermes-agent #150043](https://github.com/NousResearch/hermes-agent/issues/150043) (open). Remove when upstream quotes every use of both destination roots.
 - **launchd starts Hermes and sops independently at login.** Local — —. Remove when upstream gates service startup on its secret provider.
@@ -168,9 +168,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 ### [`home-manager/modules/development/opencode.nix`](../home-manager/modules/development/opencode.nix)
 
-- **Bun dependency hash override: not needed at OpenCode `990ce89a`.** The [pinned hash table](https://github.com/anomalyco/opencode/blob/990ce89a6a615c017e76714a9612e4e5ae9bcf53/nix/hashes.json) matches the dependency tree without `htmlparser2` ([#75979](https://github.com/anomalyco/opencode/issues/75979)).
-- **Desktop Rune hash override: not needed at OpenCode `990ce89a`.** [`e3ad53a`](https://github.com/anomalyco/opencode/commit/e3ad53a7484968cc8db88b403a812d405170fef1) supplies the hash for the Rune revision in `Cargo.lock`.
-- **Ghostty's Darwin build calls `xcrun nmedit`.** Tracked — the selected OpenCode pin lacks the [#75250](https://github.com/anomalyco/opencode/pull/75250) recipe fix. Remove when the pinned Desktop recipe supplies `nmedit`.
+- **The pinned hashes cover Bun's dependency tree and Desktop's Rune revision.** See the [hash table](https://github.com/anomalyco/opencode/blob/9f32911e6118a351912930564629498d342c0039/nix/hashes.json) and [`e3ad53a`](https://github.com/anomalyco/opencode/commit/e3ad53a7484968cc8db88b403a812d405170fef1).
 - **OpenCode discovers the newest IDE lock for the workspace rather than the Neovim instance that opened the TUI.** See [`opencode-neovim-editor-lock.patch`](opencode-neovim-editor-lock.patch) and [`opencode-nvim-managed-routing.patch`](opencode-nvim-managed-routing.patch).
 - **An adopted Nix CLI wrapper can execute outside its stage.** See [`opencode-nix-cli-stages.patch`](opencode-nix-cli-stages.patch).
 - **The macOS installer links the CLI to a removable app bundle.** See [`opencode-nix-managed-cli.patch`](opencode-nix-managed-cli.patch).

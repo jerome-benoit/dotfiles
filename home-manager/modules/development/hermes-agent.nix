@@ -141,14 +141,13 @@ let
           );
     }
     // lib.optionalAttrs isLinux {
-      # Workaround: PM applies a 0.19.2 patch to nixpkgs' patchelf 0.15.2.
-      # patchelfUnstable already contains PM's header-overlap fix (patchelf#672).
-      # Remove when upstream selects a compatible patchelf with the header-overlap fix.
+      # PM reapplies the header-overlap fix already in Nixpkgs' patchelf (patchelf#672).
+      # Use the unmodified package until PM stops reapplying the fix.
       pmPackages = lib.mapAttrs (
         _: package:
         package.overrideAttrs (previousAttrs: {
           nativeBuildInputs = map (
-            input: if (input.pname or null) == "patchelf" then pkgs.buildPackages.patchelfUnstable else input
+            input: if (input.pname or null) == "patchelf" then pkgs.buildPackages.patchelf else input
           ) previousAttrs.nativeBuildInputs;
         })
       ) (pkgs.callPackage "${inputs.hermes-agent}/nix/pm-packages.nix" { });

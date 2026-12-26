@@ -198,7 +198,9 @@ let
             provider_call_endpoint_serves_only_active_declared_calls \
             a_new_pid_is_not_published_if_the_old_address_cannot_be_removed \
             queued_session_wakes_keep_their_order_across_a_status_clear \
+            deferred_session_pushes_keep_source_order_after_reservation_failure \
             session_push_sequence_survives_restart_after_clock_rollback \
+            session_push_sequence_preserves_pending_order_after_cold_and_rollover_failures \
             due_status_push_retries_after_sequence_reservation_failure \
             sandbox_login_push_retries_only_an_active_episode_after_reservation_failure \
             a_burst_of_holds_before_the_consumer_drains_loses_no_notice \

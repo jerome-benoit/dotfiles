@@ -1,4 +1,4 @@
-# base: anomalyco/opencode 990ce89a6a615c017e76714a9612e4e5ae9bcf53
+# base: anomalyco/opencode 9f32911e6118a351912930564629498d342c0039
 # intent: pin the managed TUI to its Neovim editor lock and report the active server over that authenticated link.
 # removal: drop when OpenCode supports explicit editor pairing and endpoint handoff on reconnect.
 --- i/packages/cli/src/commands/handlers/default.ts
