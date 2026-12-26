@@ -6,7 +6,7 @@
 # upstream: https://github.com/NousResearch/hermes-agent/pull/175783 (merged 2026-12-24) landed the shared encode namespace in 1261676a; https://github.com/NousResearch/hermes-agent/issues/175989 is the open bug report. The local on_failure retry hook, owned scratch staging and legacy encode/staging sweep remain.
 # removal: remove when all prune paths preserve conversations and retry incomplete deletion, transcript cleanup and retired-media collection without waiting for unrelated maintenance.
 diff --git i/agent/native_video.py w/agent/native_video.py
-index 06c58509..53a61fcf 100644
+index 06c58509..8db0204a 100644
 --- i/agent/native_video.py
 +++ w/agent/native_video.py
 @@ -24,11 +24,10 @@ import json
@@ -27,11 +27,22 @@ index 06c58509..53a61fcf 100644
      re-encode. None when it is gone, unreadable, not a video, or too long to fit."""
      from agent.media_input import MediaUnavailable, _check_readable, _probe
 -    from gateway.session_ingress_media import kept_encode_path
-+    from gateway.session_ingress_media import kept_encode_path, publish_kept_encode
++    from gateway.session_ingress_media import kept_encode_path, publish_kept_encode, read_kept_encode
  
      p = Path(path)
      try:
-@@ -169,7 +168,7 @@ def _mp4_within(path: str, cap: int) -> Optional[bytes]:
+@@ -165,11 +164,15 @@ def _mp4_within(path: str, cap: int) -> Optional[bytes]:
+             return p.read_bytes()
+-        kept = kept_encode_path(p)
+-        if kept and kept.is_file() and kept.stat().st_size <= cap:
+-            return kept.read_bytes()
++        kept = None
++        with contextlib.suppress(OSError, ValueError):
++            kept = kept_encode_path(p)
++            if kept is not None:
++                cached = read_kept_encode(kept, cap)
++                if cached is not None:
++                    return cached
          data = _shrink(p, cap, probe.duration, probe.has_audio)
          if data and kept:
              with contextlib.suppress(OSError):
@@ -40,7 +51,7 @@ index 06c58509..53a61fcf 100644
          return data
      except (MediaUnavailable, OSError, subprocess.SubprocessError) as exc:
          logger.info("video kept as frames: %s", type(exc).__name__)
-@@ -178,13 +177,14 @@ def _mp4_within(path: str, cap: int) -> Optional[bytes]:
+@@ -178,13 +181,14 @@ def _mp4_within(path: str, cap: int) -> Optional[bytes]:
  
  def _shrink(p: Path, cap: int, duration: Optional[float], has_audio: bool) -> Optional[bytes]:
      from agent.media_input import _require_ffmpeg, _run
@@ -108,7 +119,7 @@ index 045a305f..325beeef 100644
      """May the persist override replace ``content``? A plain-text override must not replace native image/audio
      blocks (a list override is the clean multimodal payload and does), nor a message MERGED with a compaction
 diff --git i/gateway/session_ingress_media.py w/gateway/session_ingress_media.py
-index 1e87f246..eb000fda 100644
+index 1e87f246..21cca5ef 100644
 --- i/gateway/session_ingress_media.py
 +++ w/gateway/session_ingress_media.py
 @@ -14,6 +14,7 @@ import logging
@@ -211,7 +222,7 @@ index 1e87f246..eb000fda 100644
 +            if path.parent.parent == root and path.parent.name == reference['sha256']:
 +                path.lstat()
 +                kept.append(reference)
-+        except FileNotFoundError:
++        except (FileNotFoundError, NotADirectoryError):
 +            continue
 +        except (OSError, ValueError):
 +            if on_failure is not None:
@@ -325,24 +336,36 @@ index 1e87f246..eb000fda 100644
  
  
  def kept_encode_path(path):
-@@ -741,10 +847,38 @@ def kept_encode_path(path):
+@@ -741,10 +847,50 @@ def kept_encode_path(path):
      any name can be an attachment's. Every retained name of these bytes shares it, and ``_unlink_unheld`` removes
      it with the last one. *path* may be the short name; ``None`` for a file this store does not hold."""
      folder = native_inputs_root() / _sha256(path.resolve())
 -    return _encode_beside(folder) if folder.is_dir() else None
-+    kept = _encode_beside(folder)
++    return _encode_beside(folder) if _has_encode_source(folder) else None
++
++
++def read_kept_encode(kept, cap):
++    """Read the cached encode, leaving its publish destination unchanged."""
++    cache = kept
 +    with _lease_lock:
-+        if not _has_encode_source(folder):
-+            return None
 +        try:
 +            kept.lstat()
 +        except FileNotFoundError:
++            folder = kept.with_name(kept.name.removesuffix(_KEPT_ENCODE_SUFFIX))
 +            inherited = _inherited_encode(folder)
-+            if _is_encode_directory(inherited.parent):
-+                with suppress(FileNotFoundError):
-+                    if stat.S_ISREG(inherited.lstat().st_mode):
-+                        inherited.replace(kept)
-+    return kept
++            if not _is_encode_directory(inherited.parent):
++                return None
++            if not stat.S_ISREG(inherited.lstat().st_mode):
++                return None
++            try:
++                inherited.replace(kept)
++            except OSError:
++                cache = inherited
++    with _open_regular(cache) as source:
++        if os.fstat(source.fileno()).st_size > cap:
++            return None
++        data = source.read(cap + 1)
++        return data if len(data) <= cap else None
  
  
 -def _unlink_unheld(references, held, identities, touched):
@@ -366,7 +389,7 @@ index 1e87f246..eb000fda 100644
      """Unlink each reference outside *held* that no capture lease, *touched* path or held file
      identity keeps; the count."""
      released = 0
-@@ -759,19 +893,34 @@ def _unlink_unheld(references, held, identities, touched):
+@@ -759,19 +905,34 @@ def _unlink_unheld(references, held, identities, touched):
                          or path.parent.resolve() != path.parent
                          or _file_identity(path) in identities):
                      continue
@@ -408,7 +431,7 @@ index 1e87f246..eb000fda 100644
      """Delete unowned references, preserving accepted admission and retained transcript owners.
  
      The history owner check is one read-snapshot pass over messages, outside the write lock; under
-@@ -780,9 +929,10 @@ def release_unheld_media(store, references, *, retain_history=True):
+@@ -780,9 +941,10 @@ def release_unheld_media(store, references, *, retain_history=True):
      lock) or from a copied row (branch/compress insert, caught by the range). *store* is a storage
      interface handle: the held set is computed under its writer and the unlinks follow its commit,
      skipping every path a capture published, reused or ended a lease on since the release began: an
@@ -421,7 +444,7 @@ index 1e87f246..eb000fda 100644
      if not references:
          return 0
      touched = set()
-@@ -798,7 +948,11 @@ def release_unheld_media(store, references, *, retain_history=True):
+@@ -798,7 +960,11 @@ def release_unheld_media(store, references, *, retain_history=True):
          found = store.admissions.unheld_media(references, after_id=last_id, retain_history=retain_history,
                                                media_root=str(root))
          identities = _held_file_identities(found.held, root)

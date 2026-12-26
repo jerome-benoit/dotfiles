@@ -381,6 +381,7 @@ pkgs.runCommand "check-hermes-agent"
         "agent/test_clip_replay.py": [
             "test_a_reencoded_clip_is_the_same_bytes_for_every_agent_and_leaves_with_its_last_copy",
             "test_inherited_shared_encode_is_reused_and_both_formats_leave_with_last_source",
+            "test_readable_inherited_encode_is_reused_when_rename_fails",
             "test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name",
             "test_an_encode_v1_1_1_left_beside_a_clip_goes_with_it_and_blocks_no_attachment",
         ],
@@ -396,6 +397,8 @@ pkgs.runCommand "check-hermes-agent"
             "test_second_interrupt_during_prune_cleanup_retains_committed_ids",
             "test_expired_prune_fence_survives_until_its_receipt_is_acknowledged",
             "test_prune_retries_linked_spillover_from_its_original",
+            "test_retired_video_candidate_survives_failed_encode_unlink",
+            "test_retired_video_candidate_with_nondirectory_parent_needs_no_retry",
             "test_release_unheld_media_reports_failure_when_identities_are_unavailable",
         ],
         "gateway/test_session_prune_cleanup.py": [
