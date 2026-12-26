@@ -14,7 +14,7 @@ index 2aed9190..136db31a 100644
      _config()
      db = storage_handle(tmp_path)
      epoch = db.runtime.begin_epoch(instance_id="owner")
-@@ -152,6 +153,51 @@ def test_a_reencoded_clip_is_the_same_bytes_for_every_agent_and_leaves_with_its_
+@@ -152,6 +153,66 @@ def test_a_reencoded_clip_is_the_same_bytes_for_every_agent_and_leaves_with_its_
      assert not list(native_inputs_root().iterdir())
  
  
@@ -42,6 +42,21 @@ index 2aed9190..136db31a 100644
 +    assert not kept.exists() and not inherited.exists()
 +
 +
++def test_inherited_encode_within_cap_leaves_larger_canonical_intact(chat, monkeypatch):
++    clip = chat.attach("limited.mov")
++    folder = Path(clip).parent
++    inherited = folder.parent / ".video-encodes" / (folder.name + ".mp4")
++    inherited.parent.mkdir()
++    inherited.write_bytes(b"small")
++    kept = folder.with_name(folder.name + ".sent.mp4")
++    kept.write_bytes(b"larger canonical")
++
++    monkeypatch.setattr(native_video, "_shrink", lambda *_args: pytest.fail("must reuse the inherited encode"))
++    assert native_video._mp4_within(clip, 5) == b"small"
++    assert kept.read_bytes() == b"larger canonical"
++    assert inherited.read_bytes() == b"small"
++
++
 +def test_readable_inherited_encode_is_reused_when_rename_fails(chat, monkeypatch):
 +    clip = chat.attach("legacy.mov")
 +    folder = Path(clip).parent
@@ -66,7 +81,7 @@ index 2aed9190..136db31a 100644
  def test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name(chat, encoder):
      """#175989: ``.sent.mp4`` was where the encode went."""
      clip, named = chat.attach("phone.mov"), chat.attach(".sent.mp4", sid="other")
-@@ -161,6 +207,11 @@ def test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name(c
+@@ -161,6 +222,11 @@ def test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name(c
      assert Path(named).read_bytes() == b"clip"
      encoder.drop("s", clip)
      assert Path(named).read_bytes() == b"clip"
@@ -305,7 +320,7 @@ index 872f7dd6..455474c2 100644
  from types import SimpleNamespace
  
  import pytest
-@@ -19,55 +23,213 @@ class _Maintenance:
+@@ -19,55 +23,306 @@ class _Maintenance:
              raise self._error
          return self._outcome
  
@@ -461,9 +476,9 @@ index 872f7dd6..455474c2 100644
 +
 +        monkeypatch.setattr(Path, "lstat", fail_source_stat)
 +        with pytest.raises(PermissionError, match="cannot inspect sources"):
-+            media.publish_kept_encode(kept, b"new")
++            media.publish_kept_encode(kept, b"new", 64)
 +    else:
-+        media.publish_kept_encode(kept, b"new")
++        media.publish_kept_encode(kept, b"new", 64)
 +
 +    assert not kept.exists()
 +    kept.write_bytes(b"shared")
@@ -480,8 +495,10 @@ index 872f7dd6..455474c2 100644
 +        assert candidate.exists() and kept.exists() and inherited.exists()
 +
 +
-+def test_native_video_sweep_keeps_live_publish_and_removes_abandoned_stages(monkeypatch, tmp_path):
++@pytest.mark.parametrize("outcome", ["published", "source-retired", "hard-stop"])
++def test_native_video_sweep_keeps_live_publish_and_removes_abandoned_stages(monkeypatch, tmp_path, outcome):
 +    import hashlib
++    import select
 +    import subprocess
 +    import sys
 +
@@ -505,40 +522,131 @@ index 872f7dd6..455474c2 100644
 +import os
 +import sys
 +from pathlib import Path
-+from types import SimpleNamespace
 +
 +from agent import media_input, native_video
-+from gateway import session_ingress_media as media
-+from hermes_constants import get_hermes_home
 +
-+root = media.native_inputs_root()
 +source = Path(sys.argv[1])
 +media_input._probe = lambda _: media_input._Probe(1, True, False)
 +native_video._shrink = lambda *_: b"encoded"
-+store = SimpleNamespace(scope=SimpleNamespace(profile_dir=get_hermes_home().resolve()))
++fsync = os.fsync
 +
-+def sweep_during_fsync(_fd):
-+    stage, = root.glob(".video-encode-*")
-+    os.utime(stage, (1, 1))
-+    assert media._sweep_unadmitted_media(store, 2, settled=()) == 2
-+    assert stage.is_dir()
-+    assert not media.kept_encode_path(source).exists()
-+    os._exit(79)
++def pause_at_fsync(fd):
++    fsync(fd)
++    print("staged", flush=True)
++    command = sys.stdin.readline()
++    if command == "stop\n":
++        os._exit(79)
++    assert command == "publish\n"
 +
-+os.fsync = sweep_during_fsync
-+native_video._mp4_within(str(source), 100_000)
++os.fsync = pause_at_fsync
++assert native_video._mp4_within(str(source), 100_000) == b"encoded"
 +"""
-+    proc = subprocess.run(
-+        [sys.executable, "-c", child, str(source)], timeout=20,
-+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
-+    )
-+    assert proc.returncode == 79
-+    assert not (root / ".tmp_abandoned.tmp").exists()
-+    assert not (legacy_folder / ".tmp_abandoned.tmp").exists()
 +    store = SimpleNamespace(scope=SimpleNamespace(profile_dir=tmp_path.resolve()))
-+    assert media._sweep_unadmitted_media(store, 2, settled=()) == 1
++    kept = media.kept_encode_path(source)
++    with subprocess.Popen(
++        [sys.executable, "-c", child, str(source)],
++        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
++        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
++    ) as proc:
++        try:
++            assert select.select([proc.stdout], [], [], 10)[0], "worker did not reach fsync"
++            assert proc.stdout.readline() == "staged\n"
++            stage, = root.glob(".video-encode-*")
++            os.utime(stage, (1, 1))
++            assert media._sweep_unadmitted_media(store, 2, settled=()) == 2
++            assert stage.is_dir() and not kept.exists()
++            assert not (root / ".tmp_abandoned.tmp").exists()
++            assert not (legacy_folder / ".tmp_abandoned.tmp").exists()
++            if outcome == "source-retired":
++                source.unlink()
++                folder.rmdir()
++            proc.communicate("stop\n" if outcome == "hard-stop" else "publish\n", timeout=10)
++            assert proc.returncode == (79 if outcome == "hard-stop" else 0)
++        finally:
++            if proc.poll() is None:
++                proc.kill()
++
++    assert media._sweep_unadmitted_media(store, 2, settled=()) == int(outcome == "hard-stop")
 +    assert not list(root.glob(".video-encode-*"))
-+    assert fresh.read_bytes() == b"recent" and source.read_bytes() == b"source"
++    assert fresh.read_bytes() == b"recent"
++    if outcome == "published":
++        assert kept.read_bytes() == b"encoded"
++    else:
++        assert not kept.exists()
++    if outcome == "source-retired":
++        assert not folder.exists()
++    else:
++        assert source.read_bytes() == b"source"
++
++
++def test_prune_keeps_shared_encode_and_legacy_attachment(monkeypatch, tmp_path):
++    from agent import media_input, native_video
++    from gateway import session_ingress_media as media
++    from persistence_assembly import open_persistence, profile_scope
++    from session_retention import collect_retired_media
++    from tests.fixtures.storage_seed import seed_messages, seed_session
++
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    originals = [tmp_path / name for name in ("clip.mov", ".sent.mp4")]
++    for original in originals:
++        original.write_bytes(b"original video bytes")
++    references = media.capture_native_media(originals)
++    source, named = (Path(ref["path"]) for ref in references)
++    monkeypatch.setattr(media_input, "_probe", lambda _: media_input._Probe(1, True, False))
++    monkeypatch.setattr(native_video, "_shrink", lambda *_: b"encoded")
++    assert native_video._mp4_within(str(source), 64) == b"encoded"
++    kept = media.kept_encode_path(source)
++
++    with open_persistence(profile_scope(home=tmp_path)) as store:
++        for sid, path in (("clip", source), ("legacy", named)):
++            seed_session(store, sid, "telegram")
++            seed_messages(store, sid, {"role": "user", "content": f"It is saved at: {path}"})
++
++        store.admissions.record_retired_media(references)
++        assert not collect_retired_media(store, tmp_path)
++        assert source.read_bytes() == named.read_bytes() == b"original video bytes"
++        assert kept.read_bytes() == b"encoded"
++
++        assert store.sessions.delete("clip", media_root=str(media.native_inputs_root())) == ("clip",)
++        assert not collect_retired_media(store, tmp_path)
++        assert not source.exists()
++        assert named.read_bytes() == b"original video bytes"
++        assert kept.read_bytes() == b"encoded"
++
++        assert store.sessions.delete("legacy", media_root=str(media.native_inputs_root())) == ("legacy",)
++        assert not collect_retired_media(store, tmp_path)
++        assert not named.exists()
++        assert not kept.exists()
++        assert not store.admissions.retired_candidates("media")
++
++
++def test_last_source_retirement_ignores_optional_encode_removed_during_hash(monkeypatch, tmp_path):
++    from gateway import session_ingress_media as media
++
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    original = tmp_path / "clip.mov"
++    original.write_bytes(b"source")
++    (reference,) = media.capture_native_media([original])
++    source = Path(reference["path"])
++    misplaced = source.with_name(".sent.mp4")
++    misplaced.write_bytes(b"old encode")
++    kept = media._encode_beside(source.parent)
++    kept.write_bytes(b"canonical encode")
++    sha256 = media._sha256
++    vanished = []
++
++    def disappear(path):
++        if path == misplaced:
++            misplaced.unlink()
++            vanished.append(path)
++        return sha256(path)
++
++    monkeypatch.setattr(media, "_sha256", disappear)
++    failures = []
++    assert media._unlink_unheld([reference], set(), set(), set(), lambda: failures.append(True)) == 1
++    assert vanished == [misplaced]
++    assert not failures
++    assert not source.exists() and not kept.exists()
 +
 diff --git i/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py w/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
 index 28632a12..2508752a 100644
