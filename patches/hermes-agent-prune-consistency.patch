@@ -4,7 +4,7 @@
 # upstream: https://github.com/NousResearch/hermes-agent/issues/165053 tracks failed transcript cleanup that is not retried.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/167631 and https://github.com/NousResearch/hermes-agent/pull/167936 track incomplete pruning reported as success.
 # upstream: https://github.com/NousResearch/hermes-agent/commit/a52207f55327722bed3d8465ae25164494693035 separates shared encodes from attachments; https://github.com/NousResearch/hermes-agent/issues/175989 tracks the attachment collision.
-# removal: remove when all prune paths preserve conversations and retry incomplete deletion, transcript cleanup and retired-media collection without waiting for unrelated maintenance.
+# removal: remove when all prune paths preserve conversations and retry incomplete deletion, transcript cleanup and retired-media collection without unrelated maintenance, and upstream safely migrates encodes to separate storage and preserves ownership of active publication stages.
 diff --git i/agent/native_video.py w/agent/native_video.py
 index 06c58509..8db0204a 100644
 --- i/agent/native_video.py
@@ -119,10 +119,10 @@ index 045a305f..325beeef 100644
      """May the persist override replace ``content``? A plain-text override must not replace native image/audio
      blocks (a list override is the clean multimodal payload and does), nor a message MERGED with a compaction
 diff --git i/gateway/session_ingress_media.py w/gateway/session_ingress_media.py
-index 1e87f246..21cca5ef 100644
+index 1e87f24..a16c52d 100644
 --- i/gateway/session_ingress_media.py
 +++ w/gateway/session_ingress_media.py
-@@ -6,7 +6,7 @@ and upload limits. Its flat age-based cleanup skips this retained subdirectory:
+@@ -6,7 +6,7 @@ native bytes are released by ``release_admission_media`` once their row is
  terminal and no live native input or retained API image context still holds them.
  """
  from collections import Counter
@@ -162,26 +162,118 @@ index 1e87f246..21cca5ef 100644
      return None
  
  
-@@ -477,8 +485,8 @@ def capture_native_media(paths):
+@@ -468,28 +476,39 @@ def capture_native_media(paths):
+     # Only private snapshots belong exclusively to this batch. Published aliases
+     # can be reused by another capture before either admission is committed.
+     staged = []
++    prepared = []
+     try:
+         for value in paths:
+-            _capture_file(Path(value), limit, total, references, staged)
++            prepared.append(_capture_file(Path(value), limit, total, references, staged))
+             total = sum(reference['size'] for reference in references)
+-        for temporary, reference in zip(staged, references):
++        for temporary, reference, inspection in zip(staged, references, prepared):
+             target = Path(reference['path'])
              root = target.parent.parent
-             if target.parent.resolve() != target.parent:
-                 raise AuthorityRefusal('invalid_params')
+-            if target.parent.resolve() != target.parent:
+-                raise AuthorityRefusal('invalid_params')
 -            make_user_dir(native_inputs_store() / target.parent.name, mode=0o700, exist_ok=True)
-             with _lease_lock:
-+                make_user_dir(native_inputs_store() / target.parent.name, mode=0o700, exist_ok=True)
-                 scope = _lease_scope.get()
-                 if scope is not None:
-                     scope.append(str(target))
-@@ -528,7 +536,7 @@ def _capture_file(path, limit, total, references, staged):
+-            with _lease_lock:
+-                scope = _lease_scope.get()
+-                if scope is not None:
+-                    scope.append(str(target))
+-                    _leases[str(target)] += 1
+-                _touch(str(target))
+-                if target.exists() or target.is_symlink():
+-                    restore_native_media([reference])
+-                    os.utime(target)  # a fresh capture restarts the retention age (sweep_settled_media)
+-                else:
+-                    os.replace(temporary, target)
+-                short_media_path(target, publish=True)
++            while True:
++                version, reuse, misplaced = inspection
++                with _lease_lock:
++                    if target.parent.resolve() != target.parent:
++                        raise AuthorityRefusal('invalid_params')
++                    if _capture_target_version(target) == version:
++                        make_user_dir(native_inputs_store() / target.parent.name, mode=0o700, exist_ok=True)
++                        if misplaced is not None:
++                            legacy = target.with_name(_KEPT_ENCODE_SUFFIX)
++                            with suppress(OSError):
++                                if _misplaced_encode_identity(legacy) == misplaced:
++                                    legacy.unlink(missing_ok=True)
++                        scope = _lease_scope.get()
++                        if scope is not None:
++                            scope.append(str(target))
++                            _leases[str(target)] += 1
++                        _touch(str(target))
++                        if reuse:
++                            os.utime(target)  # a fresh capture restarts the retention age (sweep_settled_media)
++                        else:
++                            os.replace(temporary, target)
++                        short_media_path(target, publish=True)
++                        break
++                # A peer changed this target since staging. Inspect the new version without blocking leases.
++                inspection = _prepare_capture_target(target, reference)
+             for directory in (target.parent, root, root.parent, root.parent.parent, root.parent.parent.parent):
+                 fsync_directory(directory)
+     finally:
+@@ -527,12 +546,48 @@ def _capture_file(path, limit, total, references, staged):
+         target = root / digest.hexdigest() / path.name
          if target.parent.resolve() != target.parent:
              raise AuthorityRefusal('invalid_params')
-         reference = {'path': str(target), 'sha256': digest.hexdigest(), 'size': size}
+-        reference = {'path': str(target), 'sha256': digest.hexdigest(), 'size': size}
 -        with _lease_lock:
-+        with suppress(OSError, ValueError), _lease_lock:
-             _drop_misplaced_encode(target.parent)
-         if target.exists() or target.is_symlink():
-             restore_native_media([reference])
-@@ -669,22 +677,21 @@ def _sweep_unadmitted_media(store, cutoff, *, settled):
+-            _drop_misplaced_encode(target.parent)
+-        if target.exists() or target.is_symlink():
+-            restore_native_media([reference])
++        reference = {'path': str(target), 'sha256': target.parent.name, 'size': size}
++        inspection = _prepare_capture_target(target, reference)
+         references.append(reference)
++        return inspection
++
++
++def _capture_target_version(target):
++    try:
++        info = target.lstat()
++        if not stat.S_ISREG(info.st_mode):
++            raise ValueError('native media must be a regular file')
++        return _file_version(info)
++    except FileNotFoundError:
++        return None
++    except (OSError, ValueError) as exc:
++        raise AuthorityRefusal('storage_unavailable') from exc
++
++
++def _prepare_capture_target(target, reference):
++    """Classify existing bytes before taking the publication lock."""
++    misplaced = None
++    if target.name != _KEPT_ENCODE_SUFFIX:
++        legacy = target.with_name(_KEPT_ENCODE_SUFFIX)
++        with suppress(OSError, ValueError):
++            if (version := _misplaced_encode_identity(legacy)) is not None and (
++                    version[2] != reference['size'] or _sha256(legacy) != reference['sha256']):
++                misplaced = version
++    version = _capture_target_version(target)
++    if version is not None:
++        try:
++            if version[2] == reference['size'] and _sha256(target) == reference['sha256']:
++                return version, True, misplaced
++            # v1.1.1 wrote its encode where an attachment could go. A verified mismatched encode
++            # can be replaced by the real attachment; no other existing attachment can.
++            if target.name == _KEPT_ENCODE_SUFFIX:
++                return version, False, None
++            raise ValueError('changed media size' if version[2] != reference['size'] else 'changed media bytes')
++        except FileNotFoundError:
++            pass
++        except (OSError, ValueError) as exc:
++            raise AuthorityRefusal('storage_unavailable') from exc
++    return None, False, misplaced
+ 
+ 
+ def validate_media_batch_size(sizes):
+@@ -669,22 +724,21 @@ def _sweep_unadmitted_media(store, cutoff, *, settled):
          # Compare before enumeration: resolving first would silently adopt another profile's tree.
          if root.resolve() != root:
              return 0
@@ -216,7 +308,7 @@ index 1e87f246..21cca5ef 100644
  
  
  def collect_unheld_api_images(store):
-@@ -715,9 +722,76 @@ def collect_unheld_api_images(store):
+@@ -715,9 +769,76 @@ def collect_unheld_api_images(store):
          return 0
  
  
@@ -274,7 +366,7 @@ index 1e87f246..21cca5ef 100644
 +        for path in root.glob('*' + _KEPT_ENCODE_SUFFIX):
 +            digest = path.name.removesuffix(_KEPT_ENCODE_SUFFIX)
 +            with suppress(OSError):
-+                if _SHA256_NAME.fullmatch(digest) and not _has_encode_source(root / digest, defer_ambiguous=True):
++                if _SHA256_NAME.fullmatch(digest) and not _has_possible_encode_source(root / digest):
 +                    path.unlink()
 +                    released += 1
 +        folder = root / _KEPT_ENCODE_DIR
@@ -289,17 +381,24 @@ index 1e87f246..21cca5ef 100644
 +                with suppress(OSError):
 +                    info = path.lstat()
 +                    if (stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff
-+                            and not _has_encode_source(root / path.stem, defer_ambiguous=True)):
++                            and not _has_possible_encode_source(root / path.stem)):
 +                        path.unlink()
 +                        released += 1
 +    return released
  
  
  _KEPT_ENCODE_SUFFIX = '.sent.mp4'
-@@ -727,13 +801,45 @@ def _encode_beside(folder):
+@@ -727,13 +848,47 @@ def _encode_beside(folder):
      return folder.with_name(folder.name + _KEPT_ENCODE_SUFFIX)
  
  
+-def _drop_misplaced_encode(folder):
+-    """v1.1.1 kept the encode inside the digest folder, under a name an attachment can have. Bytes that are not
+-    the folder's are that encode. The caller holds ``_lease_lock``, so no capture publishes in between."""
+-    encode = folder / _KEPT_ENCODE_SUFFIX
+-    with suppress(OSError, ValueError):
+-        if encode.is_file() and _sha256(encode) != folder.name:
+-            encode.unlink()
 +def _is_encode_directory(path):
 +    try:
 +        return stat.S_ISDIR(path.lstat().st_mode)
@@ -311,48 +410,49 @@ index 1e87f246..21cca5ef 100644
 +    return folder.parent / _KEPT_ENCODE_DIR / (folder.name + '.mp4')
 +
 +
-+def _has_encode_source(folder, *, excluding=None, defer_ambiguous=False):
-+    """Whether a retained source remains. Inspection failures propagate rather than imply absence."""
-+    # Do not follow symlinks when deciding whether a retained source exists.
++def _encode_sources(folder, *, excluding=None):
++    """Find an unambiguous source or the version of a possible legacy attachment."""
 +    if not _is_encode_directory(folder):
-+        return False
++        return False, None
++    legacy = None
 +    with os.scandir(folder) as entries:
 +        for entry in entries:
 +            if entry.name == excluding:
 +                continue
 +            try:
 +                info = entry.stat(follow_symlinks=False)
-+                if (stat.S_ISREG(info.st_mode) and info.st_size
-+                        and (entry.name != _KEPT_ENCODE_SUFFIX or defer_ambiguous
-+                             or _sha256(Path(entry.path)) == folder.name)):
-+                    return True
++                if stat.S_ISREG(info.st_mode) and info.st_size:
++                    if entry.name != _KEPT_ENCODE_SUFFIX:
++                        return True, None
++                    legacy = _file_version(info)
 +            except FileNotFoundError:
 +                continue
++    return False, legacy
++
++
++def _has_possible_encode_source(folder, *, excluding=None):
++    found, legacy = _encode_sources(folder, excluding=excluding)
++    return found or legacy is not None
++
++
++def _legacy_source_matches(folder, version):
++    if version is not None:
++        with suppress(FileNotFoundError):
++            return _sha256(folder / _KEPT_ENCODE_SUFFIX) == folder.name
 +    return False
-+
-+
- def _drop_misplaced_encode(folder):
-     """v1.1.1 kept the encode inside the digest folder, under a name an attachment can have. Bytes that are not
-     the folder's are that encode. The caller holds ``_lease_lock``, so no capture publishes in between."""
-     encode = folder / _KEPT_ENCODE_SUFFIX
--    with suppress(OSError, ValueError):
--        if encode.is_file() and _sha256(encode) != folder.name:
--            encode.unlink()
-+    with suppress(FileNotFoundError):
-+        info = encode.lstat()
-+        if stat.S_ISREG(info.st_mode) and _sha256(encode) != folder.name:
-+            encode.unlink(missing_ok=True)
  
  
  def kept_encode_path(path):
-@@ -741,37 +847,141 @@ def kept_encode_path(path):
+@@ -741,37 +896,148 @@ def kept_encode_path(path):
      any name can be an attachment's. Every retained name of these bytes shares it, and ``_unlink_unheld`` removes
      it with the last one. *path* may be the short name; ``None`` for a file this store does not hold."""
      folder = native_inputs_root() / _sha256(path.resolve())
 -    return _encode_beside(folder) if folder.is_dir() else None
-+    return _encode_beside(folder) if _has_encode_source(folder) else None
-+
-+
++    found, legacy = _encode_sources(folder)
++    return _encode_beside(folder) if found or _legacy_source_matches(folder, legacy) else None
+ 
+ 
+-def _unlink_unheld(references, held, identities, touched):
 +def _read_encode_bytes(source, cap):
 +    if 0 < os.fstat(source.fileno()).st_size <= cap:
 +        data = source.read(cap + 1)
@@ -386,9 +486,8 @@ index 1e87f246..21cca5ef 100644
 +            return cached
 +    # A peer may have moved the inherited encode after the first canonical lookup.
 +    return _read_encode(kept, cap)
- 
- 
--def _unlink_unheld(references, held, identities, touched):
++
++
 +def publish_kept_encode(kept, data, cap):
 +    """Stage beside the destination for an atomic publish; an idle sweep cannot remove a live stage."""
 +    from hermes_constants_scratch import owned_scratch_directory
@@ -400,8 +499,11 @@ index 1e87f246..21cca5ef 100644
 +            output.write(data)
 +            output.flush()
 +            os.fsync(output.fileno())
++        _, legacy = _encode_sources(folder)
++        verified = legacy if _legacy_source_matches(folder, legacy) else None
 +        with _lease_lock:
-+            if not _has_encode_source(folder):
++            found, current = _encode_sources(folder)
++            if not found and (verified is None or current != verified):
 +                return data
 +            cached = None
 +            with suppress(OSError, ValueError):
@@ -418,12 +520,15 @@ index 1e87f246..21cca5ef 100644
 +    return data
 +
 +
++def _file_version(info):
++    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
++
++
 +def _misplaced_encode_identity(path):
 +    with suppress(FileNotFoundError):
 +        info = path.lstat()
 +        if stat.S_ISREG(info.st_mode):
-+            return (info.st_dev, info.st_ino, info.st_size,
-+                    info.st_mtime_ns, info.st_ctime_ns)
++            return _file_version(info)
 +    return None
 +
 +
@@ -463,7 +568,7 @@ index 1e87f246..21cca5ef 100644
 +                        raise OSError('legacy encode changed during retirement')
 +                    if hashes[identity] != path.parent.name:
 +                        misplaced.unlink(missing_ok=True)
-+                last_source = not _has_encode_source(path.parent, excluding=path.name, defer_ambiguous=True)
++                last_source = not _has_possible_encode_source(path.parent, excluding=path.name)
 +                # Remove encodes before the last source so failure leaves a retry anchor.
 +                if last_source:
 +                    inherited = _inherited_encode(path.parent)
@@ -496,7 +601,7 @@ index 1e87f246..21cca5ef 100644
      """Delete unowned references, preserving accepted admission and retained transcript owners.
  
      The history owner check is one read-snapshot pass over messages, outside the write lock; under
-@@ -780,9 +990,10 @@ def release_unheld_media(store, references, *, retain_history=True):
+@@ -780,9 +1046,10 @@ def release_unheld_media(store, references, *, retain_history=True):
      lock) or from a copied row (branch/compress insert, caught by the range). *store* is a storage
      interface handle: the held set is computed under its writer and the unlinks follow its commit,
      skipping every path a capture published, reused or ended a lease on since the release began: an
@@ -509,7 +614,7 @@ index 1e87f246..21cca5ef 100644
      if not references:
          return 0
      touched = set()
-@@ -798,7 +1009,11 @@ def release_unheld_media(store, references, *, retain_history=True):
+@@ -798,7 +1065,11 @@ def release_unheld_media(store, references, *, retain_history=True):
          found = store.admissions.unheld_media(references, after_id=last_id, retain_history=retain_history,
                                                media_root=str(root))
          identities = _held_file_identities(found.held, root)

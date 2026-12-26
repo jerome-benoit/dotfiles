@@ -153,9 +153,10 @@ index 2aed9190..136db31a 100644
  
  def test_an_encode_v1_1_1_left_beside_a_clip_goes_with_it_and_blocks_no_attachment(chat, encoder, tmp_path):
 diff --git i/tests/gateway/test_unadmitted_media_retention.py w/tests/gateway/test_unadmitted_media_retention.py
+index 454b456..55fc263 100644
 --- i/tests/gateway/test_unadmitted_media_retention.py
 +++ w/tests/gateway/test_unadmitted_media_retention.py
-@@ -132,30 +132,87 @@ def test_collecting_an_encode_never_takes_the_one_a_new_capture_uses(home, monkeyp
+@@ -132,30 +132,147 @@ def test_collecting_an_encode_never_takes_the_one_a_new_capture_uses(home, monke
              encode.write_bytes(b'new')
  
          arrival = threading.Thread(target=attach_again)
@@ -165,19 +166,14 @@ diff --git i/tests/gateway/test_unadmitted_media_retention.py w/tests/gateway/te
 +        lock = media_module._lease_lock
 +        contended = []
 +        capture_file = media_module._capture_file
-+
-+        def pause_before_publish(*args):
-+            capture_file(*args)
-+            staged.set()
-+            assert publish.wait(5), "collector did not reach the race point"
  
 -        def arrive_after(real):
--            def call(path, *args, **kwargs):
--                result = real(path, *args, **kwargs)
--                if path == folder and arrival.ident is None:
--                    arrival.start()
--                    arrival.join(1)  # runs to the end unless the collector holds it off
--                return result
++        def pause_before_publish(*args):
++            inspection = capture_file(*args)
++            staged.set()
++            assert publish.wait(5), "collector did not reach the race point"
++            return inspection
++
 +        class CaptureBarrier:
 +            def __enter__(self):
 +                if threading.current_thread() is arrival and staged.is_set() and not reached_lock.is_set():
@@ -189,16 +185,28 @@ diff --git i/tests/gateway/test_unadmitted_media_retention.py w/tests/gateway/te
 +                lock.release()
 +
 +        def meet_capture(real):
-+            def call(path, *args, **kwargs):
+             def call(path, *args, **kwargs):
+-                result = real(path, *args, **kwargs)
+-                if path == folder and arrival.ident is None:
+-                    arrival.start()
+-                    arrival.join(1)  # runs to the end unless the collector holds it off
+-                return result
 +                if path == folder and threading.current_thread() is not arrival and not publish.is_set():
 +                    publish.set()
 +                    assert reached_lock.wait(5), "capture did not reach the lease lock"
 +                return real(path, *args, **kwargs)
              return call
  
+-        if collector == 'release':
+-            monkeypatch.setattr(Path, 'rmdir', arrive_after(Path.rmdir))
+-            media_module.release_unheld_media(db, [reference])
+-        else:
 +        if collector == 'sweep':
-+            clip.unlink()
-+            folder.rmdir()
+             clip.unlink()
+             folder.rmdir()
+-            monkeypatch.setattr(Path, 'exists', arrive_after(Path.exists))
+-            media_module._sweep_unadmitted_media(db, time.time() - 60, settled=set())
+-        arrival.join()
 +        monkeypatch.setattr(media_module, '_lease_lock', CaptureBarrier())
 +        monkeypatch.setattr(media_module, '_capture_file', pause_before_publish)
 +        arrival.start()
@@ -214,15 +222,6 @@ diff --git i/tests/gateway/test_unadmitted_media_retention.py w/tests/gateway/te
 +        finally:
 +            publish.set()
 +            arrival.join(5)
--        if collector == 'release':
--            monkeypatch.setattr(Path, 'rmdir', arrive_after(Path.rmdir))
--            media_module.release_unheld_media(db, [reference])
--        else:
--            clip.unlink()
--            folder.rmdir()
--            monkeypatch.setattr(Path, 'exists', arrive_after(Path.exists))
--            media_module._sweep_unadmitted_media(db, time.time() - 60, settled=set())
--        arrival.join()
 +        assert not arrival.is_alive()
 +        assert contended == [True]
          assert clip.read_bytes() == b'clip' and encode.read_bytes() == b'new'
@@ -230,6 +229,65 @@ diff --git i/tests/gateway/test_unadmitted_media_retention.py w/tests/gateway/te
          db.close()
  
  
++@pytest.mark.parametrize('name', ['clip.mov', '.sent.mp4'])
++def test_capture_hashes_legacy_only_outside_the_lease_lock(home, monkeypatch, name):
++    original = home / 'clip.mov'
++    original.write_bytes(b'clip')
++    (first,) = capture_native_media([original])
++    source = Path(first['path'])
++    legacy = source.with_name('.sent.mp4')
++    legacy.write_bytes(b'old!')
++    upload = home / name
++    upload.write_bytes(b'clip')
++    file_digest = media_module.hashlib.file_digest
++    hashes = []
++
++    def hash_unlocked(stream, digest):
++        assert not media_module._lease_lock.locked()
++        hashes.append(os.fstat(stream.fileno()).st_ino)
++        return file_digest(stream, digest)
++
++    monkeypatch.setattr(media_module.hashlib, 'file_digest', hash_unlocked)
++    old_encode = legacy.stat().st_ino
++    (captured,) = capture_native_media([upload])
++    target = Path(captured['path'])
++    assert old_encode in hashes
++    assert target.read_bytes() == source.read_bytes() == b'clip'
++    assert legacy.exists() == (target == legacy)
++
++    inode = target.stat().st_ino
++    assert capture_native_media([upload]) == [captured]
++    assert target.stat().st_ino == inode
++    assert target.read_bytes() == b'clip'
++
++
++@pytest.mark.parametrize('name', ['clip.mov', '.sent.mp4'])
++def test_capture_preserves_legacy_attachment_replacing_an_old_encode(home, monkeypatch, name):
++    original = home / 'clip.mov'
++    original.write_bytes(b'clip')
++    (first,) = capture_native_media([original])
++    legacy = Path(first['path']).with_name('.sent.mp4')
++    legacy.write_bytes(b'old!')
++    upload = home / name
++    upload.write_bytes(b'clip')
++    replacement = legacy.with_name('replacement')
++    replacement.write_bytes(b'clip')
++    inode = replacement.stat().st_ino
++    sha256 = media_module._sha256
++
++    def replace_after_hash(path):
++        digest = sha256(path)
++        if path == legacy and replacement.exists():
++            replacement.replace(legacy)
++        return digest
++
++    monkeypatch.setattr(media_module, '_sha256', replace_after_hash)
++    (captured,) = capture_native_media([upload])
++    assert Path(captured['path']).read_bytes() == b'clip'
++    assert legacy.read_bytes() == b'clip'
++    assert legacy.stat().st_ino == inode
++
++
 +def test_retiring_twins_hashes_a_legacy_attachment_once_outside_the_lock(home, monkeypatch):
 +    originals = [home / name for name in ('one.mov', 'two.mov', '.sent.mp4')]
 +    for original in originals:
@@ -472,7 +530,7 @@ index 95c66bff..71992cfa 100644
      store = backend.open(scope_a)
      spill = tmp_path / "cache" / "spillover"
 diff --git i/tests/gateway/test_session_prune_cleanup.py w/tests/gateway/test_session_prune_cleanup.py
-index 872f7dd6..455474c2 100644
+index 872f7dd..211f3e6 100644
 --- i/tests/gateway/test_session_prune_cleanup.py
 +++ w/tests/gateway/test_session_prune_cleanup.py
 @@ -3,6 +3,10 @@ even when the post-delete cleanup raises, and still runs that cleanup when nothi
@@ -486,7 +544,7 @@ index 872f7dd6..455474c2 100644
  from types import SimpleNamespace
  
  import pytest
-@@ -19,55 +23,317 @@ class _Maintenance:
+@@ -19,55 +23,381 @@ class _Maintenance:
              raise self._error
          return self._outcome
  
@@ -670,6 +728,70 @@ index 872f7dd6..455474c2 100644
 +        assert media._unlink_unheld([reference], set(), set(), set(), lambda: failures.append(True)) == 0
 +        assert failures == [True]
 +        assert candidate.exists() and kept.exists() and inherited.exists()
++
++
++@pytest.mark.parametrize("replacement", [False, True], ids=["stable", "changed"])
++def test_encode_publish_verifies_legacy_source_outside_the_lock(monkeypatch, tmp_path, replacement):
++    import hashlib
++
++    from gateway import session_ingress_media as media
++
++    folder = tmp_path / hashlib.sha256(b"clip").hexdigest()
++    folder.mkdir()
++    attachment = folder / ".sent.mp4"
++    attachment.write_bytes(b"clip")
++    changed = tmp_path / "replacement"
++    changed.write_bytes(b"old!")
++    kept = media._encode_beside(folder)
++    sha256 = media._sha256
++    hashes = []
++
++    def hash_unlocked(path):
++        assert not media._lease_lock.locked()
++        hashes.append(path)
++        digest = sha256(path)
++        if replacement:
++            changed.replace(attachment)
++        return digest
++
++    monkeypatch.setattr(media, "_sha256", hash_unlocked)
++    assert media.publish_kept_encode(kept, b"encoded", 64) == b"encoded"
++    assert hashes == [attachment]
++    if replacement:
++        assert not kept.exists()
++        assert attachment.read_bytes() == b"old!"
++    else:
++        assert kept.read_bytes() == b"encoded"
++        assert attachment.read_bytes() == b"clip"
++
++
++def test_video_sweep_does_not_follow_cache_or_stage_directory_aliases(monkeypatch, tmp_path):
++    from gateway import session_ingress_media as media
++
++    home = tmp_path / "profile"
++    monkeypatch.setenv("HERMES_HOME", str(home))
++    root = media.native_inputs_root()
++    root.mkdir(parents=True)
++    outside_cache = tmp_path / "outside-cache"
++    outside_cache.mkdir()
++    outside_stage = tmp_path / "outside-stage"
++    outside_stage.mkdir()
++    cache = root / ".video-encodes"
++    stage = root / ".video-encode-alias"
++    cache.symlink_to(outside_cache, target_is_directory=True)
++    stage.symlink_to(outside_stage, target_is_directory=True)
++    inherited = outside_cache / ("a" * 64 + ".mp4")
++    temporary = outside_cache / ".tmp_abandoned.tmp"
++    staged = outside_stage / "clip.mp4"
++    for path in (inherited, temporary, staged):
++        path.write_bytes(b"fixture")
++        os.utime(path, (1, 1))
++    os.utime(outside_stage, (1, 1))
++
++    store = SimpleNamespace(scope=SimpleNamespace(profile_dir=home.resolve()))
++    assert media._sweep_unadmitted_media(store, 2, settled=()) == 0
++    assert cache.is_symlink() and stage.is_symlink()
++    assert inherited.read_bytes() == temporary.read_bytes() == staged.read_bytes() == b"fixture"
 +
 +
 +@pytest.mark.parametrize("outcome", ["published", "source-retired", "hard-stop"])

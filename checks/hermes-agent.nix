@@ -411,13 +411,17 @@ pkgs.runCommand "check-hermes-agent"
             "test_a_prune_that_deleted_nothing_still_collects_retired_media",
             "test_video_scratch_survives_live_prune_then_cleans_up",
             "test_native_video_sweep_keeps_live_publish_and_removes_abandoned_stages",
+            "test_video_sweep_does_not_follow_cache_or_stage_directory_aliases",
             "test_encode_publish_and_sweep_require_known_source_state",
+            "test_encode_publish_verifies_legacy_source_outside_the_lock",
             "test_prune_keeps_shared_encode_and_legacy_attachment",
             "test_last_source_retirement_ignores_optional_encode_removed_during_hash",
         ],
         "gateway/test_unadmitted_media_retention.py": [
             "test_collecting_an_encode_never_takes_the_one_a_new_capture_uses[release]",
             "test_collecting_an_encode_never_takes_the_one_a_new_capture_uses[sweep]",
+            "test_capture_hashes_legacy_only_outside_the_lease_lock",
+            "test_capture_preserves_legacy_attachment_replacing_an_old_encode",
             "test_retiring_twins_hashes_a_legacy_attachment_once_outside_the_lock",
         ],
         "persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py": [
