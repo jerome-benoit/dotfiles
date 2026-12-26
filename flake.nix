@@ -183,9 +183,8 @@
         );
       };
 
-      # Backport Nixpkgs #607300: relax Poetry's findpython bound so it can
-      # use the pinned Nixpkgs findpython 0.9.0.
-      # Remove when the pinned Nixpkgs includes the fix or Poetry accepts 0.9.0.
+      # Poetry rejects the selected findpython version (Nixpkgs #607300).
+      # Remove when the pinned Poetry recipe accepts it.
       poetryOverlay = _: prev: {
         poetry = prev.poetry.overridePythonAttrs (old: {
           pythonRelaxDeps = old.pythonRelaxDeps ++ [ "findpython" ];

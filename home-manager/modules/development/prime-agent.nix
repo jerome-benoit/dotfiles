@@ -23,7 +23,7 @@ let
   version = pins.version;
   src = pins.src;
 
-  # Keep Python 3.12: functions restored from existing dill snapshots can crash on Python 3.13.
+  # Preserve compatibility with existing dill kernel snapshots.
   py = pkgs.python312.override (_: {
     self = py;
     packageOverrides = _final: prev: {
