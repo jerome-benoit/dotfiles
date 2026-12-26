@@ -383,6 +383,9 @@ pkgs.runCommand "check-hermes-agent"
             "test_inherited_shared_encode_is_reused_and_both_formats_leave_with_last_source",
             "test_readable_inherited_encode_is_reused_when_rename_fails",
             "test_inherited_encode_within_cap_leaves_larger_canonical_intact",
+            "test_repeated_tight_caps_reuse_the_smaller_canonical_encode",
+            "test_concurrent_migration_reuses_the_canonical_encode",
+            "test_concurrent_fitting_publish_wins_over_the_local_encode",
             "test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name",
             "test_an_encode_v1_1_1_left_beside_a_clip_goes_with_it_and_blocks_no_attachment",
         ],
@@ -411,6 +414,10 @@ pkgs.runCommand "check-hermes-agent"
             "test_encode_publish_and_sweep_require_known_source_state",
             "test_prune_keeps_shared_encode_and_legacy_attachment",
             "test_last_source_retirement_ignores_optional_encode_removed_during_hash",
+        ],
+        "gateway/test_unadmitted_media_retention.py": [
+            "test_collecting_an_encode_never_takes_the_one_a_new_capture_uses[release]",
+            "test_collecting_an_encode_never_takes_the_one_a_new_capture_uses[sweep]",
         ],
         "persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py": [
             "test_ghost_sweep_keeps_the_reset_ancestor_of_a_kept_compression_segment",

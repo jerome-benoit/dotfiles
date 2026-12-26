@@ -192,12 +192,24 @@
         });
       };
 
+      # Backport Nixpkgs commit 9d661538: Renovate's runtime Node.js now
+      # matches pnpm's Node.js and must not be excluded from its closure.
+      # Remove when the pinned Nixpkgs includes the fix.
+      renovateOverlay = _: prev: {
+        renovate = prev.renovate.overrideAttrs (old: {
+          disallowedRequisites = builtins.filter (
+            dep: dep != prev.pnpm_11.nodejs-slim
+          ) old.disallowedRequisites;
+        });
+      };
+
       baseOverlays = [
         unzipOverlay
         nixdOverlay
         otelFastapiOverlay
         podmanOverlay
         poetryOverlay
+        renovateOverlay
       ];
 
       unzipPkgs = nixpkgs.lib.mapAttrs (_: pkgs: pkgs.appendOverlays baseOverlays) nixpkgs.legacyPackages;

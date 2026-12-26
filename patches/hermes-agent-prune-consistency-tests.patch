@@ -14,7 +14,7 @@ index 2aed9190..136db31a 100644
      _config()
      db = storage_handle(tmp_path)
      epoch = db.runtime.begin_epoch(instance_id="owner")
-@@ -152,6 +153,66 @@ def test_a_reencoded_clip_is_the_same_bytes_for_every_agent_and_leaves_with_its_
+@@ -152,6 +153,125 @@ def test_a_reencoded_clip_is_the_same_bytes_for_every_agent_and_leaves_with_its_
      assert not list(native_inputs_root().iterdir())
  
  
@@ -57,6 +57,65 @@ index 2aed9190..136db31a 100644
 +    assert inherited.read_bytes() == b"small"
 +
 +
++def test_repeated_tight_caps_reuse_the_smaller_canonical_encode(chat, monkeypatch):
++    clip = chat.attach("limited.mov")
++    folder = Path(clip).parent
++    kept = folder.with_name(folder.name + ".sent.mp4")
++    kept.write_bytes(b"larger canonical")
++    calls = []
++
++    def shrink(_path, cap, *_args):
++        calls.append(cap)
++        return b"small"
++
++    monkeypatch.setattr(native_video, "_shrink", shrink)
++    for cap in (5, 5, 100):
++        assert native_video._mp4_within(clip, cap) == b"small"
++    assert calls == [5]
++    assert kept.read_bytes() == b"small"
++
++
++def test_concurrent_migration_reuses_the_canonical_encode(chat, monkeypatch):
++    from gateway import session_ingress_media as media
++
++    clip = chat.attach("migrating.mov")
++    folder = Path(clip).parent
++    kept = media._encode_beside(folder)
++    inherited = media._inherited_encode(folder)
++    inherited.parent.mkdir()
++    inherited.write_bytes(b"inherited")
++    read_encode = media._read_encode
++
++    def read_then_migrate(path, cap):
++        cached = read_encode(path, cap)
++        if path == kept:
++            assert cached is None
++            monkeypatch.setattr(media, "_read_encode", read_encode)
++            assert media.read_kept_encode(kept, cap) == b"inherited"
++        return cached
++
++    monkeypatch.setattr(media, "_read_encode", read_then_migrate)
++    monkeypatch.setattr(native_video, "_shrink", lambda *_args: pytest.fail("the peer migrated the encode"))
++    assert native_video._mp4_within(clip, 100) == b"inherited"
++    assert kept.read_bytes() == b"inherited"
++    assert not inherited.exists()
++
++
++def test_concurrent_fitting_publish_wins_over_the_local_encode(chat, monkeypatch):
++    from gateway import session_ingress_media as media
++
++    clip = chat.attach("publishing.mov")
++    kept = media.kept_encode_path(Path(clip))
++
++    def shrink(_path, cap, *_args):
++        media.publish_kept_encode(kept, b"peer encode", cap)
++        return b"local encode"
++
++    monkeypatch.setattr(native_video, "_shrink", shrink)
++    assert native_video._mp4_within(clip, 100) == b"peer encode"
++    assert kept.read_bytes() == b"peer encode"
++
++
 +def test_readable_inherited_encode_is_reused_when_rename_fails(chat, monkeypatch):
 +    clip = chat.attach("legacy.mov")
 +    folder = Path(clip).parent
@@ -81,7 +140,7 @@ index 2aed9190..136db31a 100644
  def test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name(chat, encoder):
      """#175989: ``.sent.mp4`` was where the encode went."""
      clip, named = chat.attach("phone.mov"), chat.attach(".sent.mp4", sid="other")
-@@ -161,6 +222,11 @@ def test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name(c
+@@ -161,6 +281,11 @@ def test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name(c
      assert Path(named).read_bytes() == b"clip"
      encoder.drop("s", clip)
      assert Path(named).read_bytes() == b"clip"
@@ -93,6 +152,34 @@ index 2aed9190..136db31a 100644
  
  
  def test_an_encode_v1_1_1_left_beside_a_clip_goes_with_it_and_blocks_no_attachment(chat, encoder, tmp_path):
+diff --git i/tests/gateway/test_unadmitted_media_retention.py w/tests/gateway/test_unadmitted_media_retention.py
+--- i/tests/gateway/test_unadmitted_media_retention.py
++++ w/tests/gateway/test_unadmitted_media_retention.py
+@@ -136,9 +136,10 @@ def test_collecting_an_encode_never_takes_the_one_a_new_capture_uses(home, monkeyp
+         def arrive_after(real):
+             def call(path, *args, **kwargs):
+-                result = real(path, *args, **kwargs)
+-                if path == folder and arrival.ident is None:
+-                    arrival.start()
+-                    arrival.join(1)  # runs to the end unless the collector holds it off
+-                return result
++                try:
++                    return real(path, *args, **kwargs)
++                finally:
++                    if path == folder and arrival.ident is None:
++                        arrival.start()
++                        arrival.join(1)  # runs to the end unless the collector holds it off
+             return call
+ 
+@@ -148,7 +149,7 @@ def test_collecting_an_encode_never_takes_the_one_a_new_capture_uses(home, monkeyp
+         else:
+             clip.unlink()
+             folder.rmdir()
+-            monkeypatch.setattr(Path, 'exists', arrive_after(Path.exists))
++            monkeypatch.setattr(Path, 'lstat', arrive_after(Path.lstat))
+             media_module._sweep_unadmitted_media(db, time.time() - 60, settled=set())
+         arrival.join()
+         assert clip.read_bytes() == b'clip' and encode.read_bytes() == b'new'
 diff --git i/tests/agent/test_run_agent.py w/tests/agent/test_run_agent.py
 index 4d382c6d..f3070377 100644
 --- i/tests/agent/test_run_agent.py
@@ -320,7 +407,7 @@ index 872f7dd6..455474c2 100644
  from types import SimpleNamespace
  
  import pytest
-@@ -19,55 +23,306 @@ class _Maintenance:
+@@ -19,55 +23,317 @@ class _Maintenance:
              raise self._error
          return self._outcome
  
@@ -485,8 +572,19 @@ index 872f7dd6..455474c2 100644
 +    inherited.write_bytes(b"inherited")
 +    os.utime(inherited, (1, 1))
 +
-+    assert media._sweep_kept_encodes(tmp_path, 2) == (0 if directory == "unknown" else 2)
-+    assert kept.exists() == inherited.exists() == (directory == "unknown")
++    def unexpected_hash(_path):
++        pytest.fail("encode sweep must not hash an attachment under the capture lock")
++
++    with monkeypatch.context() as sweep:
++        sweep.setattr(media, "_sha256", unexpected_hash)
++        deferred = directory in ("misplaced", "unknown")
++        assert media._sweep_kept_encodes(tmp_path, 2) == (0 if deferred else 2)
++    assert kept.exists() == inherited.exists() == deferred
++    if directory == "misplaced":
++        candidate = folder / ".sent.mp4"
++        reference = {"path": str(candidate), "sha256": folder.name}
++        assert media._unlink_unheld([reference], set(), set(), set()) == 1
++        assert not kept.exists() and not inherited.exists()
 +    if directory == "unknown":
 +        reference = {"path": str(candidate), "sha256": folder.name}
 +        failures = []
