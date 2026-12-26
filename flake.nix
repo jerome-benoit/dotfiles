@@ -165,6 +165,24 @@
         );
       };
 
+      # Workaround: podman-py 5.8.0 tests assume lowercase URL escapes in
+      # requests-mock history. Backport upstream commit 649e91b8fd46.
+      # Remove when the pinned Nixpkgs source or recipe includes this fix.
+      podmanOverlay = _: prev: {
+        python3Packages = prev.python3Packages.overrideScope (
+          _self: super: {
+            podman = super.podman.overridePythonAttrs (old: {
+              patches = (old.patches or [ ]) ++ [
+                (prev.fetchpatch {
+                  url = "https://github.com/containers/podman-py/commit/649e91b8fd462d2c1fce54c1d905d3b11c41f7af.patch";
+                  hash = "sha256-YC8hOE7z1SX7dqh71DkOk385H274Ws5trEyu6HofFGE=";
+                })
+              ];
+            });
+          }
+        );
+      };
+
       # Workaround: Poetry 2.5.3 requires findpython < 0.9.0, while the pinned
       # Nixpkgs selects findpython 0.9.0. Pin findpython 0.8.0 for Poetry only.
       # Remove when Poetry requires findpython >= 0.9.0 or Nixpkgs pins 0.8.0.
@@ -193,6 +211,7 @@
         unzipOverlay
         nixdOverlay
         otelFastapiOverlay
+        podmanOverlay
         findpythonOverlay
       ];
 

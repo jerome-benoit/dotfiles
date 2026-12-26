@@ -3624,7 +3624,7 @@ diff --git a/src/lib/api.ts b/src/lib/api.ts
 diff --git a/tests/coverage-matrix.json b/tests/coverage-matrix.json
 --- a/tests/coverage-matrix.json
 +++ b/tests/coverage-matrix.json
-@@ -109,6 +109,14 @@
+@@ -110,6 +110,14 @@
        "notes": "Marketplace install and installed-plugin update previews display agent declarations and terminal view commands, spaces included, and escape hostile text before approval."
      },
      {
@@ -3639,7 +3639,7 @@ diff --git a/tests/coverage-matrix.json b/tests/coverage-matrix.json
        "id": "trash.unfinished-recovery",
        "kind": "live-playwright",
        "risk": "high",
-@@ -7244,6 +7252,7 @@
+@@ -7245,6 +7253,7 @@
        "kind": "vitest",
        "risk": "high",
        "specs": ["src/components/settings/__tests__/PluginsSettings.test.tsx"],
@@ -3647,7 +3647,7 @@ diff --git a/tests/coverage-matrix.json b/tests/coverage-matrix.json
        "components": [
          "web/src/components/settings/PluginsSettings.tsx",
          "web/src/components/settings/PluginDetailModal.tsx",
-@@ -7251,7 +7260,9 @@
+@@ -7252,7 +7261,9 @@
          "web/src/components/settings/PluginInstallConsentModal.tsx",
          "web/src/components/settings/PluginJobProgressModal.tsx",
          "web/src/components/settings/PluginIdentityIcon.tsx",

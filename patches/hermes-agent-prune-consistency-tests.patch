@@ -2,8 +2,20 @@
 # prerequisites: none (applied to the check source, not the wheel)
 # intent: verify prune and request-dump cleanup against the patched Python package.
 # removal: keep the regressions active until equivalent upstream tests run against the installed package.
+diff --git a/tests/agent/test_clip_replay.py b/tests/agent/test_clip_replay.py
+index 2aed9190..c4407341 100644
+--- a/tests/agent/test_clip_replay.py
++++ b/tests/agent/test_clip_replay.py
+@@ -28,6 +28,7 @@ def chat(tmp_path, monkeypatch):
+     monkeypatch.setattr(media_input, "_probe", lambda p: media_input._Probe(2.0, p.suffix != ".wav", True))
+     monkeypatch.setattr(media_input, "_extract_frames", lambda _ff, src, _out, _dur: ([frame(src, n) for n in range(4)], 2.0))
+     monkeypatch.setattr(media_input, "_encode_audio", lambda _ff, src, _out: (b"sound of " + src.read_bytes(), "mp3"))
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+     _config()
+     db = storage_handle(tmp_path)
+     epoch = db.runtime.begin_epoch(instance_id="owner")
 diff --git a/tests/agent/test_run_agent.py b/tests/agent/test_run_agent.py
-index 87685748..627f7636 100644
+index 4d382c6d..f3070377 100644
 --- a/tests/agent/test_run_agent.py
 +++ b/tests/agent/test_run_agent.py
 @@ -392,7 +392,7 @@ class TestSessionFilenameSafety:
@@ -16,7 +28,7 @@ index 87685748..627f7636 100644
              out = f(raw)
              assert "/" not in out and "\\" not in out and ".." not in out, out
 diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/contracts/_reference/housekeeping/maintenance.py
-index 4c5c684b..5c5bd179 100644
+index a65af86a..2b0cde4b 100644
 --- a/tests/contracts/_reference/housekeeping/maintenance.py
 +++ b/tests/contracts/_reference/housekeeping/maintenance.py
 @@ -12,7 +12,9 @@ import hashlib
@@ -106,7 +118,7 @@ index 4c5c684b..5c5bd179 100644
                  if row["parent_session_id"] in doomed:
                      row["parent_session_id"] = None
 diff --git a/tests/contracts/housekeeping/test_session_retention.py b/tests/contracts/housekeeping/test_session_retention.py
-index 95c66bff..c124cff7 100644
+index 95c66bff..1a02c111 100644
 --- a/tests/contracts/housekeeping/test_session_retention.py
 +++ b/tests/contracts/housekeeping/test_session_retention.py
 @@ -349,15 +349,17 @@ def test_run_auto_prune_survives_a_failing_cleanup_after_the_reap(backend, scope
@@ -133,7 +145,7 @@ index 95c66bff..c124cff7 100644
  
  
  # ── collect_retired_media and collect_retired_spillover ──────────────────────
-@@ -385,6 +387,37 @@ def test_collect_retired_media_releases_unheld_media_and_drops_collected_candida
+@@ -385,6 +387,73 @@ def test_collect_retired_media_releases_unheld_media_and_drops_collected_candida
      assert [value["path"] for _key, value in store.admissions.retired_candidates("media")] == [refs["mentioned.png"]["path"]]
  
  
@@ -168,14 +180,8 @@ index 95c66bff..c124cff7 100644
 +    assert not path.exists()
 +
 +
- def test_collect_retired_spillover_unlinks_unreferenced_archives(backend, scope_a, tmp_path, monkeypatch):
-     store = backend.open(scope_a)
-     spill = tmp_path / "cache" / "spillover"
-@@ -385,6 +419,38 @@ def test_collect_retired_media_releases_unheld_media_and_drops_collected_candida
-     assert [value["path"] for _key, value in store.admissions.retired_candidates("media")] == [refs["mentioned.png"]["path"]]
- 
- 
-+def test_unlink_unheld_removes_encodes_before_the_last_source(tmp_path, monkeypatch):
++@pytest.mark.parametrize("failing_encode", ["legacy", "shared"])
++def test_unlink_unheld_removes_encodes_before_the_last_source(tmp_path, monkeypatch, failing_encode):
 +    import gateway.session_ingress_media as media
 +    from gateway.session_ingress_media import _unlink_unheld
 +
@@ -192,17 +198,20 @@ index 95c66bff..c124cff7 100644
 +
 +    unlink = Path.unlink
 +
-+    def fail_kept(target, *args, **kwargs):
-+        if target == kept:
++    failed = legacy if failing_encode == "legacy" else kept
++
++    def fail_encode(target, *args, **kwargs):
++        if target == failed:
 +            raise OSError("interrupted encode cleanup")
 +        return unlink(target, *args, **kwargs)
 +
-+    monkeypatch.setattr(Path, "unlink", fail_kept)
-+    assert _unlink_unheld([reference], set(), set(), set(), lambda: failures.append(True)) == 0
-+    assert path.exists() and kept.exists()
++    with monkeypatch.context() as patch:
++        patch.setattr(Path, "unlink", fail_encode)
++        assert _unlink_unheld([reference], set(), set(), set(), lambda: failures.append(True)) == 0
++    assert path.read_bytes() == b"original"
++    assert failed.exists()
 +    assert failures == [True]
 +
-+    monkeypatch.undo()
 +    assert _unlink_unheld([reference], set(), set(), set()) == 1
 +    assert not any(p.exists() for p in (path, kept, legacy, folder))
 +
@@ -211,9 +220,10 @@ index 95c66bff..c124cff7 100644
      store = backend.open(scope_a)
      spill = tmp_path / "cache" / "spillover"
 diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_session_prune_cleanup.py
+index 872f7dd6..10dd2a66 100644
 --- a/tests/gateway/test_session_prune_cleanup.py
 +++ b/tests/gateway/test_session_prune_cleanup.py
-@@ -3,6 +3,10 @@
+@@ -3,6 +3,10 @@ even when the post-delete cleanup raises, and still runs that cleanup when nothi
  
  from __future__ import annotations
  
@@ -224,7 +234,7 @@ diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_se
  from types import SimpleNamespace
  
  import pytest
-@@ -19,55 +23,108 @@
+@@ -19,55 +23,169 @@ class _Maintenance:
              raise self._error
          return self._outcome
  
@@ -354,6 +364,67 @@ diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_se
 +    assert prune_scratch_dir(scratch) == int(hard_stop)
 +    assert not list(scratch.iterdir())
 +
++
++def test_native_video_sweep_keeps_live_publish_and_removes_abandoned_stages(monkeypatch, tmp_path):
++    import hashlib
++    import subprocess
++    import sys
++
++    from gateway import session_ingress_media as media
++
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    root = media.native_inputs_root()
++    folder = root / hashlib.sha256(b"source").hexdigest()
++    folder.mkdir(parents=True)
++    source = folder / "test.mov"
++    source.write_bytes(b"source")
++    legacy_folder = root / ".video-encodes"
++    legacy_folder.mkdir()
++    for path in (root / ".tmp_abandoned.tmp", legacy_folder / ".tmp_abandoned.tmp"):
++        path.write_bytes(b"incomplete")
++        os.utime(path, (1, 1))
++    fresh = root / ".tmp_recent.tmp"
++    fresh.write_bytes(b"recent")
++
++    child = r"""
++import os
++import sys
++from pathlib import Path
++from types import SimpleNamespace
++
++from agent import media_input, native_video
++from gateway import session_ingress_media as media
++from hermes_constants import get_hermes_home
++
++root = media.native_inputs_root()
++source = Path(sys.argv[1])
++media_input._probe = lambda _: media_input._Probe(1, True, False)
++native_video._shrink = lambda *_: b"encoded"
++store = SimpleNamespace(scope=SimpleNamespace(profile_dir=get_hermes_home().resolve()))
++
++def sweep_during_fsync(_fd):
++    stage, = root.glob(".video-encode-*")
++    os.utime(stage, (1, 1))
++    assert media._sweep_unadmitted_media(store, 2, settled=()) == 2
++    assert stage.is_dir()
++    assert not media.kept_encode_path(source).exists()
++    os._exit(79)
++
++os.fsync = sweep_during_fsync
++native_video._mp4_within(str(source), 100_000)
++"""
++    proc = subprocess.run(
++        [sys.executable, "-c", child, str(source)], timeout=20,
++        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
++    )
++    assert proc.returncode == 79
++    assert not (root / ".tmp_abandoned.tmp").exists()
++    assert not (legacy_folder / ".tmp_abandoned.tmp").exists()
++    store = SimpleNamespace(scope=SimpleNamespace(profile_dir=tmp_path.resolve()))
++    assert media._sweep_unadmitted_media(store, 2, settled=()) == 1
++    assert not list(root.glob(".video-encode-*"))
++    assert fresh.read_bytes() == b"recent" and source.read_bytes() == b"source"
++
 diff --git a/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py b/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
 index 28632a12..2508752a 100644
 --- a/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
@@ -403,10 +474,10 @@ index 28632a12..2508752a 100644
      assert store.maintenance.import_sessions([
          _ghost("comp-parent", old, end_reason="compression"),
 diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
-index 0f880085..1b9bfb47 100644
+index 0f880085..c81b591a 100644
 --- a/tests/test_session_retention.py
 +++ b/tests/test_session_retention.py
-@@ -6,11 +6,26 @@ a PATTERN: its own dumps were left behind and another session's could be matched
+@@ -6,11 +6,28 @@ a PATTERN: its own dumps were left behind and another session's could be matched
  
  from __future__ import annotations
  
@@ -425,6 +496,8 @@ index 0f880085..1b9bfb47 100644
 +
 +import session_retention
 +from persistence import SessionArtifacts, SessionId
++from persistence.conversation.messages import NewMessage
++from persistence.conversation.sessions import NewSession
 +from persistence.core.artifacts import request_dump_filename
 +from persistence.sqlite.conversation._store.retirement import RETIRED_PREFIX
 +from persistence.sqlite.housekeeping._retirement import (
@@ -435,7 +508,7 @@ index 0f880085..1b9bfb47 100644
  
  
  def test_remove_session_files_escapes_glob_metacharacters(tmp_path):
-@@ -48,7 +63,8 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
+@@ -48,7 +65,8 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
      kept = [f"cron_job{i}_20261130_0900" for i in range(40)]
      for sid in removed + kept:
          (sessions_dir / f"{sid}.jsonl").write_text("{}\n", encoding="utf-8")
@@ -445,7 +518,7 @@ index 0f880085..1b9bfb47 100644
      scans = []
      watching = [True]
  
-@@ -66,3 +82,293 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
+@@ -66,3 +84,334 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
      assert len(scans) == 1
      assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
          [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])
@@ -719,6 +792,47 @@ index 0f880085..1b9bfb47 100644
 +        assert {key for key, in conn.execute("SELECT key FROM state_meta")} == {fence, receipt}
 +        acknowledge_prune_transcripts(conn, (sid,))
 +        assert not conn.execute("SELECT key FROM state_meta").fetchall()
++
++
++@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt], ids=["unlink-error", "interrupted"])
++def test_prune_retries_linked_spillover_from_its_original(tmp_path, monkeypatch, error):
++    scope = profile_scope(home=tmp_path)
++    original = tmp_path / "cache/pruned/deleted.txt"
++    original.parent.mkdir(parents=True)
++    gone, kept = (tmp_path / "cache/spillover" / name for name in ("gone.txt", "kept.txt"))
++    gone.parent.mkdir()
++    for spill in (gone, kept):
++        spill.write_text(spill.name)
++    original.write_text(f"<persisted-output>\n{gone}\n{kept}\n</persisted-output>\n")
++    retained = original.with_name("retained.txt")
++    retained.write_text(f"<persisted-output>\n{kept}\n</persisted-output>\n")
++    unlink = Path.unlink
++
++    def fail_spill(path, *args, **kwargs):
++        if path == gone:
++            raise error("child unlink interrupted")
++        unlink(path, *args, **kwargs)
++
++    with open_persistence(scope) as store:
++        for sid, pointer in (("gone", original), ("kept", retained)):
++            store.sessions.create(NewSession(session_id=SessionId(sid), source="cli"))
++            store.messages.append(SessionId(sid), NewMessage(role="user", content=str(pointer)))
++        assert store.sessions.delete(SessionId("gone"), media_root=str(tmp_path / "media")) == ("gone",)
++        with monkeypatch.context() as patch:
++            patch.setattr(Path, "unlink", fail_spill)
++            if error is KeyboardInterrupt:
++                with pytest.raises(KeyboardInterrupt, match="child unlink interrupted"):
++                    session_retention.collect_retired_spillover(store, tmp_path)
++            else:
++                assert session_retention.collect_retired_spillover(store, tmp_path)
++        assert original.is_file() and gone.is_file()
++        assert [ref for _, ref in store.admissions.retired_candidates("spillover")] == ["cache/pruned/deleted.txt"]
++
++    with open_persistence(scope) as store:
++        assert not retry_prune_cleanup(store, tmp_path)
++        assert not store.admissions.retired_candidates("spillover")
++    assert not original.exists() and not gone.exists()
++    assert retained.is_file() and kept.read_text() == "kept.txt"
 +
 +
 +def test_release_unheld_media_reports_failure_when_identities_are_unavailable(monkeypatch):

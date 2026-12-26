@@ -217,10 +217,10 @@ Hermes Agent configuration:
 
 ### prime-agent.nix
 
-- Uses a private recursive Python 3.13 package set for the pinned runtime and its build dependencies. The rest of the configuration retains the unmodified nixpkgs Python package sets.
+- Uses a private recursive Python 3.13 package set for the pinned runtime and its build dependencies. Prime's overrides do not change the default Python package set.
 - Rust compilation is separate from Python, catalog and launcher assembly. Python or catalog updates retain the native build; final executable copies preserve daemon-generation identity.
 - nixpkgs `c6886d43` ships `httpcore2` 2.18.1 with the [httpx2#1231](https://github.com/pydantic/httpx2/pull/1231) virtual-clock fixture; no local backport remains. The runtime retains its separately pinned 2.16.0 wheel.
-- OpenAI and LiteLLM use the unmodified nixpkgs recipes. OpenAI's upstream 15-second mTLS test budget remains a cold-build limitation; using the stock recipe does not fix that upstream test.
+- OpenAI and LiteLLM use the nixpkgs recipes. OpenAI's upstream 15-second mTLS test budget remains a cold-build limitation. LiteLLM's Python dependencies carry the FastAPI instrumentation test exclusions and the Podman URL comparison backport recorded in `patches/README.md`.
 
 ### aoe.nix
 

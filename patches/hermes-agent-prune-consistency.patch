@@ -6,9 +6,42 @@
 # upstream: https://github.com/NousResearch/hermes-agent/pull/175783 (merged 2026-12-24) landed the shared encode namespace in 1261676a; https://github.com/NousResearch/hermes-agent/issues/175989 is the open bug report. The local on_failure retry hook, owned scratch staging and legacy encode/staging sweep remain.
 # removal: remove when all prune paths preserve conversations and retry incomplete deletion, transcript cleanup and retired-media collection without waiting for unrelated maintenance.
 diff --git a/agent/native_video.py b/agent/native_video.py
+index 06c58509..53a61fcf 100644
 --- a/agent/native_video.py
 +++ b/agent/native_video.py
-@@ -179,12 +179,13 @@ def _shrink(p: Path, cap: int, duration: Optional[float], has_audio: bool) -> Optional[bytes]:
+@@ -24,11 +24,10 @@ import json
+ import logging
+ import re
+ import subprocess
+-import tempfile
+ from pathlib import Path
+ from typing import Any, NamedTuple, Optional
+ 
+-from utils import atomic_write_bytes, base_url_host_matches
++from utils import base_url_host_matches
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -153,7 +152,7 @@ def _mp4_within(path: str, cap: int) -> Optional[bytes]:
+     """The clip as an MP4 of at most *cap* bytes: the file itself when it already is one, else one
+     re-encode. None when it is gone, unreadable, not a video, or too long to fit."""
+     from agent.media_input import MediaUnavailable, _check_readable, _probe
+-    from gateway.session_ingress_media import kept_encode_path
++    from gateway.session_ingress_media import kept_encode_path, publish_kept_encode
+ 
+     p = Path(path)
+     try:
+@@ -169,7 +168,7 @@ def _mp4_within(path: str, cap: int) -> Optional[bytes]:
+         data = _shrink(p, cap, probe.duration, probe.has_audio)
+         if data and kept:
+             with contextlib.suppress(OSError):
+-                atomic_write_bytes(kept, data, mode=0o600)
++                publish_kept_encode(kept, data)
+         return data
+     except (MediaUnavailable, OSError, subprocess.SubprocessError) as exc:
+         logger.info("video kept as frames: %s", type(exc).__name__)
+@@ -178,13 +177,14 @@ def _mp4_within(path: str, cap: int) -> Optional[bytes]:
+ 
  def _shrink(p: Path, cap: int, duration: Optional[float], has_audio: bool) -> Optional[bytes]:
      from agent.media_input import _require_ffmpeg, _run
 +    from hermes_constants_scratch import owned_scratch_directory
@@ -25,7 +58,7 @@ diff --git a/agent/native_video.py b/agent/native_video.py
              if rate < _MIN_VIDEO_KBPS:
                  return None
 diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
-index 40f8dec..a7400bf 100644
+index 420bfa3b..41537958 100644
 --- a/agent/agent_runtime_helpers.py
 +++ b/agent/agent_runtime_helpers.py
 @@ -1094,11 +1094,8 @@ def dump_api_request_debug(
@@ -43,7 +76,7 @@ index 40f8dec..a7400bf 100644
          # a whole-JSON pass can eat a string's closing quote and the dump would be dropped.
          from agent.redact_structured import omit_base64, redact_structured
 diff --git a/agent/session_persistence.py b/agent/session_persistence.py
-index 3e8d6f33..629ef794 100644
+index 045a305f..325beeef 100644
 --- a/agent/session_persistence.py
 +++ b/agent/session_persistence.py
 @@ -1,10 +1,7 @@
@@ -75,12 +108,71 @@ index 3e8d6f33..629ef794 100644
      """May the persist override replace ``content``? A plain-text override must not replace native image/audio
      blocks (a list override is the clean multimodal payload and does), nor a message MERGED with a compaction
 diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
+index 1e87f246..738226b7 100644
 --- a/gateway/session_ingress_media.py
 +++ b/gateway/session_ingress_media.py
-@@ -672,16 +672,19 @@ def _sweep_unadmitted_media(store, cutoff, *, settled):
+@@ -14,6 +14,7 @@ import logging
+ import os
+ from pathlib import Path
+ import re
++import shutil
+ import sqlite3
+ import stat
+ import tempfile
+@@ -420,7 +421,12 @@ def _short_path(path, *, publish=False):
+         return None
+     root = path.parent.parent
+     files = root.parent / 'files'
+-    if files.resolve() != files or path.resolve() != path:
++    try:
++        if files.resolve() != files:
++            return None
++    except NotADirectoryError:
++        return None
++    if path.resolve() != path:
+         return None
+     if publish and not hasattr(os, 'link'):
+         return None
+@@ -447,6 +453,8 @@ def _short_path(path, *, publish=False):
+                 return alias
+         except (FileNotFoundError, ValueError):
+             continue
++        except NotADirectoryError:
++            return None
+     return None
+ 
+ 
+@@ -477,8 +485,8 @@ def capture_native_media(paths):
+             root = target.parent.parent
+             if target.parent.resolve() != target.parent:
+                 raise AuthorityRefusal('invalid_params')
+-            make_user_dir(native_inputs_store() / target.parent.name, mode=0o700, exist_ok=True)
+             with _lease_lock:
++                make_user_dir(native_inputs_store() / target.parent.name, mode=0o700, exist_ok=True)
+                 scope = _lease_scope.get()
+                 if scope is not None:
+                     scope.append(str(target))
+@@ -528,7 +536,7 @@ def _capture_file(path, limit, total, references, staged):
+         if target.parent.resolve() != target.parent:
+             raise AuthorityRefusal('invalid_params')
+         reference = {'path': str(target), 'sha256': digest.hexdigest(), 'size': size}
+-        with _lease_lock:
++        with suppress(OSError, ValueError), _lease_lock:
+             _drop_misplaced_encode(target.parent)
+         if target.exists() or target.is_symlink():
+             restore_native_media([reference])
+@@ -669,22 +677,25 @@ def _sweep_unadmitted_media(store, cutoff, *, settled):
+         # Compare before enumeration: resolving first would silently adopt another profile's tree.
+         if root.resolve() != root:
+             return 0
 -        for path in (root.glob('*/*') if root.is_dir() else ()):
 -            if (str(path) in settled or not _SHA256_NAME.fullmatch(path.parent.name)
 -                    or _API_IMAGE_NAME.fullmatch(path.name)):
+-                continue
+-            try:
+-                if path.stat(follow_symlinks=False).st_mtime < cutoff:
+-                    orphans.append({'path': str(path), 'sha256': path.parent.name})
+-            except OSError:
 +        for folder in (root.iterdir() if root.is_dir() else ()):
 +            if not _SHA256_NAME.fullmatch(folder.name) or folder.is_symlink():
                  continue
@@ -92,11 +184,6 @@ diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
 +                        orphans.append({'path': str(path), 'sha256': folder.name})
 +                except OSError:
 +                    continue
--            try:
--                if path.stat(follow_symlinks=False).st_mtime < cutoff:
--                    orphans.append({'path': str(path), 'sha256': path.parent.name})
--            except OSError:
--                continue
          for encode in root.glob('*' + _KEPT_ENCODE_SUFFIX):
              with suppress(OSError), _lease_lock:
                  if not encode.with_name(encode.name.removesuffix(_KEPT_ENCODE_SUFFIX)).exists():
@@ -106,7 +193,11 @@ diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
 -    return release_unheld_media(store, orphans) if orphans else 0
 +    released = release_unheld_media(store, orphans) if orphans else 0
 +    return released + _sweep_kept_encodes(root, cutoff)
-@@ -716,8 +716,56 @@ def _sha256(path):
+ 
+ 
+ def collect_unheld_api_images(store):
+@@ -715,9 +726,65 @@ def collect_unheld_api_images(store):
+         return 0
  
  
 -def _collectable(references, root):
@@ -126,69 +217,121 @@ diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
 +
 +
 +_KEPT_ENCODE_DIR = '.video-encodes'
-+_kept_encode_staging = set()  # Active temporary paths, guarded by _lease_lock.
++_KEPT_ENCODE_STAGE_PREFIX = '.video-encode-'
 +
 +
 +def _sweep_kept_encodes(root, cutoff):
-+    """Collect stale stages and legacy encodes whose source digest entry is gone."""
-+    folder = root / _KEPT_ENCODE_DIR
++    """Collect abandoned publish stages and stale encodes in the retired namespace."""
++    from hermes_constants_scratch import scratch_entry_owned
++
 +    released = 0
-+    with _lease_lock:
++    for stage in root.glob(_KEPT_ENCODE_STAGE_PREFIX + '*'):
 +        try:
++            info = stage.lstat()
++            if stat.S_ISDIR(info.st_mode) and info.st_mtime < cutoff and not scratch_entry_owned(stage):
++                shutil.rmtree(stage)
++                released += 1
++        except OSError:
++            continue
++
++    for folder in (root, root / _KEPT_ENCODE_DIR):
++        with suppress(OSError):
 +            if not stat.S_ISDIR(folder.lstat().st_mode):
-+                return 0
-+            for path in folder.iterdir():
-+                suffix = path.suffix
-+                stem = path.stem
-+                if suffix == '.tmp' and stem.startswith('.tmp_'):
-+                    if path in _kept_encode_staging:
-+                        continue
-+                elif suffix != '.mp4' or not _SHA256_NAME.fullmatch(stem):
++                continue
++            # Previous publishers used atomic_write_bytes' unowned temporary filenames.
++            for path in folder.glob('.tmp_*.tmp'):
++                with suppress(OSError):
++                    info = path.lstat()
++                    if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
++                        path.unlink()
++                        released += 1
++
++    folder = root / _KEPT_ENCODE_DIR
++    with suppress(OSError), _lease_lock:
++        if stat.S_ISDIR(folder.lstat().st_mode):
++            for path in folder.glob('*.mp4'):
++                if not _SHA256_NAME.fullmatch(path.stem):
 +                    continue
-+                try:
++                with suppress(OSError):
 +                    info = path.lstat()
 +                    if not (stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff):
 +                        continue
-+                    if suffix == '.mp4':
-+                        try:
-+                            (root / stem).lstat()
-+                        except FileNotFoundError:
-+                            pass
-+                        else:
-+                            continue
-+                    path.unlink()
-+                except OSError:
-+                    continue
-+                released += 1
-+        except OSError:
-+            pass
++                    try:
++                        (root / path.stem).lstat()
++                    except FileNotFoundError:
++                        path.unlink()
++                        released += 1
 +    return released
  
  
  _KEPT_ENCODE_SUFFIX = '.sent.mp4'
-@@ -744,7 +752,7 @@ def kept_encode_path(path):
+@@ -731,9 +798,12 @@ def _drop_misplaced_encode(folder):
+     """v1.1.1 kept the encode inside the digest folder, under a name an attachment can have. Bytes that are not
+     the folder's are that encode. The caller holds ``_lease_lock``, so no capture publishes in between."""
+     encode = folder / _KEPT_ENCODE_SUFFIX
+-    with suppress(OSError, ValueError):
+-        if encode.is_file() and _sha256(encode) != folder.name:
+-            encode.unlink()
++    try:
++        info = encode.lstat()
++    except FileNotFoundError:
++        return
++    if stat.S_ISREG(info.st_mode) and _sha256(encode) != folder.name:
++        encode.unlink(missing_ok=True)
+ 
+ 
+ def kept_encode_path(path):
+@@ -744,7 +814,23 @@ def kept_encode_path(path):
      return _encode_beside(folder) if folder.is_dir() else None
  
  
 -def _unlink_unheld(references, held, identities, touched):
++def publish_kept_encode(kept, data):
++    """Stage beside the destination for an atomic publish; an idle sweep cannot remove a live stage."""
++    from hermes_constants_scratch import owned_scratch_directory
++
++    folder = kept.with_name(kept.name.removesuffix(_KEPT_ENCODE_SUFFIX))
++    with owned_scratch_directory(prefix=_KEPT_ENCODE_STAGE_PREFIX, root=kept.parent) as stage:
++        fd, temporary = tempfile.mkstemp(dir=stage)
++        with os.fdopen(fd, 'wb') as output:
++            output.write(data)
++            output.flush()
++            os.fsync(output.fileno())
++        with _lease_lock:
++            if folder.is_dir():
++                os.replace(temporary, kept)
++
++
 +def _unlink_unheld(references, held, identities, touched, on_failure=None):
      """Unlink each reference outside *held* that no capture lease, *touched* path or held file
      identity keeps; the count."""
      released = 0
-@@ -762,12 +770,19 @@ def _unlink_unheld(references, held, identities, touched):
+@@ -759,19 +845,32 @@ def _unlink_unheld(references, held, identities, touched):
+                         or path.parent.resolve() != path.parent
+                         or _file_identity(path) in identities):
+                     continue
 -                if alias := short_media_path(path):
-+                # Remove shared and legacy encodes before the last source so a failed
-+                # unlink leaves that source discoverable for retry.
-+                _drop_misplaced_encode(path.parent)
-+                _encode_beside(path.parent).unlink(missing_ok=True)
-+                if alias := _short_path(path):
-                     alias.unlink(missing_ok=True)
-                 path.unlink()
+-                    alias.unlink(missing_ok=True)
+-                path.unlink()
 -                released += 1
--                _drop_misplaced_encode(path.parent)
++                alias = _short_path(path)
++                # The misplaced encode is not a sibling source. Disambiguate it by digest.
+                 _drop_misplaced_encode(path.parent)
 -                path.parent.rmdir()
 -                _encode_beside(path.parent).unlink(missing_ok=True)
 -        except (OSError, ValueError):
++                if alias is not None:
++                    alias.unlink(missing_ok=True)
++                # The shared encode belongs to every source name in this digest folder.
++                # Remove it before the last source so a failed unlink leaves a retry anchor.
++                with os.scandir(path.parent) as siblings:
++                    last_source = all(sibling.name == path.name for sibling in siblings)
++                if last_source:
++                    _encode_beside(path.parent).unlink(missing_ok=True)
++                path.unlink()
++                if last_source:
++                    with suppress(OSError):
++                        path.parent.rmdir()
 +        except FileNotFoundError:
              continue
 +        except (OSError, ValueError, RuntimeError, NotImplementedError):
@@ -196,20 +339,17 @@ diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
 +                on_failure()
 +            continue
 +        released += 1
-+        with suppress(OSError):
-+            path.parent.rmdir()
      return released
  
  
-@@ -774,6 +784,6 @@ def _unlink_unheld(references, held, identities, touched, on_failure):
 -def release_unheld_media(store, references, *, retain_history=True):
 +def release_unheld_media(store, references, *, retain_history=True, on_failure=None):
      """Delete unowned references, preserving accepted admission and retained transcript owners.
  
      The history owner check is one read-snapshot pass over messages, outside the write lock; under
-     the lock only rows inserted after that snapshot (an indexed id range) are re-checked. A new
-     transcript mention of a retained image comes from an admission holding it (re-checked under the
-@@ -782,7 +790,8 @@ def release_unheld_media(store, references, *, retain_history=True):
+@@ -780,9 +879,10 @@ def release_unheld_media(store, references, *, retain_history=True):
+     lock) or from a copied row (branch/compress insert, caught by the range). *store* is a storage
+     interface handle: the held set is computed under its writer and the unlinks follow its commit,
      skipping every path a capture published, reused or ended a lease on since the release began: an
 -    admission that committed after the held set was read held such a lease until its commit."""
 +    admission that committed after the held set was read held such a lease until its commit.
@@ -220,7 +360,9 @@ diff --git a/gateway/session_ingress_media.py b/gateway/session_ingress_media.py
      if not references:
          return 0
      touched = set()
-@@ -800,5 +808,9 @@ def release_unheld_media(store, references, *, retain_history=True):
+@@ -798,7 +898,11 @@ def release_unheld_media(store, references, *, retain_history=True):
+         found = store.admissions.unheld_media(references, after_id=last_id, retain_history=retain_history,
+                                               media_root=str(root))
          identities = _held_file_identities(found.held, root)
 -        return 0 if identities is None else _unlink_unheld(found.candidates, found.held, identities, touched)
 +        if identities is None:
@@ -308,9 +450,10 @@ index 40ebc5c8..ae5fdce4 100644
      retire_live_sessions(authority, list(outcome.deleted_ids))
      return result
 diff --git a/hermes_constants_scratch.py b/hermes_constants_scratch.py
+index b6190cbf..0b53eb11 100644
 --- a/hermes_constants_scratch.py
 +++ b/hermes_constants_scratch.py
-@@ -16,7 +16,9 @@
+@@ -16,7 +16,9 @@ import json
  import logging
  import os
  import shutil
@@ -320,7 +463,7 @@ diff --git a/hermes_constants_scratch.py b/hermes_constants_scratch.py
  import time
  from logging.handlers import RotatingFileHandler
  from pathlib import Path
-@@ -36,7 +38,40 @@
+@@ -36,6 +38,39 @@ _PRUNE_LOG_BACKUPS = 3
  # Paths and process names go in with %r: a control character (a newline in a legal POSIX name)
  # is written escaped, so it cannot split a record or forge one.
  
@@ -328,12 +471,12 @@ diff --git a/hermes_constants_scratch.py b/hermes_constants_scratch.py
 +
 +
 +@contextlib.contextmanager
-+def owned_scratch_directory(*, prefix: str):
++def owned_scratch_directory(*, prefix: str, root: Path | None = None):
 +    """Keep live staging out of idle prune; a hard stop releases the lock."""
 +    from hermes_constants import get_scratch_dir
 +    from pm.filesystem import lock_fd
 +
-+    with tempfile.TemporaryDirectory(prefix=prefix, dir=get_scratch_dir()) as name:
++    with tempfile.TemporaryDirectory(prefix=prefix, dir=get_scratch_dir() if root is None else root) as name:
 +        entry = Path(name)
 +        with (entry / _OWNER_LOCK).open("x+b") as owner:
 +            if not lock_fd(owner.fileno(), wait=False):
@@ -341,7 +484,7 @@ diff --git a/hermes_constants_scratch.py b/hermes_constants_scratch.py
 +            yield entry
 +
 +
-+def _scratch_entry_owned(entry: Path) -> bool:
++def scratch_entry_owned(entry: Path) -> bool:
 +    if entry.is_symlink() or not entry.is_dir():
 +        return False
 +    from pm.filesystem import lock_fd
@@ -360,13 +503,12 @@ diff --git a/hermes_constants_scratch.py b/hermes_constants_scratch.py
  
  class _PruneLogHandler(RotatingFileHandler):
      """Rollover that tolerates a concurrent prune of the same home rotating first: its rename
-     of ``scratch-prune.log`` can land between this handler's existence check and its own
-@@ -467,7 +502,7 @@
+@@ -467,7 +502,7 @@ def _prune_idle_entries(
      doomed = []
      for e in entries:
          state, denied_dir = _scan_subtree(e, cutoff)
 -        if state == _IDLE:
-+        if state == _IDLE and not _scratch_entry_owned(e):
++        if state == _IDLE and not scratch_entry_owned(e):
              doomed.append(e)
          elif denied_dir is not None and stuck.tracking_supported():
              # A dir this user may not list (root-owned 0700) fails every idle scan: kept
@@ -462,7 +604,7 @@ index 5e378572..9f6030c2 100644
 +        response["incomplete"] = True
 +    return response
 diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
-index 76fa104f..58eae981 100644
+index 76fa104f..b4e38a55 100644
 --- a/persistence/core/artifacts.py
 +++ b/persistence/core/artifacts.py
 @@ -7,29 +7,59 @@ Layout includes ``<id>.json`` and ``<id>.jsonl`` (the transcript pair), ``sessio
@@ -533,7 +675,7 @@ index 76fa104f..58eae981 100644
  
  
  @dataclass(frozen=True, slots=True)
-@@ -39,30 +68,107 @@ class SessionArtifacts:
+@@ -39,30 +69,107 @@ class SessionArtifacts:
      transcript_dir: Path
  
      def _fixed_paths(self, sid: str) -> list[Path]:
@@ -684,7 +826,7 @@ index c26f738f..cbf21c2d 100644
  #: ``abspath`` -> (``(st_dev, st_ino)`` the path led to, resolved). The change watcher builds scopes for
  #: the same homes every 0.5 s and ``resolve`` stats every component (11 % of an idle Windows gateway,
 diff --git a/persistence/housekeeping/maintenance.py b/persistence/housekeeping/maintenance.py
-index 782ba9b8..cf92ec0c 100644
+index 42307a3c..4d59cc04 100644
 --- a/persistence/housekeeping/maintenance.py
 +++ b/persistence/housekeeping/maintenance.py
 @@ -8,9 +8,11 @@ Prune selection: ``older_than_days`` becomes ``last_active_before = now - days *
@@ -744,7 +886,7 @@ index 782ba9b8..cf92ec0c 100644
  
      def sweep_orphaned_sessions(self, *, max_idle_seconds: float, sources: tuple[str, ...] = ('tui', 'desktop', 'subagent'), exclude_ids: tuple[str, ...] = (), exclude_pinned: bool = False, heartbeat_staleness_seconds: Optional[float] = None, heartbeat_ownership_grace_seconds: Optional[float] = None, respect_gateway_heartbeats: bool = True) -> tuple[SessionId, ...]:
 diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
-index c6dfcd75..2132218a 100644
+index fc59f6ee..81041561 100644
 --- a/persistence/sqlite/_holder.py
 +++ b/persistence/sqlite/_holder.py
 @@ -15,6 +15,7 @@ import logging
@@ -883,7 +1025,7 @@ index edfe22e9..7269d1b1 100644
 +    )
 +    _reclaim_expired(conn, ROUTE_FENCE_PREFIX, cutoff)
 diff --git a/persistence/sqlite/housekeeping/maintenance.py b/persistence/sqlite/housekeeping/maintenance.py
-index d00d4e32..4252519c 100644
+index 4439ee37..5a308072 100644
 --- a/persistence/sqlite/housekeeping/maintenance.py
 +++ b/persistence/sqlite/housekeeping/maintenance.py
 @@ -18,7 +18,7 @@ import time
@@ -1195,10 +1337,17 @@ index d00d4e32..4252519c 100644
  
      def sweep_orphaned_sessions(
 diff --git a/session_retention.py b/session_retention.py
-index 42a53bc2..1ae89be9 100644
+index 62b0859f..5d2e5599 100644
 --- a/session_retention.py
 +++ b/session_retention.py
-@@ -15,8 +15,10 @@ from typing import Any, Optional, Sequence
+@@ -9,14 +9,17 @@ import logging
+ import os
+ import time
+ from dataclasses import replace
++from functools import cache
+ from pathlib import Path
+ from typing import Any, Optional, Sequence
+ 
  from hermes_startup_watchdog import report_startup_progress
  from persistence.core.admin import AdminUnsupported, StoreAdmin
  from persistence.core.artifacts import SessionArtifacts
@@ -1210,7 +1359,7 @@ index 42a53bc2..1ae89be9 100644
  
  # caplog tests pin the "hermes_state" logger name.
  logger = logging.getLogger("hermes_state")
-@@ -64,8 +64,8 @@
+@@ -64,45 +67,73 @@ def remove_session_files(sessions_dir: Optional[Path], session_ids: Sequence[str
          SessionArtifacts(Path(sessions_dir)).remove_for(SessionId(sid) for sid in session_ids)
  
  
@@ -1220,29 +1369,50 @@ index 42a53bc2..1ae89be9 100644
 +    """Unlink retired unreferenced archives, including spills linked from a collected prune original. Return whether any need a retry."""
      from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR
      from tools.results import referenced_spillover_names, spills_linked_from
-     by_dir: dict[str, list[tuple[Optional[str], str]]] = {PRUNED_SUBDIR: [], SPILLOVER_SUBDIR: []}  # originals first: they link to spills
-@@ -73,11 +73,13 @@
+-    by_dir: dict[str, list[tuple[Optional[str], str]]] = {PRUNED_SUBDIR: [], SPILLOVER_SUBDIR: []}  # originals first: they link to spills
++    home = Path(store_home)
++    by_dir: dict[str, list[tuple[str, str]]] = {PRUNED_SUBDIR: [], SPILLOVER_SUBDIR: []}
+     for key, ref in store.admissions.retired_candidates("spillover"):
          subdir, name = (PRUNED_SUBDIR, ref[len(PRUNED_SUBDIR) + 1:]) if ref.startswith(PRUNED_SUBDIR + "/") else (SPILLOVER_SUBDIR, ref)
          by_dir[subdir].append((key, name))
++
++    @cache
++    def references(subdir):
++        return referenced_spillover_names(home / subdir)
++
      done = []
 +    needs_retry = False
      for subdir, rows in by_dir.items():
-         archive_dir = Path(store_home) / subdir
+-        archive_dir = Path(store_home) / subdir
          if not rows:
              continue
-         if (referenced := referenced_spillover_names(archive_dir)) is None:
+-        if (referenced := referenced_spillover_names(archive_dir)) is None:
++        if (referenced := references(subdir)) is None:
 +            needs_retry = True
              continue
          for key, name in rows:
              try:
-@@ -86,23 +88,37 @@
-                     (archive_dir / name).unlink(missing_ok=True)
-                     by_dir[SPILLOVER_SUBDIR].extend((None, spill) for spill in linked)
+                 if name not in referenced:
+-                    linked = spills_linked_from(archive_dir / name) if subdir == PRUNED_SUBDIR else ()
+-                    (archive_dir / name).unlink(missing_ok=True)
+-                    by_dir[SPILLOVER_SUBDIR].extend((None, spill) for spill in linked)
++                    archive = home / subdir / name
++                    if subdir == PRUNED_SUBDIR and (linked := spills_linked_from(archive)):
++                        # The original is the durable discovery record for these children.
++                        # Remove it only after every unreferenced child is gone.
++                        if (spill_references := references(SPILLOVER_SUBDIR)) is None:
++                            needs_retry = True
++                            continue
++                        for spill in linked:
++                            if spill not in spill_references:
++                                (home / SPILLOVER_SUBDIR / spill).unlink(missing_ok=True)
++                    archive.unlink(missing_ok=True)
              except OSError:
 +                needs_retry = True
                  continue  # stays a candidate for the next delete/prune pass
-             if key is not None:
-                 done.append(key)
+-            if key is not None:
+-                done.append(key)
++            done.append(key)
      if done:
          store.admissions.drop_retired_candidates(done)
 +    return needs_retry
@@ -1278,7 +1448,7 @@ index 42a53bc2..1ae89be9 100644
  
  
  def after_sessions_removed(store, store_home, removed_ids: Sequence[str], *, reason: str, primary: Optional[str] = None,
-@@ -116,27 +134,114 @@ def after_sessions_removed(store, store_home, removed_ids: Sequence[str], *, rea
+@@ -116,27 +147,114 @@ def after_sessions_removed(store, store_home, removed_ids: Sequence[str], *, rea
              remove_session_files(sessions_dir, removed_ids)
  
  
@@ -1410,7 +1580,7 @@ index 42a53bc2..1ae89be9 100644
  
  
  def archive_sessions(store, store_home, older_than_days: Optional[float] = None, source: Optional[str] = None, *,
-@@ -231,9 +336,10 @@ def run_auto_prune_and_vacuum(
+@@ -231,9 +349,10 @@ def run_auto_prune_and_vacuum(
          # watchdog's CPU fallback misreads as a parked deadlock; the lease is renewed per step.
          report_startup_progress(900.0, phase="state_db_auto_prune")
          try:
@@ -1424,7 +1594,7 @@ index 42a53bc2..1ae89be9 100644
              result["pruned"] = len(getattr(exc, "committed_ids", ()))
              raise
          result["pruned"] = pruned = outcome.count
-@@ -243,17 +349,42 @@ def run_auto_prune_and_vacuum(
+@@ -243,17 +362,42 @@ def run_auto_prune_and_vacuum(
          # open row keeps weighing on every live-session iteration. Isolated like the VACUUM step:
          # a failing reap must not starve the sweep or the throttle stamp below it.
          report_startup_progress(900.0, phase="state_db_auto_open_empty_reap")
@@ -1476,7 +1646,7 @@ index 42a53bc2..1ae89be9 100644
          result["reaped_open_empty"] = reaped_count = len(reaped)
          report_startup_progress(900.0, phase="state_db_auto_sweep")
          closed = store.maintenance.sweep_orphaned_sessions(
-@@ -291,9 +422,11 @@ def run_auto_prune_and_vacuum(
+@@ -291,9 +435,11 @@ def run_auto_prune_and_vacuum(
                  logger.debug("state.db auto-maintenance: skipping VACUUM, only "
                               "%.1f%% of pages reclaimable (threshold %.0f%%)",
                               ratio * 100.0, min_vacuum_freelist_ratio * 100.0)
@@ -1491,7 +1661,7 @@ index 42a53bc2..1ae89be9 100644
              logger.info("state.db auto-maintenance: closed %d stale open session(s), "
                          "pruned %d session(s) inactive for %d days%s",
 diff --git a/tui_gateway/contracts/canonical.py b/tui_gateway/contracts/canonical.py
-index c5f1644..167deb9 100644
+index c5f1644a..167deb90 100644
 --- a/tui_gateway/contracts/canonical.py
 +++ b/tui_gateway/contracts/canonical.py
 @@ -135,13 +135,14 @@ canonical_method("session.mutate", params=SessionMutateParams, result=SessionMut
