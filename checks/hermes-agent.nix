@@ -418,6 +418,7 @@ pkgs.runCommand "check-hermes-agent"
         "gateway/test_unadmitted_media_retention.py": [
             "test_collecting_an_encode_never_takes_the_one_a_new_capture_uses[release]",
             "test_collecting_an_encode_never_takes_the_one_a_new_capture_uses[sweep]",
+            "test_retiring_twins_hashes_a_legacy_attachment_once_outside_the_lock",
         ],
         "persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py": [
             "test_ghost_sweep_keeps_the_reset_ancestor_of_a_kept_compression_segment",

@@ -155,31 +155,110 @@ index 2aed9190..136db31a 100644
 diff --git i/tests/gateway/test_unadmitted_media_retention.py w/tests/gateway/test_unadmitted_media_retention.py
 --- i/tests/gateway/test_unadmitted_media_retention.py
 +++ w/tests/gateway/test_unadmitted_media_retention.py
-@@ -136,9 +136,10 @@ def test_collecting_an_encode_never_takes_the_one_a_new_capture_uses(home, monkeyp
-         def arrive_after(real):
-             def call(path, *args, **kwargs):
+@@ -132,30 +132,87 @@ def test_collecting_an_encode_never_takes_the_one_a_new_capture_uses(home, monkeyp
+             encode.write_bytes(b'new')
+ 
+         arrival = threading.Thread(target=attach_again)
++        staged = threading.Event()
++        publish = threading.Event()
++        reached_lock = threading.Event()
++        lock = media_module._lease_lock
++        contended = []
++        capture_file = media_module._capture_file
++
++        def pause_before_publish(*args):
++            capture_file(*args)
++            staged.set()
++            assert publish.wait(5), "collector did not reach the race point"
+ 
+-        def arrive_after(real):
+-            def call(path, *args, **kwargs):
 -                result = real(path, *args, **kwargs)
 -                if path == folder and arrival.ident is None:
 -                    arrival.start()
 -                    arrival.join(1)  # runs to the end unless the collector holds it off
 -                return result
-+                try:
-+                    return real(path, *args, **kwargs)
-+                finally:
-+                    if path == folder and arrival.ident is None:
-+                        arrival.start()
-+                        arrival.join(1)  # runs to the end unless the collector holds it off
++        class CaptureBarrier:
++            def __enter__(self):
++                if threading.current_thread() is arrival and staged.is_set() and not reached_lock.is_set():
++                    contended.append(lock.locked())
++                    reached_lock.set()
++                lock.acquire()
++
++            def __exit__(self, *_):
++                lock.release()
++
++        def meet_capture(real):
++            def call(path, *args, **kwargs):
++                if path == folder and threading.current_thread() is not arrival and not publish.is_set():
++                    publish.set()
++                    assert reached_lock.wait(5), "capture did not reach the lease lock"
++                return real(path, *args, **kwargs)
              return call
  
-@@ -148,7 +149,7 @@ def test_collecting_an_encode_never_takes_the_one_a_new_capture_uses(home, monkeyp
-         else:
-             clip.unlink()
-             folder.rmdir()
++        if collector == 'sweep':
++            clip.unlink()
++            folder.rmdir()
++        monkeypatch.setattr(media_module, '_lease_lock', CaptureBarrier())
++        monkeypatch.setattr(media_module, '_capture_file', pause_before_publish)
++        arrival.start()
++        try:
++            assert staged.wait(5), "capture did not finish staging"
++            if collector == 'release':
++                monkeypatch.setattr(Path, 'rmdir', meet_capture(Path.rmdir))
++                media_module.release_unheld_media(db, [reference])
++            else:
++                monkeypatch.setattr(Path, 'lstat', meet_capture(Path.lstat))
++                media_module._sweep_unadmitted_media(db, time.time() - 60, settled=set())
++            assert publish.is_set(), "collector never reached the race point"
++        finally:
++            publish.set()
++            arrival.join(5)
+-        if collector == 'release':
+-            monkeypatch.setattr(Path, 'rmdir', arrive_after(Path.rmdir))
+-            media_module.release_unheld_media(db, [reference])
+-        else:
+-            clip.unlink()
+-            folder.rmdir()
 -            monkeypatch.setattr(Path, 'exists', arrive_after(Path.exists))
-+            monkeypatch.setattr(Path, 'lstat', arrive_after(Path.lstat))
-             media_module._sweep_unadmitted_media(db, time.time() - 60, settled=set())
-         arrival.join()
+-            media_module._sweep_unadmitted_media(db, time.time() - 60, settled=set())
+-        arrival.join()
++        assert not arrival.is_alive()
++        assert contended == [True]
          assert clip.read_bytes() == b'clip' and encode.read_bytes() == b'new'
+     finally:
+         db.close()
+ 
+ 
++def test_retiring_twins_hashes_a_legacy_attachment_once_outside_the_lock(home, monkeypatch):
++    originals = [home / name for name in ('one.mov', 'two.mov', '.sent.mp4')]
++    for original in originals:
++        original.write_bytes(b'clip')
++    *twins, legacy = capture_native_media(originals)
++    attachment = Path(legacy['path'])
++    encode = media_module.kept_encode_path(attachment)
++    encode.write_bytes(b'encode')
++    sha256 = media_module._sha256
++    reads = []
++
++    def hash_unlocked(path):
++        assert not media_module._lease_lock.locked()
++        reads.append(path)
++        return sha256(path)
++
++    monkeypatch.setattr(media_module, '_sha256', hash_unlocked)
++    db = storage_handle(home)
++    try:
++        assert media_module.release_unheld_media(db, twins) == 2
++    finally:
++        db.close()
++    assert reads == [attachment]
++    assert attachment.read_bytes() == b'clip' and encode.read_bytes() == b'encode'
++
++
+ @pytest.mark.platforms('linux')
+ def test_orphan_sweep_never_follows_a_redirected_media_root(home):
+     db = storage_handle(home)
 diff --git i/tests/agent/test_run_agent.py w/tests/agent/test_run_agent.py
 index 4d382c6d..f3070377 100644
 --- i/tests/agent/test_run_agent.py
@@ -839,7 +918,7 @@ index 0f880085..c81b591a 100644
      scans = []
      watching = [True]
  
-@@ -66,3 +84,390 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
+@@ -66,3 +84,400 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
      assert len(scans) == 1
      assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
          [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])
@@ -1117,6 +1196,9 @@ index 0f880085..c81b591a 100644
 +
 +@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt], ids=["unlink-error", "interrupted"])
 +def test_prune_retries_linked_spillover_from_its_original(tmp_path, monkeypatch, error):
++    from tools.results import cleanup_spillover_cache
++
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 +    scope = profile_scope(home=tmp_path)
 +    original = tmp_path / "cache/pruned/deleted.txt"
 +    original.parent.mkdir(parents=True)
@@ -1127,6 +1209,11 @@ index 0f880085..c81b591a 100644
 +    original.write_text(f"<persisted-output>\n{gone}\n{kept}\n</persisted-output>\n")
 +    retained = original.with_name("retained.txt")
 +    retained.write_text(f"<persisted-output>\n{kept}\n</persisted-output>\n")
++    orphan = original.with_name("orphan.txt")
++    orphan.write_text("unreferenced")
++    old = time.time() - 7200
++    for path in (original, retained, orphan):
++        os.utime(path, (old, old))
 +    unlink = Path.unlink
 +
 +    def fail_spill(path, *args, **kwargs):
@@ -1149,6 +1236,8 @@ index 0f880085..c81b591a 100644
 +        assert original.is_file() and gone.is_file()
 +        assert [ref for _, ref in store.admissions.retired_candidates("spillover")] == ["cache/pruned/deleted.txt"]
 +
++    assert cleanup_spillover_cache(max_age_hours=1) == 1
++    assert not orphan.exists() and original.is_file() and gone.is_file()
 +    with open_persistence(scope) as store:
 +        assert not retry_prune_cleanup(store, tmp_path)
 +        assert not store.admissions.retired_candidates("spillover")
