@@ -388,6 +388,7 @@ pkgs.runCommand "check-hermes-agent"
             "test_partial_prune_keeps_original_interrupt_when_notification_fails",
             "test_second_interrupt_during_prune_cleanup_retains_committed_ids",
             "test_expired_prune_fence_survives_until_its_receipt_is_acknowledged",
+            "test_release_unheld_media_reports_failure_when_identities_are_unavailable",
         ],
         "gateway/test_session_prune_cleanup.py": [
             "test_cleanup_error_after_a_clean_prune_still_retires_the_deleted_ids",

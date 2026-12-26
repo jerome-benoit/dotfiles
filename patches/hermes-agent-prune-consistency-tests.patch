@@ -406,7 +406,7 @@ index 0f880085..1b9bfb47 100644
      scans = []
      watching = [True]
  
-@@ -66,3 +82,273 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
+@@ -66,3 +82,293 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
      assert len(scans) == 1
      assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
          [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])
@@ -680,3 +680,23 @@ index 0f880085..1b9bfb47 100644
 +        assert {key for key, in conn.execute("SELECT key FROM state_meta")} == {fence, receipt}
 +        acknowledge_prune_transcripts(conn, (sid,))
 +        assert not conn.execute("SELECT key FROM state_meta").fetchall()
++
++
++def test_release_unheld_media_reports_failure_when_identities_are_unavailable(monkeypatch):
++    """A failed identity inspection leaves the candidate on disk and reports it."""
++    from types import SimpleNamespace
++
++    import gateway.session_ingress_media as media
++
++    root = Path("/tmp/unused-media")
++    candidate = {"path": str(root / ("c" * 64) / "a.png"), "sha256": "c" * 64}
++    store = SimpleNamespace(admissions=SimpleNamespace(
++        history_mentions=lambda refs: (0, set()),
++        unheld_media=lambda refs, after_id, retain_history: SimpleNamespace(candidates=[candidate], held=set()),
++    ))
++    calls = []
++    monkeypatch.setattr(media, "_media_root", lambda: root)
++    monkeypatch.setattr(media, "_collectable", lambda refs, media_root, on_failure: list(refs))
++    monkeypatch.setattr(media, "_held_file_identities", lambda held, media_root: None)
++    assert media.release_unheld_media(store, [candidate], on_failure=lambda: calls.append(1)) == 0
++    assert calls == [1]

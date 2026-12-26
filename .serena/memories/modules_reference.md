@@ -219,8 +219,7 @@ Hermes Agent configuration:
 
 - Uses a private recursive Python 3.13 package set for the pinned runtime and its build dependencies. The rest of the configuration retains the unmodified nixpkgs Python package sets.
 - Rust compilation is separate from Python, catalog and launcher assembly. Python or catalog updates retain the native build; final executable copies preserve daemon-generation identity.
-- Backports [httpx2#1231](https://github.com/pydantic/httpx2/pull/1231) only to that package set's `httpcore2`. Its Trio virtual-clock fixture prevents the cancellation tests' real 10 ms deadline from expiring during HTTP/2 initialization on loaded builders. Assertions, asyncio/Trio coverage and the existing RISC-V exclusions remain unchanged. Remove the patch when the pinned nixpkgs includes that fix or a release containing it.
-- The patched `httpcore2` 2.13.1 is required through Starlette's build checks; the runtime retains its separately pinned 2.12.0 wheel. This test fix does not close the separate initialization-cancellation cleanup gap.
+- nixpkgs `c6886d43` ships `httpcore2` 2.18.1 with the [httpx2#1231](https://github.com/pydantic/httpx2/pull/1231) virtual-clock fixture; no local backport remains. The runtime retains its separately pinned 2.16.0 wheel.
 - OpenAI and LiteLLM use the unmodified nixpkgs recipes. OpenAI's upstream 15-second mTLS test budget remains a cold-build limitation; using the stock recipe does not fix that upstream test.
 
 ### aoe.nix

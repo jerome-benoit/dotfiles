@@ -524,7 +524,7 @@
    Instance.node,
    SessionTransfer.node,
    SessionAsset.node,
-@@ -255,6 +260,135 @@
+@@ -264,6 +269,135 @@
          ),
          ServerInfo.layer(serviceURLs, Context.get(context, Global.Service).tmp, options.app),
        )
@@ -660,7 +660,7 @@
        const api = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(
          Layer.provide(handlers.pipe(Layer.provide(services), Layer.provide(Layer.succeed(CorsConfig, options)))),
          Layer.provide(formLocationLayer),
-@@ -266,6 +400,8 @@
+@@ -276,6 +410,8 @@
          HttpRouter.provideRequest(requestServices),
          Layer.merge(defectResponseLayer),
          Layer.merge(RemoteAccess.layer.pipe(Layer.provide(auth))),
