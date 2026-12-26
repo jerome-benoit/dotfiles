@@ -27,8 +27,8 @@ let
   py = pkgs.python312.override (_: {
     self = py;
     packageOverrides = _final: prev: {
-      # Workaround: the system UUID generator can lag behind the wall clock.
-      # Remove when the pinned time-machine tests include upstream #723's UUID fix.
+      # A lagging system UUID clock breaks time-machine's UUID test.
+      # Remove when the pinned source includes the test fix from time-machine #723.
       time-machine = prev.time-machine.overridePythonAttrs (old: {
         patches = (old.patches or [ ]) ++ [
           (pkgs.fetchpatch {

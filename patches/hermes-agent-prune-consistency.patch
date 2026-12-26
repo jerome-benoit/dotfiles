@@ -1,10 +1,10 @@
 # base: NousResearch/hermes-agent 1261676a9f96ed9251117f53439177242f39067b
 # prerequisites: none
-# intent: preserve whole conversations, report committed batches across interruption, and resume incomplete cleanup.
+# intent: preserve whole conversations and retained attachments, report committed batches across interruption, and retry incomplete cleanup.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/165053 tracks failed transcript cleanup that is not retried.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/167631 and https://github.com/NousResearch/hermes-agent/pull/167936 track incomplete pruning reported as success.
-# upstream: https://github.com/NousResearch/hermes-agent/commit/a52207f55327722bed3d8465ae25164494693035 separates shared encodes from attachments; https://github.com/NousResearch/hermes-agent/issues/175989 tracks the attachment collision.
-# removal: remove when all prune paths preserve conversations and retry incomplete deletion, transcript cleanup and retired-media collection without unrelated maintenance, and upstream safely migrates encodes to separate storage and preserves ownership of active publication stages.
+# upstream: https://github.com/NousResearch/hermes-agent/commit/a52207f55327722bed3d8465ae25164494693035 separates shared encodes from attachments; https://github.com/NousResearch/hermes-agent/issues/175989 tracks the legacy .sent.mp4 collision.
+# removal: once upstream preserves whole conversations on all prune paths; retries incomplete deletion, transcript cleanup, and retired-media collection without unrelated maintenance; and safely migrates legacy encodes to separate storage while protecting active publication stages from sweeps.
 diff --git i/agent/native_video.py w/agent/native_video.py
 index 06c58509..8db0204a 100644
 --- i/agent/native_video.py
@@ -214,7 +214,7 @@ index 1e87f24..a16c52d 100644
 +                            os.replace(temporary, target)
 +                        short_media_path(target, publish=True)
 +                        break
-+                # A peer changed this target since staging. Inspect the new version without blocking leases.
++                # A changed target invalidates the earlier inspection. Recheck outside the lease lock.
 +                inspection = _prepare_capture_target(target, reference)
              for directory in (target.parent, root, root.parent, root.parent.parent, root.parent.parent.parent):
                  fsync_directory(directory)
@@ -247,7 +247,7 @@ index 1e87f24..a16c52d 100644
 +
 +
 +def _prepare_capture_target(target, reference):
-+    """Classify existing bytes before taking the publication lock."""
++    """Check existing file contents without holding the capture lease lock."""
 +    misplaced = None
 +    if target.name != _KEPT_ENCODE_SUFFIX:
 +        legacy = target.with_name(_KEPT_ENCODE_SUFFIX)
@@ -260,8 +260,8 @@ index 1e87f24..a16c52d 100644
 +        try:
 +            if version[2] == reference['size'] and _sha256(target) == reference['sha256']:
 +                return version, True, misplaced
-+            # v1.1.1 wrote its encode where an attachment could go. A verified mismatched encode
-+            # can be replaced by the real attachment; no other existing attachment can.
++            # v1.1.1 used .sent.mp4 as an encode slot. Only that filename may be
++            # replaced when its contents do not match the capture.
 +            if target.name == _KEPT_ENCODE_SUFFIX:
 +                return version, False, None
 +            raise ValueError('changed media size' if version[2] != reference['size'] else 'changed media bytes')
@@ -336,8 +336,8 @@ index 1e87f24..a16c52d 100644
 +
 +
 +def _sweep_kept_encodes(root, cutoff):
-+    """Collect abandoned publish stages and encodes with no retained source."""
-+    # A lone .sent.mp4 may be a valid attachment. Leave its hash check to retirement.
++    """Collect abandoned publish stages and encodes with no possible source."""
++    # A lone .sent.mp4 may be an attachment. Defer hashing it to retirement.
 +    from hermes_constants_scratch import scratch_entry_owned
 +
 +    released = 0
@@ -446,7 +446,7 @@ index 1e87f24..a16c52d 100644
  
  
  def kept_encode_path(path):
-@@ -741,37 +899,150 @@ def kept_encode_path(path):
+@@ -741,37 +899,149 @@ def kept_encode_path(path):
      any name can be an attachment's. Every retained name of these bytes shares it, and ``_unlink_unheld`` removes
      it with the last one. *path* may be the short name; ``None`` for a file this store does not hold."""
      folder = native_inputs_root() / _sha256(path.resolve())
@@ -459,7 +459,7 @@ index 1e87f24..a16c52d 100644
 +def _read_encode_bytes(source, cap):
 +    size = os.fstat(source.fileno()).st_size
 +    if 0 < size <= cap:
-+        # One extra byte detects growth without allocating up to the request cap.
++        # Read past the observed size to detect growth without sizing the buffer to the cap.
 +        data = source.read(size + 1)
 +        if len(data) == size:
 +            return data
@@ -494,7 +494,7 @@ index 1e87f24..a16c52d 100644
 +
 +
 +def publish_kept_encode(kept, data, cap):
-+    """Stage beside the destination for an atomic publish; an idle sweep cannot remove a live stage."""
++    """Stage beside the destination for an atomic rename; scratch ownership protects active stages from sweeps."""
 +    from hermes_constants_scratch import owned_scratch_directory
 +
 +    folder = kept.with_name(kept.name.removesuffix(_KEPT_ENCODE_SUFFIX))
@@ -516,7 +516,7 @@ index 1e87f24..a16c52d 100644
 +                if 0 < os.fstat(source.fileno()).st_size <= cap:
 +                    cached = source
 +            if cached is None:
-+                # Cache the smaller encode to avoid re-encoding at the same cap.
++                # Cache a fitting encode so later replays at this cap need not re-encode.
 +                os.replace(temporary, kept)
 +                return data
 +        with suppress(OSError, ValueError):
@@ -566,8 +566,7 @@ index 1e87f24..a16c52d 100644
                      continue
 -                if alias := short_media_path(path):
 +                alias = _short_path(path)
-+                # Classify the legacy twin outside the lock. A replacement has unknown contents;
-+                # leave the source as a retry anchor rather than guessing or hashing here.
++                # Do not hash a changed legacy file under the lease lock. Leave the source for retry.
 +                if misplaced is not None and (current := _misplaced_encode_identity(misplaced)) is not None:
 +                    if current != identity:
 +                        raise OSError('legacy encode changed during retirement')
@@ -606,7 +605,7 @@ index 1e87f24..a16c52d 100644
      """Delete unowned references, preserving accepted admission and retained transcript owners.
  
      The history owner check is one read-snapshot pass over messages, outside the write lock; under
-@@ -780,9 +1051,10 @@ def release_unheld_media(store, references, *, retain_history=True):
+@@ -780,9 +1050,10 @@ def release_unheld_media(store, references, *, retain_history=True):
      lock) or from a copied row (branch/compress insert, caught by the range). *store* is a storage
      interface handle: the held set is computed under its writer and the unlinks follow its commit,
      skipping every path a capture published, reused or ended a lease on since the release began: an
@@ -619,7 +618,7 @@ index 1e87f24..a16c52d 100644
      if not references:
          return 0
      touched = set()
-@@ -798,7 +1070,11 @@ def release_unheld_media(store, references, *, retain_history=True):
+@@ -798,7 +1069,11 @@ def release_unheld_media(store, references, *, retain_history=True):
          found = store.admissions.unheld_media(references, after_id=last_id, retain_history=retain_history,
                                                media_root=str(root))
          identities = _held_file_identities(found.held, root)
@@ -1625,7 +1624,7 @@ index 62b0859f..5d2e5599 100644
 -def collect_retired_spillover(store, store_home) -> None:
 -    """Unlink retired archives (spillover, and the proactive prune's originals) no surviving message references (a branch or compression sibling sharing the pointer keeps it until it dies too), then drop the collected candidates. A candidate is a spillover basename or a ``cache/pruned/<name>`` reference. A collected prune original also retires the spills it links to. Unknown reference set for a directory: keep its files and candidates."""
 +def collect_retired_spillover(store, store_home) -> bool:
-+    """Unlink retired unreferenced archives, including spills linked from a collected prune original. Return whether any need a retry."""
++    """Collect unreferenced retired archives and their unreferenced spills; return whether cleanup must be retried."""
      from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR
      from tools.results import referenced_spillover_names, spills_linked_from
 -    by_dir: dict[str, list[tuple[Optional[str], str]]] = {PRUNED_SUBDIR: [], SPILLOVER_SUBDIR: []}  # originals first: they link to spills
@@ -1967,10 +1966,10 @@ diff --git i/tools/results.py w/tools/results.py
 -    message in the home's ``state.db``, or for a spill by a prune original such a message names;
 -    ``None`` when the reference set is unknown (see :func:`referenced_archive_refs`)."""
 +def referenced_spillover_names(spill_dir, *, for_age_sweep: bool = False) -> set | None:
-+    """Basenames referenced by messages or by the prune originals they name, or ``None`` if unknown.
++    """Return referenced basenames, or ``None`` if references cannot be read.
 +
-+    Only the age sweep protects pending retirement originals; explicit retirement must still be
-+    able to collect those originals and their unreferenced children.
++    Messages and their prune originals can hold spills. Age sweeps also keep
++    prune originals pending retirement so explicit cleanup can retry their linked spills.
 +    """
      home = spill_dir.parent.parent
 -    refs = referenced_archive_refs(home)
@@ -2010,7 +2009,7 @@ diff --git i/tools/results.py w/tools/results.py
  
  def _sweep_archive_dir(archive_dir, cutoff: float) -> int:
 -    """Unlink files in *archive_dir* older than *cutoff* that no state.db message references."""
-+    """Unlink expired files not needed by a transcript or pending retirement."""
++    """Unlink expired unreferenced archives, except prune originals pending retirement."""
      expired = []
      try:
          entries = list(archive_dir.iterdir())

@@ -219,8 +219,8 @@ Hermes Agent configuration:
 
 - Uses a private recursive Python 3.12 package set to preserve kernel snapshot compatibility. The Sphinx 9.1.1 override applies only to Prime's package set.
 - Rust compilation is separate from Python, catalog and launcher assembly. Python or catalog updates retain the native build; final executable copies preserve daemon-generation identity.
-- nixpkgs `c6886d43` ships `httpcore2` 2.18.1 with the [httpx2#1231](https://github.com/pydantic/httpx2/pull/1231) virtual-clock fixture; no local backport remains. The runtime retains its separately pinned 2.16.0 wheel.
-- OpenAI and LiteLLM use the nixpkgs recipes. OpenAI's upstream 15-second mTLS test budget remains a cold-build limitation. LiteLLM's Python dependencies carry the FastAPI instrumentation test exclusions and the Podman URL comparison backport recorded in `patches/README.md`.
+- Nixpkgs `httpcore2` 2.18.1 uses the [upstream virtual-clock fixture](https://github.com/pydantic/httpx2/pull/1231) for its tests. Prime's runtime uses a separately pinned `httpcore2` 2.16.0 wheel.
+- OpenAI's mTLS tests have a 15-second timeout on cold builds. LiteLLM's dependency checks use the FastAPI test exclusions and Podman URL comparison backport in [`patches/README.md`](../../patches/README.md).
 
 ### aoe.nix
 
@@ -275,7 +275,7 @@ OpenCode AI assistant:
 ### omp.nix
 
 - Linux preloads the C++ runtime through `DT_NEEDED`; `OMP_NATIVE_LIBRARY_PATH` supplies worker search paths without changing user subprocess `LD_LIBRARY_PATH`.
-- patchelf 0.19.3 repairs `DT_VERDEF` during autoPatchelf; no build-platform Python ELF repair or pyelftools are needed.
+- patchelf 0.19.3 relocates `DT_VERDEF` during autoPatchelf.
 - Native install checks verify version and completions; Linux checks also verify runtime resolution by soname and absolute path.
 
 ### caveman.nix

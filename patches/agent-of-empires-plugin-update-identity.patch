@@ -1,8 +1,8 @@
 # base: agent-of-empires/agent-of-empires 875f256453b03fa9df88a0825dbe4cea714c9d4c
 # prerequisites: apply agent-of-empires-nix-plugin-catalog.patch first.
-# intent: bind update results to the exact daemon baseline and installed copy, even if a check overlaps publication or a reinstall keeps the same revision.
-# upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7916 fixes issue #7898 for a reinstall that changes the installed revision.
-# removal: drop with the dashboard identity hunks when upstream binds results to the checked installation and baseline.
+# intent: prevent stale update badges when an in-flight check overlaps plugin publication or a reinstall keeps the same revision.
+# upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7916 fixes issue #7898 by dropping dashboard results when the installed revision changes.
+# removal: retire with the dashboard identity hunks when upstream rejects results from replaced installations or superseded baselines even when the installed revision matches.
 diff --git a/src/plugin/update_check.rs b/src/plugin/update_check.rs
 --- a/src/plugin/update_check.rs
 +++ b/src/plugin/update_check.rs

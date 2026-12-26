@@ -1,9 +1,9 @@
 # base: agent-of-empires/agent-of-empires 875f256453b03fa9df88a0825dbe4cea714c9d4c
 # prerequisites: no prior patches.
-# intent: refuse to publish a new daemon PID when the previous serve.url cannot be cleared.
-# upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7789
+# intent: prevent a stale serve.url from being read as the new daemon's URL if unlinking fails.
+# upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7789 removes the old URL before writing the PID but ignores unlink errors.
 # issues: https://github.com/agent-of-empires/agent-of-empires/issues/6888
-# removal: remove when upstream treats failure to remove serve.url (other than absence) as a startup error before writing the PID.
+# removal: remove when the pinned daemon aborts startup before writing the PID if removing serve.url fails for any reason other than absence.
 diff --git a/src/cli/serve.rs b/src/cli/serve.rs
 --- a/src/cli/serve.rs
 +++ b/src/cli/serve.rs

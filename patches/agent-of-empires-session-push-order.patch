@@ -1,18 +1,18 @@
 # base: agent-of-empires/agent-of-empires 875f256453b03fa9df88a0825dbe4cea714c9d4c
-# prerequisites: agent-of-empires-nix-plugin-catalog.patch.
-# intent: order session alerts and clears at their producers, before asynchronous delivery, and keep that order through daemon restarts.
-# compatibility: the first upgrade cannot recover a legacy worker's higher watermark if the wall clock already rolled back.
-# upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7970#pullrequestreview-6501485443
-# removal: remove when all session-tag alerts and clears use a shared order that survives queueing and daemon restart after clock rollback.
+# prerequisites: apply agent-of-empires-nix-plugin-catalog.patch first.
+# intent: prevent delayed clears from dismissing newer session alerts and old alerts from reappearing after a clear. Wake and sandbox-login alerts lack sequences, and lifecycle clears take theirs in deferred work.
+# compatibility: on first upgrade after clock rollback, there is no saved sequence ceiling. A browser service worker can still reject new alerts for a tag if it retained a higher legacy timestamp.
+# upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7970#pullrequestreview-6501485443 reports the ordering race.
+# removal: remove when the pinned daemon orders status, wake and sandbox-login alerts against stop, archive and delete clears before deferred delivery, and preserves that order across restarts even after clock rollback.
 diff --git i/src/acp/protocol.rs w/src/acp/protocol.rs
-index b9e5e13..20f6800 100644
+index b9e5e13..2bc1163 100644
 --- i/src/acp/protocol.rs
 +++ w/src/acp/protocol.rs
 @@ -75,6 +75,18 @@ pub struct AcpBroadcastFrame {
      /// When the event was recorded in the log, so a live fold stamps rows with
      /// the time a later replay reads. Never serialized.
      pub recorded_at: Option<crate::time::Timestamp>,
-+    /// Reserved before queueing a prompt that could be a wake-fire. Never serialized.
++    /// Carries a potential wake alert's order across the queue; never serialized.
 +    pub wake_push_seq: Option<i64>,
 +}
 +
@@ -163,7 +163,7 @@ index d973096..e0bb706 100644
              boot_seed: false,
          }
 diff --git i/src/server/acp_events.rs w/src/server/acp_events.rs
-index 70e6966..3e9f4b3 100644
+index 70e6966..6eddeeb 100644
 --- i/src/server/acp_events.rs
 +++ w/src/server/acp_events.rs
 @@ -414,11 +414,8 @@ async fn listen_to_acp_events(
@@ -175,7 +175,7 @@ index 70e6966..3e9f4b3 100644
 -            frame.event.as_ref(),
 -            crate::acp::state::Event::UserPromptSent { .. }
 -        ) {
-+        // Detect wake-fire from the persisted prompt, using its order from before it queued.
++        // A persisted prompt may reach this listener after a newer clear.
 +        if let Some(seq) = frame.wake_push_seq {
              match state
                  .acp_event_store
@@ -454,7 +454,7 @@ index 727be7a..e6030f9 100644
              boot_seed: false,
          }
 diff --git i/src/server/push.rs w/src/server/push.rs
-index ac56592..dca7d84 100644
+index ac56592..bf4914f 100644
 --- i/src/server/push.rs
 +++ w/src/server/push.rs
 @@ -11,6 +11,7 @@
@@ -547,8 +547,8 @@ index ac56592..dca7d84 100644
 -/// The notifications whose dwell has elapsed at `now`, with those sessions disarmed. A session
 -/// a foreground window already shows (`web_watch`) is skipped with its dwell still armed, so it
 -/// fires once no window covers it.
-+/// Reserve the batch order before consuming any due dwell or starting its cooldown.
-+/// A failed reservation or a foreground window leaves the dwell armed for a later tick.
++/// Reserve one sequence before disarming any due dwell or starting its cooldown.
++/// Leave the dwell armed for retry if reservation fails or a foreground window covers it.
  fn due_events(
      dwell: &mut HashMap<String, DwellState>,
      web_watch: &super::state::WebWatch,
@@ -731,7 +731,7 @@ index ac56592..dca7d84 100644
 +    });
 +}
 +
-+/// Clear the session tag on every non-Apple subscriber, not just the foreground device.
++/// Send clears to non-Apple subscribers even if no dashboard window is open.
 +async fn fire_session_clear(state: std::sync::Arc<super::AppState>, session_id: &str, seq: i64) {
      let Some(push) = state.push.as_ref().cloned() else {
          return;
@@ -795,8 +795,8 @@ index ac56592..dca7d84 100644
 +        let (status_tx, mut statuses) = tokio::sync::broadcast::channel(4);
 +        assert!(sink.publish_persisted(&inst.id, 1, &wake));
 +
-+        // Both wake prompts reach the listener after the clear, even though only one
-+        // was produced after it. Hold the ACP writer to test the admission boundary too.
++        // Hold the ACP writer so both prompt frames arrive after the clear is published.
++        // Only the second prompt enters the queue after the clear.
 +        let (release, stalled) = mpsc::channel();
 +        supervisor.test_run_on_writer(move || {
 +            let _ = stalled.recv();
@@ -821,7 +821,7 @@ index ac56592..dca7d84 100644
 +            })
 +            .collect();
 +        let [older, newer] = wake_sequences.as_slice() else {
-+            panic!("expected both wake prompts, got {wake_sequences:?}");
++            panic!("expected two wake alert sequences, got {wake_sequences:?}");
 +        };
 +        assert!(*older < clear && clear < *newer);
 +    }
@@ -983,7 +983,7 @@ index 6196bb8..0f18098 100644
                      boot_seed: false,
                  });
 diff --git i/src/server/sandbox_login.rs w/src/server/sandbox_login.rs
-index 4336626..f7f4ebe 100644
+index 4336626..c9328a4 100644
 --- i/src/server/sandbox_login.rs
 +++ w/src/server/sandbox_login.rs
 @@ -12,8 +12,9 @@ use tokio::sync::mpsc;
@@ -1016,9 +1016,9 @@ index 4336626..f7f4ebe 100644
  struct State {
      held: HashMap<String, Hold>,
 -    /// Credential files whose episode already pushed.
-+    /// Credential files whose episode already queued a sequenced notice.
++    /// Credential episodes for which a sequenced notice was submitted.
      pushed: HashSet<PathBuf>,
-+    /// Credential files whose reservation failed, with their original unattended session.
++    /// Failed reservations by credential file, with the unattended session to prefer on retry.
 +    pending: HashMap<PathBuf, String>,
  }
  
@@ -1097,7 +1097,7 @@ index 4336626..f7f4ebe 100644
          newly_held
      }
  
-+    /// The push consumer's tick retries failed admission, never already sequenced notices.
++    /// Retry sequencing only while an eligible session still waits on the credential file.
 +    pub(super) async fn retry_pending_notices(&self, instances: &tokio::sync::RwLock<Vec<Instance>>) {
 +        if self.state().pending.is_empty() {
 +            return;
@@ -1132,12 +1132,12 @@ index 4336626..f7f4ebe 100644
 +            let target = held
 +                .get_key_value(preferred)
 +                .filter(|(id, hold)| eligible(id, hold))
-+                // The original session can leave while another still waits on the same file.
++                // A retry can notify another unattended session if the original is no longer eligible.
 +                .or_else(|| held.iter().find(|(id, hold)| eligible(id, hold)));
 +            let Some((id, hold)) = target else {
 +                return false;
 +            };
-+            // The held episode and live rows cannot change between validation and reservation.
++            // Hold both locks so a stale hold cannot get a new sequence.
 +            let Some(seq) = *batch_seq.get_or_insert_with(&mut reserve) else {
 +                return true;
 +            };
@@ -1390,11 +1390,11 @@ index 9e0a7a5..d72b0b9 100644
  pub mod restart;
 diff --git i/src/session/push_order.rs w/src/session/push_order.rs
 new file mode 100644
-index 0000000..61ea34d
+index 0000000..34f6f50
 --- /dev/null
 +++ w/src/session/push_order.rs
 @@ -0,0 +1,121 @@
-+//! Ordering shared by the daemon and producers of queued session notifications.
++//! Producer-side order for alerts and clears that share a session tag.
 +
 +use std::fs;
 +use std::io::ErrorKind;
@@ -1405,7 +1405,7 @@ index 0000000..61ea34d
 +
 +use crate::time::Timestamp;
 +
-+// Reserve ahead of the live sequence so nearby events need only the in-memory lock.
++// Persist a range ceiling so most pushes need no disk write.
 +const RESERVATION: i64 = 60_000;
 +const MAX_SAFE_SEQUENCE: i64 = (1 << 53) - 1;
 +static CLOCK: OnceLock<Mutex<Sequence>> = OnceLock::new();
@@ -1432,8 +1432,8 @@ index 0000000..61ea34d
 +                .path
 +                .as_deref()
 +                .context("missing session push sequence path")?;
-+            // A replacement daemon may inherit a warm worker after the wall clock moved back.
-+            // Skip the entire previous reservation, including anything still in delivery.
++            // After a clock rollback, browsers can retain a higher sequence than the clock.
++            // Start above the previous ceiling, including pushes still in transit.
 +            if self.ceiling == 0 {
 +                let ceiling = match fs::read_to_string(path) {
 +                    Ok(text) => text.parse().context("invalid session push sequence ceiling")?,
@@ -1459,16 +1459,16 @@ index 0000000..61ea34d
 +    }
 +}
 +
-+/// Enable sequencing in the sole daemon for this application directory.
++/// Only the daemon that owns the app directory may initialize its sequence allocator.
 +pub fn configure(app_dir: &Path) {
 +    CLOCK.get_or_init(|| Mutex::new(Sequence::new(app_dir)));
 +}
 +
-+/// Reserve a value at the producer, before deferring delivery for any `session-<id>` push.
-+/// Start from Unix milliseconds to compare with messages from earlier daemon versions.
++/// Reserve before queueing so delivery order cannot change a session push's sequence.
++/// Seed from Unix milliseconds so browsers can compare with legacy push sequences.
 +pub fn next_session_push_seq() -> Option<i64> {
 +    let clock = if crate::test_mode::on() {
-+        // Other tests exercise producers without touching the daemon's app directory.
++        // Isolate test producers from the daemon's sequence file.
 +        static TEST_CLOCK: Mutex<Sequence> = Mutex::new(Sequence {
 +            path: None,
 +            last: 0,
@@ -1510,20 +1510,20 @@ index 0000000..61ea34d
 +        let fresh_alert = restarted.next(90).unwrap();
 +        assert!(
 +            clear < fresh_alert,
-+            "a warm worker must accept the fresh alert"
++            "the first sequence after restart must exceed the prior clear"
 +        );
 +        assert!(fresh_alert < restarted.next(89).unwrap());
 +    }
 +}
 diff --git i/src/session/status_change.rs w/src/session/status_change.rs
-index a0e0155..8d70bc6 100644
+index a0e0155..5696c64 100644
 --- i/src/session/status_change.rs
 +++ w/src/session/status_change.rs
 @@ -14,6 +14,8 @@ pub struct StatusChange {
      pub old: Status,
      pub new: Status,
      pub at: Timestamp,
-+    /// The sequence reserved at publication for retraction after stop/delete.
++    /// Carries the stop or delete transition's order to the asynchronous push consumer.
 +    pub clear_push_seq: Option<i64>,
      /// Puts back the status a failed Retry's `Starting` replaced, rather than reporting a new one.
      pub restores_prior: bool,

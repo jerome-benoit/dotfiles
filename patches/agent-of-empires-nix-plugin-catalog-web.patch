@@ -1,7 +1,7 @@
 # base: agent-of-empires/agent-of-empires 875f256453b03fa9df88a0825dbe4cea714c9d4c
 # prerequisites: no prior web patches; the daemon needs agent-of-empires-nix-plugin-catalog.patch and agent-of-empires-plugin-update-identity.patch.
 # intent: show Nix-managed plugin ownership and capability approval in the dashboard, and keep Marketplace discovery independent of the installed list.
-# removal: remove with agent-of-empires-nix-plugin-catalog.patch when upstream exposes package management in the dashboard.
+# removal: retire the catalog UI when the pinned dashboard shows package ownership and capability approval, protects package-managed installs from update or removal, and keeps Marketplace discovery independent of the installed list. Retire the update identity hunks with agent-of-empires-plugin-update-identity.patch.
 diff --git a/src/components/SettingsView.tsx b/src/components/SettingsView.tsx
 --- a/src/components/SettingsView.tsx
 +++ b/src/components/SettingsView.tsx

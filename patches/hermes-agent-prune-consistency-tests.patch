@@ -1140,7 +1140,7 @@ index 0f880085..c81b591a 100644
      scans = []
      watching = [True]
  
-@@ -66,3 +84,400 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
+@@ -66,3 +84,399 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
      assert len(scans) == 1
      assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
          [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])
@@ -1524,7 +1524,6 @@ index 0f880085..c81b591a 100644
 +
 +
 +def test_release_unheld_media_reports_failure_when_identities_are_unavailable(monkeypatch):
-+    """A failed identity inspection leaves the candidate on disk and reports it."""
 +    from types import SimpleNamespace
 +
 +    import gateway.session_ingress_media as media
