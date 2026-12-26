@@ -199,6 +199,8 @@ let
             a_new_pid_is_not_published_if_the_old_address_cannot_be_removed \
             queued_session_wakes_keep_their_order_across_a_status_clear \
             session_push_sequence_survives_restart_after_clock_rollback \
+            due_status_push_retries_after_sequence_reservation_failure \
+            sandbox_login_push_retries_only_an_active_episode_after_reservation_failure \
             a_burst_of_holds_before_the_consumer_drains_loses_no_notice \
             --test-threads=1
           cargoWithProfile test --locked --package agent-of-empires --test integration -- \

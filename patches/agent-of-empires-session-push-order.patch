@@ -337,14 +337,15 @@ index 930c921..374c6db 100644
                  .unwrap();
              tokio::time::timeout(Duration::from_secs(5), gate.arrived)
 diff --git i/src/server/api/sessions/delete.rs w/src/server/api/sessions/delete.rs
-index adbd711..e4ba69b 100644
+index adbd711..39ee553 100644
 --- i/src/server/api/sessions/delete.rs
 +++ w/src/server/api/sessions/delete.rs
-@@ -991,6 +991,11 @@ pub async fn delete_session(
+@@ -991,6 +991,12 @@ pub async fn delete_session(
          let recent_entry = crate::session::recent_project_entry_for(&instance);
          let result =
              purge_session_artifacts(&state, &id, instance, &body, recent_entry, None, None).await;
 +        if matches!(result, Ok(PurgeOutcome::Deleted { .. })) {
++            state.session_service.sandbox_login.release(&id);
 +            if let Some(seq) = crate::session::push_order::next_session_push_seq() {
 +                crate::server::push::spawn_session_clear(&state, &id, seq);
 +            }
@@ -352,7 +353,7 @@ index adbd711..e4ba69b 100644
          drop(guard);
          drop(submission);
          drop(namespace);
-@@ -1027,14 +1032,6 @@ pub async fn delete_session(
+@@ -1027,14 +1033,6 @@ pub async fn delete_session(
                  .into_response();
              }
          };
@@ -368,10 +369,10 @@ index adbd711..e4ba69b 100644
              Ok(snapshot) => snapshot,
              Err(error) => {
 diff --git i/src/server/api/sessions/lifecycle.rs w/src/server/api/sessions/lifecycle.rs
-index 0954a9d..64abe6f 100644
+index 0954a9d..343e829 100644
 --- i/src/server/api/sessions/lifecycle.rs
 +++ w/src/server/api/sessions/lifecycle.rs
-@@ -771,12 +771,9 @@ pub async fn update_session_archive(
+@@ -771,12 +771,10 @@ pub async fn update_session_archive(
      }
      if archived {
          tracing::info!(target: "session.lifecycle", session = %id, kill_pane, "session archived");
@@ -381,12 +382,21 @@ index 0954a9d..64abe6f 100644
 -        work.spawn("server.push_clear_session", async move {
 -            crate::server::push::fire_clear_push(state, &format!("session-{}", id), &id).await;
 -        });
++        state.session_service.sandbox_login.release(&id);
 +        if let Some(seq) = crate::session::push_order::next_session_push_seq() {
 +            crate::server::push::spawn_session_clear(&state, &id, seq);
 +        }
      } else {
          tracing::info!(target: "session.lifecycle", session = %id, kill_pane, "session unarchived");
      }
+@@ -1887,6 +1885,7 @@ fn commit_structured_user_stop(
+         Err(error) => return Err(error),
+     };
+     let generation = generation.ok_or_else(|| anyhow::anyhow!("stop commit has no generation"))?;
++    state.session_service.sandbox_login.release(id);
+     // Both flocks drop here, before a late constructor's admission or cleanup.
+     Ok(StructuredStopCommit {
+         native,
 diff --git i/src/server/api/sessions/tests.rs w/src/server/api/sessions/tests.rs
 index d4494b8..7d06d2f 100644
 --- i/src/server/api/sessions/tests.rs
@@ -444,7 +454,7 @@ index 727be7a..e6030f9 100644
              boot_seed: false,
          }
 diff --git i/src/server/push.rs w/src/server/push.rs
-index ac56592..3f89693 100644
+index ac56592..dca7d84 100644
 --- i/src/server/push.rs
 +++ w/src/server/push.rs
 @@ -11,6 +11,7 @@
@@ -512,17 +522,91 @@ index ac56592..3f89693 100644
                              }
                              handle_status_change(&mut dwell, change)
                          }
-@@ -945,6 +961,9 @@ async fn fire_due_pushes(
-     if to_fire.is_empty() {
+@@ -710,6 +726,7 @@ pub async fn spawn_consumer(state: std::sync::Arc<super::AppState>) {
+                     }
+                 }
+                 _ = tick.tick() => {
++                    state.session_service.sandbox_login.retry_pending_notices(&state.instances).await;
+                     fire_due_pushes(state.clone(), &client, &semaphore, &mut dwell, &mut last_suppress_reason).await;
+                 }
+             }
+@@ -725,7 +742,8 @@ pub(crate) fn pushes_for_test(changes: Vec<StatusChange>) -> usize {
+     let mut pushes = 0;
+     for change in changes {
+         handle_status_change(&mut dwell, change);
+-        pushes += due_events(&mut dwell, &crate::server::state::WebWatch::Nothing, later).len();
++        pushes += due_events_for_test(&mut dwell, &crate::server::state::WebWatch::Nothing, later)
++            .len();
+         dwell
+             .values_mut()
+             .for_each(|state| state.last_notified = None);
+@@ -852,14 +870,15 @@ fn put_back(dwell: &mut HashMap<String, DwellState>, due: Due) {
+     }
+ }
+ 
+-/// The notifications whose dwell has elapsed at `now`, with those sessions disarmed. A session
+-/// a foreground window already shows (`web_watch`) is skipped with its dwell still armed, so it
+-/// fires once no window covers it.
++/// Reserve the batch order before consuming any due dwell or starting its cooldown.
++/// A failed reservation or a foreground window leaves the dwell armed for a later tick.
+ fn due_events(
+     dwell: &mut HashMap<String, DwellState>,
+     web_watch: &super::state::WebWatch,
+     now: std::time::Instant,
+-) -> Vec<Due> {
++    mut reserve: impl FnMut() -> Option<i64>,
++) -> Option<(i64, Vec<Due>)> {
++    let mut seq = None;
+     let mut to_fire = Vec::new();
+     for (id, state) in dwell.iter_mut() {
+         if web_watch.covers(id) {
+@@ -883,6 +902,9 @@ fn due_events(
+             if now.duration_since(since).as_millis() < event.dwell_ms() as u128 {
+                 continue;
+             }
++            if seq.is_none() {
++                seq = Some(reserve()?);
++            }
+             to_fire.push(Due {
+                 id: id.clone(),
+                 title: state.title.clone(),
+@@ -896,7 +918,16 @@ fn due_events(
+             break;
+         }
+     }
+-    to_fire
++    seq.map(|seq| (seq, to_fire))
++}
++
++#[cfg(test)]
++fn due_events_for_test(
++    dwell: &mut HashMap<String, DwellState>,
++    web_watch: &super::state::WebWatch,
++    now: std::time::Instant,
++) -> Vec<Due> {
++    due_events(dwell, web_watch, now, next_session_push_seq).map_or_else(Vec::new, |(_, due)| due)
+ }
+ 
+ async fn fire_due_pushes(
+@@ -941,10 +972,14 @@ async fn fire_due_pushes(
          return;
      }
-+    let Some(seq) = next_session_push_seq() else {
-+        return;
+ 
+-    let to_fire = due_events(dwell, &web_watch, std::time::Instant::now());
+-    if to_fire.is_empty() {
++    let Some((seq, to_fire)) = due_events(
++        dwell,
++        &web_watch,
++        std::time::Instant::now(),
++        next_session_push_seq,
++    ) else {
+         return;
+-    }
 +    };
  
      // Snapshot instances once; fire_due_pushes holds no locks across
      // the tokio::spawn boundary below.
-@@ -1003,9 +1022,6 @@ async fn fire_due_pushes(
+@@ -1003,9 +1038,6 @@ async fn fire_due_pushes(
          };
          let path = format!("/session/{}", instance_id);
          let tag = format!("session-{}", instance_id);
@@ -532,7 +616,7 @@ index ac56592..3f89693 100644
          let work = app_state.runtime.work.clone();
          let inner_work = work.clone();
          let app_state = app_state.clone();
-@@ -1031,14 +1047,14 @@ async fn fire_due_pushes(
+@@ -1031,14 +1063,14 @@ async fn fire_due_pushes(
                  let permit_sem = semaphore.clone();
                  let client = client.clone();
                  let push = push.clone();
@@ -555,7 +639,7 @@ index ac56592..3f89693 100644
                  inner_work.spawn("server.push_send", async move {
                      let Ok(_permit) = permit_sem.acquire_owned().await else {
                          return;
-@@ -1061,11 +1077,12 @@ async fn fire_due_pushes(
+@@ -1061,11 +1093,12 @@ async fn fire_due_pushes(
  /// open within the last 30s OR a web window showing this session active
  /// within 30s),
  /// and the server-wide `web.notify_on_wake_fire` opt-out. See #1091.
@@ -569,7 +653,7 @@ index ac56592..3f89693 100644
  ) {
      let Some(push) = state.push.as_ref().cloned() else {
          return;
-@@ -1131,13 +1148,13 @@ pub async fn fire_wake_fired_push(
+@@ -1131,13 +1164,13 @@ pub async fn fire_wake_fired_push(
          let client = client.clone();
          let push = push.clone();
          let permit_sem = push.send_semaphore.clone();
@@ -585,7 +669,7 @@ index ac56592..3f89693 100644
          };
          state.runtime.work.spawn("server.wake_push", async move {
              let Ok(_permit) = permit_sem.acquire_owned().await else {
-@@ -1162,7 +1179,9 @@ pub(crate) async fn spawn_login_required_consumer(
+@@ -1162,7 +1195,9 @@ pub(crate) async fn spawn_login_required_consumer(
          let shutdown = state.shutdown.clone();
          super::sandbox_login::forward_notices(notices, &shutdown, |notice| {
              let state = state.clone();
@@ -596,7 +680,7 @@ index ac56592..3f89693 100644
          })
          .await;
      });
-@@ -1194,10 +1213,11 @@ impl SandboxLoginPush {
+@@ -1194,10 +1229,11 @@ impl SandboxLoginPush {
  }
  
  /// Fire the one push of a login-needed episode for the unattended session `session_id`.
@@ -609,7 +693,7 @@ index ac56592..3f89693 100644
  ) {
      let Some(push) = state.push.as_ref().cloned() else {
          return;
-@@ -1243,13 +1263,13 @@ pub async fn fire_sandbox_login_push(
+@@ -1243,13 +1279,13 @@ pub async fn fire_sandbox_login_push(
          let client = client.clone();
          let push = push.clone();
          let permit_sem = push.send_semaphore.clone();
@@ -625,7 +709,7 @@ index ac56592..3f89693 100644
          };
          state
              .runtime
-@@ -1288,11 +1308,21 @@ pub fn build_push_url(sub: &Subscription, path: &str) -> Option<String> {
+@@ -1288,11 +1324,21 @@ pub fn build_push_url(sub: &Subscription, path: &str) -> Option<String> {
      Some(format!("{origin}{path}"))
  }
  
@@ -652,7 +736,7 @@ index ac56592..3f89693 100644
      let Some(push) = state.push.as_ref().cloned() else {
          return;
      };
-@@ -1308,9 +1338,7 @@ pub async fn fire_clear_push(state: std::sync::Arc<super::AppState>, tag: &str,
+@@ -1308,9 +1354,7 @@ pub async fn fire_clear_push(state: std::sync::Arc<super::AppState>, tag: &str,
          Ok(c) => c,
          Err(_) => return,
      };
@@ -663,7 +747,16 @@ index ac56592..3f89693 100644
      for sub in subs {
          if !accepts_silent_push(&sub) {
              continue;
-@@ -1815,6 +1843,72 @@ mod tests {
+@@ -1729,7 +1773,7 @@ pub(crate) fn errors_pushed(changes: impl IntoIterator<Item = StatusChange>) ->
+     for (tick, change) in (1u32..).zip(changes) {
+         handle_status_change(&mut dwell, change);
+         let now = start + std::time::Duration::from_secs(3600) * tick;
+-        pushed += due_events(&mut dwell, &watch, now)
++        pushed += due_events_for_test(&mut dwell, &watch, now)
+             .iter()
+             .filter(|due| due.event == NotificationEvent::Error)
+             .count();
+@@ -1815,6 +1859,72 @@ mod tests {
  
      use super::*;
  
@@ -736,7 +829,7 @@ index ac56592..3f89693 100644
      #[test]
      fn vapid_keypair_is_generated_once_and_reloaded() {
          let tmp = tempfile::tempdir().unwrap();
-@@ -2155,6 +2249,7 @@ mod tests {
+@@ -2155,6 +2265,7 @@ mod tests {
                  old: Status::Running,
                  new: Status::Waiting,
                  at: Timestamp::now(),
@@ -744,7 +837,7 @@ index ac56592..3f89693 100644
                  restores_prior: false,
                  boot_seed: false,
              },
-@@ -2173,6 +2268,7 @@ mod tests {
+@@ -2173,6 +2284,7 @@ mod tests {
                  old: Status::Waiting,
                  new: Status::Running,
                  at: Timestamp::now(),
@@ -752,7 +845,7 @@ index ac56592..3f89693 100644
                  restores_prior: false,
                  boot_seed: false,
              },
-@@ -2192,6 +2288,7 @@ mod tests {
+@@ -2192,6 +2304,7 @@ mod tests {
              old,
              new,
              at: Timestamp::now(),
@@ -760,7 +853,34 @@ index ac56592..3f89693 100644
              restores_prior,
              boot_seed: false,
          };
-@@ -2250,6 +2347,7 @@ mod tests {
+@@ -2212,11 +2325,15 @@ mod tests {
+                 handle_status_change(&mut dwell, change(pair[0], pair[1], false));
+             }
+             if notified {
+-                assert_eq!(due_events(&mut dwell, &watch, later).len(), 1, "{before:?}");
++                assert_eq!(
++                    due_events_for_test(&mut dwell, &watch, later).len(),
++                    1,
++                    "{before:?}"
++                );
+                 dwell.get_mut("sess-5671").unwrap().last_notified = None;
+             }
+             if skipped {
+-                let due = due_events(&mut dwell, &watch, later);
++                let due = due_events_for_test(&mut dwell, &watch, later);
+                 assert_eq!(due.len(), 1, "{before:?}");
+                 due.into_iter().for_each(|due| put_back(&mut dwell, due));
+             }
+@@ -2226,7 +2343,7 @@ mod tests {
+                 &mut dwell,
+                 change(Status::Starting, Status::Error, rollback),
+             );
+-            let due = due_events(&mut dwell, &watch, later);
++            let due = due_events_for_test(&mut dwell, &watch, later);
+             assert_eq!(
+                 due.len(),
+                 want,
+@@ -2250,14 +2367,65 @@ mod tests {
                      old: Status::Running,
                      new,
                      at: Timestamp::now(),
@@ -768,6 +888,88 @@ index ac56592..3f89693 100644
                      restores_prior: false,
                      boot_seed: true,
                  },
+             );
+-            assert!(due_events(&mut dwell, &watch, later).is_empty(), "{new:?}");
++            assert!(
++                due_events_for_test(&mut dwell, &watch, later).is_empty(),
++                "{new:?}"
++            );
+         }
+     }
+ 
++    #[test]
++    fn due_status_push_retries_after_sequence_reservation_failure() {
++        let mut dwell = HashMap::new();
++        let change = |id: &str, title: &str, new| StatusChange {
++            instance_id: id.into(),
++            instance_title: title.into(),
++            effective_profile: "default".into(),
++            old: Status::Running,
++            new,
++            at: Timestamp::now(),
++            clear_push_seq: None,
++            restores_prior: false,
++            boot_seed: false,
++        };
++        handle_status_change(
++            &mut dwell,
++            change("waiting", "pending input", Status::Waiting),
++        );
++        handle_status_change(&mut dwell, change("stopped", "stale error", Status::Error));
++        let watch = super::super::state::WebWatch::Nothing;
++        let now = std::time::Instant::now() + std::time::Duration::from_secs(10);
++        let mut attempts = 0;
++        let mut fail = || {
++            attempts += 1;
++            None
++        };
++        assert!(due_events(&mut dwell, &watch, now, &mut fail).is_none());
++        assert!(due_events(&mut dwell, &watch, now, &mut fail).is_none());
++        assert_eq!(
++            attempts, 2,
++            "each tick retries once without spending the dwell"
++        );
++
++        handle_status_change(&mut dwell, change("stopped", "stale error", Status::Stopped));
++        let clear = status_clear_seq(Status::Stopped).unwrap();
++        let (seq, due) = due_events(&mut dwell, &watch, now, next_session_push_seq).unwrap();
++        let [alert] = due.as_slice() else {
++            panic!("expected exactly one alert for the session still waiting");
++        };
++        assert_eq!(
++            (alert.id.as_str(), alert.title.as_str(), alert.event),
++            ("waiting", "pending input", NotificationEvent::Waiting)
++        );
++        assert!(seq > clear);
++        assert!(due_events_for_test(&mut dwell, &watch, now).is_empty());
++    }
++
+     #[test]
+     fn due_events_hold_sessions_a_window_shows_until_it_stops_showing_them() {
+         use crate::server::state::WebWatch;
+@@ -2281,7 +2449,7 @@ mod tests {
+         let focus_window =
+             WebWatch::Sessions(std::collections::HashSet::from(["focused".to_string()]));
+         assert_eq!(
+-            ids(due_events(&mut dwell, &focus_window, now)),
++            ids(due_events_for_test(&mut dwell, &focus_window, now)),
+             ["other"],
+             "a focus window must not hold back other sessions"
+         );
+@@ -2295,11 +2463,11 @@ mod tests {
+         );
+ 
+         assert_eq!(
+-            ids(due_events(&mut dwell, &WebWatch::Nothing, now)),
++            ids(due_events_for_test(&mut dwell, &WebWatch::Nothing, now)),
+             ["focused"],
+             "the held session fires once no window shows it"
+         );
+-        assert!(due_events(&mut dwell, &WebWatch::Nothing, now).is_empty());
++        assert!(due_events_for_test(&mut dwell, &WebWatch::Nothing, now).is_empty());
+     }
+ 
+     #[test]
 diff --git i/src/server/reload.rs w/src/server/reload.rs
 index 6196bb8..0f18098 100644
 --- i/src/server/reload.rs
@@ -781,10 +983,21 @@ index 6196bb8..0f18098 100644
                      boot_seed: false,
                  });
 diff --git i/src/server/sandbox_login.rs w/src/server/sandbox_login.rs
-index 4336626..f11e257 100644
+index 4336626..f7f4ebe 100644
 --- i/src/server/sandbox_login.rs
 +++ w/src/server/sandbox_login.rs
-@@ -62,6 +62,7 @@ pub(crate) enum LaunchOrigin {
+@@ -12,8 +12,9 @@ use tokio::sync::mpsc;
+ use crate::session::config::container_config::{
+     login_capable_agents, login_target_with_command, sandbox_login_status, SandboxLoginStatus,
+ };
++use crate::session::push_order::next_session_push_seq;
+ use crate::session::sandbox_login::helper::{LoginError, LoginHelper, Retired};
+-use crate::session::SandboxLoginRequired;
++use crate::session::{Instance, SandboxLoginRequired, Status};
+ 
+ const LOG_TARGET: &str = "session.sandbox_login";
+ 
+@@ -62,6 +63,7 @@ pub(crate) enum LaunchOrigin {
  pub(crate) struct LoginRequiredNotice {
      pub session_id: String,
      pub tool: String,
@@ -792,26 +1005,160 @@ index 4336626..f11e257 100644
  }
  
  /// Hands each notice to `handle` until `shutdown` is cancelled. The receiver must come from
-@@ -527,11 +528,17 @@ impl SandboxLoginService {
+@@ -91,13 +93,16 @@ pub(crate) async fn forward_notices<F, Fut>(
+ struct Hold {
+     origin: LaunchOrigin,
+     credential: PathBuf,
++    tool: String,
+ }
+ 
+ #[derive(Debug, Default)]
+ struct State {
+     held: HashMap<String, Hold>,
+-    /// Credential files whose episode already pushed.
++    /// Credential files whose episode already queued a sequenced notice.
+     pushed: HashSet<PathBuf>,
++    /// Credential files whose reservation failed, with their original unattended session.
++    pending: HashMap<PathBuf, String>,
+ }
+ 
+ /// An episode of a credential file runs from the first hold waiting on it until no held
+@@ -205,6 +210,7 @@ impl State {
+             .any(|hold| &hold.credential == credential)
+         {
+             self.pushed.remove(credential);
++            self.pending.remove(credential);
+         }
+     }
+ }
+@@ -493,15 +499,27 @@ impl SandboxLoginService {
+         session_id: &str,
+         origin: LaunchOrigin,
+         blocked: &SandboxLoginRequired,
++    ) -> bool {
++        self.hold_with_reservation(session_id, origin, blocked, next_session_push_seq)
++    }
++
++    fn hold_with_reservation(
++        &self,
++        session_id: &str,
++        origin: LaunchOrigin,
++        blocked: &SandboxLoginRequired,
++        reserve: impl FnOnce() -> Option<i64>,
+     ) -> bool {
+         let mut state = self.state();
+         let mut moved_from = None;
+         let newly_held = match state.held.get_mut(session_id) {
+             Some(hold) => {
+-                if origin == LaunchOrigin::Unattended {
++                let moved = hold.credential != blocked.credential;
++                if origin == LaunchOrigin::Unattended || moved {
+                     hold.origin = origin;
+                 }
+-                if hold.credential != blocked.credential {
++                hold.tool.clone_from(&blocked.tool);
++                if moved {
+                     moved_from = Some(std::mem::replace(
+                         &mut hold.credential,
+                         blocked.credential.clone(),
+@@ -515,6 +533,7 @@ impl SandboxLoginService {
+                     Hold {
+                         origin,
+                         credential: blocked.credential.clone(),
++                        tool: blocked.tool.clone(),
+                     },
+                 );
+                 true
+@@ -525,18 +544,80 @@ impl SandboxLoginService {
+             state.end_episode_if_unused(&old);
+         }
          // Under the lock, so a concurrent `release` cannot reset the episode in between.
-         let push =
-             origin == LaunchOrigin::Unattended && state.pushed.insert(blocked.credential.clone());
-+        let seq = if push {
-+            crate::session::push_order::next_session_push_seq()
-+        } else {
-+            None
-+        };
-         drop(state);
+-        let push =
+-            origin == LaunchOrigin::Unattended && state.pushed.insert(blocked.credential.clone());
+-        drop(state);
 -        if push {
-+        if let Some(seq) = seq {
-             let _ = self.notices.send(LoginRequiredNotice {
-                 session_id: session_id.to_string(),
-                 tool: blocked.tool.clone(),
-+                seq,
-             });
+-            let _ = self.notices.send(LoginRequiredNotice {
+-                session_id: session_id.to_string(),
+-                tool: blocked.tool.clone(),
+-            });
++        if origin == LaunchOrigin::Unattended
++            && !state.pushed.contains(&blocked.credential)
++            && !state.pending.contains_key(&blocked.credential)
++        {
++            if let Some(seq) = reserve() {
++                self.enqueue_notice(session_id, &blocked.tool, seq);
++                state.pushed.insert(blocked.credential.clone());
++            } else {
++                state
++                    .pending
++                    .insert(blocked.credential.clone(), session_id.to_string());
++            }
          }
          newly_held
-@@ -1014,11 +1021,9 @@ mod tests {
+     }
+ 
++    /// The push consumer's tick retries failed admission, never already sequenced notices.
++    pub(super) async fn retry_pending_notices(&self, instances: &tokio::sync::RwLock<Vec<Instance>>) {
++        if self.state().pending.is_empty() {
++            return;
++        }
++        let instances = instances.read().await;
++        self.retry_with_reservation(&instances, next_session_push_seq);
++    }
++
++    fn retry_with_reservation(
++        &self,
++        instances: &[Instance],
++        mut reserve: impl FnMut() -> Option<i64>,
++    ) {
++        let State {
++            held,
++            pushed,
++            pending,
++        } = &mut *self.state();
++        let mut batch_seq = None;
++        pending.retain(|credential, preferred| {
++            let eligible = |id: &str, hold: &Hold| {
++                hold.credential == *credential
++                    && hold.origin == LaunchOrigin::Unattended
++                    && instances.iter().any(|row| {
++                        row.id == id
++                            && !matches!(row.status, Status::Stopped | Status::Deleting)
++                            && !row.is_archived()
++                            && !row.is_snoozed()
++                            && !row.is_trashed()
++                    })
++            };
++            let target = held
++                .get_key_value(preferred)
++                .filter(|(id, hold)| eligible(id, hold))
++                // The original session can leave while another still waits on the same file.
++                .or_else(|| held.iter().find(|(id, hold)| eligible(id, hold)));
++            let Some((id, hold)) = target else {
++                return false;
++            };
++            // The held episode and live rows cannot change between validation and reservation.
++            let Some(seq) = *batch_seq.get_or_insert_with(&mut reserve) else {
++                return true;
++            };
++            self.enqueue_notice(id, &hold.tool, seq);
++            pushed.insert(credential.clone());
++            false
++        });
++    }
++
++    fn enqueue_notice(&self, session_id: &str, tool: &str, seq: i64) {
++        let _ = self.notices.send(LoginRequiredNotice {
++            session_id: session_id.to_string(),
++            tool: tool.to_string(),
++            seq,
++        });
++    }
++
+     pub(crate) fn is_held(&self, session_id: &str) -> bool {
+         self.state().held.contains_key(session_id)
+     }
+@@ -1014,11 +1095,9 @@ mod tests {
          }
      }
  
@@ -826,7 +1173,7 @@ index 4336626..f11e257 100644
      }
  
      /// More notices than a bounded buffer holds queue up while the consumer is busy, and none
-@@ -1037,6 +1042,8 @@ mod tests {
+@@ -1037,6 +1116,8 @@ mod tests {
              ));
          }
  
@@ -835,7 +1182,7 @@ index 4336626..f11e257 100644
          let shutdown = tokio_util::sync::CancellationToken::new();
          let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
          let consumer = tokio::spawn({
-@@ -1049,8 +1056,15 @@ mod tests {
+@@ -1049,8 +1130,15 @@ mod tests {
                  .await;
              }
          });
@@ -852,7 +1199,66 @@ index 4336626..f11e257 100644
          }
  
          // The episodes are still running: re-holding pushes nothing.
-@@ -1076,9 +1090,9 @@ mod tests {
+@@ -1067,6 +1155,58 @@ mod tests {
+         assert_eq!(seen.recv().await, None, "no duplicate notice");
+     }
+ 
++    #[test]
++    fn sandbox_login_push_retries_only_an_active_episode_after_reservation_failure() {
++        let service = SandboxLoginService::default();
++        let mut notices = service.subscribe();
++        let row = |id: &str, status| {
++            let mut row = Instance::new(id, "/tmp/project");
++            row.id = id.into();
++            row.status = status;
++            row
++        };
++        let mut instances = [
++            row("original", Status::Error),
++            row("waiting", Status::Error),
++            row("released", Status::Error),
++            row("stopped", Status::Error),
++        ];
++
++        for (id, tool, credential) in [
++            ("original", "claude", "/same-credential"),
++            ("waiting", "wrapper", "/same-credential"),
++            ("released", "claude", "/released-credential"),
++            ("stopped", "claude", "/stopped-credential"),
++        ] {
++            assert!(service.hold_with_reservation(
++                id,
++                LaunchOrigin::Unattended,
++                &blocked(tool, credential),
++                || None,
++            ));
++        }
++        service.retry_with_reservation(&instances, || None);
++        assert_eq!(notices.try_recv(), Err(TryRecvError::Empty));
++
++        service.release("original");
++        service.release("released");
++        instances[3].status = Status::Stopped;
++        let clear = super::super::push::status_clear_seq(Status::Stopped).unwrap();
++        service.retry_with_reservation(&instances, next_session_push_seq);
++        let notice = notices.try_recv().unwrap();
++        assert!(notice.seq > clear);
++        assert_notice(notice, "waiting", "wrapper");
++
++        instances[3].status = Status::Error;
++        service.retry_with_reservation(&instances, next_session_push_seq);
++        assert!(!service.hold(
++            "waiting",
++            LaunchOrigin::Unattended,
++            &blocked("wrapper", "/same-credential"),
++        ));
++        assert_eq!(notices.try_recv(), Err(TryRecvError::Empty));
++    }
++
+     #[test]
+     fn sandbox_login_episodes_are_keyed_by_credential_file() {
+         let service = SandboxLoginService::default();
+@@ -1076,9 +1216,9 @@ mod tests {
  
          // Two sessions of the same tool waiting on different files: one push each.
          assert!(service.hold("a", LaunchOrigin::Unattended, &blocked("claude", main)));
@@ -864,7 +1270,7 @@ index 4336626..f11e257 100644
  
          // Two tools sharing one file: the second hold is the same episode.
          assert!(service.hold("b", LaunchOrigin::Unattended, &blocked("wrapper", main)));
-@@ -1093,7 +1107,7 @@ mod tests {
+@@ -1093,7 +1233,7 @@ mod tests {
          assert_eq!(fresh_notices.try_recv(), Err(TryRecvError::Empty));
          assert_eq!(fresh.held_origin("c"), Some(LaunchOrigin::Interactive));
          assert!(fresh.hold("d", LaunchOrigin::Unattended, &blocked("claude", main)));
@@ -873,7 +1279,7 @@ index 4336626..f11e257 100644
  
          // The episode of a file lasts while any session waits on it.
          service.release("a");
-@@ -1102,17 +1116,13 @@ mod tests {
+@@ -1102,17 +1242,13 @@ mod tests {
          service.release("e");
          service.release("b");
          assert!(service.hold("f", LaunchOrigin::Unattended, &blocked("claude", main)));
@@ -893,7 +1299,7 @@ index 4336626..f11e257 100644
          assert!(!service.hold("g", LaunchOrigin::Unattended, &blocked("claude", work)));
          assert_eq!(
              notices.try_recv(),
-@@ -1120,10 +1130,12 @@ mod tests {
+@@ -1120,10 +1256,12 @@ mod tests {
              "work's episode runs"
          );
          assert!(service.hold("h", LaunchOrigin::Unattended, &blocked("claude", main)));
