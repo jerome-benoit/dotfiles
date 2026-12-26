@@ -1,4 +1,4 @@
-# base: agent-of-empires/agent-of-empires a9112c43efeacc16dd6c6ffa703a54f662bfe104
+# base: agent-of-empires/agent-of-empires 875f256453b03fa9df88a0825dbe4cea714c9d4c
 # prerequisites: apply agent-of-empires-nix-plugin-catalog.patch first.
 # intent: bind update results to the exact daemon baseline and installed copy, even if a check overlaps publication or a reinstall keeps the same revision.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7916 fixes issue #7898 for a reinstall that changes the installed revision.

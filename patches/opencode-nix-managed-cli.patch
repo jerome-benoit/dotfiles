@@ -1,4 +1,4 @@
-# base: anomalyco/opencode 1df3dca34ca83a4894fb6c1bf90c84ebbb2cf3ac
+# base: anomalyco/opencode 990ce89a6a615c017e76714a9612e4e5ae9bcf53
 # prerequisites: set OPENCODE_NIX_MANAGED_CLI at compile time for the Nix-managed macOS bundle.
 # intent: leave CLI installation to Home Manager instead of linking a copied Desktop resource onto PATH.
 # removal: remove when Desktop can opt out of CLI installation for package-managed bundles.

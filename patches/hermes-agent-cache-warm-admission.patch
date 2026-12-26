@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 50deabc2083cf16e103438ed4bfc3db58cfff0fc
+# base: NousResearch/hermes-agent 1261676a9f96ed9251117f53439177242f39067b
 # prerequisites: none
 # intent: preserve keep-alive admission, credential attribution and cache timing across retries; bound video replay and retire oversized clips.
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794 (admission); https://github.com/NousResearch/hermes-agent/issues/164087 (401 attribution); https://github.com/NousResearch/hermes-agent/issues/164088 (.env adoption); https://github.com/NousResearch/hermes-agent/issues/164089 (retry timing); https://github.com/NousResearch/hermes-agent/issues/164090 (Nous bearer recovery).

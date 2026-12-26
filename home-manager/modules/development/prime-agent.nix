@@ -23,24 +23,24 @@ let
   version = pins.version;
   src = pins.src;
 
-  # beautifulsoup4's Sphinx hook requires Python >=3.12.
-  # Isolate test fixes in Prime's Python package set.
-  py = pkgs.python312.override (previousArgs: {
+  # Keep Python 3.12 for existing dill snapshots: restored functions crash on 3.13.
+  py = pkgs.python312.override (_: {
     self = py;
-    packageOverrides = lib.composeExtensions (previousArgs.packageOverrides or (_: _: { })) (
-      _: pythonPrev: {
-        # Workaround: real-time Trio cancellation tests expire during HTTP/2 initialization on loaded builders.
-        # Remove when the nixpkgs httpcore2 source checks use the virtual clock from httpx2#1231.
-        httpcore2 = pythonPrev.httpcore2.overridePythonAttrs (previousAttrs: {
-          patches = (previousAttrs.patches or [ ]) ++ [
-            (pkgs.fetchurl {
-              url = "https://github.com/pydantic/httpx2/commit/fc32b34daa5e070917979ae36b8dd91913897379.patch";
-              hash = "sha256-3dG2g6WOL/xCXpXr4vz3Wz4sfS1vzeqGV29LGzrnelA=";
-            })
-          ];
-        });
-      }
-    );
+    packageOverrides = _final: prev: {
+      # Sphinx 9.2 requires Python >=3.13. Pin compatible doc tooling for
+      # BeautifulSoup and test dependencies without changing their checks.
+      sphinx = prev.sphinx.overridePythonAttrs (old: rec {
+        version = "9.1.1";
+        meta = old.meta // {
+          problems = builtins.removeAttrs old.meta.problems [ "unsupportedPython" ];
+        };
+        src = pkgs.fetchPypi {
+          inherit (old) pname;
+          inherit version;
+          hash = "sha256-SLYn8CkI8ixgGzupx7FyZbTzFd0FyLxkzU2kEYP0T7w=";
+        };
+      });
+    };
   });
   runtimeRoot = "${src}/prime-agent-runtime";
   runtimeProject = "${runtimeRoot}/pyproject.toml";

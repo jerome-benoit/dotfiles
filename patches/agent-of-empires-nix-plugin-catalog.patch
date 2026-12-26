@@ -1,4 +1,4 @@
-# base: agent-of-empires/agent-of-empires a9112c43efeacc16dd6c6ffa703a54f662bfe104
+# base: agent-of-empires/agent-of-empires 875f256453b03fa9df88a0825dbe4cea714c9d4c
 # prerequisites: apply agent-of-empires-serve-url-safety.patch first.
 # intent: load read-only Nix-managed plugins and their pinned capability grants without overriding manual installations.
 # removal: drop the Nix OMP launch adapters when upstream provides equivalent native-launch attestation and wrapped-command resolution for Nix-managed plugins; retire the Desks terminal handoff, worker data-directory and relative-socket hunks when upstream keeps manual uninstall from stopping a Nix terminal and resolves Desks state and tmux sockets from the worker's context; retire the orphan adapter sweep when upstream releases retired manual adapters after their last lease.
@@ -10559,7 +10559,7 @@ diff --git a/src/server/api/sessions/cli_create.rs b/src/server/api/sessions/cli
 diff --git a/src/server/api/sessions/tests.rs b/src/server/api/sessions/tests.rs
 --- a/src/server/api/sessions/tests.rs
 +++ b/src/server/api/sessions/tests.rs
-@@ -6870,6 +6870,7 @@
+@@ -6912,6 +6912,7 @@
      rx: tokio::sync::mpsc::Receiver<String>,
      _host: std::sync::Arc<crate::plugin::host::PluginHost>,
      _dir: tempfile::TempDir,
@@ -10567,7 +10567,7 @@ diff --git a/src/server/api/sessions/tests.rs b/src/server/api/sessions/tests.rs
  }
  
  impl PluginStatusFeed {
-@@ -6901,6 +6902,8 @@
+@@ -6943,6 +6944,8 @@
              state.runtime.work.clone(),
          )
          .unwrap();
@@ -10576,7 +10576,7 @@ diff --git a/src/server/api/sessions/tests.rs b/src/server/api/sessions/tests.rs
          let rx = host.register_test_worker("acme.watcher", Some(16)).await;
          state.runtime.work.spawn(
              "plugin status test forwarder",
-@@ -6914,6 +6917,7 @@
+@@ -6956,6 +6959,7 @@
              rx,
              _host: host,
              _dir: dir,
@@ -10584,7 +10584,7 @@ diff --git a/src/server/api/sessions/tests.rs b/src/server/api/sessions/tests.rs
          }
      }
  
-@@ -6940,6 +6944,7 @@
+@@ -6982,6 +6986,7 @@
  
  /// The same gap for the explicit structured start, which flips the live row to `Idle`.
  #[tokio::test]
@@ -10592,7 +10592,7 @@ diff --git a/src/server/api/sessions/tests.rs b/src/server/api/sessions/tests.rs
  async fn start_session_notifies_plugins() {
      let _home = crate::session::test_support::isolate_app_dir();
      let mut inst = Instance::new("start-notify", "/tmp/aoe-start-notify");
-@@ -7067,6 +7072,7 @@
+@@ -7109,6 +7114,7 @@
  
  /// A canonical purge reservation publishes its transition before removal.
  #[tokio::test]
