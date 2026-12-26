@@ -3,7 +3,7 @@
 # intent: preserve whole conversations, report committed batches across interruption, and resume incomplete cleanup.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/165053 tracks failed transcript cleanup that is not retried.
 # upstream: https://github.com/NousResearch/hermes-agent/issues/167631 and https://github.com/NousResearch/hermes-agent/pull/167936 track incomplete pruning reported as success.
-# upstream: https://github.com/NousResearch/hermes-agent/commit/a52207f55327722bed3d8465ae25164494693035 moved shared encodes out of attachment directories; https://github.com/NousResearch/hermes-agent/issues/175989 tracks the original collision. The local on_failure retry hook, owned scratch staging and legacy encode/staging sweep remain.
+# upstream: https://github.com/NousResearch/hermes-agent/commit/a52207f55327722bed3d8465ae25164494693035 separates shared encodes from attachments; https://github.com/NousResearch/hermes-agent/issues/175989 tracks the attachment collision.
 # removal: remove when all prune paths preserve conversations and retry incomplete deletion, transcript cleanup and retired-media collection without waiting for unrelated maintenance.
 diff --git i/agent/native_video.py w/agent/native_video.py
 index 06c58509..8db0204a 100644
@@ -262,7 +262,7 @@ index 1e87f246..21cca5ef 100644
 +        with suppress(OSError):
 +            if not stat.S_ISDIR(folder.lstat().st_mode):
 +                continue
-+            # Previous publishers used atomic_write_bytes' unowned temporary filenames.
++            # Legacy publish temporaries have no scratch ownership marker.
 +            for path in folder.glob('.tmp_*.tmp'):
 +                with suppress(OSError):
 +                    info = path.lstat()
@@ -1547,8 +1547,8 @@ index 62b0859f..5d2e5599 100644
 -                    by_dir[SPILLOVER_SUBDIR].extend((None, spill) for spill in linked)
 +                    archive = home / subdir / name
 +                    if subdir == PRUNED_SUBDIR and (linked := spills_linked_from(archive)):
-+                        # The original is the durable discovery record for these children.
-+                        # Remove it only after every unreferenced child is gone.
++                        # Keep the original until all unreferenced spills are gone:
++                        # a retry needs its links to discover the remaining spills.
 +                        if (spill_references := references(SPILLOVER_SUBDIR)) is None:
 +                            needs_retry = True
 +                            continue

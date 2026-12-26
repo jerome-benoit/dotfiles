@@ -23,12 +23,12 @@ let
   version = pins.version;
   src = pins.src;
 
-  # Keep Python 3.12 for existing dill snapshots: restored functions crash on 3.13.
+  # Keep Python 3.12: functions restored from existing dill snapshots can crash on Python 3.13.
   py = pkgs.python312.override (_: {
     self = py;
     packageOverrides = _final: prev: {
-      # Sphinx 9.2 requires Python >=3.13. Pin compatible doc tooling for
-      # BeautifulSoup and test dependencies without changing their checks.
+      # Sphinx 9.2 requires Python 3.13 or later. Keep the docs and tests
+      # enabled for dependencies in Prime's Python 3.12 package set.
       sphinx = prev.sphinx.overridePythonAttrs (old: rec {
         version = "9.1.1";
         meta = old.meta // {

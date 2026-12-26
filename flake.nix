@@ -136,7 +136,7 @@
 
       # Workaround: nixd 2.9.4 fails to compile against LLVM 23.1.7's
       # ParseCommandLineOptions signature. Backport upstream commit 147dcafcd2.
-      # Remove when the pinned Nixpkgs pins llvmPackages_21 for nixd.
+      # Remove when the pinned Nixpkgs builds nixd with llvmPackages_21.
       nixdOverlay = _: prev: {
         nixd = prev.nixd.override { llvmPackages = prev.llvmPackages_21; };
       };
@@ -192,8 +192,8 @@
         });
       };
 
-      # Backport Nixpkgs commit 9d661538: Renovate's runtime Node.js now
-      # matches pnpm's Node.js and must not be excluded from its closure.
+      # Backport Nixpkgs commit 9d661538: Renovate shares Node.js with pnpm,
+      # so excluding pnpm's Node.js also excludes a runtime dependency.
       # Remove when the pinned Nixpkgs includes the fix.
       renovateOverlay = _: prev: {
         renovate = prev.renovate.overrideAttrs (old: {
