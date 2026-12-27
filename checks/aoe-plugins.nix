@@ -174,7 +174,9 @@ let
               omp_catalog_ -- --ignored
           cargoWithProfile test --locked --package agent-of-empires --package aoe-core --package aoe-daemon-client --lib -- \
             nix_catalog_ plugin::discover::tests ownership_change_ plugin_settings_merge_tests \
+            external_plugins_load_in_id_order_regardless_of_dir_order external_duplicate_ids_prefer_canonical_dir \
             acp::adapters::tests::uninstall_sweep_ acp::adapters::tests::sweep_ \
+            a_plugin_install_succeeds_and_upgrades_on_a_lock_change \
             managed_worker_ managed_plugin_refusal plugin_failures_use_fixed_headers \
             nix_freebuf_ reconcile_plans_only_exactly_granted_nix_workers every_error_code_round_trips \
             local_plugin_jobs_pin_consent_and_preserve_dev_source plugin_manager::mouse_tests \
@@ -196,6 +198,8 @@ let
             update_check_uses_refreshed_embedded_registry discovery_uses_refreshed_embedded_registry \
             telemetry::plugins::tests server::plugin_status::tests \
             provider_call_endpoint_serves_only_active_declared_calls \
+            blocked_agent_refuses_input_until_the_dialog_clears \
+            delivery_rechecks_login_and_generation_after_the_recipient_snapshot \
             a_new_pid_is_not_published_if_the_old_address_cannot_be_removed \
             queued_session_wakes_keep_their_order_across_a_status_clear \
             deferred_session_pushes_keep_source_order_after_reservation_failure \
@@ -466,6 +470,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
                 # Startup checks run before suggestion discovery. Empty lists
                 # and disabled sources avoid accessing macOS Reminders.
                 await setting("suggestion_lists", "")
+                await setting("suggestion_undated_lists", "")
                 await setting("suggestion_window_days", 7)
                 await setting("suggestion_max_items", 25)
                 report = await receive()

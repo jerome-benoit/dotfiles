@@ -1,11 +1,11 @@
-# base: NousResearch/hermes-agent 1261676a9f96ed9251117f53439177242f39067b
+# base: NousResearch/hermes-agent 95e707d1a2d73f8624480957e192a7bdb4cb6e5b
 # prerequisites: none (applied to the check source, not the wheel)
 # intent: verify prune and request-dump cleanup against the patched Python package.
 # removal: keep the regressions active until equivalent upstream tests run against the installed package.
-diff --git i/tests/agent/test_clip_replay.py w/tests/agent/test_clip_replay.py
-index 2aed9190..136db31a 100644
---- i/tests/agent/test_clip_replay.py
-+++ w/tests/agent/test_clip_replay.py
+diff --git a/tests/agent/test_clip_replay.py b/tests/agent/test_clip_replay.py
+index 2aed9190ca334335a857f6f6e4b3940ed8c8f025..769291a4c16a1e46161cf2fe30dd216b3dace374 100644
+--- a/tests/agent/test_clip_replay.py
++++ b/tests/agent/test_clip_replay.py
 @@ -28,6 +28,7 @@ def chat(tmp_path, monkeypatch):
      monkeypatch.setattr(media_input, "_probe", lambda p: media_input._Probe(2.0, p.suffix != ".wav", True))
      monkeypatch.setattr(media_input, "_extract_frames", lambda _ff, src, _out, _dur: ([frame(src, n) for n in range(4)], 2.0))
@@ -184,175 +184,10 @@ index 2aed9190..136db31a 100644
  
  
  def test_an_encode_v1_1_1_left_beside_a_clip_goes_with_it_and_blocks_no_attachment(chat, encoder, tmp_path):
-diff --git i/tests/gateway/test_unadmitted_media_retention.py w/tests/gateway/test_unadmitted_media_retention.py
-index 454b456..55fc263 100644
---- i/tests/gateway/test_unadmitted_media_retention.py
-+++ w/tests/gateway/test_unadmitted_media_retention.py
-@@ -132,30 +132,147 @@ def test_collecting_an_encode_never_takes_the_one_a_new_capture_uses(home, monke
-             encode.write_bytes(b'new')
- 
-         arrival = threading.Thread(target=attach_again)
-+        staged = threading.Event()
-+        publish = threading.Event()
-+        reached_lock = threading.Event()
-+        lock = media_module._lease_lock
-+        contended = []
-+        capture_file = media_module._capture_file
- 
--        def arrive_after(real):
-+        def pause_before_publish(*args):
-+            inspection = capture_file(*args)
-+            staged.set()
-+            assert publish.wait(5), "collector did not reach the race point"
-+            return inspection
-+
-+        class CaptureBarrier:
-+            def __enter__(self):
-+                if threading.current_thread() is arrival and staged.is_set() and not reached_lock.is_set():
-+                    contended.append(lock.locked())
-+                    reached_lock.set()
-+                lock.acquire()
-+
-+            def __exit__(self, *_):
-+                lock.release()
-+
-+        def meet_capture(real):
-             def call(path, *args, **kwargs):
--                result = real(path, *args, **kwargs)
--                if path == folder and arrival.ident is None:
--                    arrival.start()
--                    arrival.join(1)  # runs to the end unless the collector holds it off
--                return result
-+                if path == folder and threading.current_thread() is not arrival and not publish.is_set():
-+                    publish.set()
-+                    assert reached_lock.wait(5), "capture did not reach the lease lock"
-+                return real(path, *args, **kwargs)
-             return call
- 
--        if collector == 'release':
--            monkeypatch.setattr(Path, 'rmdir', arrive_after(Path.rmdir))
--            media_module.release_unheld_media(db, [reference])
--        else:
-+        if collector == 'sweep':
-             clip.unlink()
-             folder.rmdir()
--            monkeypatch.setattr(Path, 'exists', arrive_after(Path.exists))
--            media_module._sweep_unadmitted_media(db, time.time() - 60, settled=set())
--        arrival.join()
-+        monkeypatch.setattr(media_module, '_lease_lock', CaptureBarrier())
-+        monkeypatch.setattr(media_module, '_capture_file', pause_before_publish)
-+        arrival.start()
-+        try:
-+            assert staged.wait(5), "capture did not finish staging"
-+            if collector == 'release':
-+                monkeypatch.setattr(Path, 'rmdir', meet_capture(Path.rmdir))
-+                media_module.release_unheld_media(db, [reference])
-+            else:
-+                monkeypatch.setattr(Path, 'lstat', meet_capture(Path.lstat))
-+                media_module._sweep_unadmitted_media(db, time.time() - 60, settled=set())
-+            assert publish.is_set(), "collector never reached the race point"
-+        finally:
-+            publish.set()
-+            arrival.join(5)
-+        assert not arrival.is_alive()
-+        assert contended == [True]
-         assert clip.read_bytes() == b'clip' and encode.read_bytes() == b'new'
-     finally:
-         db.close()
- 
- 
-+@pytest.mark.parametrize('name', ['clip.mov', '.sent.mp4'])
-+def test_capture_hashes_legacy_only_outside_the_lease_lock(home, monkeypatch, name):
-+    original = home / 'clip.mov'
-+    original.write_bytes(b'clip')
-+    (first,) = capture_native_media([original])
-+    source = Path(first['path'])
-+    legacy = source.with_name('.sent.mp4')
-+    legacy.write_bytes(b'old!')
-+    upload = home / name
-+    upload.write_bytes(b'clip')
-+    file_digest = media_module.hashlib.file_digest
-+    hashes = []
-+
-+    def hash_unlocked(stream, digest):
-+        assert not media_module._lease_lock.locked()
-+        hashes.append(os.fstat(stream.fileno()).st_ino)
-+        return file_digest(stream, digest)
-+
-+    monkeypatch.setattr(media_module.hashlib, 'file_digest', hash_unlocked)
-+    old_encode = legacy.stat().st_ino
-+    (captured,) = capture_native_media([upload])
-+    target = Path(captured['path'])
-+    assert old_encode in hashes
-+    assert target.read_bytes() == source.read_bytes() == b'clip'
-+    assert legacy.exists() == (target == legacy)
-+
-+    inode = target.stat().st_ino
-+    assert capture_native_media([upload]) == [captured]
-+    assert target.stat().st_ino == inode
-+    assert target.read_bytes() == b'clip'
-+
-+
-+@pytest.mark.parametrize('name', ['clip.mov', '.sent.mp4'])
-+def test_capture_preserves_legacy_attachment_replacing_an_old_encode(home, monkeypatch, name):
-+    original = home / 'clip.mov'
-+    original.write_bytes(b'clip')
-+    (first,) = capture_native_media([original])
-+    legacy = Path(first['path']).with_name('.sent.mp4')
-+    legacy.write_bytes(b'old!')
-+    upload = home / name
-+    upload.write_bytes(b'clip')
-+    replacement = legacy.with_name('replacement')
-+    replacement.write_bytes(b'clip')
-+    inode = replacement.stat().st_ino
-+    sha256 = media_module._sha256
-+
-+    def replace_after_hash(path):
-+        digest = sha256(path)
-+        if path == legacy and replacement.exists():
-+            replacement.replace(legacy)
-+        return digest
-+
-+    monkeypatch.setattr(media_module, '_sha256', replace_after_hash)
-+    (captured,) = capture_native_media([upload])
-+    assert Path(captured['path']).read_bytes() == b'clip'
-+    assert legacy.read_bytes() == b'clip'
-+    assert legacy.stat().st_ino == inode
-+
-+
-+def test_retiring_twins_hashes_a_legacy_attachment_once_outside_the_lock(home, monkeypatch):
-+    originals = [home / name for name in ('one.mov', 'two.mov', '.sent.mp4')]
-+    for original in originals:
-+        original.write_bytes(b'clip')
-+    *twins, legacy = capture_native_media(originals)
-+    attachment = Path(legacy['path'])
-+    encode = media_module.kept_encode_path(attachment)
-+    encode.write_bytes(b'encode')
-+    sha256 = media_module._sha256
-+    reads = []
-+
-+    def hash_unlocked(path):
-+        assert not media_module._lease_lock.locked()
-+        reads.append(path)
-+        return sha256(path)
-+
-+    monkeypatch.setattr(media_module, '_sha256', hash_unlocked)
-+    db = storage_handle(home)
-+    try:
-+        assert media_module.release_unheld_media(db, twins) == 2
-+    finally:
-+        db.close()
-+    assert reads == [attachment]
-+    assert attachment.read_bytes() == b'clip' and encode.read_bytes() == b'encode'
-+
-+
- @pytest.mark.platforms('linux')
- def test_orphan_sweep_never_follows_a_redirected_media_root(home):
-     db = storage_handle(home)
-diff --git i/tests/agent/test_run_agent.py w/tests/agent/test_run_agent.py
-index 4d382c6d..f3070377 100644
---- i/tests/agent/test_run_agent.py
-+++ w/tests/agent/test_run_agent.py
+diff --git a/tests/agent/test_run_agent.py b/tests/agent/test_run_agent.py
+index c60ddead60fdf1868b0f413e53c76565fb4ab984..24f007b9a3978292cf5c2d3f60f8fcdafca3693f 100644
+--- a/tests/agent/test_run_agent.py
++++ b/tests/agent/test_run_agent.py
 @@ -392,7 +392,7 @@ class TestSessionFilenameSafety:
          # The sanitizer is the chokepoint: every session-ID-derived artifact
          # path goes through it, so it must always yield a single, traversal-free
@@ -362,10 +197,10 @@ index 4d382c6d..f3070377 100644
          for raw in ("../../etc/passwd", "/abs/path", "..\\win\\trav", "a/b/c"):
              out = f(raw)
              assert "/" not in out and "\\" not in out and ".." not in out, out
-diff --git i/tests/contracts/_reference/housekeeping/maintenance.py w/tests/contracts/_reference/housekeeping/maintenance.py
-index a65af86a..2b0cde4b 100644
---- i/tests/contracts/_reference/housekeeping/maintenance.py
-+++ w/tests/contracts/_reference/housekeeping/maintenance.py
+diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/contracts/_reference/housekeeping/maintenance.py
+index 6e9de7b2d7dd71a862d88f6aa9d06d7a693dca2a..98cb4c35dc4c0b7a9922248de67d1a8e62217b61 100644
+--- a/tests/contracts/_reference/housekeeping/maintenance.py
++++ b/tests/contracts/_reference/housekeeping/maintenance.py
 @@ -12,7 +12,9 @@ import hashlib
  import json
  import math
@@ -376,7 +211,7 @@ index a65af86a..2b0cde4b 100644
  from datetime import UTC, datetime
  from pathlib import Path
  from typing import Any, Callable, Collection, Mapping, Optional, Sequence
-@@ -195,6 +197,7 @@ class InMemoryMaintenance:
+@@ -202,6 +204,7 @@ class InMemoryMaintenance:
  
      def __init__(self, backend: InMemoryBackend) -> None:
          self._backend = backend
@@ -384,7 +219,7 @@ index a65af86a..2b0cde4b 100644
  
      # ── storage plumbing ──────────────────────────────────────────────────
  
-@@ -347,7 +350,7 @@ class InMemoryMaintenance:
+@@ -354,7 +357,7 @@ class InMemoryMaintenance:
              prunable=len(prunable), total=total, prunable_bytes=measured(prunable), total_bytes=measured(list(transcripts)) if measure_total_bytes else None,
          )
  
@@ -393,7 +228,7 @@ index a65af86a..2b0cde4b 100644
          if criteria.include_open:
              raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
          selected = self._whole_lineages(self._selected(self._resolved(older_than_days, criteria), source))
-@@ -360,6 +363,9 @@ class InMemoryMaintenance:
+@@ -367,6 +370,9 @@ class InMemoryMaintenance:
                  and sessions._ledger_idle(staged.authority, str(record.session_id))
              )
              sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
@@ -403,7 +238,7 @@ index a65af86a..2b0cde4b 100644
              messages = staged.scope.get("messages", {})
              for sid in doomed:
                  messages.get("transcripts", {}).pop(sid, None)
-@@ -369,6 +375,28 @@ class InMemoryMaintenance:
+@@ -376,6 +382,28 @@ class InMemoryMaintenance:
                      row["parent_session_id"] = None
          return PruneResult(count=len(doomed), deleted_ids=tuple(SessionId(sid) for sid in doomed))
  
@@ -432,7 +267,7 @@ index a65af86a..2b0cde4b 100644
      def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
          cutoff = datetime.now(UTC) - GHOST_SESSION_MIN_AGE
          sessions = self._backend.sessions
-@@ -385,7 +413,8 @@ class InMemoryMaintenance:
+@@ -392,7 +420,8 @@ class InMemoryMaintenance:
              sessions._retire_staged(staged.scope, staged.authority, ghosts, media_root)
          return tuple(SessionId(sid) for sid in ghosts)
  
@@ -442,7 +277,7 @@ index a65af86a..2b0cde4b 100644
          cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
          sessions = self._backend.sessions
          transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
-@@ -408,6 +437,9 @@ class InMemoryMaintenance:
+@@ -415,6 +444,9 @@ class InMemoryMaintenance:
                  and all(sessions._ledger_idle(staged.authority, x) for x in whole)
              ]
              sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
@@ -452,10 +287,10 @@ index a65af86a..2b0cde4b 100644
              for row in staged.scope.get("sessions", {}).values():
                  if row["parent_session_id"] in doomed:
                      row["parent_session_id"] = None
-diff --git i/tests/contracts/housekeeping/test_session_retention.py w/tests/contracts/housekeeping/test_session_retention.py
-index 95c66bff..71992cfa 100644
---- i/tests/contracts/housekeeping/test_session_retention.py
-+++ w/tests/contracts/housekeeping/test_session_retention.py
+diff --git a/tests/contracts/housekeeping/test_session_retention.py b/tests/contracts/housekeeping/test_session_retention.py
+index 95c66bff6a23419a84a922c5c650194740ca96f0..71992cfac57b611cd35768761d1c4306da2093a9 100644
+--- a/tests/contracts/housekeeping/test_session_retention.py
++++ b/tests/contracts/housekeeping/test_session_retention.py
 @@ -349,15 +349,17 @@ def test_run_auto_prune_survives_a_failing_cleanup_after_the_reap(backend, scope
      store = backend.open(scope_a)
      _seed(store, _cron_open("s-dead-cron", NOW - 3 * DAY), _payload("s-open-cli", NOW - 100 * DAY))
@@ -561,10 +396,10 @@ index 95c66bff..71992cfa 100644
  def test_collect_retired_spillover_unlinks_unreferenced_archives(backend, scope_a, tmp_path, monkeypatch):
      store = backend.open(scope_a)
      spill = tmp_path / "cache" / "spillover"
-diff --git i/tests/gateway/test_session_prune_cleanup.py w/tests/gateway/test_session_prune_cleanup.py
-index 872f7dd..211f3e6 100644
---- i/tests/gateway/test_session_prune_cleanup.py
-+++ w/tests/gateway/test_session_prune_cleanup.py
+diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_session_prune_cleanup.py
+index 872f7dd6990a259bebf0abaf4d85088f66c75d73..c3dd188498e5ac97b58b41acb1ce4fac6a0545b1 100644
+--- a/tests/gateway/test_session_prune_cleanup.py
++++ b/tests/gateway/test_session_prune_cleanup.py
 @@ -3,6 +3,10 @@ even when the post-delete cleanup raises, and still runs that cleanup when nothi
  
  from __future__ import annotations
@@ -576,7 +411,7 @@ index 872f7dd..211f3e6 100644
  from types import SimpleNamespace
  
  import pytest
-@@ -19,55 +23,449 @@ class _Maintenance:
+@@ -19,55 +23,448 @@ class _Maintenance:
              raise self._error
          return self._outcome
  
@@ -1046,11 +881,175 @@ index 872f7dd..211f3e6 100644
 +    assert vanished == [misplaced]
 +    assert not failures
 +    assert not source.exists() and not kept.exists()
+diff --git a/tests/gateway/test_unadmitted_media_retention.py b/tests/gateway/test_unadmitted_media_retention.py
+index 454b456ef6bebf4e4fef562c52915d2a7769dbcc..55fc2634be1eeddcaa694b56d528c187032d7664 100644
+--- a/tests/gateway/test_unadmitted_media_retention.py
++++ b/tests/gateway/test_unadmitted_media_retention.py
+@@ -132,30 +132,147 @@ def test_collecting_an_encode_never_takes_the_one_a_new_capture_uses(home, monke
+             encode.write_bytes(b'new')
+ 
+         arrival = threading.Thread(target=attach_again)
++        staged = threading.Event()
++        publish = threading.Event()
++        reached_lock = threading.Event()
++        lock = media_module._lease_lock
++        contended = []
++        capture_file = media_module._capture_file
+ 
+-        def arrive_after(real):
++        def pause_before_publish(*args):
++            inspection = capture_file(*args)
++            staged.set()
++            assert publish.wait(5), "collector did not reach the race point"
++            return inspection
 +
-diff --git i/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py w/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
-index 28632a12..2508752a 100644
---- i/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
-+++ w/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
++        class CaptureBarrier:
++            def __enter__(self):
++                if threading.current_thread() is arrival and staged.is_set() and not reached_lock.is_set():
++                    contended.append(lock.locked())
++                    reached_lock.set()
++                lock.acquire()
++
++            def __exit__(self, *_):
++                lock.release()
++
++        def meet_capture(real):
+             def call(path, *args, **kwargs):
+-                result = real(path, *args, **kwargs)
+-                if path == folder and arrival.ident is None:
+-                    arrival.start()
+-                    arrival.join(1)  # runs to the end unless the collector holds it off
+-                return result
++                if path == folder and threading.current_thread() is not arrival and not publish.is_set():
++                    publish.set()
++                    assert reached_lock.wait(5), "capture did not reach the lease lock"
++                return real(path, *args, **kwargs)
+             return call
+ 
+-        if collector == 'release':
+-            monkeypatch.setattr(Path, 'rmdir', arrive_after(Path.rmdir))
+-            media_module.release_unheld_media(db, [reference])
+-        else:
++        if collector == 'sweep':
+             clip.unlink()
+             folder.rmdir()
+-            monkeypatch.setattr(Path, 'exists', arrive_after(Path.exists))
+-            media_module._sweep_unadmitted_media(db, time.time() - 60, settled=set())
+-        arrival.join()
++        monkeypatch.setattr(media_module, '_lease_lock', CaptureBarrier())
++        monkeypatch.setattr(media_module, '_capture_file', pause_before_publish)
++        arrival.start()
++        try:
++            assert staged.wait(5), "capture did not finish staging"
++            if collector == 'release':
++                monkeypatch.setattr(Path, 'rmdir', meet_capture(Path.rmdir))
++                media_module.release_unheld_media(db, [reference])
++            else:
++                monkeypatch.setattr(Path, 'lstat', meet_capture(Path.lstat))
++                media_module._sweep_unadmitted_media(db, time.time() - 60, settled=set())
++            assert publish.is_set(), "collector never reached the race point"
++        finally:
++            publish.set()
++            arrival.join(5)
++        assert not arrival.is_alive()
++        assert contended == [True]
+         assert clip.read_bytes() == b'clip' and encode.read_bytes() == b'new'
+     finally:
+         db.close()
+ 
+ 
++@pytest.mark.parametrize('name', ['clip.mov', '.sent.mp4'])
++def test_capture_hashes_legacy_only_outside_the_lease_lock(home, monkeypatch, name):
++    original = home / 'clip.mov'
++    original.write_bytes(b'clip')
++    (first,) = capture_native_media([original])
++    source = Path(first['path'])
++    legacy = source.with_name('.sent.mp4')
++    legacy.write_bytes(b'old!')
++    upload = home / name
++    upload.write_bytes(b'clip')
++    file_digest = media_module.hashlib.file_digest
++    hashes = []
++
++    def hash_unlocked(stream, digest):
++        assert not media_module._lease_lock.locked()
++        hashes.append(os.fstat(stream.fileno()).st_ino)
++        return file_digest(stream, digest)
++
++    monkeypatch.setattr(media_module.hashlib, 'file_digest', hash_unlocked)
++    old_encode = legacy.stat().st_ino
++    (captured,) = capture_native_media([upload])
++    target = Path(captured['path'])
++    assert old_encode in hashes
++    assert target.read_bytes() == source.read_bytes() == b'clip'
++    assert legacy.exists() == (target == legacy)
++
++    inode = target.stat().st_ino
++    assert capture_native_media([upload]) == [captured]
++    assert target.stat().st_ino == inode
++    assert target.read_bytes() == b'clip'
++
++
++@pytest.mark.parametrize('name', ['clip.mov', '.sent.mp4'])
++def test_capture_preserves_legacy_attachment_replacing_an_old_encode(home, monkeypatch, name):
++    original = home / 'clip.mov'
++    original.write_bytes(b'clip')
++    (first,) = capture_native_media([original])
++    legacy = Path(first['path']).with_name('.sent.mp4')
++    legacy.write_bytes(b'old!')
++    upload = home / name
++    upload.write_bytes(b'clip')
++    replacement = legacy.with_name('replacement')
++    replacement.write_bytes(b'clip')
++    inode = replacement.stat().st_ino
++    sha256 = media_module._sha256
++
++    def replace_after_hash(path):
++        digest = sha256(path)
++        if path == legacy and replacement.exists():
++            replacement.replace(legacy)
++        return digest
++
++    monkeypatch.setattr(media_module, '_sha256', replace_after_hash)
++    (captured,) = capture_native_media([upload])
++    assert Path(captured['path']).read_bytes() == b'clip'
++    assert legacy.read_bytes() == b'clip'
++    assert legacy.stat().st_ino == inode
++
++
++def test_retiring_twins_hashes_a_legacy_attachment_once_outside_the_lock(home, monkeypatch):
++    originals = [home / name for name in ('one.mov', 'two.mov', '.sent.mp4')]
++    for original in originals:
++        original.write_bytes(b'clip')
++    *twins, legacy = capture_native_media(originals)
++    attachment = Path(legacy['path'])
++    encode = media_module.kept_encode_path(attachment)
++    encode.write_bytes(b'encode')
++    sha256 = media_module._sha256
++    reads = []
++
++    def hash_unlocked(path):
++        assert not media_module._lease_lock.locked()
++        reads.append(path)
++        return sha256(path)
++
++    monkeypatch.setattr(media_module, '_sha256', hash_unlocked)
++    db = storage_handle(home)
++    try:
++        assert media_module.release_unheld_media(db, twins) == 2
++    finally:
++        db.close()
++    assert reads == [attachment]
++    assert attachment.read_bytes() == b'clip' and encode.read_bytes() == b'encode'
++
++
+ @pytest.mark.platforms('linux')
+ def test_orphan_sweep_never_follows_a_redirected_media_root(home):
+     db = storage_handle(home)
+diff --git a/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py b/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
+index 28632a12620794d836640797d20a89309140be2f..2508752a93b8dc0abe5eebb0f2004286e2d5c4c8 100644
+--- a/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
++++ b/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
 @@ -7,7 +7,21 @@ from __future__ import annotations
  import json
  import time
@@ -1095,10 +1094,10 @@ index 28632a12..2508752a 100644
      old = time.time() - 3 * 86400
      assert store.maintenance.import_sessions([
          _ghost("comp-parent", old, end_reason="compression"),
-diff --git i/tests/test_session_retention.py w/tests/test_session_retention.py
-index 0f880085..c81b591a 100644
---- i/tests/test_session_retention.py
-+++ w/tests/test_session_retention.py
+diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
+index 0f8800852047df710a7e4090425a9841c83e2af6..a31db458ae5c8a04b650bb0bdb18cb084c3f35cb 100644
+--- a/tests/test_session_retention.py
++++ b/tests/test_session_retention.py
 @@ -6,11 +6,28 @@ a PATTERN: its own dumps were left behind and another session's could be matched
  
  from __future__ import annotations

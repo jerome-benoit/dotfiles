@@ -1,10 +1,11 @@
-# base: NousResearch/hermes-agent 1261676a9f96ed9251117f53439177242f39067b
+# base: NousResearch/hermes-agent 95e707d1a2d73f8624480957e192a7bdb4cb6e5b
 # prerequisites: none
 # intent: preserve keep-alive admission, credential attribution and cache timing across retries; bound video replay and retire oversized clips.
+# upstream: https://github.com/NousResearch/hermes-agent/pull/165389 proposes the admission fix, not the credential attribution, timing or video replay changes.
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794 (admission); https://github.com/NousResearch/hermes-agent/issues/164087 (401 attribution); https://github.com/NousResearch/hermes-agent/issues/164088 (.env adoption); https://github.com/NousResearch/hermes-agent/issues/164089 (retry timing); https://github.com/NousResearch/hermes-agent/issues/164090 (Nous bearer recovery).
 # removal: remove admission and credential hunks when upstream preserves retry budgets, adopts .env credentials atomically, attributes 401s before pool recovery, and uses per-attempt cache timing. Retire replay hunks separately when upstream bounds saved frame parsing and removes oversized clips after path shortening.
 diff --git a/agent/client_lifecycle.py b/agent/client_lifecycle.py
-index 6f15872c..6a78d478 100644
+index 6f15872cb41cd1e8acaa98dc1d26d0364a24754b..6a78d478adabbf8d919ceae6c6a2241a420ffe1c 100644
 --- a/agent/client_lifecycle.py
 +++ b/agent/client_lifecycle.py
 @@ -829,6 +829,16 @@ class ClientLifecycleMixin:
@@ -120,7 +121,7 @@ index 6f15872c..6a78d478 100644
      def _reapply_route_client_config(self, *, route_changed: bool) -> None:
          """Recompute route-derived client kwargs (TLS material, default headers) for ``self.base_url``.
 diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.py
-index 285e1d8f..153500a7 100644
+index 285e1d8ff254291276e0fb10def6bf38195f8dc6..153500a7eec3e2697fbb8a065788b13baeeb66f9 100644
 --- a/agent/credential_auth_recovery.py
 +++ b/agent/credential_auth_recovery.py
 @@ -30,6 +30,7 @@ _MAX_AUTH_REFRESH_ATTEMPTS = 2
@@ -198,8 +199,110 @@ index 285e1d8f..153500a7 100644
          return _refresh_after_401(agent, retry, status_code)
  
  
+diff --git a/agent/image_replay.py b/agent/image_replay.py
+index 66859ab6e492d44348dd71168750c71d14aef86f..04d5498c0e48205b855b283d3f2dd800d448c4c7 100644
+--- a/agent/image_replay.py
++++ b/agent/image_replay.py
+@@ -159,8 +159,20 @@ def native_image_handles(content: list) -> list[tuple[int, int, str]]:
+     return [hint for hint, present in zip(hints, slots) if present]
+ 
+ 
+-def shorten_attachment_notes(messages: list[dict[str, Any]]) -> None:
+-    """Keep the long identity path off the wire, including after context engine selection."""
++def shorten_attachment_notes(messages: list[dict[str, Any]], *, agent: Any = None) -> None:
++    """Shorten the send copy without changing the saved identity used for clip replay."""
++    held = getattr(agent, "_clip_replay", None)
++    wire_labels = None
++    if held is not None and held.get("parts"):
++        wire_labels = held["wire_labels"] = {}
++
++    def shorten_part(part: dict[str, Any], native_images: int | None) -> dict[str, Any]:
++        text = part["text"]
++        shortened = shorten_attachment_text(text, native_images=native_images)
++        if wire_labels is not None and shortened != text and _VIDEO_LABEL_RE.fullmatch(text):
++            wire_labels[text] = shortened
++        return {**part, "text": shortened}
++
+     for row in messages:
+         if row.get('role') != 'user':
+             continue
+@@ -173,7 +185,7 @@ def shorten_attachment_notes(messages: list[dict[str, Any]]) -> None:
+             # As in replay, don't treat a pasted handle as an attachment without its media part.
+             paired = {i: start for i, start, _ in reversed(native_image_handles(content))}
+             row['content'] = [
+-                {**part, 'text': shorten_attachment_text(part['text'], native_images=paired.get(i))}
++                shorten_part(part, paired.get(i))
+                 if isinstance(part, dict) and isinstance(part.get('text'), str) else part for i, part in enumerate(content)
+             ]
+ 
+@@ -193,13 +205,22 @@ def resolve_replay_recent_images(cfg: dict) -> int:
+ 
+ def _saved_videos(lines: list[str]) -> list[tuple[int, int, str]]:
+     """``(start, end, path)`` of each saved video in *lines*: its label and every marker that belongs to it."""
++    from agent.media_input import _MAX_FRAMES
++
++    max_digits = len(str(_MAX_FRAMES))
+     found = []
+     for i, line in enumerate(lines):
+         if not (label := _VIDEO_LABEL_RE.fullmatch(line)):
+             continue
+-        end = i + 1 + int(label["frames"])
+-        if lines[i + 1:end] == ["[screenshot]"] * int(label["frames"]):
+-            found.append((i, end + (lines[end:end + 1] == [_AUDIO_MARKER]), label["path"]))
++        start, stop = label.span("frames")
++        if stop - start > max_digits:
++            continue
++        count = int(label["frames"])
++        end = i + 1 + count
++        if not 0 < count <= _MAX_FRAMES or end > len(lines):
++            continue
++        if all(lines[j] == "[screenshot]" for j in range(i + 1, end)):
++            found.append((i, end + (end < len(lines) and lines[end] == _AUDIO_MARKER), label["path"]))
+     return found
+ 
+ 
+@@ -479,6 +500,7 @@ def replay_newest_clips(agent: Any, api_messages: list[dict[str, Any]]) -> None:
+     attached = _attached_in_chat(agent, held)
+     too_large = held.setdefault("too_large", set())
+     earlier, held["parts"] = held.get("parts", {}), {}
++    held.pop("wire_labels", None)
+     newest = True
+     for msg in reversed(users):
+         text = _row_text(msg.get("content"))
+@@ -514,9 +536,12 @@ def recover_replay_too_large(agent: Any, status_code: Any, api_messages: Any) ->
+         hint = video or _AUDIO_HINT_RE.fullmatch(saved)
+         if not parts or not hint:
+             continue
++        # The alias may have vanished since send. Match the label that went out, not a new filesystem lookup.
++        wire_label = (held.get("wire_labels") or {}).get(parts[0]["text"]) if video else None
+         for msg in api_messages:
+             content = msg.get("content")
+-            at = _find_parts(content, parts) if msg.get("role") == "user" and isinstance(content, list) else None
++            at = (_find_parts(content, parts, wire_label)
++                  if msg.get("role") == "user" and isinstance(content, list) else None)
+             if at is not None:
+                 note = (video_marker if video else audio_marker)(_NOT_VISIBLE, hint["path"])
+                 msg["content"] = [*content[:at], note, *content[at + len(parts):]]
+@@ -527,13 +552,16 @@ def recover_replay_too_large(agent: Any, status_code: Any, api_messages: Any) ->
+     return dropped
+ 
+ 
+-def _find_parts(content: list, parts: list[dict[str, Any]]) -> Optional[int]:
++def _find_parts(content: list, parts: list[dict[str, Any]], wire_label: str | None) -> Optional[int]:
+     """Where *parts* sit in *content*. Frames match by type alone: an earlier recovery may have shrunk them."""
+     def key(part: Any) -> Any:
+         kind = part.get("type") if isinstance(part, dict) else None
+         return kind if kind in _IMAGE_PART_TYPES else (kind, part.get("text"), part.get("input_audio")) if kind else None
+ 
+     want = [key(p) for p in parts]
++    if wire_label is not None:
++        kind, _, audio = want[0]
++        want[0] = (kind, wire_label, audio)
+     return next((i for i in range(len(content) - len(want) + 1) if [key(p) for p in content[i:i + len(want)]] == want), None)
+ 
+ 
 diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecycle/warmer.py
-index cd356ae..794ec64 100644
+index adb6cef66d5db34165ce6a086386bdc1782e0797..5abe0826f11ed7ffad2f85c3d21e3091ceeefcca 100644
 --- a/agent/prompt_cache_lifecycle/warmer.py
 +++ b/agent/prompt_cache_lifecycle/warmer.py
 @@ -3,6 +3,7 @@ warming, the first-miss stop), the cache-edge claim, and the agent-facing seams.
@@ -208,9 +311,9 @@ index cd356ae..794ec64 100644
  
 +import contextlib
  import contextvars
- import copy
  import logging
-@@ -464,10 +465,15 @@ class PromptCacheWarmer:
+ import threading
+@@ -465,10 +466,15 @@ class PromptCacheWarmer:
              return cache_window(self.agent), self.last_sent_at
  
      # -- internals ------------------------------------------------------------------------------
@@ -227,7 +330,7 @@ index cd356ae..794ec64 100644
      def _clear_run(self) -> Optional[_Run]:
          with self._lock:
              run, self._run = self._run, None
-@@ -579,6 +585,35 @@ class PromptCacheWarmer:
+@@ -580,6 +586,35 @@ class PromptCacheWarmer:
              self._stop(reason)
          return reason is None
  
@@ -263,7 +366,7 @@ index cd356ae..794ec64 100644
      def _admit(self, run: _Run, decision: CacheWarmingDecision) -> Optional[float]:
          """The one send admission: ownership, cancellation, currency, deadline and the spend it draws on
          checked, the keep-alive reserved (count and estimated cost), and the run marked in flight, in one
-@@ -589,28 +624,29 @@ class PromptCacheWarmer:
+@@ -590,28 +625,29 @@ class PromptCacheWarmer:
          with self._lock:
              if not self._may_send(run):
                  return None
@@ -312,7 +415,7 @@ index cd356ae..794ec64 100644
      def _refresh(self, run: _Run) -> None:
          from hermes_logging import set_session_context
  
-@@ -628,22 +664,32 @@ class PromptCacheWarmer:
+@@ -629,22 +665,32 @@ class PromptCacheWarmer:
                  return
              self._stop_if_current(run, decision.stop_reason)
              return
@@ -359,7 +462,7 @@ index cd356ae..794ec64 100644
          self._announce()
          if miss is not None and not miss.startswith("cache refresh missed"):
              self._stop_if_current(run, miss)
-@@ -742,26 +788,68 @@ class PromptCacheWarmer:
+@@ -743,26 +789,68 @@ class PromptCacheWarmer:
              _remember_missed_route(b["session_id"], self._missed_route)
          logger.info("%sprompt cache warming disabled for session: keep-alive missed", self._prefix())
  
@@ -442,7 +545,7 @@ index cd356ae..794ec64 100644
  
      def _still_admitted(self, run: _Run) -> bool:
          with self._lock:
-@@ -775,7 +863,10 @@ class PromptCacheWarmer:
+@@ -776,7 +864,10 @@ class PromptCacheWarmer:
          agent, b = self.agent, run.billing
          if _route_key(agent.provider, agent.base_url, b["model"]) != _route_key(b["provider"], b["base_url"], b["model"]):
              raise RuntimeError("credential renewal moved the route off the cached prefix")
@@ -454,7 +557,7 @@ index cd356ae..794ec64 100644
          b["api_key"] = getattr(agent, "api_key", b["api_key"])
          return run.client
  
-@@ -785,8 +876,11 @@ class PromptCacheWarmer:
+@@ -786,8 +877,11 @@ class PromptCacheWarmer:
          return (getattr(agent, "api_key", None), getattr(agent, "_anthropic_api_key", None),
                  getattr(agent, "_credential_pool_entry_id", None))
  
@@ -468,7 +571,7 @@ index cd356ae..794ec64 100644
          classifier (a relayed connect failure never judged the key) and acted on only for the
          credential that sent it (``issued``): a late 401 for a key the turn rotated away meanwhile
          resends on the current key without renewing it again. Otherwise the turn loop's renewals of
-@@ -799,17 +893,21 @@ class PromptCacheWarmer:
+@@ -800,17 +894,21 @@ class PromptCacheWarmer:
  
          agent = self.agent
          if getattr(exc, "status_code", None) != 401 or not key_was_judged(classify_api_error(
@@ -498,7 +601,7 @@ index cd356ae..794ec64 100644
  
      def _renew_pool_row(self) -> bool:
          """A pool-bound Anthropic agent's 401: force-refresh the row that sent it, as the turn's pool
-@@ -820,7 +918,8 @@ class PromptCacheWarmer:
+@@ -821,7 +919,8 @@ class PromptCacheWarmer:
  
      def _send_with(self, run: _Run, client: Any) -> Any:
          with_options = getattr(client, "with_options", None)
@@ -509,7 +612,7 @@ index cd356ae..794ec64 100644
          kwargs = dict(run.api_kwargs)
          kwargs.pop("stream", None)
 diff --git a/agent/relay_llm.py b/agent/relay_llm.py
-index 51f0532d..0eb4d496 100644
+index 51f0532dbf827aaa2032e1c6fdf12b5bd010c89b..0eb4d496a1d2cb462e037bf255f357b71339c5de 100644
 --- a/agent/relay_llm.py
 +++ b/agent/relay_llm.py
 @@ -364,8 +364,10 @@ class ManagedLlmStream(Iterator[Any]):
@@ -540,7 +643,7 @@ index 51f0532d..0eb4d496 100644
              raise
          finally:
 diff --git a/agent/turn_api_call.py b/agent/turn_api_call.py
-index 94b30a4..2450823 100644
+index 5c0a42324f5be097c9267da7c6bb61647f94e5fe..767896bd53aba89a6f0808c829e1818037d2f59d 100644
 --- a/agent/turn_api_call.py
 +++ b/agent/turn_api_call.py
 @@ -104,6 +104,16 @@ def perform_api_call(
@@ -595,7 +698,7 @@ index 94b30a4..2450823 100644
          with _bracket:
              if _model_request_active is not None:
 diff --git a/agent/turn_api_error.py b/agent/turn_api_error.py
-index 5b8be2dc..5efd5b24 100644
+index 5b8be2dc31063e831374b26813d89ba6c91cb7a0..5efd5b24a27f1b29b861e2046521145e99c92eeb 100644
 --- a/agent/turn_api_error.py
 +++ b/agent/turn_api_error.py
 @@ -157,6 +157,7 @@ def handle_api_error(
@@ -607,7 +710,7 @@ index 5b8be2dc..5efd5b24 100644
      if _recovered:
          return _verdict("continue")
 diff --git a/agent/turn_recovery.py b/agent/turn_recovery.py
-index dca1ffa..c28ecb8 100644
+index d19f9b9143b1a18149998bb8c13b21112fbe06f7..cbd090a3b0d95bbd19dbbd49d452bfbb1c75ea8b 100644
 --- a/agent/turn_recovery.py
 +++ b/agent/turn_recovery.py
 @@ -14,6 +14,7 @@ import locale
@@ -626,7 +729,7 @@ index dca1ffa..c28ecb8 100644
 +from agent.credential_auth_recovery import key_was_judged, refresh_after_401, replay_replaced_nous_bearer
  from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
  from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
- from agent.native_compaction import is_native_compaction_rejection, native_compaction_enabled
+ from agent.compaction.native_compaction import is_native_compaction_rejection, native_compaction_enabled
 @@ -412,11 +413,12 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
  
  
@@ -642,7 +745,7 @@ index dca1ffa..c28ecb8 100644
      for kind, text in outcome.notes:
          _AUTH_REFRESH_NOTES[kind](agent, api_error, text)
      return outcome.refreshed
-@@ -696,13 +698,15 @@ def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bo
+@@ -708,13 +710,15 @@ def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bo
  def recover_after_classification(
      agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *,
      status_code: Optional[int], error_context: Any, messages: list[dict[str, Any]],
@@ -662,7 +765,7 @@ index dca1ffa..c28ecb8 100644
      format-recovery strips.
      Returns ``(retry_now, recovered_with_pool)``; the latter feeds the Nous rate-limit guard."""
      from agent.conversation_loop import _is_nous_inference_route
-@@ -740,10 +744,18 @@ def recover_after_classification(
+@@ -752,10 +756,18 @@ def recover_after_classification(
              _vlines(agent, "🔐 Nous paid access verified — refreshed runtime credentials and retrying request...")
              return True, False
  
@@ -684,7 +787,7 @@ index dca1ffa..c28ecb8 100644
      if recovered_with_pool:
          return True, recovered_with_pool
  
-@@ -809,7 +821,9 @@ def recover_after_classification(
+@@ -821,7 +833,9 @@ def recover_after_classification(
              _vlines(agent, "🔕 OAuth subscription doesn't support the 1M-context beta — disabled for this session and retrying...")
              return True, recovered_with_pool
  
@@ -695,8 +798,21 @@ index dca1ffa..c28ecb8 100644
          return True, recovered_with_pool
  
      if _recover_format_errors(agent, api_error, classified, _retry, messages, api_messages):
+diff --git a/agent/turn_request_assembly.py b/agent/turn_request_assembly.py
+index 18df2ce4d16157251a6c9368cfccfb5680375abd..dca41afd958fc145e12eb8530b0c21eae5da9c1e 100644
+--- a/agent/turn_request_assembly.py
++++ b/agent/turn_request_assembly.py
+@@ -165,7 +165,7 @@ def assemble_api_request(
+         logger.debug("sanitizer heal notice delivery failed", exc_info=True)
+ 
+     # Pair each turn's own hints and media before merging destroys its part boundaries.
+-    shorten_attachment_notes(api_messages)
++    shorten_attachment_notes(api_messages, agent=agent)
+ 
+     # Drop thinking-only assistant turns + merge adjacent users, API copy only:
+     # Anthropic-style backends 400 on a trailing `thinking` block; history keeps it.
 diff --git a/agent/turn_retry_state.py b/agent/turn_retry_state.py
-index 812a5a3b..eaf52508 100644
+index 812a5a3b5c545ecb43d5642f2339b52a9ce8a821..eaf52508a2f38896c96bc2c470d84cc0e3cfb959 100644
 --- a/agent/turn_retry_state.py
 +++ b/agent/turn_retry_state.py
 @@ -37,6 +37,7 @@ class TurnRetryState:
@@ -707,116 +823,3 @@ index 812a5a3b..eaf52508 100644
      nous_paid_entitlement_refresh_attempted: bool = False
      # Nous free tier: one model move onto the tier's own model after a ``model_not_free``
      # refusal, and one route re-read after a wrong-host refusal (``anon_on_paid_host``).
-diff --git a/agent/image_replay.py b/agent/image_replay.py
---- a/agent/image_replay.py
-+++ b/agent/image_replay.py
-@@ -156,8 +156,20 @@
-     return [hint for hint, present in zip(hints, slots) if present]
- 
- 
--def shorten_attachment_notes(messages: list[dict[str, Any]]) -> None:
--    """Keep the long identity path off the wire, including after context engine selection."""
-+def shorten_attachment_notes(messages: list[dict[str, Any]], *, agent: Any = None) -> None:
-+    """Shorten the send copy without changing the saved identity used for clip replay."""
-+    held = getattr(agent, "_clip_replay", None)
-+    wire_labels = None
-+    if held is not None and held.get("parts"):
-+        wire_labels = held["wire_labels"] = {}
-+
-+    def shorten_part(part: dict[str, Any], native_images: int | None) -> dict[str, Any]:
-+        text = part["text"]
-+        shortened = shorten_attachment_text(text, native_images=native_images)
-+        if wire_labels is not None and shortened != text and _VIDEO_LABEL_RE.fullmatch(text):
-+            wire_labels[text] = shortened
-+        return {**part, "text": shortened}
-+
-     for row in messages:
-         if row.get('role') != 'user':
-             continue
-@@ -170,7 +182,7 @@
-             # As in replay, don't treat a pasted handle as an attachment without its media part.
-             paired = {i: start for i, start, _ in reversed(native_image_handles(content))}
-             row['content'] = [
--                {**part, 'text': shorten_attachment_text(part['text'], native_images=paired.get(i))}
-+                shorten_part(part, paired.get(i))
-                 if isinstance(part, dict) and isinstance(part.get('text'), str) else part for i, part in enumerate(content)
-             ]
- 
-@@ -190,13 +202,22 @@
- 
- def _saved_videos(lines: list[str]) -> list[tuple[int, int, str]]:
-     """``(start, end, path)`` of each saved video in *lines*: its label and every marker that belongs to it."""
-+    from agent.media_input import _MAX_FRAMES
-+
-+    max_digits = len(str(_MAX_FRAMES))
-     found = []
-     for i, line in enumerate(lines):
-         if not (label := _VIDEO_LABEL_RE.fullmatch(line)):
-             continue
--        end = i + 1 + int(label["frames"])
--        if lines[i + 1:end] == ["[screenshot]"] * int(label["frames"]):
--            found.append((i, end + (lines[end:end + 1] == [_AUDIO_MARKER]), label["path"]))
-+        start, stop = label.span("frames")
-+        if stop - start > max_digits:
-+            continue
-+        count = int(label["frames"])
-+        end = i + 1 + count
-+        if not 0 < count <= _MAX_FRAMES or end > len(lines):
-+            continue
-+        if all(lines[j] == "[screenshot]" for j in range(i + 1, end)):
-+            found.append((i, end + (end < len(lines) and lines[end] == _AUDIO_MARKER), label["path"]))
-     return found
- 
- 
-@@ -428,6 +449,7 @@
-     attached = _attached_in_chat(agent, held)
-     too_large = held.setdefault("too_large", set())
-     earlier, held["parts"] = held.get("parts", {}), {}
-+    held.pop("wire_labels", None)
-     newest = True
-     for msg in reversed(users):
-         text = _row_text(msg.get("content"))
-@@ -463,9 +485,12 @@
-         hint = video or _AUDIO_HINT_RE.fullmatch(saved)
-         if not parts or not hint:
-             continue
-+        # The alias may have vanished since send. Match the label that went out, not a new filesystem lookup.
-+        wire_label = (held.get("wire_labels") or {}).get(parts[0]["text"]) if video else None
-         for msg in api_messages:
-             content = msg.get("content")
--            at = _find_parts(content, parts) if msg.get("role") == "user" and isinstance(content, list) else None
-+            at = (_find_parts(content, parts, wire_label)
-+                  if msg.get("role") == "user" and isinstance(content, list) else None)
-             if at is not None:
-                 note = (video_marker if video else audio_marker)(_NOT_VISIBLE, hint["path"])
-                 msg["content"] = [*content[:at], note, *content[at + len(parts):]]
-@@ -476,13 +501,16 @@
-     return dropped
- 
- 
--def _find_parts(content: list, parts: list[dict[str, Any]]) -> Optional[int]:
-+def _find_parts(content: list, parts: list[dict[str, Any]], wire_label: str | None) -> Optional[int]:
-     """Where *parts* sit in *content*. Frames match by type alone: an earlier recovery may have shrunk them."""
-     def key(part: Any) -> Any:
-         kind = part.get("type") if isinstance(part, dict) else None
-         return kind if kind in _IMAGE_PART_TYPES else (kind, part.get("text"), part.get("input_audio")) if kind else None
- 
-     want = [key(p) for p in parts]
-+    if wire_label is not None:
-+        kind, _, audio = want[0]
-+        want[0] = (kind, wire_label, audio)
-     return next((i for i in range(len(content) - len(want) + 1) if [key(p) for p in content[i:i + len(want)]] == want), None)
- 
- 
-diff --git a/agent/turn_request_assembly.py b/agent/turn_request_assembly.py
---- a/agent/turn_request_assembly.py
-+++ b/agent/turn_request_assembly.py
-@@ -165,7 +165,7 @@
-         logger.debug("sanitizer heal notice delivery failed", exc_info=True)
- 
-     # Pair each turn's own hints and media before merging destroys its part boundaries.
--    shorten_attachment_notes(api_messages)
-+    shorten_attachment_notes(api_messages, agent=agent)
- 
-     # Drop thinking-only assistant turns + merge adjacent users, API copy only:
-     # Anthropic-style backends 400 on a trailing `thinking` block; history keeps it.
