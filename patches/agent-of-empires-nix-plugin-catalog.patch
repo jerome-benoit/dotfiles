@@ -11392,7 +11392,7 @@ index 404da53deb10138740d054174c17dc2b8b1160aa..801e7e29962c88254fb4b4a15e119b26
              "No launch command resolved for custom agent '{}'. Config may have changed since validation.",
              params.tool
 diff --git i/src/session/cityhall_bundle.rs w/src/session/cityhall_bundle.rs
-index 6fe3d1ade360dde2a893cbcbd37da015e290ed73..4d281c428d3cbcaec1ee5556f2dc6429c1961e67 100644
+index 6fe3d1ade360dde2a893cbcbd37da015e290ed73..397308e5c5dc5ab4441e56fcf7b4521f040e2910 100644
 --- i/src/session/cityhall_bundle.rs
 +++ w/src/session/cityhall_bundle.rs
 @@ -380,18 +380,11 @@ pub async fn apply_plugins(
@@ -11415,19 +11415,24 @@ index 6fe3d1ade360dde2a893cbcbd37da015e290ed73..4d281c428d3cbcaec1ee5556f2dc6429
          )
          .await
          {
-@@ -538,7 +531,23 @@ fn installed_plugin(source: &str) -> InstalledPlugin {
+@@ -538,7 +531,28 @@ fn installed_plugin(source: &str) -> InstalledPlugin {
          .iter()
          .map(|(id, entry)| (id.clone(), entry))
          .collect();
 -    classify_installed(&wanted, source, &entries, &dir, &config)
 +    let installed = classify_installed(&wanted, source, &entries, &dir, &config);
-+    // A featured source without a ref can reuse the active copy attested by Nix.
++    // The catalog attestation is immutable, but a saved toggle can precede a registry reload.
 +    if wanted.reference().is_none()
 +        && !matches!(installed, InstalledPlugin::Same(_))
 +        && crate::plugin::featured::FeaturedIndex::load().is_ok_and(|featured| {
 +            let slug = wanted.slug();
-+            crate::plugin::registry().active().any(|plugin| {
++            crate::plugin::registry().all().iter().any(|plugin| {
 +                plugin.nix_managed()
++                    && plugin.granted
++                    && config
++                        .plugins
++                        .get(plugin.id())
++                        .is_none_or(|entry| entry.enabled)
 +                    && featured
 +                        .get(plugin.id())
 +                        .is_some_and(|entry| entry.source.eq_ignore_ascii_case(&slug))
@@ -11440,7 +11445,7 @@ index 6fe3d1ade360dde2a893cbcbd37da015e290ed73..4d281c428d3cbcaec1ee5556f2dc6429
  }
  
  /// Classify `source` against the supplied config entries (all of them, or only the colliding id).
-@@ -639,8 +648,7 @@ fn plugin_source_refusal(source: &str) -> Option<String> {
+@@ -639,8 +653,7 @@ fn plugin_source_refusal(source: &str) -> Option<String> {
          Err(e) => return Some(format!("plugins: {source}: {e}")),
      };
      let featured = crate::plugin::featured::FeaturedIndex::load()
@@ -11450,7 +11455,7 @@ index 6fe3d1ade360dde2a893cbcbd37da015e290ed73..4d281c428d3cbcaec1ee5556f2dc6429
      if featured
          || parsed
              .reference()
-@@ -1349,6 +1357,90 @@ headers = { Authorization = "Bearer secret-token" }
+@@ -1349,6 +1362,99 @@ headers = { Authorization = "Bearer secret-token" }
          format!("id = \"{id}\"\nname = \"Widget\"\nversion = \"1.0.0\"\napi_version = 2\n")
      }
  
@@ -11480,16 +11485,19 @@ index 6fe3d1ade360dde2a893cbcbd37da015e290ed73..4d281c428d3cbcaec1ee5556f2dc6429
 +            ("GIT_CONFIG_NOSYSTEM", "1"),
 +        ]);
 +        let manual_root = crate::plugin::plugins_dir().unwrap();
-+        for (requested, enabled, granted, preserve) in [
-+            ("gh:ACME/Widget", true, true, true),
++        for (requested, cached_enabled, enabled, granted, preserve) in [
++            ("gh:ACME/Widget", true, true, true, true),
 +            (
 +                "gh:acme/widget@0123456789abcdef0123456789abcdef01234567",
 +                true,
 +                true,
++                true,
 +                false,
 +            ),
-+            (source, false, true, false),
-+            (source, true, false, false),
++            (source, false, false, true, false),
++            (source, true, true, false, false),
++            (source, true, false, true, false),
++            (source, false, true, true, true),
 +        ] {
 +            let grants = granted
 +                .then(|| BTreeMap::from([(id, hash.as_str())]))
@@ -11500,13 +11508,7 @@ index 6fe3d1ade360dde2a893cbcbd37da015e290ed73..4d281c428d3cbcaec1ee5556f2dc6429
 +            )
 +            .unwrap();
 +            let mut config = Config::default();
-+            config.plugins.insert(
-+                id.into(),
-+                PluginConfig {
-+                    enabled,
-+                    ..Default::default()
-+                },
-+            );
++            config.plugins.entry(id.into()).or_default().enabled = cached_enabled;
 +            let registry = crate::plugin::PluginRegistry::load_from(
 +                &config,
 +                Ok(manual_root.clone()),
@@ -11514,6 +11516,12 @@ index 6fe3d1ade360dde2a893cbcbd37da015e290ed73..4d281c428d3cbcaec1ee5556f2dc6429
 +                crate::plugin::featured::FeaturedIndex::load(),
 +            );
 +            let _registry = crate::plugin::install_owned_test_registry(registry);
++            update_config(|config| {
++                config.plugins.entry(id.into()).or_default().enabled = enabled;
++            })
++            .unwrap();
++            let case =
++                format!("{requested}: cached={cached_enabled}, saved={enabled}, granted={granted}");
 +            let mut report = ApplyReport::default();
 +            apply_plugins(
 +                &[BundlePlugin {
@@ -11525,16 +11533,22 @@ index 6fe3d1ade360dde2a893cbcbd37da015e290ed73..4d281c428d3cbcaec1ee5556f2dc6429
 +            )
 +            .await;
 +            if preserve {
-+                assert_eq!(report.preserved, [requested]);
-+                assert!(report.failures.is_empty(), "{:?}", report.failures);
++                assert_eq!(
++                    report.preserved,
++                    [requested],
++                    "{case}: {:?}",
++                    report.failures
++                );
++                assert!(report.failures.is_empty(), "{case}: {:?}", report.failures);
 +            } else {
 +                assert!(
 +                    report.preserved.is_empty(),
-+                    "{requested}: {enabled}/{granted}"
++                    "{case}: {:?}",
++                    report.preserved
 +                );
-+                assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
++                assert_eq!(report.failures.len(), 1, "{case}: {:?}", report.failures);
 +            }
-+            assert!(report.plugins_installed.is_empty());
++            assert!(report.plugins_installed.is_empty(), "{case}");
 +        }
 +    }
 +
