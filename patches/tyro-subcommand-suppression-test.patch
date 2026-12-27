@@ -3,7 +3,7 @@
 # intent: isolate the subcommand suppression assertions from the pytest path.
 # upstream: Nixpkgs skips this test on Python 3.14 and later (https://github.com/NixOS/nixpkgs/pull/506250).
 # issues: https://github.com/brentyi/tyro/issues/510
-# removal: remove when both copies of test_suppress_subcommand pass in isolation on both backends with bc in the pytest path.
+# removal: remove once tyro #510 is fixed and both copies of test_suppress_subcommand pass with bc in the pytest path, without the patch.
 diff --git a/tests/test_conf.py b/tests/test_conf.py
 --- a/tests/test_conf.py
 +++ b/tests/test_conf.py
