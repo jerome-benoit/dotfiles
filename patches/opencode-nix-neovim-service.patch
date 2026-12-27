@@ -1,4 +1,5 @@
 # base: anomalyco/opencode 9f32911e6118a351912930564629498d342c0039
+# prerequisites: apply opencode-neovim-editor-lock.patch first.
 # intent: isolate the registered Neovim service without splitting ownership of its session database.
 # removal: drop when OpenCode can select an isolated service and database together.
 --- a/packages/cli/src/commands/handlers/default.ts

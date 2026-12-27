@@ -15,6 +15,7 @@ let
       null
     else
       upstreamCli.overrideAttrs (previousAttrs: {
+        # Workaround: Pair the managed TUI with the Neovim instance that opened it.
         patches = (previousAttrs.patches or [ ]) ++ [ ../../../patches/opencode-neovim-editor-lock.patch ];
       });
   neovimCli =
@@ -24,8 +25,8 @@ let
     then
       patchedCli
     else
-      # OpenCode elects one daemon per channel. The fallback needs its own
-      # registration and database, not one standalone process per editor.
+      # Workaround: Isolate the shared Neovim daemon's registration and database
+      # from the default CLI.
       patchedCli.overrideAttrs (previousAttrs: {
         patches = previousAttrs.patches ++ [ ../../../patches/opencode-nix-neovim-service.patch ];
         env = previousAttrs.env // {
@@ -46,7 +47,7 @@ let
       (desktop.override { opencode = cfg.opencodePackage; }).overrideAttrs (previousAttrs: {
         patches =
           (previousAttrs.patches or [ ])
-          # Preserve adopted stages when the process executable resolves into the Nix store.
+          # Workaround: Keep adopted stages whose wrapper execs into the Nix store.
           ++ lib.optional pkgs.stdenv.hostPlatform.isLinux ../../../patches/opencode-nix-cli-stages.patch
           # Policy: Home Manager owns CLI installation on macOS.
           ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin ../../../patches/opencode-nix-managed-cli.patch;

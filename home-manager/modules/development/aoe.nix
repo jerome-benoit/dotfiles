@@ -62,6 +62,7 @@ let
       );
   pluginWebFrontend = aoePackages.aoe-web-frontend.overrideAttrs (previousAttrs: {
     patches = (previousAttrs.patches or [ ]) ++ [
+      # Policy: Show ownership and capability approvals for Nix-managed plugins.
       ../../../patches/agent-of-empires-nix-plugin-catalog-web.patch
     ];
   });
@@ -73,13 +74,13 @@ let
         previousAttrs:
         {
           patches = (previousAttrs.patches or [ ]) ++ [
-            # Do not publish a daemon PID if clearing the previous serve.url fails.
+            # Workaround: Withhold the daemon PID if clearing the previous serve.url fails.
             ../../../patches/agent-of-empires-serve-url-safety.patch
-            # Load the read-only Nix catalog without displacing manual installations.
+            # Policy: Load the read-only Nix catalog without displacing manual installations.
             ../../../patches/agent-of-empires-nix-plugin-catalog.patch
-            # Bind in-flight checks to the exact installation and baseline the daemon checked.
+            # Workaround: Bind update checks to the exact installation and baseline.
             ../../../patches/agent-of-empires-plugin-update-identity.patch
-            # Delayed clears can dismiss newer alerts without a shared sequence.
+            # Workaround: Preserve source order for session alerts and lifecycle clears.
             ../../../patches/agent-of-empires-session-push-order.patch
           ];
           env = (previousAttrs.env or { }) // {

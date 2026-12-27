@@ -27,7 +27,7 @@ let
   py = pkgs.python312.override (_: {
     self = py;
     packageOverrides = _final: prev: {
-      # A lagging system UUID clock breaks time-machine's UUID test.
+      # Workaround: A lagging system UUID clock breaks time-machine's UUID test.
       # Remove when the pinned source includes the test fix from time-machine #723.
       time-machine = prev.time-machine.overridePythonAttrs (old: {
         patches = (old.patches or [ ]) ++ [
@@ -39,7 +39,8 @@ let
           })
         ];
       });
-      # Sphinx 9.2 cannot run on Prime's Python 3.12.
+      # Workaround: Sphinx 9.2 cannot run on Prime's Python 3.12.
+      # Remove when the pinned documentation dependencies build on Prime's Python.
       sphinx = prev.sphinx.overridePythonAttrs (old: rec {
         version = "9.1.1";
         meta = old.meta // {
