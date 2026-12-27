@@ -1952,7 +1952,7 @@ index c21d46f989bb5120ed03dba8d4abe25bcde28c06..bdab726b5a0107b3d87a14f6de22197a
          let probes = HashMap::from([
              ("gh:acme/a".to_string(), ManifestProbe::Missing),
 diff --git i/src/plugin/featured.rs w/src/plugin/featured.rs
-index 1dd48368d9fd2863f3ffb0a0c01239e786bf65fa..c74513f364b8b48f5e222223735911b4af086910 100644
+index 1dd48368d9fd2863f3ffb0a0c01239e786bf65fa..166c2a692b905bb5738955ffe6247a6701bf5007 100644
 --- i/src/plugin/featured.rs
 +++ w/src/plugin/featured.rs
 @@ -104,10 +104,13 @@ impl FeaturedIndex {
@@ -1963,7 +1963,7 @@ index 1dd48368d9fd2863f3ffb0a0c01239e786bf65fa..c74513f364b8b48f5e222223735911b4
 -        self.plugins
 -            .values()
 -            .any(|e| e.source.eq_ignore_ascii_case(slug))
-+    pub(super) fn plugin_id_for_source(&self, slug: &str) -> Option<&str> {
++    pub(crate) fn plugin_id_for_source(&self, slug: &str) -> Option<&str> {
 +        self.plugins.iter().find_map(|(id, entry)| {
 +            entry
 +                .source
@@ -4968,10 +4968,10 @@ index a00a5afaaa610c966bfd8cc34e7250b46362bd36..32e07a7ee70fafe2671bce8e9b8c85d7
                  json!({}),
                  Duration::from_millis(20),
 diff --git i/src/plugin/install.rs w/src/plugin/install.rs
-index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e424faca1 100644
+index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2920966955d07c286bedce70983920e618d6cca4 100644
 --- i/src/plugin/install.rs
 +++ w/src/plugin/install.rs
-@@ -11,21 +11,25 @@ use aoe_plugin_api::agent_integration::{AcpDeclaration, AcpEnv, AgentIntegration
+@@ -11,33 +11,28 @@ use aoe_plugin_api::agent_integration::{AcpDeclaration, AcpEnv, AgentIntegration
  use aoe_plugin_api::{BuildStep, PluginId, PluginManifest, RuntimeSpec, UiContribution};
  use serde::{Deserialize, Serialize};
  
@@ -4999,7 +4999,19 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
  }
  
  impl OperationLog {
-@@ -53,14 +57,14 @@ impl OperationLog {
+-    pub(crate) fn try_clone(&self) -> Result<Self> {
+-        match self {
+-            OperationLog::Inherit => Ok(OperationLog::Inherit),
+-            OperationLog::File(file) => Ok(OperationLog::File(
+-                file.try_clone().context("cloning plugin job log handle")?,
+-            )),
+-        }
+-    }
+-
+     pub fn file(path: &Path) -> Result<Self> {
+         if let Some(parent) = path.parent() {
+             std::fs::create_dir_all(parent)
+@@ -53,14 +48,14 @@ impl OperationLog {
          let file = opts
              .open(path)
              .with_context(|| format!("opening plugin job log {}", path.display()))?;
@@ -5017,7 +5029,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
              }
          }
      }
-@@ -593,6 +597,16 @@ fn check_not_fenced_by_this_process(root: &Path) -> Result<()> {
+@@ -593,6 +588,16 @@ fn check_not_fenced_by_this_process(root: &Path) -> Result<()> {
      Ok(())
  }
  
@@ -5034,7 +5046,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
  fn check_recovery_evidence_inner(allow_live_staging: bool) -> Result<()> {
      let root = crate::session::get_app_dir()?;
      check_not_fenced_by_this_process(&root)?;
-@@ -643,6 +657,27 @@ pub fn recover_stale_publication() -> Result<()> {
+@@ -643,6 +648,27 @@ pub fn recover_stale_publication() -> Result<()> {
      publication::recover(&app)
  }
  
@@ -5062,7 +5074,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
  pub fn begin_operation() -> Result<Arc<StorageFlock>> {
      let root = crate::session::get_app_dir()?;
      #[cfg(any(test, debug_assertions))]
-@@ -657,7 +692,7 @@ pub fn begin_operation() -> Result<Arc<StorageFlock>> {
+@@ -657,7 +683,7 @@ pub fn begin_operation() -> Result<Arc<StorageFlock>> {
          if std::fs::symlink_metadata(root.join(RECOVERY_MARKER)).is_ok() {
              return Err(RecoveryPending("plugin recovery is required".into()).into());
          }
@@ -5071,7 +5083,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
      };
      let pending = |marker| RecoveryPending(format!("cannot recover from {marker}"));
      publication::recover(&root).map_err(|error| error.context(pending(publication::MARKER)))?;
-@@ -670,7 +705,23 @@ pub fn begin_operation() -> Result<Arc<StorageFlock>> {
+@@ -670,7 +696,23 @@ pub fn begin_operation() -> Result<Arc<StorageFlock>> {
      Ok(lock)
  }
  
@@ -5095,7 +5107,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
      let _operation = begin_operation()?;
      let registry = super::reload_registry();
      if registry.get(plugin_id).is_none() {
-@@ -678,6 +729,7 @@ pub fn set_enabled(plugin_id: &str, enabled: bool) -> Result<()> {
+@@ -678,6 +720,7 @@ pub fn set_enabled(plugin_id: &str, enabled: bool) -> Result<()> {
      }
      enable_in_config(plugin_id, enabled)?;
      super::reload_registry();
@@ -5103,7 +5115,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
      if !enabled {
          super::page_terminal::stop_undeclared();
      }
-@@ -770,7 +822,7 @@ pub enum LiveRestart {
+@@ -770,7 +813,7 @@ pub enum LiveRestart {
      },
  }
  
@@ -5112,7 +5124,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
      let Ok(endpoint) = crate::acp::client::discovery::discover_local() else {
          return LiveRestart::NoDaemon;
      };
-@@ -783,7 +835,7 @@ pub async fn restart_worker_at(
+@@ -783,7 +826,7 @@ pub async fn restart_worker_at(
  ) -> LiveRestart {
      let result = async {
          let client = crate::acp::client::HttpClient::new(endpoint)?;
@@ -5121,7 +5133,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
      }
      .await;
      match result {
-@@ -1032,9 +1084,7 @@ async fn prepare_install(
+@@ -1032,9 +1075,7 @@ async fn prepare_install(
          reject_reserved_or_builtin(&fetched.manifest, gate, dev)?;
          reject_incompatible_host(&fetched.manifest)?;
  
@@ -5132,7 +5144,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
  
          let capabilities = capability_strings(&fetched.manifest)?;
          let manifest_hash = PluginManifest::hash_bytes(&fetched.manifest_bytes);
-@@ -1082,7 +1132,6 @@ async fn prepare_install(
+@@ -1082,7 +1123,6 @@ async fn prepare_install(
      result
  }
  
@@ -5140,7 +5152,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
  struct PriorMetadata {
      config: Option<PluginConfig>,
      locked: Option<LockedPlugin>,
-@@ -1133,20 +1182,22 @@ impl PriorMetadata {
+@@ -1133,20 +1173,22 @@ impl PriorMetadata {
      }
  }
  
@@ -5171,7 +5183,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
  
      log.line(&format!(
          "installing {} {}",
-@@ -1622,6 +1673,7 @@ async fn prepare_update(
+@@ -1622,6 +1664,7 @@ async fn prepare_update(
      operation: Option<Arc<StorageFlock>>,
  ) -> Result<Prepared> {
      let config = Config::load()?;
@@ -5179,7 +5191,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
      let plugin_config = config
          .plugins
          .get(id)
-@@ -1860,6 +1912,7 @@ fn apply_prepared(
+@@ -1860,6 +1903,7 @@ fn apply_prepared(
      log: &OperationLog,
  ) -> Result<InstallReport> {
      let id = prepared.id.as_str();
@@ -5187,7 +5199,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
      let final_dir = super::plugins_dir()?.join(id);
      ensure_approved(id, prepared.needs_consent, grant.as_ref())?;
      log.line(&format!(
-@@ -2205,17 +2258,30 @@ pub struct ReapproveConsent {
+@@ -2205,17 +2249,30 @@ pub struct ReapproveConsent {
  }
  
  pub fn reapprove_consent(id: &str) -> Result<ReapproveConsent> {
@@ -5221,7 +5233,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
      let adapter_digests = plugin
          .dir
          .as_deref()
-@@ -2276,7 +2342,7 @@ pub fn approve_installed(
+@@ -2276,7 +2333,7 @@ pub fn approve_installed(
  ) -> Result<()> {
      let _operation = begin_operation()?;
      super::reload_registry();
@@ -5230,7 +5242,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
      if consent.fingerprint != expected_fingerprint
          || &consent.adapter_digests != expected_adapter_digests
      {
-@@ -2297,19 +2363,10 @@ pub fn approve_installed(
+@@ -2297,19 +2354,10 @@ pub fn approve_installed(
  }
  
  pub fn nudge_daemon_enabled(changes: Vec<(String, bool)>) {
@@ -5252,7 +5264,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
          let Ok(endpoint) = crate::acp::client::discovery::discover_local() else {
              return;
          };
-@@ -2320,23 +2377,19 @@ pub fn nudge_daemon_enabled(changes: Vec<(String, bool)>) {
+@@ -2320,23 +2368,19 @@ pub fn nudge_daemon_enabled(changes: Vec<(String, bool)>) {
                  return;
              }
          };
@@ -5283,7 +5295,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
      update_config(|config| {
          let Some(entry) = config.plugins.get_mut(id) else {
              bail!("{id} is not an installed external plugin");
-@@ -2379,17 +2432,98 @@ fn skip_reason(prepared: &Prepared) -> String {
+@@ -2379,17 +2423,98 @@ fn skip_reason(prepared: &Prepared) -> String {
      }
  }
  
@@ -5386,7 +5398,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
          tracing::info!(target: "plugin.install", plugin = %id, ?version, "plugin uninstalled");
          Ok(())
      });
-@@ -2400,44 +2534,137 @@ pub fn uninstall(id: &str) -> Result<()> {
+@@ -2400,44 +2525,137 @@ pub fn uninstall(id: &str) -> Result<()> {
      result
  }
  
@@ -5556,7 +5568,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
  }
  
  /// Whether an update replaces the installed `[suggestions]` block; an
-@@ -2484,8 +2711,13 @@ pub(crate) fn persist_suggestions_cleanup(plugin_id: &str, spec_changed: bool) -
+@@ -2484,8 +2702,13 @@ pub(crate) fn persist_suggestions_cleanup(plugin_id: &str, spec_changed: bool) -
      Ok(Cleanup::Persisted)
  }
  
@@ -5571,7 +5583,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
      cleanup_marker(plugin_id).is_ok_and(|marker| marker.exists())
  }
  
-@@ -2512,10 +2744,7 @@ pub(crate) fn finish_suggestions_cleanup(plugin_id: &str) -> Result<()> {
+@@ -2512,10 +2735,7 @@ pub(crate) fn finish_suggestions_cleanup(plugin_id: &str) -> Result<()> {
  }
  
  pub fn uninstall_logged(id: &str, log: &OperationLog) -> Result<()> {
@@ -5583,7 +5595,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
  }
  
  fn reject_reserved_or_builtin(
-@@ -2813,28 +3042,67 @@ fn confirm_capabilities(
+@@ -2813,28 +3033,67 @@ fn confirm_capabilities(
  /// Remove only an AoE-owned tree. Never follow links or chmod a pathname:
  /// legacy dev-install links are unlinked without touching their user-owned target.
  pub(super) fn remove_owned_tree(path: &Path) -> Result<()> {
@@ -5659,7 +5671,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
  
      fn same_entry(left: &FileStat, right: &FileStat) -> bool {
          left.st_dev == right.st_dev
-@@ -2843,11 +3111,11 @@ fn remove_owned_tree_inner(
+@@ -2843,11 +3102,11 @@ fn remove_owned_tree_inner(
      }
  
      fn remove(
@@ -5673,7 +5685,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
          verify_mount: bool,
      ) -> Result<()> {
          let observed = match fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
-@@ -2856,10 +3124,20 @@ fn remove_owned_tree_inner(
+@@ -2856,10 +3115,20 @@ fn remove_owned_tree_inner(
              Err(error) => return Err(error).context("inspecting owned cleanup entry"),
          };
          let kind = observed.st_mode & libc::S_IFMT;
@@ -5698,7 +5710,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
          match kind {
              libc::S_IFDIR => {
                  if observed.st_uid != geteuid().as_raw() || device != observed.st_dev {
-@@ -2883,7 +3161,7 @@ fn remove_owned_tree_inner(
+@@ -2883,7 +3152,7 @@ fn remove_owned_tree_inner(
                      );
                  }
                  if verify_mount {
@@ -5707,7 +5719,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
                  }
                  if opened.st_mode & 0o700 != 0o700 {
                      fchmod(&fd, Mode::from_bits_truncate(opened.st_mode | 0o700))
-@@ -2894,7 +3172,7 @@ fn remove_owned_tree_inner(
+@@ -2894,7 +3163,7 @@ fn remove_owned_tree_inner(
                      let entry = entry.context("reading owned cleanup directory")?;
                      let name = entry.file_name();
                      if name.to_bytes() != b"." && name.to_bytes() != b".." {
@@ -5716,7 +5728,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
                      }
                  }
                  let current = fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
-@@ -2915,40 +3193,11 @@ fn remove_owned_tree_inner(
+@@ -2915,40 +3184,11 @@ fn remove_owned_tree_inner(
          Ok(())
      }
  
@@ -5760,7 +5772,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
  }
  
  fn with_publication<T>(
-@@ -4128,6 +4377,7 @@ mod tests {
+@@ -4128,6 +4368,7 @@ mod tests {
      }
  
      struct RestoreMode(Vec<std::path::PathBuf>);
@@ -5768,7 +5780,7 @@ index cf02dd73fa6bbaa6ab976993ae38d6a0fdca345b..2c832bb1ff0f8323f8687cd92e7d441e
      impl Drop for RestoreMode {
          fn drop(&mut self) {
              use std::os::unix::fs::PermissionsExt;
-@@ -5997,4 +6247,508 @@ else:
+@@ -5997,4 +6238,508 @@ else:
              assert!(check_recovery_evidence().is_err());
          }
      }
@@ -9634,7 +9646,7 @@ index 631e5fb40a79841d17f9c355a53dde721813472d..05775a8e7d7108a45a02e0f4893b5c86
          ),
          (
 diff --git i/src/server/api/plugins.rs w/src/server/api/plugins.rs
-index ecbbc7ca7e0aa1df13d5d8531887eef349ea3048..43bbc82eeae7f2aec1e4676c065e17dfeae793dc 100644
+index ecbbc7ca7e0aa1df13d5d8531887eef349ea3048..34b288339e81c71fff2ddde5dcb4e5301c99f297 100644
 --- i/src/server/api/plugins.rs
 +++ w/src/server/api/plugins.rs
 @@ -87,12 +87,14 @@ fn source_gate(source: &str, dev: bool, principal: Option<&Principal>) -> Result
@@ -10017,6 +10029,15 @@ index ecbbc7ca7e0aa1df13d5d8531887eef349ea3048..43bbc82eeae7f2aec1e4676c065e17df
      }
  }
  
+@@ -1713,7 +1818,7 @@ fn spawn_bundle_job(
+             crate::session::cityhall_bundle::apply_plugins(&plugins, approval, &mut report, &log)
+                 .await;
+             if let Some(host) = task_state.plugin_host.clone() {
+-                host.reconcile(&crate::plugin::registry()).await;
++                host.reconcile().await;
+             }
+             let failures = report.failures.clone();
+             if let Some(finished) = finished {
 @@ -1799,6 +1904,9 @@ pub async fn preview_plugin_install(
  
  fn preview_failure(error: anyhow::Error) -> Response {
@@ -11370,6 +11391,40 @@ index 404da53deb10138740d054174c17dc2b8b1160aa..801e7e29962c88254fb4b4a15e119b26
          bail!(
              "No launch command resolved for custom agent '{}'. Config may have changed since validation.",
              params.tool
+diff --git i/src/session/cityhall_bundle.rs w/src/session/cityhall_bundle.rs
+index 6fe3d1ade360dde2a893cbcbd37da015e290ed73..5c79791b3cda3fe22b7c25acad08489be5ca3a30 100644
+--- i/src/session/cityhall_bundle.rs
++++ w/src/session/cityhall_bundle.rs
+@@ -380,18 +380,11 @@ pub async fn apply_plugins(
+             }
+         };
+ 
+-        let plugin_log = match log.try_clone() {
+-            Ok(log) => log,
+-            Err(e) => {
+-                report.failures.push(format!("plugins: {source}: {e:#}"));
+-                continue;
+-            }
+-        };
+         match crate::plugin::install::install_bundle_plugin(
+             source,
+             install_approval,
+             false,
+-            plugin_log,
++            log.clone(),
+         )
+         .await
+         {
+@@ -639,8 +632,7 @@ fn plugin_source_refusal(source: &str) -> Option<String> {
+         Err(e) => return Some(format!("plugins: {source}: {e}")),
+     };
+     let featured = crate::plugin::featured::FeaturedIndex::load()
+-        .map(|index| index.is_featured_source(&parsed.slug()))
+-        .unwrap_or(false);
++        .is_ok_and(|index| index.plugin_id_for_source(&parsed.slug()).is_some());
+     if featured
+         || parsed
+             .reference()
 diff --git i/src/session/config/mod.rs w/src/session/config/mod.rs
 index 0fd1eaaa4fa6ba448c21654dcdb12c5bffc8519a..4e2c2751401fd6c5bfd3264928b198bc9deb932d 100644
 --- i/src/session/config/mod.rs

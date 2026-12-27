@@ -198,6 +198,9 @@ let
             update_check_uses_refreshed_embedded_registry discovery_uses_refreshed_embedded_registry \
             telemetry::plugins::tests server::plugin_status::tests \
             provider_call_endpoint_serves_only_active_declared_calls \
+            bundle_plugin_job_holds_admission_and_settles_after_disconnect \
+            a_non_featured_source_needs_a_full_commit_in_its_ref \
+            a_login_that_ends_closes_a_stream_but_not_the_publication_it_waits_for \
             blocked_agent_refuses_input_until_the_dialog_clears \
             delivery_rechecks_login_and_generation_after_the_recipient_snapshot \
             a_new_pid_is_not_published_if_the_old_address_cannot_be_removed \

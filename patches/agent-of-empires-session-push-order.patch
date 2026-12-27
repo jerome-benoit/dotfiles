@@ -1226,6 +1226,18 @@ index 6196bb808bfca492163b1f8613517f1bb45723f8..90d1d7f9e32c25eeebcd7b801bb60e26
                      restores_prior: false,
                      boot_seed: false,
                  });
+diff --git i/src/server/runtime.rs w/src/server/runtime.rs
+index 29e8b2f32932bdf1e217e665b07bc405b90293b7..922368abdb61565f0a23d46ae980f78365804feb 100644
+--- i/src/server/runtime.rs
++++ w/src/server/runtime.rs
+@@ -985,6 +985,7 @@ mod tests {
+                     old: crate::session::Status::Running,
+                     new: crate::session::Status::Waiting,
+                     at: crate::time::Timestamp::now(),
++                    clear_push_order: None,
+                     restores_prior: false,
+                     boot_seed: false,
+                 };
 diff --git i/src/server/sandbox_login.rs w/src/server/sandbox_login.rs
 index 433662623c79e46a159736d40d7d4421c63171bf..5f9785a14e231dcf2beded7fe4215580cbeb1470 100644
 --- i/src/server/sandbox_login.rs
@@ -1637,6 +1649,213 @@ index cba90b909e751fcc9f7b937e4f45b1bc667f68b2..5357427a2dbb37cb8c0486965fa6a84a
  pub mod recovery;
  pub mod rename_transaction;
  pub mod restart;
+diff --git i/src/session/push_order.rs w/src/session/push_order.rs
+new file mode 100644
+index 0000000..3d69593
+--- /dev/null
++++ w/src/session/push_order.rs
+@@ -0,0 +1,201 @@
++//! Producer-side order for alerts and clears that share a session tag.
++
++use std::fs;
++use std::io::ErrorKind;
++use std::path::{Path, PathBuf};
++use std::sync::{Mutex, OnceLock};
++
++use anyhow::{ensure, Context, Result};
++
++use crate::time::Timestamp;
++
++// Persist a range ceiling so most pushes need no disk write.
++const RESERVATION: i64 = 60_000;
++const MAX_SAFE_SEQUENCE: i64 = (1 << 53) - 1;
++static CLOCK: OnceLock<Mutex<Sequence>> = OnceLock::new();
++
++/// The producer's order, even while the sequence file cannot be read or written.
++#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
++pub struct PushOrder(i64);
++
++/// A durable range through the order passed to `reserve_session_push_order`.
++#[derive(Clone, Copy)]
++pub struct PushReservation(i64);
++
++impl PushReservation {
++    /// Resolve an order at or before the order this reservation covers.
++    pub fn sequence(self, order: PushOrder) -> i64 {
++        order.0 + self.0
++    }
++}
++
++struct Sequence {
++    path: Option<PathBuf>,
++    first: Option<PushOrder>,
++    last: i64,
++    offset: i64,
++    ceiling: i64,
++}
++
++impl Sequence {
++    fn new(app_dir: &Path) -> Self {
++        Self {
++            path: Some(app_dir.join("session-push-sequence")),
++            first: None,
++            last: 0,
++            offset: 0,
++            ceiling: 0,
++        }
++    }
++
++    fn record(&mut self, millis: i64) -> PushOrder {
++        self.last = millis.max(self.last + 1);
++        let order = PushOrder(self.last);
++        self.first.get_or_insert(order);
++        order
++    }
++
++    fn reserve(&mut self, through: PushOrder) -> Result<PushReservation> {
++        let mut offset = self.offset;
++        if through.0 + offset > self.ceiling {
++            let path = self
++                .path
++                .as_deref()
++                .context("missing session push sequence path")?;
++            if self.ceiling == 0 {
++                // Shift every order from this run together above all pushes from prior runs.
++                // The first order may still be pending when a later one is ready to send.
++                let ceiling = match fs::read_to_string(path) {
++                    Ok(text) => text.parse().context("invalid session push sequence ceiling")?,
++                    Err(error) if error.kind() == ErrorKind::NotFound => 0,
++                    Err(error) => return Err(error.into()),
++                };
++                ensure!(
++                    (0..MAX_SAFE_SEQUENCE).contains(&ceiling),
++                    "invalid session push sequence ceiling"
++                );
++                offset = (ceiling + 1 - self.first.expect("order was recorded").0).max(0);
++            }
++            let next = through.0 + offset;
++            ensure!(
++                next <= MAX_SAFE_SEQUENCE - RESERVATION,
++                "session push sequence exhausted"
++            );
++            let ceiling = next + RESERVATION;
++            super::storage::atomic_write(path, ceiling.to_string().as_bytes())?;
++            self.ceiling = ceiling;
++            self.offset = offset;
++        }
++        Ok(PushReservation(offset))
++    }
++
++    fn next(&mut self, millis: i64) -> Result<i64> {
++        let order = self.record(millis);
++        Ok(self.reserve(order)?.sequence(order))
++    }
++}
++
++/// Only the daemon that owns the app directory may initialize its sequence allocator.
++pub fn configure(app_dir: &Path) {
++    CLOCK.get_or_init(|| Mutex::new(Sequence::new(app_dir)));
++}
++
++fn clock() -> Option<std::sync::MutexGuard<'static, Sequence>> {
++    let clock = if crate::test_mode::on() {
++        // Isolate test producers from the daemon's sequence file.
++        static TEST_CLOCK: Mutex<Sequence> = Mutex::new(Sequence {
++            path: None,
++            first: None,
++            last: 0,
++            offset: 0,
++            ceiling: MAX_SAFE_SEQUENCE,
++        });
++        &TEST_CLOCK
++    } else {
++        CLOCK.get()?
++    };
++    Some(clock.lock().unwrap_or_else(|error| error.into_inner()))
++}
++
++/// Record source order before queueing. Return `None` if the allocator is not initialized.
++pub fn record_session_push_order() -> Option<PushOrder> {
++    Some(clock()?.record(Timestamp::now().as_millis()))
++}
++
++/// Confirm a sequence range before delivery. Retain the original order when retrying.
++pub fn reserve_session_push_order(through: PushOrder) -> Option<PushReservation> {
++    let result = clock()?.reserve(through);
++    report_reservation(result)
++}
++
++/// Dwell and login retries can leave their candidates armed until ready to sequence.
++pub fn next_session_push_seq() -> Option<i64> {
++    let result = clock()?.next(Timestamp::now().as_millis());
++    report_reservation(result)
++}
++
++fn report_reservation<T>(result: Result<T>) -> Option<T> {
++    match result {
++        Ok(reservation) => Some(reservation),
++        Err(error) => {
++            tracing::warn!(target: "http.push", %error, "cannot reserve session push sequence");
++            None
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn next(clock: &mut Sequence, millis: i64) -> i64 {
++        clock.next(millis).unwrap()
++    }
++
++    #[test]
++    fn session_push_sequence_survives_restart_after_clock_rollback() {
++        let dir = tempfile::tempdir().unwrap();
++        let mut first = Sequence::new(dir.path());
++        let old_alert = next(&mut first, 100);
++        let another_alert = next(&mut first, 100);
++        assert_eq!(old_alert, 100, "keep the legacy millisecond scale");
++        assert!(old_alert < another_alert);
++        let clear = next(&mut first, 70_000);
++        assert!(another_alert < clear);
++
++        let mut restarted = Sequence::new(dir.path());
++        let fresh_alert = next(&mut restarted, 90);
++        assert!(clear < fresh_alert);
++        assert!(fresh_alert < next(&mut restarted, 89));
++    }
++
++    #[test]
++    fn session_push_sequence_preserves_pending_order_after_cold_and_rollover_failures() {
++        let dir = tempfile::tempdir().unwrap();
++        let mut first = Sequence::new(dir.path());
++        let old_alert = next(&mut first, 100);
++        let path = first.path.as_deref().unwrap();
++        let backup = path.with_extension("backup");
++
++        let mut restarted = Sequence::new(dir.path());
++        for millis in [90, 2 * RESERVATION] {
++            // Fail the initial file read and then a later atomic range extension.
++            fs::rename(path, &backup).unwrap();
++            fs::create_dir(path).unwrap();
++            let clear = restarted.record(millis);
++            assert!(restarted.reserve(clear).is_err());
++            let wake = restarted.record(millis - 1);
++            assert!(restarted.reserve(wake).is_err());
++            fs::remove_dir(path).unwrap();
++            fs::rename(&backup, path).unwrap();
++
++            // A newer alert may reserve and send first, before either retry drains.
++            let latest = restarted.record(millis - 2);
++            let latest_seq = restarted.reserve(latest).unwrap().sequence(latest);
++            let clear_seq = restarted.reserve(clear).unwrap().sequence(clear);
++            let wake_seq = restarted.reserve(wake).unwrap().sequence(wake);
++            assert!(old_alert < clear_seq && clear_seq < wake_seq && wake_seq < latest_seq);
++            assert!(latest_seq < next(&mut Sequence::new(dir.path()), millis - 3));
++        }
++    }
++}
 diff --git i/src/session/status_change.rs w/src/session/status_change.rs
 index a0e01555ccd336110cc57b04008f18c1972cad2b..3508dcff445580b7f66b45ee1030819bf68efe44 100644
 --- i/src/session/status_change.rs

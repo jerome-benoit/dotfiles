@@ -97,7 +97,10 @@ let
   # Test tooling stays outside the runtime and uses PM's selected interpreter family.
   runtimeTestPython =
     (pkgs.callPackage "${inputs.hermes-agent}/nix/pythonLock.nix" { }).interpreter.withPackages
-      (pythonPackages: [ pythonPackages.pytest ]);
+      (pythonPackages: [
+        pythonPackages.pytest
+        pythonPackages.pytest-asyncio
+      ]);
   wrappedVoicePython =
     pkgs.runCommand "hermes-voice-discovery-python"
       {
@@ -411,6 +414,9 @@ pkgs.runCommand "check-hermes-agent"
             "test_retired_video_candidate_with_nondirectory_parent_needs_no_retry",
             "test_release_unheld_media_reports_failure_when_identities_are_unavailable",
         ],
+        "gateway/test_prompt_attachments.py": [
+            "test_refused_image_capture_is_released_without_masking_the_refusal",
+        ],
         "gateway/test_session_prune_cleanup.py": [
             "test_cleanup_error_after_a_clean_prune_still_retires_the_deleted_ids",
             "test_cleanup_error_after_a_partial_prune_still_retires_the_committed_ids",
@@ -540,6 +546,7 @@ pkgs.runCommand "check-hermes-agent"
                 subprocess.run(
                     [interpreter, "-I", "-B", "-c", runner, pytest_path, str(root),
                      "-c", os.devnull, "--noconftest", "--import-mode=importlib", "-p", "no:cacheprovider",
+                     "-p", "pytest_asyncio.plugin",
                      "-o", "markers=platforms(*ids): supported platforms\nrequire_symlinks: requires POSIX symlinks",
                      "-q", str(test) + "::" + selector],
                     cwd=root, env=environment, check=True, timeout=120,
