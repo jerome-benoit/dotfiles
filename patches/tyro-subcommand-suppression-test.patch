@@ -1,0 +1,62 @@
+# base: brentyi/tyro v1.0.15 (d0f2e3fba4ff209dae40345e2c089402e82b8748)
+# prerequisites: none
+# intent: isolate the subcommand suppression assertions from the pytest path.
+# upstream: Nixpkgs skips this test on Python 3.14 and later (https://github.com/NixOS/nixpkgs/pull/506250).
+# issues: https://github.com/brentyi/tyro/issues/510
+# removal: remove when both copies of test_suppress_subcommand pass in isolation on both backends with bc in the pytest path.
+diff --git a/tests/test_conf.py b/tests/test_conf.py
+--- a/tests/test_conf.py
++++ b/tests/test_conf.py
+@@ -4,6 +4,7 @@
+ import io
+ import json as json_
+ import shlex
++import sys
+ from typing import Any, Dict, Generic, List, Sequence, Tuple, Type, TypeVar, Union
+ 
+ import pytest
+@@ -13,7 +14,7 @@
+ import tyro
+ 
+ 
+-def test_suppress_subcommand() -> None:
++def test_suppress_subcommand(monkeypatch: pytest.MonkeyPatch) -> None:
+     @dataclasses.dataclass
+     class DefaultInstanceHTTPServer:
+         y: int = 0
+@@ -31,6 +32,7 @@
+             Union[DefaultInstanceHTTPServer, DefaultInstanceSMTPServer]
+         ] = dataclasses.field(default_factory=DefaultInstanceHTTPServer)
+ 
++    monkeypatch.setattr(sys, "argv", ["tyro-test", *sys.argv[1:]])
+     assert "bc" not in get_helptext_with_checks(DefaultInstanceSubparser)
+ 
+ 
+diff --git a/tests/test_py311_generated/test_conf_generated.py b/tests/test_py311_generated/test_conf_generated.py
+--- a/tests/test_py311_generated/test_conf_generated.py
++++ b/tests/test_py311_generated/test_conf_generated.py
+@@ -4,6 +4,7 @@
+ import io
+ import json as json_
+ import shlex
++import sys
+ from typing import (
+     Annotated,
+     Any,
+@@ -24,7 +25,7 @@
+ import tyro
+ 
+ 
+-def test_suppress_subcommand() -> None:
++def test_suppress_subcommand(monkeypatch: pytest.MonkeyPatch) -> None:
+     @dataclasses.dataclass
+     class DefaultInstanceHTTPServer:
+         y: int = 0
+@@ -42,6 +43,7 @@
+             DefaultInstanceHTTPServer | DefaultInstanceSMTPServer
+         ] = dataclasses.field(default_factory=DefaultInstanceHTTPServer)
+ 
++    monkeypatch.setattr(sys, "argv", ["tyro-test", *sys.argv[1:]])
+     assert "bc" not in get_helptext_with_checks(DefaultInstanceSubparser)
+ 
+ 

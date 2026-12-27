@@ -134,6 +134,10 @@ let
     # Workaround: tyro's completion tests need compgen from the Nix build shell.
     # Remove when the nixpkgs recipe provides a shell with compgen.
     nativeCheckInputs = (previousAttrs.nativeCheckInputs or [ ]) ++ [ pkgs.bashInteractive ];
+    # Workaround: Isolate tyro's subcommand suppression tests from the pytest path.
+    patches = (previousAttrs.patches or [ ]) ++ [
+      ../../../patches/tyro-subcommand-suppression-test.patch
+    ];
   });
   scipy = py.pkgs.scipy;
 
