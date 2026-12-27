@@ -1,9 +1,8 @@
 # base: NousResearch/hermes-agent 95e707d1a2d73f8624480957e192a7bdb4cb6e5b
 # prerequisites: none
 # intent: preserve whole conversations and retained attachments, report committed batches across interruption, and retry incomplete cleanup.
-# upstream: https://github.com/NousResearch/hermes-agent/issues/165053 tracks failed transcript cleanup that is not retried.
-# upstream: https://github.com/NousResearch/hermes-agent/issues/167631 and https://github.com/NousResearch/hermes-agent/pull/167936 track incomplete pruning reported as success.
-# upstream: https://github.com/NousResearch/hermes-agent/commit/a52207f55327722bed3d8465ae25164494693035 separates shared encodes from attachments; https://github.com/NousResearch/hermes-agent/issues/175989 tracks the legacy .sent.mp4 collision.
+# upstream: https://github.com/NousResearch/hermes-agent/pull/167936 proposes reporting incomplete pruning; https://github.com/NousResearch/hermes-agent/commit/a52207f55327722bed3d8465ae25164494693035 separates shared encodes from attachments.
+# issues: https://github.com/NousResearch/hermes-agent/issues/165053 (transcript cleanup); https://github.com/NousResearch/hermes-agent/issues/167631 (incomplete status); https://github.com/NousResearch/hermes-agent/issues/175989 (legacy encode collision).
 # removal: once upstream preserves whole conversations on all prune paths; retries incomplete deletion, transcript cleanup, and retired-media collection without unrelated maintenance; and safely migrates legacy encodes to separate storage while protecting active publication stages from sweeps.
 diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
 index 4041015effec69a393f998b46eb7a111d5fabba8..b9673c202f6909045ca3a424f5cf52c619edf6e7 100644

@@ -1,7 +1,7 @@
 # base: JustVugg/colibri 3f367b9bd0b426db1856948c0df94219e1b1a0b7
 # prerequisites: none
 # intent: test OpenMP sizing with explicit finite and unlimited cgroup fixtures.
-# upstream: PR #3106 (36ad7197) provides runtime quota handling in the pin. PR #3597 (5c86f803) adds host-independent fixtures after the pin.
+# upstream: PR #3106 (36ad7197) supplies runtime quota handling in the pin. PR #3597 (5c86f803) adds host-independent fixtures on dev, absent from the main pin.
 # issues: https://github.com/JustVugg/colibri/issues/3243
 # removal: remove when upstream tests finite and unlimited quotas independently of the host and fails on fixture setup errors.
 diff --git a/c/tests/test_omp_tune.c b/c/tests/test_omp_tune.c

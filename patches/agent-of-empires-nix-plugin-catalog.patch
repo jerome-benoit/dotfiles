@@ -11392,7 +11392,7 @@ index 404da53deb10138740d054174c17dc2b8b1160aa..801e7e29962c88254fb4b4a15e119b26
              "No launch command resolved for custom agent '{}'. Config may have changed since validation.",
              params.tool
 diff --git i/src/session/cityhall_bundle.rs w/src/session/cityhall_bundle.rs
-index 6fe3d1ade360dde2a893cbcbd37da015e290ed73..5c79791b3cda3fe22b7c25acad08489be5ca3a30 100644
+index 6fe3d1ade360dde2a893cbcbd37da015e290ed73..4d281c428d3cbcaec1ee5556f2dc6429c1961e67 100644
 --- i/src/session/cityhall_bundle.rs
 +++ w/src/session/cityhall_bundle.rs
 @@ -380,18 +380,11 @@ pub async fn apply_plugins(
@@ -11415,7 +11415,32 @@ index 6fe3d1ade360dde2a893cbcbd37da015e290ed73..5c79791b3cda3fe22b7c25acad08489b
          )
          .await
          {
-@@ -639,8 +632,7 @@ fn plugin_source_refusal(source: &str) -> Option<String> {
+@@ -538,7 +531,23 @@ fn installed_plugin(source: &str) -> InstalledPlugin {
+         .iter()
+         .map(|(id, entry)| (id.clone(), entry))
+         .collect();
+-    classify_installed(&wanted, source, &entries, &dir, &config)
++    let installed = classify_installed(&wanted, source, &entries, &dir, &config);
++    // A featured source without a ref can reuse the active copy attested by Nix.
++    if wanted.reference().is_none()
++        && !matches!(installed, InstalledPlugin::Same(_))
++        && crate::plugin::featured::FeaturedIndex::load().is_ok_and(|featured| {
++            let slug = wanted.slug();
++            crate::plugin::registry().active().any(|plugin| {
++                plugin.nix_managed()
++                    && featured
++                        .get(plugin.id())
++                        .is_some_and(|entry| entry.source.eq_ignore_ascii_case(&slug))
++            })
++        })
++    {
++        return InstalledPlugin::Same(source.to_owned());
++    }
++    installed
+ }
+ 
+ /// Classify `source` against the supplied config entries (all of them, or only the colliding id).
+@@ -639,8 +648,7 @@ fn plugin_source_refusal(source: &str) -> Option<String> {
          Err(e) => return Some(format!("plugins: {source}: {e}")),
      };
      let featured = crate::plugin::featured::FeaturedIndex::load()
@@ -11425,6 +11450,97 @@ index 6fe3d1ade360dde2a893cbcbd37da015e290ed73..5c79791b3cda3fe22b7c25acad08489b
      if featured
          || parsed
              .reference()
+@@ -1349,6 +1357,90 @@ headers = { Authorization = "Bearer secret-token" }
+         format!("id = \"{id}\"\nname = \"Widget\"\nversion = \"1.0.0\"\napi_version = 2\n")
+     }
+ 
++    #[tokio::test]
++    #[serial_test::serial]
++    async fn cityhall_preserves_only_an_active_nix_plugin_for_an_unpinned_source() {
++        let _home = crate::session::test_support::isolate_app_dir();
++        let catalog = tempfile::tempdir().unwrap();
++        let id = "acme.widget";
++        let source = "gh:acme/widget";
++        let dir = catalog.path().join("plugins").join(id);
++        std::fs::create_dir_all(&dir).unwrap();
++        std::fs::write(dir.join("aoe-plugin.toml"), widget_manifest(id)).unwrap();
++        let hash = crate::plugin::integrity::tree_hash(&dir).unwrap();
++        let index = catalog.path().join("featured.toml");
++        std::fs::write(
++            &index,
++            format!("[plugins.\"{id}\"]\nsource = \"{source}\"\nversions = {{ \"1.0.0\" = \"{hash}\" }}"),
++        )
++        .unwrap();
++        let clone_base = format!("file://{}", catalog.path().display());
++        let _env = crate::session::test_support::EnvGuard::set(&[
++            ("AOE_FEATURED_INDEX_PATH", index.to_str().unwrap()),
++            ("AOE_UPDATE_API_BASE", "not a URL"),
++            ("AOE_GITHUB_CLONE_BASE", clone_base.as_str()),
++            ("GIT_CONFIG_GLOBAL", "/dev/null"),
++            ("GIT_CONFIG_NOSYSTEM", "1"),
++        ]);
++        let manual_root = crate::plugin::plugins_dir().unwrap();
++        for (requested, enabled, granted, preserve) in [
++            ("gh:ACME/Widget", true, true, true),
++            (
++                "gh:acme/widget@0123456789abcdef0123456789abcdef01234567",
++                true,
++                true,
++                false,
++            ),
++            (source, false, true, false),
++            (source, true, false, false),
++        ] {
++            let grants = granted
++                .then(|| BTreeMap::from([(id, hash.as_str())]))
++                .unwrap_or_default();
++            std::fs::write(
++                catalog.path().join("grants.json"),
++                serde_json::to_vec(&grants).unwrap(),
++            )
++            .unwrap();
++            let mut config = Config::default();
++            config.plugins.insert(
++                id.into(),
++                PluginConfig {
++                    enabled,
++                    ..Default::default()
++                },
++            );
++            let registry = crate::plugin::PluginRegistry::load_from(
++                &config,
++                Ok(manual_root.clone()),
++                Some(catalog.path()),
++                crate::plugin::featured::FeaturedIndex::load(),
++            );
++            let _registry = crate::plugin::install_owned_test_registry(registry);
++            let mut report = ApplyReport::default();
++            apply_plugins(
++                &[BundlePlugin {
++                    source: requested.into(),
++                }],
++                PluginApproval::Publisher,
++                &mut report,
++                &crate::plugin::install::OperationLog::Inherit,
++            )
++            .await;
++            if preserve {
++                assert_eq!(report.preserved, [requested]);
++                assert!(report.failures.is_empty(), "{:?}", report.failures);
++            } else {
++                assert!(
++                    report.preserved.is_empty(),
++                    "{requested}: {enabled}/{granted}"
++                );
++                assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
++            }
++            assert!(report.plugins_installed.is_empty());
++        }
++    }
++
+     #[test]
+     #[serial_test::serial]
+     fn v3_bundle_with_plugins_parses_and_an_older_one_without_them_still_does() {
 diff --git i/src/session/config/mod.rs w/src/session/config/mod.rs
 index 0fd1eaaa4fa6ba448c21654dcdb12c5bffc8519a..4e2c2751401fd6c5bfd3264928b198bc9deb932d 100644
 --- i/src/session/config/mod.rs

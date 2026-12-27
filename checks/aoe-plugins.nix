@@ -199,6 +199,7 @@ let
             telemetry::plugins::tests server::plugin_status::tests \
             provider_call_endpoint_serves_only_active_declared_calls \
             bundle_plugin_job_holds_admission_and_settles_after_disconnect \
+            cityhall_preserves_only_an_active_nix_plugin_for_an_unpinned_source \
             a_non_featured_source_needs_a_full_commit_in_its_ref \
             a_login_that_ends_closes_a_stream_but_not_the_publication_it_waits_for \
             blocked_agent_refuses_input_until_the_dialog_clears \
