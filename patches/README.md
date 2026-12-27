@@ -89,6 +89,10 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 - **Home Manager passes GC options as one launchd argument.** Tracked — [home-manager #7211](https://github.com/nix-community/home-manager/issues/7211) (open). Remove when upstream preserves shell option semantics on Darwin.
 
+### [`home-manager/modules/core/packages.nix`](../home-manager/modules/core/packages.nix)
+
+- **The `llama-cpp` Vulkan build tries to download shaderc sources inside the sandbox.** Tracked — [Nixpkgs #607336](https://github.com/NixOS/nixpkgs/issues/607336) is fixed by [Nixpkgs #605331](https://github.com/NixOS/nixpkgs/pull/605331), absent from the pin. Supply the four archives from the selected llama.cpp release's source manifest. Remove the backport and manifest when the pinned recipe configures the Shaderc subproject offline without them.
+
 ### [`home-manager/modules/core/sops.nix`](../home-manager/modules/core/sops.nix)
 
 - **sops-nix may restart the service before Home Manager creates it.** Tracked — [sops-nix comment on #581](https://github.com/Mic92/sops-nix/issues/581#issuecomment-7117471169) (open). Remove when upstream orders sops-nix after reloadSystemd.
