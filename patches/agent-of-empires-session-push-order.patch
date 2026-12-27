@@ -1,14 +1,14 @@
-# base: agent-of-empires/agent-of-empires 875f256453b03fa9df88a0825dbe4cea714c9d4c
+# base: agent-of-empires/agent-of-empires 9b1da90dace38a71b9714041d3cb72051747acfc
 # prerequisites: apply agent-of-empires-nix-plugin-catalog.patch first.
 # intent: order session alerts and lifecycle clears at their source, and retry pending notifications after a failed sequence reservation.
 # compatibility: on first upgrade after clock rollback, there is no saved sequence ceiling. A browser service worker can still reject new alerts for a tag if it retained a higher legacy timestamp.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7970#pullrequestreview-6501485443 reports the ordering race.
 # removal: remove when the pinned daemon orders status, wake and sandbox-login alerts against stop, archive and delete clears, retries failed sequence reservations, and assigns higher sequence numbers after restarts even if the clock rolls back.
 diff --git i/src/acp/protocol.rs w/src/acp/protocol.rs
-index b9e5e13..c61992a 100644
+index ed9eb9a5ed5aa8162691ecde229f0fe29b2aa63b..e571580a201970471513105986c753ae30eeedcb 100644
 --- i/src/acp/protocol.rs
 +++ w/src/acp/protocol.rs
-@@ -75,6 +75,18 @@ pub struct AcpBroadcastFrame {
+@@ -93,6 +93,18 @@ pub struct AcpBroadcastFrame {
      /// When the event was recorded in the log, so a live fold stamps rows with
      /// the time a later replay reads. Never serialized.
      pub recorded_at: Option<crate::time::Timestamp>,
@@ -27,7 +27,7 @@ index b9e5e13..c61992a 100644
  }
  
  impl Serialize for AcpBroadcastFrame {
-@@ -105,6 +117,7 @@ impl<'de> Deserialize<'de> for AcpBroadcastFrame {
+@@ -123,6 +135,7 @@ impl<'de> Deserialize<'de> for AcpBroadcastFrame {
              worker_generation: None,
              sidebar_status: None,
              recorded_at: None,
@@ -35,7 +35,7 @@ index b9e5e13..c61992a 100644
          })
      }
  }
-@@ -414,6 +427,7 @@ mod tests {
+@@ -432,6 +445,7 @@ mod tests {
              worker_generation: None,
              sidebar_status: None,
              recorded_at: None,
@@ -44,7 +44,7 @@ index b9e5e13..c61992a 100644
          let agent = frame(Event::BackgroundAgentLaunched {
              agent_id: "a1".into(),
 diff --git i/src/acp/supervisor/sink.rs w/src/acp/supervisor/sink.rs
-index ef130f9..88f9af8 100644
+index ef130f975191df0f958f82f2f792d944ec72baf3..88f9af8839922be00855b94fbaa10fe89717da84 100644
 --- i/src/acp/supervisor/sink.rs
 +++ w/src/acp/supervisor/sink.rs
 @@ -9,7 +9,9 @@ use crate::acp::approvals::Nonce;
@@ -153,10 +153,10 @@ index ef130f9..88f9af8 100644
          persisted
      }
 diff --git i/src/plugin/host.rs w/src/plugin/host.rs
-index d973096..b690993 100644
+index 32e07a7ee70fafe2671bce8e9b8c85d7b69137ef..90fc3ae52ce830f854b435924482f00c31e7e065 100644
 --- i/src/plugin/host.rs
 +++ w/src/plugin/host.rs
-@@ -2096,6 +2096,7 @@ mod tests {
+@@ -2122,6 +2122,7 @@ mod tests {
              old,
              new,
              at: crate::time::Timestamp::parse_rfc3339("2026-10-03T12:00:00Z").unwrap(),
@@ -165,7 +165,7 @@ index d973096..b690993 100644
              boot_seed: false,
          }
 diff --git i/src/server/acp_events.rs w/src/server/acp_events.rs
-index 70e6966..57b4c4d 100644
+index edb7ed2b39d06cd5ea663e02654651422d730e4a..2c00d543c23e511880521b385e3d7f09f87bac61 100644
 --- i/src/server/acp_events.rs
 +++ w/src/server/acp_events.rs
 @@ -414,11 +414,8 @@ async fn listen_to_acp_events(
@@ -209,7 +209,7 @@ index 70e6966..57b4c4d 100644
                  }
                  None => {
                      tracing::trace!(
-@@ -1017,6 +1008,7 @@ pub(super) async fn recover_missed_retry_assignment(state: &Arc<AppState>, id: &
+@@ -1003,6 +994,7 @@ pub(super) async fn recover_missed_retry_assignment(state: &Arc<AppState>, id: &
          worker_generation: Some(lease.epoch()),
          sidebar_status: Some(projected),
          recorded_at: None,
@@ -217,7 +217,7 @@ index 70e6966..57b4c4d 100644
      };
      persist_assigned_observation(state, &frame, acp_session_id, true).await;
  }
-@@ -2809,6 +2801,7 @@ mod tests {
+@@ -2813,6 +2805,7 @@ mod tests {
                      worker_generation: Some(generation),
                      sidebar_status: Some(Status::Idle),
                      recorded_at: None,
@@ -225,7 +225,7 @@ index 70e6966..57b4c4d 100644
                  })
                  .expect("listener is subscribed");
              let timeout = std::time::Duration::from_secs(5);
-@@ -2892,6 +2885,7 @@ mod tests {
+@@ -2896,6 +2889,7 @@ mod tests {
                  worker_generation: None,
                  sidebar_status: None,
                  recorded_at: None,
@@ -233,7 +233,7 @@ index 70e6966..57b4c4d 100644
              })
              .expect("listener is subscribed");
          let listener = tokio::spawn(listener);
-@@ -2957,6 +2951,7 @@ mod tests {
+@@ -2961,6 +2955,7 @@ mod tests {
                  worker_generation: None,
                  sidebar_status: None,
                  recorded_at: None,
@@ -241,7 +241,7 @@ index 70e6966..57b4c4d 100644
              })
              .expect("listener is subscribed");
  
-@@ -3010,6 +3005,7 @@ mod tests {
+@@ -3014,6 +3009,7 @@ mod tests {
                  worker_generation: None,
                  sidebar_status,
                  recorded_at: None,
@@ -249,7 +249,7 @@ index 70e6966..57b4c4d 100644
              };
              let retired = Event::Stopped {
                  reason: "user_stopped".into(),
-@@ -4160,6 +4156,7 @@ mod tests {
+@@ -4164,6 +4160,7 @@ mod tests {
                          worker_generation: tagged.then_some(epoch),
                          sidebar_status: None,
                          recorded_at: None,
@@ -257,7 +257,7 @@ index 70e6966..57b4c4d 100644
                      })
                      .expect("listener is subscribed");
                  let timeout = std::time::Duration::from_secs(5);
-@@ -4392,6 +4389,7 @@ mod tests {
+@@ -4396,6 +4393,7 @@ mod tests {
                      worker_generation: Some(epoch),
                      sidebar_status: None,
                      recorded_at: None,
@@ -265,7 +265,7 @@ index 70e6966..57b4c4d 100644
                  })
                  .unwrap();
              let timeout = std::time::Duration::from_secs(5);
-@@ -4742,6 +4740,7 @@ mod tests {
+@@ -4746,6 +4744,7 @@ mod tests {
              worker_generation: None,
              sidebar_status: None,
              recorded_at: None,
@@ -274,10 +274,10 @@ index 70e6966..57b4c4d 100644
          let out = test_support::capture_log(|| log_frame(&frame));
          assert!(out.contains("approval requested"), "{out}");
 diff --git i/src/server/acp_ws.rs w/src/server/acp_ws.rs
-index 6dcb5a7..2e2aafe 100644
+index b15557128e57b2b54d1176f7a72f937050bb6692..c370cfcacff795547579b6c9aae38ca69f0c9db8 100644
 --- i/src/server/acp_ws.rs
 +++ w/src/server/acp_ws.rs
-@@ -857,6 +857,7 @@ async fn drain_replay_into_socket(
+@@ -849,6 +849,7 @@ async fn drain_replay_into_socket(
                  worker_generation: None,
                  sidebar_status: None,
                  recorded_at: None,
@@ -285,7 +285,7 @@ index 6dcb5a7..2e2aafe 100644
              };
              let payload = match serde_json::to_string(&frame) {
                  Ok(s) => s,
-@@ -1905,6 +1906,7 @@ mod tests {
+@@ -2257,6 +2258,7 @@ mod tests {
                  worker_generation: None,
                  sidebar_status: None,
                  recorded_at: None,
@@ -293,7 +293,7 @@ index 6dcb5a7..2e2aafe 100644
              },
          );
          let repeated = receive_kind(&mut socket, "reduced_state").await;
-@@ -1973,6 +1975,7 @@ mod tests {
+@@ -2325,6 +2327,7 @@ mod tests {
                  worker_generation: None,
                  sidebar_status: None,
                  recorded_at: Some(stored),
@@ -301,7 +301,7 @@ index 6dcb5a7..2e2aafe 100644
              },
          );
          let frame = receive_kind(&mut socket, "transcript_delta").await;
-@@ -2023,6 +2026,7 @@ mod tests {
+@@ -2375,6 +2378,7 @@ mod tests {
                          worker_generation: None,
                          sidebar_status: None,
                          recorded_at: None,
@@ -309,7 +309,7 @@ index 6dcb5a7..2e2aafe 100644
                      },
                  );
              }
-@@ -2108,6 +2112,7 @@ mod tests {
+@@ -2460,6 +2464,7 @@ mod tests {
                      worker_generation: None,
                      sidebar_status: None,
                      recorded_at: None,
@@ -317,7 +317,7 @@ index 6dcb5a7..2e2aafe 100644
                  },
              );
          }
-@@ -2147,6 +2152,7 @@ mod tests {
+@@ -2499,6 +2504,7 @@ mod tests {
                      worker_generation: None,
                      sidebar_status: None,
                      recorded_at: None,
@@ -325,7 +325,7 @@ index 6dcb5a7..2e2aafe 100644
                  },
              );
          }
-@@ -2918,6 +2924,7 @@ mod tests {
+@@ -3270,6 +3276,7 @@ mod tests {
                          worker_generation: None,
                          sidebar_status: None,
                          recorded_at: None,
@@ -334,7 +334,7 @@ index 6dcb5a7..2e2aafe 100644
                  );
              }
 diff --git i/src/server/api/acp/history.rs w/src/server/api/acp/history.rs
-index c5ec331..bada5d0 100644
+index c5ec33121eb7a802448c9c37bae4a54a95fd8677..bada5d0bb40378fb53826d759f5be884238ab56c 100644
 --- i/src/server/api/acp/history.rs
 +++ w/src/server/api/acp/history.rs
 @@ -592,6 +592,7 @@ pub async fn acp_replay(
@@ -346,10 +346,10 @@ index c5ec331..bada5d0 100644
              .collect();
          (frames, None, times)
 diff --git i/src/server/api/acp/worker.rs w/src/server/api/acp/worker.rs
-index 930c921..2dadaf1 100644
+index 88778ff936f15c46a4eefe04281ec0d81925a4d7..97ef48720946598cce3e42c3ab5c6073b139f5da 100644
 --- i/src/server/api/acp/worker.rs
 +++ w/src/server/api/acp/worker.rs
-@@ -2157,6 +2157,7 @@ mod tests {
+@@ -2227,6 +2227,7 @@ mod tests {
                      worker_generation: Some(old_epoch),
                      sidebar_status: Some(Status::Idle),
                      recorded_at: None,
@@ -358,7 +358,7 @@ index 930c921..2dadaf1 100644
                  .unwrap();
              tokio::time::timeout(Duration::from_secs(5), gate.arrived)
 diff --git i/src/server/api/sessions/delete.rs w/src/server/api/sessions/delete.rs
-index adbd711..077a0d6 100644
+index adbd711e4292ea4f2a2e6eebac90972af391b8da..077a0d67d70d3e41540830c89baa462974daffbf 100644
 --- i/src/server/api/sessions/delete.rs
 +++ w/src/server/api/sessions/delete.rs
 @@ -991,6 +991,12 @@ pub async fn delete_session(
@@ -390,7 +390,7 @@ index adbd711..077a0d6 100644
              Ok(snapshot) => snapshot,
              Err(error) => {
 diff --git i/src/server/api/sessions/lifecycle.rs w/src/server/api/sessions/lifecycle.rs
-index 0954a9d..3ef8be2 100644
+index af0671c20a1ff5399d2dfcd9f55a529389c5cf43..733cce546643914495095434f9b4d61acbb74d76 100644
 --- i/src/server/api/sessions/lifecycle.rs
 +++ w/src/server/api/sessions/lifecycle.rs
 @@ -771,12 +771,10 @@ pub async fn update_session_archive(
@@ -410,7 +410,7 @@ index 0954a9d..3ef8be2 100644
      } else {
          tracing::info!(target: "session.lifecycle", session = %id, kill_pane, "session unarchived");
      }
-@@ -1887,6 +1885,7 @@ fn commit_structured_user_stop(
+@@ -1908,6 +1906,7 @@ fn commit_structured_user_stop(
          Err(error) => return Err(error),
      };
      let generation = generation.ok_or_else(|| anyhow::anyhow!("stop commit has no generation"))?;
@@ -419,10 +419,10 @@ index 0954a9d..3ef8be2 100644
      Ok(StructuredStopCommit {
          native,
 diff --git i/src/server/api/sessions/tests.rs w/src/server/api/sessions/tests.rs
-index d4494b8..631bc32 100644
+index 036c5b7984407934edf1df03c6b1f237926f0991..6e760bc446eee3a6db5625dc3f0448ceeccef830 100644
 --- i/src/server/api/sessions/tests.rs
 +++ w/src/server/api/sessions/tests.rs
-@@ -5258,6 +5258,7 @@ async fn wait_until_left_starting_resolves_on_broadcast() {
+@@ -5328,6 +5328,7 @@ async fn wait_until_left_starting_resolves_on_broadcast() {
              old: Status::Starting,
              new: Status::Waiting,
              at: crate::time::Timestamp::now(),
@@ -431,7 +431,7 @@ index d4494b8..631bc32 100644
              boot_seed: false,
          })
 diff --git i/src/server/callback.rs w/src/server/callback.rs
-index 3310e4b..2058c24 100644
+index 3310e4b69e827bc728d296474017e947f31e7cfb..2058c24f45826bc2133d776c2e8e4b89414bd78b 100644
 --- i/src/server/callback.rs
 +++ w/src/server/callback.rs
 @@ -420,6 +420,7 @@ mod tests {
@@ -443,10 +443,10 @@ index 3310e4b..2058c24 100644
              boot_seed,
          };
 diff --git i/src/server/plugin_session_api.rs w/src/server/plugin_session_api.rs
-index bb508da..3a27726 100644
+index c0dc5805ad6aa47dc90552f5b40b18af287150df..4fc4a88b17a4f095cfbc40593e6272d4f4079d4d 100644
 --- i/src/server/plugin_session_api.rs
 +++ w/src/server/plugin_session_api.rs
-@@ -1204,6 +1204,7 @@ async fn append_transcript(
+@@ -1212,6 +1212,7 @@ async fn append_transcript(
          .acp_supervisor
          .observe_stored_seq(&req.session_id, last_seq);
      for (offset, event) in events.into_iter().enumerate() {
@@ -454,7 +454,7 @@ index bb508da..3a27726 100644
          let _ = deps
              .acp_events_tx
              .send(crate::acp::protocol::AcpBroadcastFrame {
-@@ -1213,6 +1214,7 @@ async fn append_transcript(
+@@ -1221,6 +1222,7 @@ async fn append_transcript(
                  worker_generation: None,
                  sidebar_status: None,
                  recorded_at: Some(recorded_at),
@@ -463,7 +463,7 @@ index bb508da..3a27726 100644
      }
      Ok(TranscriptAppendResponse {
 diff --git i/src/server/plugin_status.rs w/src/server/plugin_status.rs
-index 727be7a..8df29de 100644
+index 727be7a1282063a3e948e65995f2a7429c555de7..8df29de0b226c7dd0afe6a1a3672065b457fe918 100644
 --- i/src/server/plugin_status.rs
 +++ w/src/server/plugin_status.rs
 @@ -82,6 +82,7 @@ mod tests {
@@ -475,13 +475,13 @@ index 727be7a..8df29de 100644
              boot_seed: false,
          }
 diff --git i/src/server/push.rs w/src/server/push.rs
-index ac56592..631c711 100644
+index 63a0976b8746c3dc1180d89ec55637d535d6f2f4..45ee695bac6139cb9b1d3647e1c3bf98f89305c9 100644
 --- i/src/server/push.rs
 +++ w/src/server/push.rs
-@@ -11,16 +11,39 @@
- //! ownership, rotate-invalidation) are documented in
+@@ -12,17 +12,40 @@
  //! `docs/plans/web-push-notifications.md`.
  
+ use crate::acp::protocol::ApprovalDecisionWire;
 +use crate::session::push_order::{
 +    next_session_push_seq, record_session_push_order, reserve_session_push_order, PushOrder,
 +    PushReservation,
@@ -492,6 +492,7 @@ index ac56592..631c711 100644
 -use std::collections::HashMap;
 +use std::collections::{hash_map::Entry, HashMap};
  use std::path::{Path, PathBuf};
+ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 +use std::sync::Mutex;
  use tokio::sync::RwLock;
  
@@ -519,7 +520,7 @@ index ac56592..631c711 100644
  /// Publish once after the authoritative status commit; unchanged rows emit nothing.
  pub fn publish_status_change(
      status_tx: &tokio::sync::broadcast::Sender<StatusChange>,
-@@ -67,6 +90,7 @@ fn publish_committed(
+@@ -69,6 +92,7 @@ fn publish_committed(
              old,
              new: inst.status,
              at: Timestamp::now(),
@@ -527,7 +528,7 @@ index ac56592..631c711 100644
              restores_prior,
              boot_seed,
          },
-@@ -90,6 +114,7 @@ pub fn publish_new_failure(
+@@ -92,6 +116,7 @@ pub fn publish_new_failure(
              old: Status::Error,
              new: Status::Error,
              at: Timestamp::now(),
@@ -535,7 +536,7 @@ index ac56592..631c711 100644
              restores_prior: false,
              boot_seed: false,
          },
-@@ -516,6 +541,7 @@ pub struct PushState {
+@@ -824,6 +849,7 @@ pub struct PushState {
      /// test-push handler (`send_one` in the `/api/push/test` route) is
      /// intentionally ungated since it is a one-shot user-triggered send.
      pub send_semaphore: std::sync::Arc<tokio::sync::Semaphore>,
@@ -543,7 +544,7 @@ index ac56592..631c711 100644
  }
  
  /// VAPID `sub` claim (RFC 8292). Spec requires a `mailto:` or `https://`
-@@ -533,6 +559,7 @@ impl PushState {
+@@ -1013,6 +1039,7 @@ impl PushState {
              store,
              subject: VAPID_SUBJECT.to_string(),
              send_semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(SEND_CONCURRENCY)),
@@ -551,7 +552,7 @@ index ac56592..631c711 100644
          })
      }
  }
-@@ -689,13 +716,8 @@ pub async fn spawn_consumer(state: std::sync::Arc<super::AppState>) {
+@@ -1182,13 +1209,8 @@ pub async fn spawn_consumer(state: std::sync::Arc<super::AppState>) {
                  recv = rx.recv() => {
                      match recv {
                          Ok(change) => {
@@ -567,7 +568,7 @@ index ac56592..631c711 100644
                              }
                              handle_status_change(&mut dwell, change)
                          }
-@@ -710,6 +732,8 @@ pub async fn spawn_consumer(state: std::sync::Arc<super::AppState>) {
+@@ -1203,6 +1225,8 @@ pub async fn spawn_consumer(state: std::sync::Arc<super::AppState>) {
                      }
                  }
                  _ = tick.tick() => {
@@ -576,7 +577,7 @@ index ac56592..631c711 100644
                      fire_due_pushes(state.clone(), &client, &semaphore, &mut dwell, &mut last_suppress_reason).await;
                  }
              }
-@@ -725,7 +749,8 @@ pub(crate) fn pushes_for_test(changes: Vec<StatusChange>) -> usize {
+@@ -1218,7 +1242,8 @@ pub(crate) fn pushes_for_test(changes: Vec<StatusChange>) -> usize {
      let mut pushes = 0;
      for change in changes {
          handle_status_change(&mut dwell, change);
@@ -586,7 +587,7 @@ index ac56592..631c711 100644
          dwell
              .values_mut()
              .for_each(|state| state.last_notified = None);
-@@ -852,14 +877,15 @@ fn put_back(dwell: &mut HashMap<String, DwellState>, due: Due) {
+@@ -1345,14 +1370,15 @@ fn put_back(dwell: &mut HashMap<String, DwellState>, due: Due) {
      }
  }
  
@@ -606,7 +607,7 @@ index ac56592..631c711 100644
      let mut to_fire = Vec::new();
      for (id, state) in dwell.iter_mut() {
          if web_watch.covers(id) {
-@@ -883,6 +909,9 @@ fn due_events(
+@@ -1376,6 +1402,9 @@ fn due_events(
              if now.duration_since(since).as_millis() < event.dwell_ms() as u128 {
                  continue;
              }
@@ -616,7 +617,7 @@ index ac56592..631c711 100644
              to_fire.push(Due {
                  id: id.clone(),
                  title: state.title.clone(),
-@@ -896,7 +925,16 @@ fn due_events(
+@@ -1389,7 +1418,16 @@ fn due_events(
              break;
          }
      }
@@ -634,7 +635,7 @@ index ac56592..631c711 100644
  }
  
  async fn fire_due_pushes(
-@@ -941,10 +979,14 @@ async fn fire_due_pushes(
+@@ -1434,10 +1472,14 @@ async fn fire_due_pushes(
          return;
      }
  
@@ -652,7 +653,7 @@ index ac56592..631c711 100644
  
      // Snapshot instances once; fire_due_pushes holds no locks across
      // the tokio::spawn boundary below.
-@@ -1003,9 +1045,6 @@ async fn fire_due_pushes(
+@@ -1496,9 +1538,6 @@ async fn fire_due_pushes(
          };
          let path = format!("/session/{}", instance_id);
          let tag = format!("session-{}", instance_id);
@@ -662,7 +663,7 @@ index ac56592..631c711 100644
          let work = app_state.runtime.work.clone();
          let inner_work = work.clone();
          let app_state = app_state.clone();
-@@ -1031,14 +1070,14 @@ async fn fire_due_pushes(
+@@ -1524,14 +1563,14 @@ async fn fire_due_pushes(
                  let permit_sem = semaphore.clone();
                  let client = client.clone();
                  let push = push.clone();
@@ -682,10 +683,10 @@ index ac56592..631c711 100644
 +                    session_id: instance_id.clone(),
 +                    seq,
 +                };
+                 let login = app_state.login_manager.clone();
                  inner_work.spawn("server.push_send", async move {
                      let Ok(_permit) = permit_sem.acquire_owned().await else {
-                         return;
-@@ -1061,11 +1100,12 @@ async fn fire_due_pushes(
+@@ -1558,11 +1597,12 @@ async fn fire_due_pushes(
  /// open within the last 30s OR a web window showing this session active
  /// within 30s),
  /// and the server-wide `web.notify_on_wake_fire` opt-out. See #1091.
@@ -699,7 +700,7 @@ index ac56592..631c711 100644
  ) {
      let Some(push) = state.push.as_ref().cloned() else {
          return;
-@@ -1131,13 +1171,13 @@ pub async fn fire_wake_fired_push(
+@@ -1628,13 +1668,13 @@ pub async fn fire_wake_fired_push(
          let client = client.clone();
          let push = push.clone();
          let permit_sem = push.send_semaphore.clone();
@@ -713,9 +714,9 @@ index ac56592..631c711 100644
              session_id: session_id.to_string(),
 +            seq,
          };
+         let login = state.login_manager.clone();
          state.runtime.work.spawn("server.wake_push", async move {
-             let Ok(_permit) = permit_sem.acquire_owned().await else {
-@@ -1162,7 +1202,9 @@ pub(crate) async fn spawn_login_required_consumer(
+@@ -1663,7 +1703,9 @@ pub(crate) async fn spawn_login_required_consumer(
          let shutdown = state.shutdown.clone();
          super::sandbox_login::forward_notices(notices, &shutdown, |notice| {
              let state = state.clone();
@@ -726,7 +727,7 @@ index ac56592..631c711 100644
          })
          .await;
      });
-@@ -1194,10 +1236,11 @@ impl SandboxLoginPush {
+@@ -1695,10 +1737,11 @@ impl SandboxLoginPush {
  }
  
  /// Fire the one push of a login-needed episode for the unattended session `session_id`.
@@ -739,7 +740,7 @@ index ac56592..631c711 100644
  ) {
      let Some(push) = state.push.as_ref().cloned() else {
          return;
-@@ -1243,13 +1286,13 @@ pub async fn fire_sandbox_login_push(
+@@ -1744,13 +1787,13 @@ pub async fn fire_sandbox_login_push(
          let client = client.clone();
          let push = push.clone();
          let permit_sem = push.send_semaphore.clone();
@@ -753,9 +754,9 @@ index ac56592..631c711 100644
              session_id: session_id.to_string(),
 +            seq,
          };
+         let login = state.login_manager.clone();
          state
-             .runtime
-@@ -1288,11 +1331,154 @@ pub fn build_push_url(sub: &Subscription, path: &str) -> Option<String> {
+@@ -1844,11 +1887,154 @@ pub fn build_push_url(sub: &Subscription, path: &str) -> Option<String> {
      Some(format!("{origin}{path}"))
  }
  
@@ -915,7 +916,7 @@ index ac56592..631c711 100644
      let Some(push) = state.push.as_ref().cloned() else {
          return;
      };
-@@ -1308,9 +1494,7 @@ pub async fn fire_clear_push(state: std::sync::Arc<super::AppState>, tag: &str,
+@@ -1864,9 +2050,7 @@ pub async fn fire_clear_push(state: std::sync::Arc<super::AppState>, tag: &str,
          Ok(c) => c,
          Err(_) => return,
      };
@@ -926,7 +927,7 @@ index ac56592..631c711 100644
      for sub in subs {
          if !accepts_silent_push(&sub) {
              continue;
-@@ -1729,7 +1913,7 @@ pub(crate) fn errors_pushed(changes: impl IntoIterator<Item = StatusChange>) ->
+@@ -2477,7 +2661,7 @@ pub(crate) fn errors_pushed(changes: impl IntoIterator<Item = StatusChange>) ->
      for (tick, change) in (1u32..).zip(changes) {
          handle_status_change(&mut dwell, change);
          let now = start + std::time::Duration::from_secs(3600) * tick;
@@ -935,7 +936,7 @@ index ac56592..631c711 100644
              .iter()
              .filter(|due| due.event == NotificationEvent::Error)
              .count();
-@@ -1815,6 +1999,135 @@ mod tests {
+@@ -3300,6 +3484,135 @@ mod tests {
  
      use super::*;
  
@@ -1068,10 +1069,10 @@ index ac56592..631c711 100644
 +            .is_none());
 +    }
 +
+     #[cfg(unix)]
      #[test]
-     fn vapid_keypair_is_generated_once_and_reloaded() {
-         let tmp = tempfile::tempdir().unwrap();
-@@ -2155,6 +2468,7 @@ mod tests {
+     fn write_private_file_replaces_a_readable_temp_file_with_a_private_one() {
+@@ -3776,6 +4089,7 @@ mod tests {
                  old: Status::Running,
                  new: Status::Waiting,
                  at: Timestamp::now(),
@@ -1079,7 +1080,7 @@ index ac56592..631c711 100644
                  restores_prior: false,
                  boot_seed: false,
              },
-@@ -2173,6 +2487,7 @@ mod tests {
+@@ -3794,6 +4108,7 @@ mod tests {
                  old: Status::Waiting,
                  new: Status::Running,
                  at: Timestamp::now(),
@@ -1087,7 +1088,7 @@ index ac56592..631c711 100644
                  restores_prior: false,
                  boot_seed: false,
              },
-@@ -2192,6 +2507,7 @@ mod tests {
+@@ -3813,6 +4128,7 @@ mod tests {
              old,
              new,
              at: Timestamp::now(),
@@ -1095,7 +1096,7 @@ index ac56592..631c711 100644
              restores_prior,
              boot_seed: false,
          };
-@@ -2212,11 +2528,15 @@ mod tests {
+@@ -3833,11 +4149,15 @@ mod tests {
                  handle_status_change(&mut dwell, change(pair[0], pair[1], false));
              }
              if notified {
@@ -1113,7 +1114,7 @@ index ac56592..631c711 100644
                  assert_eq!(due.len(), 1, "{before:?}");
                  due.into_iter().for_each(|due| put_back(&mut dwell, due));
              }
-@@ -2226,7 +2546,7 @@ mod tests {
+@@ -3847,7 +4167,7 @@ mod tests {
                  &mut dwell,
                  change(Status::Starting, Status::Error, rollback),
              );
@@ -1122,7 +1123,7 @@ index ac56592..631c711 100644
              assert_eq!(
                  due.len(),
                  want,
-@@ -2250,14 +2570,66 @@ mod tests {
+@@ -3871,14 +4191,66 @@ mod tests {
                      old: Status::Running,
                      new,
                      at: Timestamp::now(),
@@ -1190,7 +1191,7 @@ index ac56592..631c711 100644
      #[test]
      fn due_events_hold_sessions_a_window_shows_until_it_stops_showing_them() {
          use crate::server::state::WebWatch;
-@@ -2281,7 +2653,7 @@ mod tests {
+@@ -3902,7 +4274,7 @@ mod tests {
          let focus_window =
              WebWatch::Sessions(std::collections::HashSet::from(["focused".to_string()]));
          assert_eq!(
@@ -1199,7 +1200,7 @@ index ac56592..631c711 100644
              ["other"],
              "a focus window must not hold back other sessions"
          );
-@@ -2295,11 +2667,11 @@ mod tests {
+@@ -3916,11 +4288,11 @@ mod tests {
          );
  
          assert_eq!(
@@ -1214,7 +1215,7 @@ index ac56592..631c711 100644
  
      #[test]
 diff --git i/src/server/reload.rs w/src/server/reload.rs
-index 6196bb8..90d1d7f 100644
+index 6196bb808bfca492163b1f8613517f1bb45723f8..90d1d7f9e32c25eeebcd7b801bb60e261de6be1d 100644
 --- i/src/server/reload.rs
 +++ w/src/server/reload.rs
 @@ -1706,6 +1706,7 @@ pub(super) fn merge_loaded_rows(
@@ -1225,8 +1226,20 @@ index 6196bb8..90d1d7f 100644
                      restores_prior: false,
                      boot_seed: false,
                  });
+diff --git i/src/server/runtime.rs w/src/server/runtime.rs
+index 29e8b2f32932bdf1e217e665b07bc405b90293b7..922368abdb61565f0a23d46ae980f78365804feb 100644
+--- i/src/server/runtime.rs
++++ w/src/server/runtime.rs
+@@ -985,6 +985,7 @@ mod tests {
+                     old: crate::session::Status::Running,
+                     new: crate::session::Status::Waiting,
+                     at: crate::time::Timestamp::now(),
++                    clear_push_order: None,
+                     restores_prior: false,
+                     boot_seed: false,
+                 };
 diff --git i/src/server/sandbox_login.rs w/src/server/sandbox_login.rs
-index 4336626..5f9785a 100644
+index 433662623c79e46a159736d40d7d4421c63171bf..5f9785a14e231dcf2beded7fe4215580cbeb1470 100644
 --- i/src/server/sandbox_login.rs
 +++ w/src/server/sandbox_login.rs
 @@ -12,8 +12,9 @@ use tokio::sync::mpsc;
@@ -1565,10 +1578,10 @@ index 4336626..5f9785a 100644
          service.release("g");
          service.release("h");
 diff --git i/src/server/session_status_ws.rs w/src/server/session_status_ws.rs
-index c70295e..23fd299 100644
+index 12c1a48f6df7bf708aee9a11678ae8ac297b598c..286dedb79d9eaeba07e58545aa682c5c55452aa7 100644
 --- i/src/server/session_status_ws.rs
 +++ w/src/server/session_status_ws.rs
-@@ -215,6 +215,7 @@ mod tests {
+@@ -218,6 +218,7 @@ mod tests {
              old: Status::Running,
              new,
              at: Timestamp::now(),
@@ -1577,7 +1590,7 @@ index c70295e..23fd299 100644
              boot_seed: false,
          }
 diff --git i/src/server/session_store.rs w/src/server/session_store.rs
-index 1634cb4..af70642 100644
+index 1634cb44449bc495d615110e9a76d1629cdeac6e..af70642a1b79013d816e0ef4701b5ef91a5232ee 100644
 --- i/src/server/session_store.rs
 +++ w/src/server/session_store.rs
 @@ -1236,6 +1236,7 @@ mod tests {
@@ -1597,7 +1610,7 @@ index 1634cb4..af70642 100644
                      .unwrap();
                  tokio::time::timeout(std::time::Duration::from_secs(10), async {
 diff --git i/src/server/sound_cues.rs w/src/server/sound_cues.rs
-index 67e5ca1..a161cfc 100644
+index 67e5ca108bcdc7932b72b9af27ea7058ecb8f0d2..a161cfca9ef57f52c10105b092e22cd5b631f012 100644
 --- i/src/server/sound_cues.rs
 +++ w/src/server/sound_cues.rs
 @@ -191,6 +191,7 @@ mod tests {
@@ -1609,10 +1622,10 @@ index 67e5ca1..a161cfc 100644
              boot_seed: false,
          }
 diff --git i/src/server/startup.rs w/src/server/startup.rs
-index f23e69e..e215c12 100644
+index 6332ddf5031fc2e0eeb094e50b48071099c7b615..d5ec4dbed970b0d83d36778ad67715c897ef306e 100644
 --- i/src/server/startup.rs
 +++ w/src/server/startup.rs
-@@ -730,7 +730,10 @@ pub(crate) async fn start_server(
+@@ -734,7 +734,10 @@ pub(crate) async fn start_server(
      let push_state = if push_enabled {
          match crate::session::get_app_dir() {
              Ok(dir) => match PushState::init(&dir) {
@@ -1625,7 +1638,7 @@ index f23e69e..e215c12 100644
                      tracing::warn!(target: "http.middleware",
                          "Push notifications disabled: failed to init VAPID/state: {}",
 diff --git i/src/session/mod.rs w/src/session/mod.rs
-index 9e0a7a5..d72b0b9 100644
+index cba90b909e751fcc9f7b937e4f45b1bc667f68b2..5357427a2dbb37cb8c0486965fa6a84a2f43b7f8 100644
 --- i/src/session/mod.rs
 +++ w/src/session/mod.rs
 @@ -38,6 +38,7 @@ pub mod poller;
@@ -1844,7 +1857,7 @@ index 0000000..3d69593
 +    }
 +}
 diff --git i/src/session/status_change.rs w/src/session/status_change.rs
-index a0e0155..3508dcf 100644
+index a0e01555ccd336110cc57b04008f18c1972cad2b..3508dcff445580b7f66b45ee1030819bf68efe44 100644
 --- i/src/session/status_change.rs
 +++ w/src/session/status_change.rs
 @@ -14,6 +14,8 @@ pub struct StatusChange {
@@ -1857,7 +1870,7 @@ index a0e0155..3508dcf 100644
      pub restores_prior: bool,
      /// Corrects a status persisted before this daemon booted rather than reporting a live move,
 diff --git i/src/tui/structured_view/mod.rs w/src/tui/structured_view/mod.rs
-index e4f9cc6..6b1f399 100644
+index e4f9cc6bbca1ee457c354f2754ffed833e497ed4..6b1f399329e4ec4df53bd2e86df4d5afd7b032cd 100644
 --- i/src/tui/structured_view/mod.rs
 +++ w/src/tui/structured_view/mod.rs
 @@ -3625,6 +3625,7 @@ mod tests {

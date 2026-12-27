@@ -1,7 +1,8 @@
-# base: NousResearch/hermes-agent 1261676a9f96ed9251117f53439177242f39067b
+# base: NousResearch/hermes-agent 95e707d1a2d73f8624480957e192a7bdb4cb6e5b
 # prerequisites: none
 # intent: ship the gateway storage I/O allowlist beside its loader in the wheel.
-# upstream: https://github.com/NousResearch/hermes-agent/issues/165051 tracks the missing wheel data.
+# upstream: https://github.com/NousResearch/hermes-agent/pull/165057 proposes shipping the allowlist.
+# issues: https://github.com/NousResearch/hermes-agent/issues/165051
 # removal: remove when the upstream wheel supplies the allowlist and the installed check passes.
 diff --git a/pyproject.toml b/pyproject.toml
 index d3747c59..b8410685 100644

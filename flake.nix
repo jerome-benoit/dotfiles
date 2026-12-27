@@ -134,12 +134,6 @@
         };
       };
 
-      # Workaround: LLVM 23.1.7's ParseCommandLineOptions is incompatible with nixd 2.9.4.
-      # Remove when the pin carries the LLVM 21 fix (Nixpkgs 147dcafcd2).
-      nixdOverlay = _: prev: {
-        nixd = prev.nixd.override { llvmPackages = prev.llvmPackages_21; };
-      };
-
       # Workaround: FastAPI's native spans break the instrumentation span-count tests (Nixpkgs #607096).
       # Remove when the pin includes the exclusions or the tests pass without them.
       otelFastapiOverlay = _: prev: {
@@ -179,31 +173,10 @@
         );
       };
 
-      # Workaround: Poetry rejects the selected findpython version (Nixpkgs #607300).
-      # Remove when the pinned Poetry recipe accepts it.
-      poetryOverlay = _: prev: {
-        poetry = prev.poetry.overridePythonAttrs (old: {
-          pythonRelaxDeps = old.pythonRelaxDeps ++ [ "findpython" ];
-        });
-      };
-
-      # Workaround: Renovate's recipe forbids the Node.js runtime shared with pnpm.
-      # Remove when the pin includes Nixpkgs 9d661538.
-      renovateOverlay = _: prev: {
-        renovate = prev.renovate.overrideAttrs (old: {
-          disallowedRequisites = builtins.filter (
-            dep: dep != prev.pnpm_11.nodejs-slim
-          ) old.disallowedRequisites;
-        });
-      };
-
       baseOverlays = [
         unzipOverlay
-        nixdOverlay
         otelFastapiOverlay
         podmanOverlay
-        poetryOverlay
-        renovateOverlay
       ];
 
       unzipPkgs = nixpkgs.lib.mapAttrs (_: pkgs: pkgs.appendOverlays baseOverlays) nixpkgs.legacyPackages;

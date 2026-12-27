@@ -1,13 +1,14 @@
-# base: agent-of-empires/agent-of-empires 875f256453b03fa9df88a0825dbe4cea714c9d4c
+# base: agent-of-empires/agent-of-empires 9b1da90dace38a71b9714041d3cb72051747acfc
 # prerequisites: no prior patches.
 # intent: prevent a stale serve.url from being read as the new daemon's URL if unlinking fails.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7789 removes the old URL before writing the PID but ignores unlink errors.
 # issues: https://github.com/agent-of-empires/agent-of-empires/issues/6888
 # removal: remove when the pinned daemon aborts startup before writing the PID if removing serve.url fails for any reason other than absence.
-diff --git a/src/cli/serve.rs b/src/cli/serve.rs
---- a/src/cli/serve.rs
-+++ b/src/cli/serve.rs
-@@ -1123,7 +1123,7 @@
+diff --git i/src/cli/serve.rs w/src/cli/serve.rs
+index 96e6b0e8b5dde28cab1ea51dc74eb67ae292a5cf..5d3aa3ce6d722c612c96a159bd7c406d57357bc0 100644
+--- i/src/cli/serve.rs
++++ w/src/cli/serve.rs
+@@ -1135,7 +1135,7 @@ const SERVE_STATE_FILES: [&str; 5] = [
  /// Client would otherwise read as this Daemon's until it publishes its own.
  fn publish_serve_pid(path: &std::path::Path) -> Result<()> {
      let _lock = lock_serve_state()?;
@@ -16,10 +17,12 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
      let _ = std::fs::write(path, std::process::id().to_string());
      Ok(())
  }
-@@ -4494,6 +4494,19 @@
+@@ -4596,6 +4596,19 @@ mod tests {
+             }
+         }
  
-         #[test]
-         #[serial]
++        #[test]
++        #[serial]
 +        fn a_new_pid_is_not_published_if_the_old_address_cannot_be_removed() {
 +            let _guard = crate::session::test_support::isolate_app_dir();
 +            let dir = crate::session::get_app_dir().unwrap();
@@ -31,8 +34,6 @@ diff --git a/src/cli/serve.rs b/src/cli/serve.rs
 +            assert_eq!(std::fs::read_to_string(&pid).unwrap(), "4242");
 +        }
 +
-+        #[test]
-+        #[serial]
+         #[test]
+         #[serial]
          fn cleanup_deletes_only_the_state_it_inspected() {
-             let _guard = crate::session::test_support::isolate_app_dir();
-             let dir = crate::session::get_app_dir().unwrap();

@@ -1,7 +1,8 @@
-# base: NousResearch/hermes-agent 1261676a9f96ed9251117f53439177242f39067b
+# base: NousResearch/hermes-agent 95e707d1a2d73f8624480957e192a7bdb4cb6e5b
 # prerequisites: none
 # intent: make only owned copies of read-only provider directories writable before publication and cleanup.
-# upstream: https://github.com/NousResearch/hermes-agent/issues/156560 tracks snapshot publication and cleanup failures.
+# upstream: https://github.com/NousResearch/hermes-agent/pull/160409 proposes snapshotting read-only providers.
+# issues: https://github.com/NousResearch/hermes-agent/issues/156560; https://github.com/NousResearch/hermes-agent/issues/158800
 # removal: remove when Hermes discovers providers from read-only sources and cleans up on exit or partial copy failure without mutating the source or external link targets.
 diff --git a/providers/plugin_reload.py b/providers/plugin_reload.py
 index aa39d3f2..3697bf6b 100644

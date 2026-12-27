@@ -2,10 +2,10 @@
   "plugins": {
     "agent-of-empires.aoe-freebuf": {
       "repo": "plugin-freebuf",
-      "version": "0.4.1",
-      "rev": "147b229bfb778ef755ae79dec53892e0e114a7b1",
-      "hash": "sha256-lrQl2gi+MbqWQQqThvn7y1LSkOP0Ewkw3o4oHTfBsoc=",
-      "treeHash": "sha256:0827c20c9de1641d347a62ebc9fc856f90583dafef8315c867a799a4bdc31f32"
+      "version": "0.4.3",
+      "rev": "93dbe4a6fc0e7f1af15ba443a433169b09925bb0",
+      "hash": "sha256-xI/QaDqC0DVIXXh9Cal8Sn3wEDk6IQSQtVzzQOlpVvs=",
+      "treeHash": "sha256:99025f805165eaf6890596f4930c5afd1179fdb3657d754b71d7cdcf467207c3"
     },
     "agent-of-empires.cron": {
       "repo": "plugin-cron",
@@ -17,10 +17,10 @@
     },
     "agent-of-empires.desks": {
       "repo": "plugin-desks",
-      "version": "0.20.1",
-      "rev": "46b239efa2994daf28844b5b6c1f7851c6e0d4b1",
-      "hash": "sha256-KCgd9BtHqRBRJNfPyihvvVlxEKsbMBU6tlKm4nW8mQ0=",
-      "treeHash": "sha256:d0276b2dd7b72d569bf140ae4b51eb9c39b45164d7bfe922f3bec1301644ef4c"
+      "version": "0.22.2",
+      "rev": "48306b6a38d3624004b2053c4fa678b10acad489",
+      "hash": "sha256-5dyAROeDFsoJWsyRAfDxL9sXda2V3Fs+VmYRcwNJqWQ=",
+      "treeHash": "sha256:b8fb2ee3234a780d1c4c51f34492c2a0b8c27400a97dde144e5fabf3d7aa8f5a"
     },
     "agent-of-empires.github": {
       "repo": "plugin-github",
@@ -80,10 +80,10 @@
     },
     "agent-of-empires.reminders": {
       "repo": "plugin-reminders",
-      "version": "0.2.1",
-      "rev": "ae29cd536fddf1b856bb294267f3a6cb21314538",
-      "hash": "sha256-PWu/Uij6/yQpOhJpBgVl4Cq8p3Qo+AZJySwpv3sHASI=",
-      "treeHash": "sha256:638894cadf1d4ce90ef9571aa98b0d93b423d48a728612dfc714bc9ee1e4e44b"
+      "version": "0.3.0",
+      "rev": "f955181697f49c1bd91310d3adb7a3a87cf1d0fd",
+      "hash": "sha256-lqPal0DP/YX9L+tDMJM9nJhH15Sv9reGj3ZcrygN3nw=",
+      "treeHash": "sha256:735a3ebb7bdc74f40b638bce3e0ce27357ff91d737a46c1f40150477fb372389"
     }
   },
   "freebufBuildDependencies": {

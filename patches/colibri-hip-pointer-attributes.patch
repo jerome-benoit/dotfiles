@@ -1,7 +1,7 @@
 # base: JustVugg/colibri 3f367b9bd0b426db1856948c0df94219e1b1a0b7
 # prerequisites: none
 # intent: map the CUDA pointer attribute API used by cu_xb.cu to HIP.
-# upstream: https://github.com/JustVugg/colibri/pull/3241
+# upstream: https://github.com/JustVugg/colibri/pull/3241 merged into dev as d5e24adc, absent from the main pin.
 # issues: https://github.com/JustVugg/colibri/issues/3227
 # removal: when the selected source builds cu_xb.o with HIP without this patch.
 diff --git a/c/backend_gpu_compat.h b/c/backend_gpu_compat.h

@@ -1,12 +1,13 @@
-# base: agent-of-empires/agent-of-empires 875f256453b03fa9df88a0825dbe4cea714c9d4c
+# base: agent-of-empires/agent-of-empires 9b1da90dace38a71b9714041d3cb72051747acfc
 # prerequisites: apply agent-of-empires-nix-plugin-catalog.patch first.
 # intent: prevent stale update badges when an in-flight check overlaps plugin publication or a reinstall keeps the same revision.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7916 fixes issue #7898 by dropping dashboard results when the installed revision changes.
 # removal: retire with the dashboard identity hunks when upstream rejects results from replaced installations or superseded baselines even when the installed revision matches.
-diff --git a/src/plugin/update_check.rs b/src/plugin/update_check.rs
---- a/src/plugin/update_check.rs
-+++ b/src/plugin/update_check.rs
-@@ -5,6 +5,7 @@
+diff --git i/src/plugin/update_check.rs w/src/plugin/update_check.rs
+index 62924d37d2f35705e7ed6e12eccafeba345c34c2..dad814bcc458d912cdc18c287a342fa41344ef72 100644
+--- i/src/plugin/update_check.rs
++++ w/src/plugin/update_check.rs
+@@ -5,6 +5,7 @@ use serde::Serialize;
  use super::fetch::FetchedPlugin;
  use super::install::ReservedNamespaceRefusal;
  use super::lockfile::{LockedPlugin, Lockfile};
@@ -14,7 +15,7 @@ diff --git a/src/plugin/update_check.rs b/src/plugin/update_check.rs
  use super::source::PluginSource;
  use crate::update::is_newer_version;
  
-@@ -12,6 +13,8 @@
+@@ -12,6 +13,8 @@ use crate::update::is_newer_version;
  pub struct UpdateStatus {
      pub id: String,
      pub source: String,
@@ -23,13 +24,13 @@ diff --git a/src/plugin/update_check.rs b/src/plugin/update_check.rs
      pub current: String,
      pub available: Option<String>,
      pub needs_update: bool,
-@@ -21,8 +24,31 @@
+@@ -21,6 +24,29 @@ pub struct UpdateStatus {
  struct Target<'a> {
      id: &'a str,
      source: &'a str,
 +    installation_id: Option<String>,
- }
- 
++}
++
 +/// Bind the published copy to the exact baseline used to compare updates.
 +/// The lockfile and registry can be observed at different points in a publication.
 +pub fn installation_id(
@@ -50,12 +51,10 @@ diff --git a/src/plugin/update_check.rs b/src/plugin/update_check.rs
 +        }
 +        None => format!("{generation}:{manifest}"),
 +    })
-+}
-+
- pub async fn outdated() -> Vec<UpdateStatus> {
-     outdated_from_registry(&super::registry()).await
  }
-@@ -37,33 +63,33 @@
+ 
+ pub async fn outdated() -> Vec<UpdateStatus> {
+@@ -37,33 +63,33 @@ pub async fn outdated_from_registry(registry: &super::PluginRegistry) -> Vec<Upd
          let Some(source) = plugin.source.as_deref() else {
              continue;
          };
@@ -102,7 +101,7 @@ diff --git a/src/plugin/update_check.rs b/src/plugin/update_check.rs
  
      let source = PluginSource::parse(target.source);
      // A branch-tracked plugin reports commits on both sides; every other source
-@@ -78,7 +104,7 @@
+@@ -78,7 +104,7 @@ async fn check_one(target: &Target<'_>, lock: Result<&Lockfile, &anyhow::Error>)
          _ => locked.version.clone(),
      };
      let available = match source {
@@ -111,7 +110,7 @@ diff --git a/src/plugin/update_check.rs b/src/plugin/update_check.rs
          Ok(PluginSource::Local(path)) => local_available(&path, locked).await,
          Err(e) => Err(format!("unparseable source {:?}: {e:#}", target.source)),
      };
-@@ -86,6 +112,7 @@
+@@ -86,6 +112,7 @@ async fn check_one(target: &Target<'_>, lock: Result<&Lockfile, &anyhow::Error>)
          Ok(available) => UpdateStatus {
              id: target.id.to_owned(),
              source: target.source.to_owned(),
@@ -119,7 +118,7 @@ diff --git a/src/plugin/update_check.rs b/src/plugin/update_check.rs
              current,
              needs_update: available.is_some(),
              available,
-@@ -95,11 +122,12 @@
+@@ -95,11 +122,12 @@ async fn check_one(target: &Target<'_>, lock: Result<&Lockfile, &anyhow::Error>)
      }
  }
  
@@ -133,7 +132,7 @@ diff --git a/src/plugin/update_check.rs b/src/plugin/update_check.rs
          current: String::new(),
          available: None,
          needs_update: false,
-@@ -292,10 +320,11 @@
+@@ -292,10 +320,11 @@ mod tests {
          let target = Target {
              id: "p",
              source: "gh:o/r",
@@ -146,10 +145,11 @@ diff --git a/src/plugin/update_check.rs b/src/plugin/update_check.rs
          let error = status.error.unwrap();
          assert!(!error.contains("hunter2"), "{error}");
          assert!(error.contains("reading plugins.lock"), "{error}");
-diff --git a/src/server/api/plugins.rs b/src/server/api/plugins.rs
---- a/src/server/api/plugins.rs
-+++ b/src/server/api/plugins.rs
-@@ -143,6 +143,9 @@
+diff --git i/src/server/api/plugins.rs w/src/server/api/plugins.rs
+index 43bbc82eeae7f2aec1e4676c065e17dfeae793dc..10ac87d8da5d6e3cff6c9e5562fc75cb89742885 100644
+--- i/src/server/api/plugins.rs
++++ w/src/server/api/plugins.rs
+@@ -143,6 +143,9 @@ struct ListedPlugin {
      view: plugin::view::PluginView,
      /// The installed revision, which retires an update check made before a reinstall.
      revision: Option<String>,
@@ -159,7 +159,7 @@ diff --git a/src/server/api/plugins.rs b/src/server/api/plugins.rs
  }
  
  /// `GET /api/plugins`: every known plugin plus load errors.
-@@ -156,9 +159,14 @@
+@@ -156,9 +159,14 @@ pub async fn list_plugins(State(state): State<std::sync::Arc<AppState>>) -> Resp
          let registry = plugin::registry();
          let plugins: Vec<_> = registry
              .views()
@@ -177,10 +177,11 @@ diff --git a/src/server/api/plugins.rs b/src/server/api/plugins.rs
              })
              .collect();
          json!({
-diff --git a/src/tui/dialogs/plugin_manager.rs b/src/tui/dialogs/plugin_manager.rs
---- a/src/tui/dialogs/plugin_manager.rs
-+++ b/src/tui/dialogs/plugin_manager.rs
-@@ -2780,6 +2780,7 @@
+diff --git i/src/tui/dialogs/plugin_manager.rs w/src/tui/dialogs/plugin_manager.rs
+index ad02aa3f4f62f02760b5cf300ef3fe915670be29..b958ecf8fe9d08ca46c92d0cc71e45d94efc2c33 100644
+--- i/src/tui/dialogs/plugin_manager.rs
++++ w/src/tui/dialogs/plugin_manager.rs
+@@ -2780,6 +2780,7 @@ mod mouse_tests {
          let status = UpdateStatus {
              id: row.id.clone(),
              source: row.source.clone().unwrap(),

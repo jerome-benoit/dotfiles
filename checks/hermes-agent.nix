@@ -97,7 +97,10 @@ let
   # Test tooling stays outside the runtime and uses PM's selected interpreter family.
   runtimeTestPython =
     (pkgs.callPackage "${inputs.hermes-agent}/nix/pythonLock.nix" { }).interpreter.withPackages
-      (pythonPackages: [ pythonPackages.pytest ]);
+      (pythonPackages: [
+        pythonPackages.pytest
+        pythonPackages.pytest-asyncio
+      ]);
   wrappedVoicePython =
     pkgs.runCommand "hermes-voice-discovery-python"
       {
@@ -252,9 +255,10 @@ pkgs.runCommand "check-hermes-agent"
         "The installed wheel lost the storage I/O guard allowlist"
     PY
     # Run selected upstream regressions, one fresh installed process per selector.
-    # Copy tests alone: upstream child probes add their test root to PYTHONPATH.
+    # Copy fixtures and the contract renderer, never the source Python package.
+    # Upstream child probes add their test root to PYTHONPATH.
     python3 - ${configuration.config.services.hermes-agent.package.hermesVenv}/bin/python \
-      ${runtimeTestPython}/${runtimeTestPython.sitePackages} ${inputs.hermes-agent}/tests <<'PY'
+      ${runtimeTestPython}/${runtimeTestPython.sitePackages} ${inputs.hermes-agent} <<'PY'
     import os
     from pathlib import Path
     import shutil
@@ -262,7 +266,8 @@ pkgs.runCommand "check-hermes-agent"
     import sys
     import tempfile
 
-    interpreter, pytest_path, source_tests = sys.argv[1:]
+    interpreter, pytest_path, source = sys.argv[1:]
+    source = Path(source)
     warmer_test = "agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py"
     cases = {
         "agent/test_prompt_cache_clock.py": [
@@ -378,6 +383,9 @@ pkgs.runCommand "check-hermes-agent"
             "test_unlink_unheld_removes_file_when_alias_parent_is_not_a_directory",
             "test_unlink_unheld_removes_encodes_before_the_last_source",
         ],
+        "agent/test_request_media_reuse.py": [
+            "test_a_native_video_is_encoded_once",
+        ],
         "agent/test_clip_replay.py": [
             "test_a_reencoded_clip_is_the_same_bytes_for_every_agent_and_leaves_with_its_last_copy",
             "test_inherited_shared_encode_is_reused_and_both_formats_leave_with_last_source",
@@ -406,6 +414,9 @@ pkgs.runCommand "check-hermes-agent"
             "test_retired_video_candidate_with_nondirectory_parent_needs_no_retry",
             "test_release_unheld_media_reports_failure_when_identities_are_unavailable",
         ],
+        "gateway/test_prompt_attachments.py": [
+            "test_refused_image_capture_is_released_without_masking_the_refusal",
+        ],
         "gateway/test_session_prune_cleanup.py": [
             "test_cleanup_error_after_a_clean_prune_still_retires_the_deleted_ids",
             "test_cleanup_error_after_a_partial_prune_still_retires_the_committed_ids",
@@ -431,6 +442,10 @@ pkgs.runCommand "check-hermes-agent"
         "persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py": [
             "test_ghost_sweep_keeps_the_reset_ancestor_of_a_kept_compression_segment",
             "test_ghost_sweep_keeps_a_compression_parent_whose_continuation_the_conversation_rule_kept",
+        ],
+        "persistence_sqlite/conversation/test_accounting_batch.py": [
+            "test_deltas_are_not_applied_again_after_a_failed_commit",
+            "test_a_commit_that_rolled_back_loses_no_delta",
         ],
         "persistence_sqlite/core/test_holder_lock_bounds.py": [
             "test_checkpoint_is_skipped_instead_of_waiting_on_a_held_writer_mutex",
@@ -470,6 +485,7 @@ pkgs.runCommand "check-hermes-agent"
             "agent/prompt_cache_lifecycle/__init__.py",
             "agent/test_image_replay.py",
             "agent/test_run_agent.py",
+            "agent/test_session_reset_fix.py",
             "contracts/_scopes.py",
             "contracts/_reference/housekeeping/maintenance.py",
             "contracts/housekeeping/test_session_retention.py",
@@ -479,39 +495,58 @@ pkgs.runCommand "check-hermes-agent"
             "fixtures/storage_seed.py",
             "gateway/fixtures/storage_handles.py",
         )
-        for relative in (*cases, *helpers):
-            test = root / "tests" / relative
-            test.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(Path(source_tests) / relative, test)
+
+        def copy_source(relative):
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / relative, target)
+            return target
+
+        def apply_pinned_patch(patch):
+            applied = subprocess.run(
+                ["${pkgs.patch}/bin/patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i", patch],
+                cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+            if applied.returncode or "offset" in applied.stdout:
+                raise RuntimeError(f"{patch} does not match the pinned source:\n{applied.stdout}")
+
+        environment = {
+            "HOME": str(root), "HERMES_HOME": str(root / "hermes"), "TMPDIR": str(root),
+            "PATH": "${
+              lib.makeBinPath [
+                pkgs.coreutils
+                pkgs.bash
+              ]
+            }",
+            "HERMES_DISABLE_LAZY_INSTALLS": "1", "HERMES_TEST_ISOLATION": "1",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        }
+        # The frontend patch must match the schemas rendered by the installed wheel.
+        generator = copy_source("scripts/gen_gateway_contracts.py")
+        for artifact in ("gateway-contract.generated.ts", "gateway-contract.openrpc.json"):
+            copy_source(f"apps/shared/src/{artifact}")
+        apply_pinned_patch("${../patches/hermes-agent-prune-rpc-contract.patch}")
+        subprocess.run(
+            [interpreter, "-I", "-B", str(generator), "--check"],
+            cwd=root, env=environment, check=True, timeout=120,
+        )
+
         # The wheel source excludes tests. Patch only this isolated test copy.
+        for relative in (*cases, *helpers):
+            copy_source(Path("tests") / relative)
         for test_patch in (
             "${../patches/hermes-agent-cache-warm-admission-tests.patch}",
             "${../patches/hermes-agent-prune-consistency-tests.patch}",
         ):
-            applied = subprocess.run(
-                ["${pkgs.patch}/bin/patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i", test_patch],
-                cwd=root, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-            )
-            if "offset" in applied.stdout:
-                raise RuntimeError(f"{test_patch} does not match the pinned test source:\n{applied.stdout}")
+            apply_pinned_patch(test_patch)
         for relative, selectors in cases.items():
             test = root / "tests" / relative
-            environment = {
-                "HOME": str(root), "HERMES_HOME": str(root / "hermes"), "TMPDIR": str(root),
-                "PATH": "${
-                  lib.makeBinPath [
-                    pkgs.coreutils
-                    pkgs.bash
-                  ]
-                }",
-                "HERMES_DISABLE_LAZY_INSTALLS": "1", "HERMES_TEST_ISOLATION": "1",
-                "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-            }
             # Upstream conftest resets process-global state; isolate each selector instead.
             for selector in selectors:
                 subprocess.run(
                     [interpreter, "-I", "-B", "-c", runner, pytest_path, str(root),
                      "-c", os.devnull, "--noconftest", "--import-mode=importlib", "-p", "no:cacheprovider",
+                     "-p", "pytest_asyncio.plugin",
                      "-o", "markers=platforms(*ids): supported platforms\nrequire_symlinks: requires POSIX symlinks",
                      "-q", str(test) + "::" + selector],
                     cwd=root, env=environment, check=True, timeout=120,
