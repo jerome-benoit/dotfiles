@@ -28,17 +28,7 @@ let
       let
         # Workaround: Supply llama.cpp's pinned shaderc sources to the Vulkan sandbox.
         # Remove when the pinned Nixpkgs recipe configures Shaderc offline.
-        shadercArchives = lib.mapAttrs (_: pkgs.fetchurl) (lib.importJSON ./llama-cpp-shaderc-sources.json);
-        shadercSources = pkgs.runCommand "llama-cpp-shaderc-sources" { } ''
-          unpack() {
-            mkdir -p "$2"
-            tar -xzf "$1" --strip-components=1 -C "$2"
-          }
-          unpack ${shadercArchives.shaderc} "$out"
-          unpack ${shadercArchives.glslang} "$out/third_party/glslang"
-          unpack ${shadercArchives.spirv-tools} "$out/third_party/spirv-tools"
-          unpack ${shadercArchives.spirv-headers} "$out/third_party/spirv-headers"
-        '';
+        shadercSources = import ./shaderc-sources.nix { inherit lib pkgs; };
       in
       (pkgs.llama-cpp.override { vulkanSupport = true; }).overrideAttrs (old: {
         nativeBuildInputs = lib.remove pkgs.shaderc old.nativeBuildInputs ++ [ pkgs.python3 ];

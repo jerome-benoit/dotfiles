@@ -91,7 +91,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 ### [`home-manager/modules/core/packages.nix`](../home-manager/modules/core/packages.nix)
 
-- **The `llama-cpp` Vulkan build tries to download shaderc sources inside the sandbox.** Tracked — [Nixpkgs #607336](https://github.com/NixOS/nixpkgs/issues/607336) is fixed by [Nixpkgs #605331](https://github.com/NixOS/nixpkgs/pull/605331), absent from the pin. Supply the four archives from the selected llama.cpp release's source manifest. Remove the backport and manifest when the pinned recipe configures the Shaderc subproject offline without them.
+- **The `llama-cpp` Vulkan build tries to download shaderc sources inside the sandbox.** Tracked — [Nixpkgs #607336](https://github.com/NixOS/nixpkgs/issues/607336) is fixed by [Nixpkgs #605331](https://github.com/NixOS/nixpkgs/pull/605331), absent from the pin. Supply the four archives from the selected llama.cpp release's source manifest. Remove the `llama-cpp` override when its pinned recipe configures the Shaderc subproject offline without it. Remove the shared helper and manifest only after both the `llama-cpp` and `ollama-vulkan` overrides are gone.
 
 ### [`home-manager/modules/core/sops.nix`](../home-manager/modules/core/sops.nix)
 
@@ -162,6 +162,10 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 - **Upstream emits `HERMES_HOME` without systemd `Environment` quoting.** Tracked — [hermes-agent #150044](https://github.com/NousResearch/hermes-agent/issues/150044) (open). Remove when both user units quote that assignment and escape literal `%` without changing unrelated entries.
 - **upstream extraPlugins uses names its migration checks do not recognize.** Tracked — [hermes-agent #150046](https://github.com/NousResearch/hermes-agent/issues/150046) (open). Remove when upstream installs plugins under their canonical names.
 - **Linux needs the stable secret link before reloadSystemd.** Local — —. Remove when upstream preserves this stable secret link and both startup orders.
+
+### [`home-manager/modules/development/ollama.nix`](../home-manager/modules/development/ollama.nix)
+
+- **The `ollama-vulkan` build tries to download shaderc sources inside the sandbox.** Tracked — [Nixpkgs build report](https://github.com/NixOS/nixpkgs/pull/604822#issuecomment-7888219163); [Nixpkgs #606755](https://github.com/NixOS/nixpkgs/pull/606755) (open). Supply the four archives in the shared [source manifest](../home-manager/modules/core/llama-cpp-shaderc-sources.json) to Ollama's internal llama.cpp via `GGML_VULKAN_SHADERC_SOURCE_DIR`. Remove the Ollama override when its pinned recipe configures the Shaderc subproject offline without it.
 
 ### [`home-manager/modules/development/omp.nix`](../home-manager/modules/development/omp.nix)
 
