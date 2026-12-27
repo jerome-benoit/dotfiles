@@ -134,13 +134,10 @@ let
     # Workaround: tyro's completion tests need compgen from the Nix build shell.
     # Remove when the nixpkgs recipe provides a shell with compgen.
     nativeCheckInputs = (previousAttrs.nativeCheckInputs or [ ]) ++ [ pkgs.bashInteractive ];
-    # Workaround: tyro renders the full sys.argv[0] as the parser prog, so the
-    # helptext tests that assert absent substrings fail whenever the pytest
-    # store path of the check shell contains one (e.g. "bc").
-    # Remove when upstream basenames prog or hermeticizes the helptext tests.
-    postPatch = (previousAttrs.postPatch or "") + ''
-      sed -i '/^import sys$/a sys.argv[0] = "pytest"' tests/conftest.py
-    '';
+    # Workaround: Isolate tyro's subcommand suppression tests from the pytest path.
+    patches = (previousAttrs.patches or [ ]) ++ [
+      ../../../patches/tyro-subcommand-suppression-test.patch
+    ];
   });
   scipy = py.pkgs.scipy;
 
