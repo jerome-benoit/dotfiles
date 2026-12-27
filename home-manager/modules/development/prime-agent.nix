@@ -26,7 +26,12 @@ let
   # Preserve compatibility with existing dill kernel snapshots.
   py = pkgs.python312.override (_: {
     self = py;
-    packageOverrides = _final: prev: {
+    packageOverrides = final: prev: {
+      # Workaround: The pinned tox recipe omits typing-extensions on Python 3.12.
+      # Remove when the pinned tox recipe declares the runtime dependency.
+      tox = prev.tox.overridePythonAttrs (old: {
+        dependencies = old.dependencies ++ [ final.typing-extensions ];
+      });
       # Workaround: A lagging system UUID clock breaks time-machine's UUID test.
       # Remove when the pinned source includes the test fix from time-machine #723.
       time-machine = prev.time-machine.overridePythonAttrs (old: {
