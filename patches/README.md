@@ -163,6 +163,10 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 - **upstream extraPlugins uses names its migration checks do not recognize.** Tracked — [hermes-agent #150046](https://github.com/NousResearch/hermes-agent/issues/150046) (open). Remove when upstream installs plugins under their canonical names.
 - **Linux needs the stable secret link before reloadSystemd.** Local — —. Remove when upstream preserves this stable secret link and both startup orders.
 
+### [`home-manager/modules/development/ollama.nix`](../home-manager/modules/development/ollama.nix)
+
+- **The `ollama-vulkan` build tries to download shaderc sources inside the sandbox.** Tracked — [Nixpkgs #604822](https://github.com/NixOS/nixpkgs/issues/604822), fix [Nixpkgs #606755](https://github.com/NixOS/nixpkgs/pull/606755) (open). Ollama builds its own pinned llama.cpp, so the llama-cpp backport does not reach it; supply the four archives from the shared [source manifest](../home-manager/modules/core/shaderc-sources.nix) via `GGML_VULKAN_SHADERC_SOURCE_DIR`. Remove the override and manifest when the pinned recipe configures the Shaderc subproject offline without them.
+
 ### [`home-manager/modules/development/omp.nix`](../home-manager/modules/development/omp.nix)
 
 - **stripping runs Bun instead of omp (oven-sh/bun#48405).** Tracked — [bun #48405](https://github.com/oven-sh/bun/issues/48405) (open). Remove when stripping preserves Bun's embedded application.
