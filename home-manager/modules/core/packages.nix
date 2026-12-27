@@ -27,7 +27,7 @@ let
     else if acceleration == "vulkan" then
       let
         # Workaround: Supply llama.cpp's pinned shaderc sources to the Vulkan sandbox.
-        # Remove when the pinned Nixpkgs recipe supplies the sources.
+        # Remove when the pinned Nixpkgs recipe configures Shaderc offline.
         shadercArchives = lib.mapAttrs (_: pkgs.fetchurl) (lib.importJSON ./llama-cpp-shaderc-sources.json);
         shadercSources = pkgs.runCommand "llama-cpp-shaderc-sources" { } ''
           unpack() {
@@ -79,6 +79,7 @@ let
     else if acceleration == "vulkan" then
       pkgs.whisper-cpp.override {
         vulkanSupport = true;
+        llama-cpp = llamaCpp;
       }
     else
       pkgs.whisper-cpp;

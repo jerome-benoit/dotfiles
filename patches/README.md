@@ -91,7 +91,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 ### [`home-manager/modules/core/packages.nix`](../home-manager/modules/core/packages.nix)
 
-- **The `llama-cpp` Vulkan build tries to download shaderc sources inside the sandbox.** Tracked — [Nixpkgs #607336](https://github.com/NixOS/nixpkgs/issues/607336) is fixed by [Nixpkgs #605331](https://github.com/NixOS/nixpkgs/pull/605331), absent from the pin. Supply the four archives from the selected llama.cpp release's source manifest. Remove the override and manifest when the pinned recipe configures Vulkan without them.
+- **The `llama-cpp` Vulkan build tries to download shaderc sources inside the sandbox.** Tracked — [Nixpkgs #607336](https://github.com/NixOS/nixpkgs/issues/607336) is fixed by [Nixpkgs #605331](https://github.com/NixOS/nixpkgs/pull/605331), absent from the pin. Supply the four archives from the selected llama.cpp release's source manifest. Remove the backport and manifest when the pinned recipe configures the Shaderc subproject offline without them.
 
 ### [`home-manager/modules/core/sops.nix`](../home-manager/modules/core/sops.nix)
 
