@@ -329,6 +329,7 @@ try {
   first.locations.set("ses_unrecognized", { directory: project, scope: "unknown" })
 
   let route: Route = { type: "home" }
+  let focusedSession: string | undefined
   const home: { directory: string; workspaceID?: string } = { directory: project }
   let destination: WorkspaceSelection | undefined
   first.locations.set("ses_other_inside", { directory: project, scope: "local" })
@@ -347,6 +348,7 @@ try {
      () => managedHomeLocation(destination, () => home),
      () => actionEndpoint,
      new AbortController().signal,
+     () => focusedSession,
    )
    const actions: string[] = []
    let result = Promise.withResolvers<string | undefined>()
@@ -434,7 +436,18 @@ try {
    beforeAdmission = undefined
    first.locations.set("ses_inside", inside)
 
-   for (const change of ["route", "endpoint"] as const) {
+   // A docked side thread owns the composer while the parent remains the route.
+   focusedSession = "ses_outside"
+   await refuses(/outside the managed terminal/)
+   focusedSession = "ses_other_inside"
+   const sideScope = await scope.check()
+   assert.ok(typeof sideScope !== "string")
+   assert.equal(sideScope.session?.id, focusedSession)
+   assert.equal(scope.isActiveComposer("ses_inside"), false)
+   assert.equal(scope.isActiveComposer(focusedSession), true)
+   focusedSession = undefined
+
+   for (const change of ["route", "endpoint", "focus"] as const) {
      const entered = Promise.withResolvers<void>()
      const held = Promise.withResolvers<Response>()
      first.lookups.set("ses_inside", () => {
@@ -445,11 +458,13 @@ try {
      const obsolete = action()
      await entered.promise
      if (change === "route") route = { type: "home" }
+     else if (change === "focus") focusedSession = "ses_other_inside"
      else actionEndpoint = managedEndpoint(launch.token, second.url, second.headers)
      held.resolve(Response.json({ id: "ses_inside", location: inside }))
      assert.match((await obsolete) ?? "", /cannot verify/)
      assert.equal(actions.length, dispatched)
      route = { type: "session", sessionID: "ses_inside" }
+     focusedSession = undefined
      actionEndpoint = firstEndpoint
      first.lookups.delete("ses_inside")
    }

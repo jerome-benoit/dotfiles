@@ -110,6 +110,40 @@ class PinRefreshTests(unittest.TestCase):
         self.assertEqual(self.pins.read_bytes(), updated)
         self.assertEqual(self.invoke("--check", candidates=())[0], 0)
 
+    def test_hold_preserves_the_attested_version_until_released(self):
+        pins = json.loads(self.original)
+        pins["plugins"][PLUGIN]["hold"] = True
+        self.pins.write_text(json.dumps(pins))
+        held = self.pins.read_bytes()
+        for mode in ("--check", "--update"):
+            status, message = self.invoke(mode, candidates=())
+            self.assertEqual(status, 0, message)
+            self.assertEqual(self.pins.read_bytes(), held)
+
+        del pins["plugins"][PLUGIN]["hold"]
+        self.pins.write_text(json.dumps(pins))
+        self.assertEqual(self.invoke("--update", candidates=(NEW,))[0], 0)
+        self.assertEqual(json.loads(self.pins.read_bytes())["plugins"][PLUGIN]["rev"], NEW)
+
+    def test_hold_rejects_removed_or_changed_attestation_without_writing(self):
+        pins = json.loads(self.original)
+        pins["plugins"][PLUGIN]["hold"] = True
+        self.pins.write_text(json.dumps(pins))
+        held = self.pins.read_bytes()
+        for old_entry, reason in (
+            ({}, "is absent from the featured index"),
+            ({"1.0.0": self.new_attestation}, "featured attestation changed"),
+        ):
+            current = {PLUGIN: {**self.current[PLUGIN], "versions": {
+                **old_entry, "1.1.0": self.new_attestation,
+            }}}
+            for mode in ("--check", "--update"):
+                with self.subTest(mode=mode, reason=reason):
+                    status, message = self.invoke(mode, current=current, candidates=())
+                    self.assertEqual(status, 1)
+                    self.assertIn(reason, message)
+                    self.assertEqual(self.pins.read_bytes(), held)
+
     def test_both_modes_reject_stale_artifacts_and_dependencies_even_when_attested(self):
         pin = json.loads(self.original)
         pin["plugins"][PLUGIN]["hash"] = NEW_HASH

@@ -81,6 +81,14 @@ let
     in
     result.config.modules.core.gpu;
   modern = evaluate { };
+  blackwell = evaluate {
+    capabilities = "8.9,12.0,12.1";
+    configuredCapabilities = [
+      "8.9"
+      "12.0"
+      "12.1"
+    ];
+  };
   legacy = evaluate {
     driver = "580.126.20";
     capabilities = "6.1,7.0,8.9";
@@ -193,6 +201,7 @@ let
           x86_64-linux = {
             inherit
               modern
+              blackwell
               legacy
               configuredLegacy
               capturedScope
@@ -285,6 +294,11 @@ let
     let
       isDarwin = platformPkgs.${system}.stdenv.hostPlatform.isDarwin;
       isCuda = backend == "cuda";
+      cudaCapabilities = gpu.cudaPackages.flags.cudaCapabilities;
+      fp4Gencode = lib.concatStringsSep " " (
+        lib.optional (builtins.elem "12.0" cudaCapabilities) "-gencode arch=compute_120a,code=sm_120a"
+        ++ lib.optional (builtins.elem "12.1" cudaCapabilities) "-gencode arch=compute_121a,code=sm_121a"
+      );
       cpuArch = if platformPkgs.${system}.stdenv.hostPlatform.isx86_64 then "x86-64-v3" else "armv8-a";
       buildPhase = (colibriEngines system gpu).buildPhase;
     in
@@ -307,9 +321,16 @@ let
             grep '^"true" .* -c .*\.cu -o ' build-plan > cuda-commands
             test "$(wc -l < cuda-commands)" -ge 5
             v4Command=$(grep ' -c backend_cuda_dsv4.cu ' cuda-commands)
+            fp4Command=$(grep ' -c cuda_fp4.cu ' cuda-commands)
             while IFS= read -r command; do
-              if [[ $command != *${lib.escapeShellArg gpu.cudaPackages.flags.gencodeString}* ||
-                    $command == *-arch=native* ||
+              if [[ $command == "$fp4Command" && ${lib.boolToString (fp4Gencode != "")} == true ]]; then
+                [[ $command == *-DCOLI_FP4_SM120A* ]]
+                [[ $(grep -oE -- '-gencode[ =]arch=[^ ]+' <<< "$command" | paste -sd ' ' -) == ${lib.escapeShellArg fp4Gencode} ]]
+              else
+                [[ $command == *${lib.escapeShellArg gpu.cudaPackages.flags.gencodeString}* &&
+                   $command != *-DCOLI_FP4_SM120A* ]]
+              fi
+              if [[ $command == *-arch=native* ||
                     $command == *glibc_c23_math_compat.h* ]]; then
                 printf '%s\n' "Unexpected ${system}/${name} CUDA command: $command" >&2
                 exit 1
@@ -423,6 +444,16 @@ in
 assert lib.all (condition: condition) [
   (check "modern GPU uses CUDA 13.4" (
     modern.acceleration == "cuda" && modern.cudaPackages.cudaMajorMinorVersion == "13.4"
+  ))
+  (check "Ada and Blackwell share the configured CUDA 13.4 scope" (
+    blackwell.acceleration == "cuda"
+    && blackwell.cudaPackages.cudaMajorMinorVersion == "13.4"
+    &&
+      blackwell.cudaPackages.flags.cudaCapabilities == [
+        "8.9"
+        "12.0"
+        "12.1"
+      ]
   ))
   (check "mixed legacy and modern GPUs retain CUDA" (
     legacy.acceleration == "cuda"
@@ -636,17 +667,29 @@ pkgs.runCommandLocal "check-gpu-integration"
     # Discarded store references above are only printed by make's dry run.
     cp -R ${inputs.colibri}/c c
     chmod -R u+w c
-    ${lib.concatMapStringsSep "\n" (patch: "patch -p1 --fuzz=0 < ${patch}") colibriPatches}
-    # Recursive dry runs need the parent-built objects to exist as placeholders.
-    touch c/{backend_cuda,cuda_chain,cu_xb,cu_tier}.o
+    for patchFile in ${lib.escapeShellArgs (map (patch: "${patch}") colibriPatches)}; do
+      patchLog=$(patch -p1 --batch --forward --fuzz=0 < "$patchFile") || {
+        printf '%s\n' "$patchLog" >&2
+        exit 1
+      }
+      printf '%s\n' "$patchLog"
+      if [[ $patchLog == *offset* ]]; then
+        exit 1
+      fi
+    done
+    # DeepSeek V4's recursive dry runs need the parent Makefile's CUDA and
+    # Metal prerequisites to exist, although make --dry-run does not write them.
+    touch c/{backend_cuda,cuda_chain,cu_xb,cu_tier,cuda_fp4}.o
+    touch c/{vk_metal,vk_metal_tier,vk_tier_metal,vk_metal_stubs,qwen36_metal}.o
     ${colibriPlanChecks}
     ${lib.optionalString (pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isx86_64) ''
-      # Check the patched translation units without code generation, linking, or a GPU.
+      # Check the HIP fixes without code generation, linking, or a GPU.
+      rm c/cu_xb.o
       checkHipSyntax() {
         make -C c TRIPLET=x86_64-linux UNAME_S=Linux UNAME_M=x86_64 ${colibriHipSyntax.makeArgs} \
           --eval='override export HIPCC_COMPILE_FLAGS_APPEND += -fsyntax-only -nogpulib' "$@"
       }
-      checkHipSyntax backend_cuda_ink.o
+      checkHipSyntax backend_cuda_ink.o cu_xb.o
       checkHipSyntax -f Makefile.deepseek-v4 backend_cuda_dsv4.o
       echo COLIBRI_HIP_SYNTAX_OK
     ''}

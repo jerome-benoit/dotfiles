@@ -38,6 +38,15 @@ def version_key(version):
     return (*core, tuple(map(_build_identifier, build)))
 
 
+def featured_version(versions, held_version=None):
+    if held_version is None:
+        return max(versions, key=version_key)
+    version_key(held_version)
+    if held_version not in versions:
+        raise ValueError(f"held version {held_version} is absent from the featured index")
+    return held_version
+
+
 def stable_host_core(version):
     """Reject prerelease hosts, including AoE's special nightly case."""
     return _version_core(_stable_version(version).group(1, 2, 3))

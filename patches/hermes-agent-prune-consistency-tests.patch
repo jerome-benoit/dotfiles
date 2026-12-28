@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 95e707d1a2d73f8624480957e192a7bdb4cb6e5b
+# base: NousResearch/hermes-agent 17208a11b08b4384fb31b3b427b75d8b66556cff
 # prerequisites: none (applied to the check source, not the wheel)
 # intent: verify prune and request-dump cleanup against the patched Python package.
 # removal: keep the regressions active until equivalent upstream tests run against the installed package.
@@ -198,7 +198,7 @@ index c60ddead60fdf1868b0f413e53c76565fb4ab984..24f007b9a3978292cf5c2d3f60f8fcda
              out = f(raw)
              assert "/" not in out and "\\" not in out and ".." not in out, out
 diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/contracts/_reference/housekeeping/maintenance.py
-index 6e9de7b2d7dd71a862d88f6aa9d06d7a693dca2a..98cb4c35dc4c0b7a9922248de67d1a8e62217b61 100644
+index 2b6105f783584d0d11c2094d753093ad69d97188..dc6dddd6a69015294e37ae96520da7e0f0712406 100644
 --- a/tests/contracts/_reference/housekeeping/maintenance.py
 +++ b/tests/contracts/_reference/housekeeping/maintenance.py
 @@ -12,7 +12,9 @@ import hashlib
@@ -211,7 +211,7 @@ index 6e9de7b2d7dd71a862d88f6aa9d06d7a693dca2a..98cb4c35dc4c0b7a9922248de67d1a8e
  from datetime import UTC, datetime
  from pathlib import Path
  from typing import Any, Callable, Collection, Mapping, Optional, Sequence
-@@ -202,6 +204,7 @@ class InMemoryMaintenance:
+@@ -196,6 +198,7 @@ class InMemoryMaintenance:
  
      def __init__(self, backend: InMemoryBackend) -> None:
          self._backend = backend
@@ -219,7 +219,7 @@ index 6e9de7b2d7dd71a862d88f6aa9d06d7a693dca2a..98cb4c35dc4c0b7a9922248de67d1a8e
  
      # ── storage plumbing ──────────────────────────────────────────────────
  
-@@ -354,7 +357,7 @@ class InMemoryMaintenance:
+@@ -347,7 +350,7 @@ class InMemoryMaintenance:
              prunable=len(prunable), total=total, prunable_bytes=measured(prunable), total_bytes=measured(list(transcripts)) if measure_total_bytes else None,
          )
  
@@ -228,7 +228,7 @@ index 6e9de7b2d7dd71a862d88f6aa9d06d7a693dca2a..98cb4c35dc4c0b7a9922248de67d1a8e
          if criteria.include_open:
              raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
          selected = self._whole_lineages(self._selected(self._resolved(older_than_days, criteria), source))
-@@ -367,6 +370,9 @@ class InMemoryMaintenance:
+@@ -360,6 +363,9 @@ class InMemoryMaintenance:
                  and sessions._ledger_idle(staged.authority, str(record.session_id))
              )
              sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
@@ -238,7 +238,7 @@ index 6e9de7b2d7dd71a862d88f6aa9d06d7a693dca2a..98cb4c35dc4c0b7a9922248de67d1a8e
              messages = staged.scope.get("messages", {})
              for sid in doomed:
                  messages.get("transcripts", {}).pop(sid, None)
-@@ -376,6 +382,28 @@ class InMemoryMaintenance:
+@@ -369,6 +375,28 @@ class InMemoryMaintenance:
                      row["parent_session_id"] = None
          return PruneResult(count=len(doomed), deleted_ids=tuple(SessionId(sid) for sid in doomed))
  
@@ -267,7 +267,7 @@ index 6e9de7b2d7dd71a862d88f6aa9d06d7a693dca2a..98cb4c35dc4c0b7a9922248de67d1a8e
      def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
          cutoff = datetime.now(UTC) - GHOST_SESSION_MIN_AGE
          sessions = self._backend.sessions
-@@ -392,7 +420,8 @@ class InMemoryMaintenance:
+@@ -385,7 +413,8 @@ class InMemoryMaintenance:
              sessions._retire_staged(staged.scope, staged.authority, ghosts, media_root)
          return tuple(SessionId(sid) for sid in ghosts)
  
@@ -277,7 +277,7 @@ index 6e9de7b2d7dd71a862d88f6aa9d06d7a693dca2a..98cb4c35dc4c0b7a9922248de67d1a8e
          cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
          sessions = self._backend.sessions
          transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
-@@ -415,6 +444,9 @@ class InMemoryMaintenance:
+@@ -408,6 +437,9 @@ class InMemoryMaintenance:
                  and all(sessions._ledger_idle(staged.authority, x) for x in whole)
              ]
              sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)

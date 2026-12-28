@@ -1,4 +1,4 @@
-# base: anomalyco/opencode 51b58b1b9828d77213ecf8837f617f4088db282b
+# base: anomalyco/opencode 569c4e4945acdb93b82e9f42f2ad1795790edc44
 # intent: pin the managed TUI to its Neovim editor lock and report the active server over that authenticated link.
 # removal: drop when OpenCode supports explicit editor pairing and endpoint handoff on reconnect.
 --- i/packages/cli/src/commands/handlers/default.ts
@@ -335,7 +335,7 @@
              // their step-boundary handoff. Recheck activity because one can start while the source is probed.
 --- i/packages/core/src/session.ts
 +++ w/packages/core/src/session.ts
-@@ -295,6 +295,7 @@
+@@ -308,6 +308,7 @@
      const db = database.db
      const bus = yield* Bus.Service
      const projects = yield* Project.Service
@@ -343,7 +343,7 @@
      const execution = yield* SessionExecution.Service
      const llm = yield* AI.Service
      const transport = yield* SessionModelTransport.Service
-@@ -548,7 +549,7 @@
+@@ -587,7 +588,7 @@
          )
        }),
        command: Effect.fn("Session.command")(function* (input) {
@@ -882,7 +882,7 @@
  import { useExit } from "../../context/exit"
  import { expandPromptInputPastedText, realignPromptInputMentions, typedSkillMentions } from "../../prompt/mention"
  import { parseSlashHead } from "../../prompt/parse"
-@@ -119,6 +120,7 @@
+@@ -126,6 +127,7 @@
    focused: boolean
    current: PromptInfo
    mode: "normal" | "shell"
@@ -890,7 +890,7 @@
    setMode(mode: "normal" | "shell"): void
    set(prompt: PromptInfo): void
    reset(): void
-@@ -762,7 +764,14 @@
+@@ -769,7 +771,14 @@
      ],
    }))
  
@@ -905,7 +905,7 @@
      get focused() {
        return !disabled() && input.focused
      },
-@@ -1415,7 +1424,7 @@
+@@ -1422,7 +1431,7 @@
        // The location context is where the next session is created: seeded by the home
        // route (launch cwd, inherited session location, or picked project) and updated
        // by /cd before a session exists.
@@ -914,7 +914,7 @@
  
        // Optimistic create: the data layer mints the ID client-side and admits
        // a local session record synchronously, so the navigation below happens
-@@ -2209,6 +2218,9 @@
+@@ -2222,6 +2231,9 @@
        </box>
        <Autocomplete
          sessionID={props.sessionID}
@@ -996,7 +996,7 @@
          if (!persistentPty) throw new Error("Persistent terminal server endpoint is unavailable")
 --- i/packages/tui/src/context/editor.ts
 +++ w/packages/tui/src/context/editor.ts
-@@ -1,10 +1,22 @@
+@@ -1,10 +1,23 @@
 -import { onCleanup, onMount } from "solid-js"
 +import { createEffect, createMemo, onCleanup, onMount } from "solid-js"
  import { createStore } from "solid-js/store"
@@ -1015,12 +1015,13 @@
 +} from "../editor-lock"
 +import { useToast } from "../ui/toast"
 +import { useClient } from "./client"
++import { useLocal } from "./local"
 +import { usePromptRef } from "./prompt"
 +import { useRoute } from "./route"
  
  const MCP_PROTOCOL_VERSION = "2025-11-25"
  
-@@ -109,17 +121,55 @@
+@@ -109,17 +122,56 @@
    selection?(directory: string): Promise<unknown>
  }>
  
@@ -1061,6 +1062,7 @@
 +            () => prompt.current?.homeSubmissionLocation(),
 +            () => (client.connection.status() === "connected" ? handoff() : undefined),
 +            lifetime.signal,
++            useLocal().session.focused,
 +          )
 +        : undefined
 +    let managedConnection: EditorConnection | undefined
@@ -1079,7 +1081,7 @@
      const WebSocketImpl = props.WebSocketImpl ?? WebSocket
      const [store, setStore] = createStore<{
        status: "disabled" | "connecting" | "connected"
-@@ -164,17 +214,30 @@
+@@ -164,17 +216,30 @@
        socket.send(JSON.stringify({ jsonrpc: "2.0", ...payload }))
      }
  
@@ -1111,7 +1113,7 @@
          if (!zedTerminal) {
            setStore("status", "disabled")
            scheduleReconnect()
-@@ -221,15 +284,18 @@
+@@ -221,15 +286,18 @@
          }
  
          attempt = 0
@@ -1131,7 +1133,7 @@
          const message = parseMessage(event.data)
          if (!message) return
  
-@@ -239,7 +305,26 @@
+@@ -239,7 +307,26 @@
            return
          }
  
@@ -1159,7 +1161,7 @@
          if (Option.isSome(mention)) {
            mentionListeners.forEach((listener) => listener(mention.value))
            return
-@@ -268,6 +353,13 @@
+@@ -268,6 +355,13 @@
          pending.clear()
          if (closed) return
  
@@ -1173,7 +1175,7 @@
          setStore("status", "connecting")
          scheduleReconnect()
        })
-@@ -291,7 +383,7 @@
+@@ -291,7 +385,7 @@
        const resolved = nextDirectory || paths.cwd
        const sameDirectory = directory === resolved
        clearSelectionForReconnect({ resetZedSelectionKey: !sameDirectory })
@@ -1182,7 +1184,7 @@
  
        directory = resolved
        attempt = 0
-@@ -309,6 +401,7 @@
+@@ -309,6 +403,7 @@
      }
  
      onMount(() => {
@@ -1190,7 +1192,7 @@
        connect()
  
        onCleanup(() => {
-@@ -319,8 +412,14 @@
+@@ -319,8 +414,14 @@
      })
  
      return {
@@ -1206,7 +1208,7 @@
        },
        connected() {
          return store.status === "connected"
-@@ -344,7 +443,7 @@
+@@ -344,7 +445,7 @@
          if (!store.selection) return "none"
          return store.selectionSent ? "sent" : "pending"
        },
@@ -1227,7 +1229,7 @@
      open,
 --- /dev/null
 +++ w/packages/tui/src/editor-lock.ts
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,343 @@
 +import { AsyncLocalStorage } from "node:async_hooks"
 +import { lookup } from "node:dns"
 +import { existsSync, readFileSync, realpathSync } from "node:fs"
@@ -1296,19 +1298,24 @@
 +  homeLocation: () => ManagedHomeLocation | undefined,
 +  getEndpoint: () => ManagedEndpoint | undefined,
 +  signal: AbortSignal,
++  focusedSession: () => string | undefined,
 +) {
 +  const owns = managedWorkspace(cwd)
++  const activeSessionID = (current: Route) =>
++    current.type === "session" ? (focusedSession() ?? current.sessionID) : undefined
 +  return {
 +    async check(file?: string): Promise<ScopeCheck> {
 +      const captured = route()
 +      if (captured.type === "plugin" || (file !== undefined && !owns(file))) return "outside"
 +      const endpoint = getEndpoint()
 +      if (!endpoint?.url || signal.aborted) return "unavailable"
-+      const id = captured.type === "session" ? captured.sessionID : undefined
++      const id = activeSessionID(captured)
 +      const connected = () => !signal.aborted && getEndpoint() === endpoint
 +      const current = () => {
++        if (!connected()) return false
 +        const now = route()
-+        return connected() && (id ? now.type === "session" && now.sessionID === id : now.type === "home")
++        if (captured.type === "home") return now.type === "home"
++        return now.type === "session" && now.sessionID === captured.sessionID && activeSessionID(now) === id
 +      }
 +      const active = id ? await managedSessionLocation(endpoint, id, signal) : homeLocation()
 +      if (!current() || active === undefined) return "unavailable"
@@ -1325,7 +1332,7 @@
 +    },
 +    isActiveComposer(sessionID: string | undefined) {
 +      const current = route()
-+      if (current.type === "session") return current.sessionID === sessionID
++      if (current.type === "session") return activeSessionID(current) === sessionID
 +      return current.type === "home" && sessionID === undefined
 +    },
 +  }

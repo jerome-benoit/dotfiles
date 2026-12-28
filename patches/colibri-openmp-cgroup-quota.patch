@@ -1,101 +1,28 @@
-# base: JustVugg/colibri 3f367b9bd0b426db1856948c0df94219e1b1a0b7
+# base: JustVugg/colibri 250de8cee0a18a2fb5c4fb6ce5cf5a0d8532b5ca
 # prerequisites: none
-# intent: test OpenMP sizing with explicit finite and unlimited cgroup fixtures.
-# upstream: PR #3106 (36ad7197) supplies runtime quota handling in the pin. PR #3597 (5c86f803) adds host-independent fixtures on dev, absent from the main pin.
+# intent: fail the OpenMP sizing tests if a synthetic cgroup fixture cannot set its environment.
+# upstream: PR #3106 (36ad7197) and PR #3597 (5c86f803) are in the pin. They supply runtime quota handling and independent finite and unlimited fixtures.
 # issues: https://github.com/JustVugg/colibri/issues/3243
-# removal: remove when upstream tests finite and unlimited quotas independently of the host and fails on fixture setup errors.
+# removal: when test_omp_tune fails on cgroup fixture environment setup errors.
 diff --git a/c/tests/test_omp_tune.c b/c/tests/test_omp_tune.c
-index 2c98ab8..64ed871 100644
 --- a/c/tests/test_omp_tune.c
 +++ b/c/tests/test_omp_tune.c
-@@ -71,39 +71,38 @@ static int test_windows_hybrid_records(void)
- #endif
- 
- #ifdef _OPENMP
--static int test_cgroup_cpu_quota_bound(void)
-+static int test_team_size(const char *quota, const char *label, int want)
- {
-     char base[256];
-     snprintf(base, sizeof(base), "test_omp_cg_XXXXXX");
--    if (!mkdtemp(base)) return 0;
-+    if (!mkdtemp(base)) { perror("mkdtemp"); return 1; }
-     char proc_path[512], max_path[512];
-     snprintf(proc_path, sizeof(proc_path), "%s/proc", base);
-     snprintf(max_path, sizeof(max_path), "%s/cpu.max", base);
-     FILE *fp = fopen(proc_path, "w");
--    if (!fp) { rmdir(base); return 0; }
--    fputs("0::/\n", fp);
--    fclose(fp);
-+    if (!fp) { perror(proc_path); rmdir(base); return 1; }
-+    int failed = fputs("0::/\n", fp) == EOF;
-+    if (fclose(fp) != 0 || failed) { perror(proc_path); remove(proc_path); rmdir(base); return 1; }
-     fp = fopen(max_path, "w");
--    if (!fp) { remove(proc_path); rmdir(base); return 0; }
--    /* 1.0 core quota: 100000 us / 100000 us */
--    fputs("100000 100000\n", fp);
--    fclose(fp);
-+    if (!fp) { perror(max_path); remove(proc_path); rmdir(base); return 1; }
-+    failed = fputs(quota, fp) == EOF;
-+    if (fclose(fp) != 0 || failed) { perror(max_path); remove(max_path); remove(proc_path); rmdir(base); return 1; }
- 
--    setenv("COLIBRI_CGROUP_ROOT", base, 1);
--    setenv("COLIBRI_PROC_CGROUP", proc_path, 1);
-+    if (setenv("COLIBRI_CGROUP_ROOT", base, 1) != 0 ||
-+        setenv("COLIBRI_PROC_CGROUP", proc_path, 1) != 0) {
-+        perror("setenv"); remove(max_path); remove(proc_path); rmdir(base); return 1;
+@@ -114,8 +114,16 @@
+         rmdir(f->base);
+         return 1;
+     }
+-    setenv("COLIBRI_CGROUP_ROOT", f->base, 1);
+-    setenv("COLIBRI_PROC_CGROUP", f->proc_path, 1);
++    if (setenv("COLIBRI_CGROUP_ROOT", f->base, 1) != 0 ||
++        setenv("COLIBRI_PROC_CGROUP", f->proc_path, 1) != 0) {
++        perror("cgroup fixture: setenv");
++        unsetenv("COLIBRI_CGROUP_ROOT");
++        unsetenv("COLIBRI_PROC_CGROUP");
++        remove(f->max_path);
++        remove(f->proc_path);
++        rmdir(f->base);
++        return 1;
 +    }
-     unsetenv("OMP_NUM_THREADS");
-     unsetenv("COLI_NO_OMP_TUNE");
- 
-     int logical = omp_get_num_procs();
-     omp_set_num_threads(logical);
--    coli_omp_tune_threads("test_cg");
-+    coli_omp_tune_threads(label);
- 
-     int got = omp_get_max_threads();
--    int fail = 0;
--    if (got != 1) {
--        fprintf(stderr, "cgroup cpu.max 1-core bound failed: got %d threads, want 1\n", got);
--        fail = 1;
--    }
-+    int fail = got != want;
-+    if (fail)
-+        fprintf(stderr, "%s: got %d threads, want %d\n", label, got, want);
- 
-     unsetenv("COLIBRI_CGROUP_ROOT");
-     unsetenv("COLIBRI_PROC_CGROUP");
-@@ -112,8 +111,6 @@ static int test_cgroup_cpu_quota_bound(void)
-     rmdir(base);
-     return fail;
+     return 0;
  }
--#else
--static int test_cgroup_cpu_quota_bound(void) { return 0; }
- #endif
  
- /* Apple Silicon's tiers (coli_apple_team): every tier but the efficiency ones by name, the
-@@ -228,23 +225,14 @@ int main(void)
-     fail |= test_windows_hybrid_records();
- #endif
- 
--    fail |= test_cgroup_cpu_quota_bound();
-+    fail |= test_team_size("100000 100000\n", "test_cg", 1);
-     fail |= test_probe_pick();
-     fail |= test_team_from();
- 
--    unsetenv("OMP_NUM_THREADS");
--    unsetenv("COLI_NO_OMP_TUNE");
--    omp_set_num_threads(logical);
--    coli_omp_tune_threads("test");
--    int got = omp_get_max_threads();
-     int perf = coli_performance_cores();   /* a hybrid CPU's P-cores, else 0 */
-     int team = perf > 0 && perf < physical ? perf : physical;
-     int want = team > 0 && team < logical ? team : logical;
--    if (got != want) {
--        fprintf(stderr, "default sizing: got %d threads, want %d (physical=%d performance=%d logical=%d)\n",
--                got, want, physical, perf, logical);
--        fail = 1;
--    }
-+    fail |= test_team_size("max 100000\n", "default sizing", want);
- 
-     int sentinel = logical > 1 ? logical - 1 : 1;
-     omp_set_num_threads(sentinel);

@@ -1,14 +1,14 @@
-# base: agent-of-empires/agent-of-empires 9b1da90dace38a71b9714041d3cb72051747acfc
+# base: agent-of-empires/agent-of-empires a7c5ca3ce4c121f32943f971ceb054f7495f8263
 # prerequisites: no prior patches.
 # intent: prevent a stale serve.url from being read as the new daemon's URL if unlinking fails.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7789 removes the old URL before writing the PID but ignores unlink errors.
 # issues: https://github.com/agent-of-empires/agent-of-empires/issues/6888
 # removal: remove when the pinned daemon aborts startup before writing the PID if removing serve.url fails for any reason other than absence.
-diff --git i/src/cli/serve.rs w/src/cli/serve.rs
-index 96e6b0e8b5dde28cab1ea51dc74eb67ae292a5cf..5d3aa3ce6d722c612c96a159bd7c406d57357bc0 100644
---- i/src/cli/serve.rs
-+++ w/src/cli/serve.rs
-@@ -1135,7 +1135,7 @@ const SERVE_STATE_FILES: [&str; 5] = [
+diff --git a/src/cli/serve.rs b/src/cli/serve.rs
+index 628717f77a35ac6483eebb73d3152c16b13c015c..6268eb61618ea38632ab8c426a689cab545338f2 100644
+--- a/src/cli/serve.rs
++++ b/src/cli/serve.rs
+@@ -1222,7 +1222,7 @@ const SERVE_STATE_FILES: [&str; 5] = [
  /// Client would otherwise read as this Daemon's until it publishes its own.
  fn publish_serve_pid(path: &std::path::Path) -> Result<()> {
      let _lock = lock_serve_state()?;
@@ -17,7 +17,7 @@ index 96e6b0e8b5dde28cab1ea51dc74eb67ae292a5cf..5d3aa3ce6d722c612c96a159bd7c406d
      let _ = std::fs::write(path, std::process::id().to_string());
      Ok(())
  }
-@@ -4596,6 +4596,19 @@ mod tests {
+@@ -5233,6 +5233,19 @@ mod tests {
              }
          }
  

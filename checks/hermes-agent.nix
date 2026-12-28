@@ -329,6 +329,11 @@ pkgs.runCommand "check-hermes-agent"
             "test_session_totals_lock_identity_persists_across_warmer_creation",
             "test_session_totals_lock_serializes_late_booking_against_reset_without_warmer",
         ],
+        "agent/test_error_classifier_auth_status_throttle.py": [
+            "test_limit_named_by_code_or_type_is_retried_without_judging_the_key",
+            "test_overload_named_as_a_throttle_on_a_401_does_not_refresh_the_login",
+            "test_throttled_key_gets_the_short_429_bench",
+        ],
         "agent/test_credential_pool_nous_transient_401.py": [
             "test_a_401_retries_at_once_with_a_key_a_peer_rotated_into_the_store",
             "test_a_store_that_keeps_changing_gets_bounded_fast_retries_and_a_stop_ends_them",
@@ -361,6 +366,11 @@ pkgs.runCommand "check-hermes-agent"
         "tools/test_tts_command_providers.py": [
             "TestGenerateCommandTts::test_writes_output_file",
             "TestGenerateCommandTts::test_model_chosen_output_path_never_reaches_the_shell",
+        ],
+        "hermes_cli/test_sessions_removed_cost_filters.py": [
+            "test_script_args_with_a_removed_cost_bound_are_refused",
+            "test_http_prune_refuses_a_removed_cost_field",
+            "test_gateway_prune_refuses_a_removed_cost_filter",
         ],
         "hermes_cli/test_program_resume.py": [
             "test_the_env_load_claims_the_token_before_any_child_can_start",

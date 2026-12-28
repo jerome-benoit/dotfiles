@@ -356,7 +356,8 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         unset TMUX TMUX_PANE AOE_BIN AOE_TMUX AOE_TMUX_SOCKET AGENT_OF_EMPIRES_PROFILE
         mkdir -m 700 -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR"
         python3 - ${lib.getExe package} ${package.aoePluginCatalog} ${expected} \
-          ${inputs.agent-of-empires}/plugins/featured.toml ${darwin} ${../scripts/aoe_featured_version.py} <<'PY'
+          ${inputs.agent-of-empires}/plugins/featured.toml ${darwin} ${../scripts/aoe_featured_version.py} \
+          ${../home-manager/modules/development/pins/aoe-plugins.json} <<'PY'
         import asyncio
         import http.client
         import json
@@ -372,8 +373,9 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         import tomllib
         from pathlib import Path
 
-        binary, catalog, expected_file, featured_file, platform, version_helper = sys.argv[1:]
-        version_key = runpy.run_path(version_helper)["version_key"]
+        binary, catalog, expected_file, featured_file, platform, version_helper, pins_file = sys.argv[1:]
+        featured_version = runpy.run_path(version_helper)["featured_version"]
+        pins = json.loads(Path(pins_file).read_text())["plugins"]
         catalog = Path(catalog)
         expected = json.loads(Path(expected_file).read_text())
         featured = tomllib.loads(Path(featured_file).read_text())["plugins"]
@@ -382,10 +384,11 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         assert expected.keys() == featured.keys(), (expected.keys(), featured.keys())
         for plugin, metadata in expected.items():
             versions = featured[plugin]["versions"]
-            latest = max(versions, key=version_key)
+            pin = pins[plugin]
+            version = featured_version(versions, pin["version"] if pin.get("hold", False) else None)
             assert metadata == {
-                "version": latest,
-                "treeHash": versions[latest],
+                "version": version,
+                "treeHash": versions[version],
                 "source": featured[plugin]["source"],
             }, (plugin, metadata)
 

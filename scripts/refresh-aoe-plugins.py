@@ -15,7 +15,7 @@ import tomllib
 from pathlib import Path
 from urllib.request import urlopen
 
-from aoe_featured_version import matches_stable_host, stable_host_core, version_key
+from aoe_featured_version import featured_version, matches_stable_host, stable_host_core, version_key
 from aoe_plugin_dependencies import refresh_dependencies
 
 
@@ -95,11 +95,11 @@ def _host_validator(revision):
     return validate
 
 
-def latest(entry, source):
+def featured_attestation(entry, source, held_version=None):
     if entry["source"] != source:
         raise ValueError(f"featured source changed: expected {source}, found {entry['source']}")
     versions = entry["versions"]
-    version = max(versions, key=version_key)
+    version = featured_version(versions, held_version)
     digest = versions[version]
     if not TREE_HASH.fullmatch(digest):
         raise ValueError(f"invalid attestation for {source} {version}")
@@ -205,7 +205,15 @@ def selected_pins(pins, current):
         repo = pin["repo"]
         if not REPO.fullmatch(repo):
             raise ValueError(f"invalid plugin repository: {repo!r}")
-        yield plugin_id, pin, latest(current[plugin_id], f"gh:{OWNER}/{repo}")
+        hold = pin.get("hold", False)
+        if type(hold) is not bool:
+            raise ValueError(f"{plugin_id}: hold must be a boolean")
+        target = featured_attestation(
+            current[plugin_id], f"gh:{OWNER}/{repo}", pin["version"] if hold else None
+        )
+        if hold and pin["treeHash"] != target[1]:
+            raise ValueError(f"{plugin_id}: held version's featured attestation changed")
+        yield plugin_id, pin, target
 
 
 def pinned_source(plugin_id, pin):
@@ -252,7 +260,9 @@ def refresh(pins, previous, current, *, root, check_compatibility):
             continue
         if plugin_id not in previous:
             raise ValueError(f"{plugin_id}: newly featured plugin requires a recipe review")
-        old = latest(previous[plugin_id], f"gh:{OWNER}/{repo}")
+        old = featured_attestation(
+            previous[plugin_id], f"gh:{OWNER}/{repo}", pin["version"]
+        )
         if local != old:
             raise ValueError(f"{plugin_id}: local pin is not the previous or selected attestation")
         if version_key(new[0]) < version_key(old[0]):

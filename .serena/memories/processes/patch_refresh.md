@@ -16,8 +16,11 @@ Its `plugins/featured.toml` also controls the version and tree hash selected
 for each package-managed plugin. `scripts/refresh-aoe-plugins.py` compares the
 previous and selected AoE revisions and updates `pins/aoe-plugins.json` only for
 sources that match the selected attestations and support the selected AoE
-version and plugin API. The refresher accepts explicit stable `>=` and `<`
-bounds; other compatibility ranges require manual review. Renovate lock
+version and plugin API. A plugin pin with `"hold": true` retains its version
+only while the new featured index still attests it and the new host supports
+its manifest. Remove the hold after reviewing the release and its capabilities.
+The refresher accepts explicit stable `>=` and `<` bounds; other compatibility
+ranges require manual review. Renovate lock
 updates call it through `scripts/fix-nix-hashes.sh`. For a manual refresh, run
 `nix shell --impure --file scripts/aoe-refresh-python.nix --command python3 -B scripts/refresh-aoe-plugins.py`
 from the repository root. Pass `--check` or `--update`, the previous and
@@ -112,9 +115,10 @@ settings modes is local policy; upstream applies 0600 instead.
 
 ### Colibri
 
-After updating the Colibri source, use `checks/gpu.nix` to verify the CPU,
-CUDA, and Metal install plans. Check that `CUDA_GLIBC_MATH_COMPAT=0` keeps
-the upstream compatibility header out of the CUDA commands.
+After updating the Colibri source, use `checks/gpu.nix` to verify the install
+plans. Check that `CUDA_GLIBC_MATH_COMPAT=0` excludes the upstream compatibility
+header. Only `cuda_fp4.cu` uses the selected Blackwell-specific SASS targets.
+Other CUDA files keep the selected CUDA targets, without `-arch=native`.
 
 Before retiring `colibri-openmp-cgroup-quota.patch`, run the unpatched
 `test_omp_tune` with OpenMP enabled, `/sys/devices/system/cpu` masked, and more
@@ -128,11 +132,12 @@ than one logical CPU available. Verify that both cases run:
 
 A passing exit alone does not prove either condition.
 
-Before retiring `colibri-gpu-launch-defaults.patch`, remove only the superseded
-hunks in `c/coli` and `c/coli_env.h`. Keep the test hunks and confirm that the C
-registry regression and all five `cuda_defaults_follow` cases run and pass on
-the selected pin. When equivalent upstream tests land, update the check
-selector and verify that the replacement cases run before removing local tests.
+Before retiring `colibri-gpu-launch-defaults.patch`, remove only the launcher
+hunks the selected source replaces. Verify that auto-tier clears stale V4
+settings, V4 cache sizing follows the selected engine, and OpenMP sizing
+does not assume unverified hardware. Keep the C registry regression and all
+five `cuda_defaults_follow` cases until the selected check runs equivalent
+upstream tests.
 
 ### Hermes local terminal
 
