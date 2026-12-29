@@ -63,7 +63,7 @@ let
   runtimeProject = "${runtimeRoot}/pyproject.toml";
   runtimeLock = "${runtimeRoot}/uv.lock";
 
-  # Pin the MCP stack to the runtime lock rather than nixpkgs package versions.
+  # Follow the runtime lock except for the coordinated HTTP security override.
   mkLockedWheel =
     name: dependencies: pythonImportsCheck:
     py.pkgs.buildPythonPackage {

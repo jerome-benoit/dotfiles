@@ -10,6 +10,7 @@ let
 
   ompData = readPin ./omp.json;
   primeAgentData = readPin ./prime-agent.json;
+  primeHttpStack = import ./prime-http-stack.nix;
   cavemanData = readPin ./caveman.json;
 
   expectedOmpKeys = [
@@ -27,6 +28,9 @@ let
 in
 assert builtins.attrNames ompData.hashes == expectedOmpKeys;
 assert builtins.attrNames primeAgentData.python == expectedPrimePythonKeys;
+assert builtins.all (
+  name: primeHttpStack.validVersion primeAgentData.python.${name}.version
+) primeHttpStack.names;
 assert
   primeAgentData.rlmExtraPackages == lib.sort builtins.lessThan primeAgentData.rlmExtraPackages;
 {
