@@ -630,7 +630,19 @@ update_prime_agent() {
   [ -f "$runtime_lock" ] || fail "Prime Agent $version runtime uv.lock missing"
   [ -f "$runtime_dir/prime-agent-runtime/pyproject.toml" ] \
     || fail "Prime Agent $version runtime pyproject.toml missing"
-  runtime_json=$(nix eval --impure --json --expr "builtins.fromTOML (builtins.readFile $runtime_lock)")
+  runtime_json=$(
+    NIX_PRIME_RUNTIME_LOCK="$runtime_lock" \
+      NIX_PRIME_HTTP_STACK="$root/home-manager/modules/development/pins/prime-http-stack.nix" \
+      nix eval --impure --json --expr '
+        let
+          lock = builtins.fromTOML (builtins.readFile (builtins.getEnv "NIX_PRIME_RUNTIME_LOCK"));
+          httpStack = import (builtins.getEnv "NIX_PRIME_HTTP_STACK");
+        in {
+          inherit (lock) package;
+          keepPinned = httpStack.keepPinned lock.package;
+        }
+      '
+  ) || fail "cannot read Prime Agent $version runtime wheel selection"
   while IFS= read -r key; do
     new_version=$(jq -r --arg key "$key" '
       [.package[] | select(.name == $key)] | if length == 1 then .[0].version else empty end
@@ -642,6 +654,9 @@ update_prime_agent() {
     ' <<<"$runtime_json")
     [ -n "$new_version" ] && [ -n "$wheel" ] \
       || fail "$key has no unique py3-none-any wheel in Prime Agent $version runtime lock"
+    if jq -e --arg key "$key" '.keepPinned | index($key) != null' <<<"$runtime_json" >/dev/null; then
+      continue
+    fi
     dependency_url=$(jq -r .url <<<"$wheel")
     wheel_hash=$(jq -r .hash <<<"$wheel")
     [[ $wheel_hash == sha256:* ]] || fail "invalid uv hash for $key@$new_version"

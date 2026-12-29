@@ -16,6 +16,8 @@ let
   primeAgentRuntimeRoot = "${primeAgentSource}/prime-agent-runtime";
   primeAgentRuntimeProject = lib.importTOML "${primeAgentRuntimeRoot}/pyproject.toml";
   primeAgentRuntimeLock = lib.importTOML "${primeAgentRuntimeRoot}/uv.lock";
+  primeHttpStack = import ../home-manager/modules/development/pins/prime-http-stack.nix;
+  primeAgentRetainedWheels = primeHttpStack.keepPinned primeAgentRuntimeLock.package;
   cavemanSource = self.inputs.caveman;
   cavemanProxy = self.packages.${pkgs.stdenv.hostPlatform.system}.caveman.runtime.proxy;
   proxyVendorProbe = import ../scripts/caveman-proxy-vendor-probe.nix {
@@ -140,12 +142,17 @@ let
         in
         locked != null
         && lockedWheel != null
-        && actual.version == locked.version
         && actual.version == expected.version
-        && actual.src.url == lockedWheel.url
         && actual.src.url == expected.src.url
-        && actual.src.outputHash == lockedWheelHash
-        && actual.src.outputHash == expected.src.hash;
+        && actual.src.outputHash == expected.src.hash
+        && (
+          builtins.elem name primeAgentRetainedWheels
+          || (
+            actual.version == locked.version
+            && actual.src.url == lockedWheel.url
+            && actual.src.outputHash == lockedWheelHash
+          )
+        );
       message = detail: "ci-contract (${system}): ${detail}";
     in
     lib.assertMsg (
@@ -158,16 +165,19 @@ let
     && lib.assertMsg (primeAgentPackage.version == sources.primeAgent.version) (
       message "prime-agent.nix ignores the pinned version"
     )
-    && lib.assertMsg (
-      builtins.attrNames pythonRuntimePackages == builtins.attrNames sources.primeAgent.python
-      && builtins.all pythonRuntimePackageValid (builtins.attrNames pythonRuntimePackages)
-      && runtimeProject.project.name == "prime-agent-runtime"
-      && runtimeProject.project.version == expectedRlm.version
-      && declaredRuntimeDependencies == actualRuntimeDependencies
-      && builtins.elem pythonRuntimePackages.mcp expectedRlm.dependencies
-      && lib.versionAtLeast pythonRuntimePackages.mcp.version "2"
-      && lib.versionOlder pythonRuntimePackages.mcp.version "3"
-    ) (message "prime-agent.nix runtime package differs from the release Python lock")
+    &&
+      lib.assertMsg
+        (
+          builtins.attrNames pythonRuntimePackages == builtins.attrNames sources.primeAgent.python
+          && builtins.all pythonRuntimePackageValid (builtins.attrNames pythonRuntimePackages)
+          && runtimeProject.project.name == "prime-agent-runtime"
+          && runtimeProject.project.version == expectedRlm.version
+          && declaredRuntimeDependencies == actualRuntimeDependencies
+          && builtins.elem pythonRuntimePackages.mcp expectedRlm.dependencies
+          && lib.versionAtLeast pythonRuntimePackages.mcp.version "2"
+          && lib.versionOlder pythonRuntimePackages.mcp.version "3"
+        )
+        (message "prime-agent.nix runtime package differs from the release Python lock and local HTTP pins")
     && lib.assertMsg (builtins.attrNames primeAgentPackage.kernelRequirements == expectedKernelNames) (
       message "prime-agent.nix kernel requirements differ from the pinned package set"
     );
@@ -889,6 +899,25 @@ pkgs.runCommandLocal "check-ci-contract"
     grep -Fq "Prime Agent snapshot requirement drift: upstream=cloudpickle" \
       "$TMPDIR/snapshot.log"
     test "$(git rev-parse HEAD)" = "$before"
+    assert_tracked_clean
+    assert_remote_unchanged "$remoteBefore"
+
+    # One stale wheel must retain the pair without blocking unrelated lock updates.
+    cp "$primePin" "$TMPDIR/prime-before-stale-lock.json"
+    sed -e 's/^version = "20\.0\.1"$/version = "2.16.0"/' \
+      -e 's/httpcore2-20\.0\.1-py3/httpcore2-2.16.0-py3/' \
+      -e 's/^version = "20\.0\.3"$/version = "20.1.3"/' \
+      -e 's/mcp-20\.0\.3-py3/mcp-20.1.3-py3/' \
+      "$primeFixture/prime-agent-runtime/uv.lock" > "$TMPDIR/prime-stale-uv.lock"
+    mv "$TMPDIR/prime-stale-uv.lock" "$primeFixture/prime-agent-runtime/uv.lock"
+
+    bash ${self}/scripts/fix-nix-hashes.sh update "$base"
+    test "$(git rev-parse HEAD^)" = "$before"
+    jq -e --slurpfile previous "$TMPDIR/prime-before-stale-lock.json" '
+      .python.httpcore2 == $previous[0].python.httpcore2
+      and .python.httpx2 == $previous[0].python.httpx2
+      and .python.mcp.version == "20.1.3"
+    ' "$primePin" >/dev/null
     assert_tracked_clean
     assert_remote_unchanged "$remoteBefore"
 
