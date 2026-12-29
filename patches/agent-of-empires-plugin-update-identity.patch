@@ -1,12 +1,12 @@
-# base: agent-of-empires/agent-of-empires 9b1da90dace38a71b9714041d3cb72051747acfc
+# base: agent-of-empires/agent-of-empires a7c5ca3ce4c121f32943f971ceb054f7495f8263
 # prerequisites: apply agent-of-empires-nix-plugin-catalog.patch first.
 # intent: prevent stale update badges when an in-flight check overlaps plugin publication or a reinstall keeps the same revision.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7916 fixes issue #7898 by dropping dashboard results when the installed revision changes.
 # removal: retire with the dashboard identity hunks when upstream rejects results from replaced installations or superseded baselines even when the installed revision matches.
-diff --git i/src/plugin/update_check.rs w/src/plugin/update_check.rs
+diff --git a/src/plugin/update_check.rs b/src/plugin/update_check.rs
 index 62924d37d2f35705e7ed6e12eccafeba345c34c2..dad814bcc458d912cdc18c287a342fa41344ef72 100644
---- i/src/plugin/update_check.rs
-+++ w/src/plugin/update_check.rs
+--- a/src/plugin/update_check.rs
++++ b/src/plugin/update_check.rs
 @@ -5,6 +5,7 @@ use serde::Serialize;
  use super::fetch::FetchedPlugin;
  use super::install::ReservedNamespaceRefusal;
@@ -145,10 +145,10 @@ index 62924d37d2f35705e7ed6e12eccafeba345c34c2..dad814bcc458d912cdc18c287a342fa4
          let error = status.error.unwrap();
          assert!(!error.contains("hunter2"), "{error}");
          assert!(error.contains("reading plugins.lock"), "{error}");
-diff --git i/src/server/api/plugins.rs w/src/server/api/plugins.rs
-index 43bbc82eeae7f2aec1e4676c065e17dfeae793dc..10ac87d8da5d6e3cff6c9e5562fc75cb89742885 100644
---- i/src/server/api/plugins.rs
-+++ w/src/server/api/plugins.rs
+diff --git a/src/server/api/plugins.rs b/src/server/api/plugins.rs
+index 34b288339e81c71fff2ddde5dcb4e5301c99f297..6f0f3819f7e6c93723833aea226f348f90a0cf34 100644
+--- a/src/server/api/plugins.rs
++++ b/src/server/api/plugins.rs
 @@ -143,6 +143,9 @@ struct ListedPlugin {
      view: plugin::view::PluginView,
      /// The installed revision, which retires an update check made before a reinstall.
@@ -177,10 +177,10 @@ index 43bbc82eeae7f2aec1e4676c065e17dfeae793dc..10ac87d8da5d6e3cff6c9e5562fc75cb
              })
              .collect();
          json!({
-diff --git i/src/tui/dialogs/plugin_manager.rs w/src/tui/dialogs/plugin_manager.rs
+diff --git a/src/tui/dialogs/plugin_manager.rs b/src/tui/dialogs/plugin_manager.rs
 index ad02aa3f4f62f02760b5cf300ef3fe915670be29..b958ecf8fe9d08ca46c92d0cc71e45d94efc2c33 100644
---- i/src/tui/dialogs/plugin_manager.rs
-+++ w/src/tui/dialogs/plugin_manager.rs
+--- a/src/tui/dialogs/plugin_manager.rs
++++ b/src/tui/dialogs/plugin_manager.rs
 @@ -2780,6 +2780,7 @@ mod mouse_tests {
          let status = UpdateStatus {
              id: row.id.clone(),

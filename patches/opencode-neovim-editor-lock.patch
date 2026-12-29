@@ -1,4 +1,4 @@
-# base: anomalyco/opencode 51b58b1b9828d77213ecf8837f617f4088db282b
+# base: anomalyco/opencode 970b8e7a32ed4846141088e528a2eba61fc5fb0a
 # intent: pin the managed TUI to its Neovim editor lock and report the active server over that authenticated link.
 # removal: drop when OpenCode supports explicit editor pairing and endpoint handoff on reconnect.
 --- i/packages/cli/src/commands/handlers/default.ts
@@ -248,6 +248,20 @@
        isActive: coordinator.isActive,
        interrupt: (sessionID, options) =>
          Effect.gen(function* () {
+--- i/packages/core/src/session/error.ts
++++ w/packages/core/src/session/error.ts
+@@ -9,7 +9,10 @@
+ 
+ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Session.NotFoundError", {
+   sessionID: SessionSchema.ID,
+-}) {}
++  locationChanged: Schema.optional(Schema.Literal(true)),
++}) {
++  static readonly locationChangedMessage = "Session location changed. Try the action again."
++}
+ 
+ export class FolderNotFoundError extends Schema.TaggedError<FolderNotFoundError>()("Session.FolderNotFoundError", {
+   directory: Schema.String,
 --- i/packages/core/src/session/inbox.ts
 +++ w/packages/core/src/session/inbox.ts
 @@ -145,6 +145,12 @@
@@ -263,7 +277,7 @@
  export class Service extends Context.Service<Service, Interface>()("@opencode/SessionInbox") {}
  
  export const make = Effect.fn("SessionInbox.make")(function* () {
-@@ -156,8 +162,33 @@
+@@ -156,8 +162,34 @@
    const serialized = <A, E, R>(sessionID: SessionSchema.ID, effect: Effect.Effect<A, E, R>) =>
      locks.withLock(sessionID)(effect)
  
@@ -276,8 +290,9 @@
 +      .where(eq(SessionTable.id, sessionID))
 +      .get()
 +      .pipe(Effect.orDie)
-+    if (!current || current.workspaceID != null || expected.directory !== current.directory)
-+      return yield* new NotFoundError({ sessionID })
++    if (!current) return yield* new NotFoundError({ sessionID })
++    if (current.workspaceID != null || expected.directory !== current.directory)
++      return yield* new NotFoundError({ sessionID, locationChanged: true })
 +  })
 +
 +  const atLocation = <A, E, R>(
@@ -298,7 +313,7 @@
        Effect.asVoid,
        // Bus projectors abort their transaction through the defect channel.
        Effect.catchDefect((defect) => (defect instanceof LifecycleConflict ? Effect.fail(defect) : Effect.die(defect))),
-@@ -231,6 +262,7 @@
+@@ -231,6 +263,7 @@
      readonly sessionID: SessionSchema.ID
      readonly delivery: Delivery
      readonly wake?: boolean
@@ -306,7 +321,7 @@
    }) {
      const wake = input.wake ?? true
      const coalesced = <A>(item: A) =>
-@@ -238,6 +270,8 @@
+@@ -238,6 +271,8 @@
      return yield* serialized(
        input.sessionID,
        Effect.gen(function* () {
@@ -315,7 +330,7 @@
          const exact = yield* find(db, input.id)
          if (exact) {
            if (exact.type === "compaction" && exact.sessionID === input.sessionID) return yield* coalesced(exact)
-@@ -317,6 +351,7 @@
+@@ -317,6 +352,7 @@
    return {
      list: (sessionID: SessionSchema.ID) => list(db, sessionID),
      serialized,
@@ -335,7 +350,7 @@
              // their step-boundary handoff. Recheck activity because one can start while the source is probed.
 --- i/packages/core/src/session.ts
 +++ w/packages/core/src/session.ts
-@@ -295,6 +295,7 @@
+@@ -308,6 +308,7 @@
      const db = database.db
      const bus = yield* Bus.Service
      const projects = yield* Project.Service
@@ -343,7 +358,16 @@
      const execution = yield* SessionExecution.Service
      const llm = yield* AI.Service
      const transport = yield* SessionModelTransport.Service
-@@ -548,7 +549,7 @@
+@@ -576,7 +577,7 @@
+         ),
+       prompt: (input, onAccepted) => sessions.operations.prompt(input.sessionID, input, onAccepted),
+       generate: Effect.fn("Session.generate")(function* (input) {
+-        const session = yield* result.get(input.sessionID)
++        const session = yield* admission.atLocation(input.sessionID, result.get(input.sessionID))
+         const { sessionID: _, ...rest } = input
+         return yield* SessionGenerate.generate({ ...rest, session }).pipe(
+           Effect.provideService(FSUtil.Service, fs),
+@@ -587,7 +588,7 @@
          )
        }),
        command: Effect.fn("Session.command")(function* (input) {
@@ -483,6 +507,30 @@
        })
        .pipe(
          Effect.catchTag("SessionInbox.LifecycleConflict", () => new CompactionConflictError({ sessionID, inputID })),
+--- i/packages/server/src/handlers/session.ts
++++ w/packages/server/src/handlers/session.ts
+@@ -45,6 +45,12 @@
+   "Skill.LoadError": skillLoadFailed,
+ }
+ 
++function missingSessionAtLocation(error: Session.NotFoundError) {
++  return error.locationChanged
++    ? new InvalidRequestError({ message: Session.NotFoundError.locationChangedMessage })
++    : missingSession(error)
++}
++
+ function missingForm(id: Form.ID) {
+   return new FormNotFoundError({ id, message: `Form not found: ${id}` })
+ }
+@@ -727,7 +733,7 @@
+         Effect.fnUntraced(function* (ctx) {
+           const result = yield* Effect.catchTags(
+             session.generate({ sessionID: ctx.params.sessionID, ...ctx.payload }),
+-            { "Session.NotFoundError": missingSession, ...promptErrors },
++            { "Session.NotFoundError": missingSessionAtLocation, ...promptErrors },
+             (error) => new ServiceUnavailableError({ message: error.message, service: "session generation" }),
+           )
+           return { data: result }
 --- i/packages/server/src/routes.ts
 +++ w/packages/server/src/routes.ts
 @@ -22,6 +22,8 @@
@@ -524,7 +572,7 @@
    Instance.node,
    SessionTransfer.node,
    SessionAsset.node,
-@@ -264,6 +269,135 @@
+@@ -264,6 +269,142 @@
          ),
          ServerInfo.layer(serviceURLs, Context.get(context, Global.Service).tmp, options.app),
        )
@@ -629,16 +677,23 @@
 +            } catch {
 +              return HttpServerResponse.empty({ status: 400 })
 +            }
-+            const conflict = () =>
-+              HttpServerResponse.jsonUnsafe(
-+                { _tag: "ConflictError", message: "Session location changed. Try the action again.", resource: id.value },
++            // One-shot generation declares InvalidRequestError, not ConflictError.
++            const invalidRequestConflict =
++              request.method === "POST" && url.pathname.startsWith("/api/session/") && match?.[2] === "/generate"
++            const conflict = () => {
++              const message = Session.NotFoundError.locationChangedMessage
++              if (invalidRequestConflict)
++                return HttpServerResponse.jsonUnsafe({ _tag: "InvalidRequestError", message }, { ...noStore, status: 400 })
++              return HttpServerResponse.jsonUnsafe(
++                { _tag: "ConflictError", message, resource: id.value },
 +                { ...noStore, status: 409 },
 +              )
++            }
 +            const location = yield* session.get(id.value).pipe(Effect.map((info) => info.location), Effect.option)
 +            if (
-+              Option.isNone(location) ||
-+              location.value.workspaceID !== undefined ||
-+              location.value.directory !== directory
++              Option.isNone(location)
++                ? !invalidRequestConflict
++                : location.value.workspaceID !== undefined || location.value.directory !== directory
 +            )
 +              return conflict()
 +            // Operations with a shared write guard check location at their admission boundary.
@@ -660,7 +715,7 @@
        const api = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(
          Layer.provide(handlers.pipe(Layer.provide(services), Layer.provide(Layer.succeed(CorsConfig, options)))),
          Layer.provide(formLocationLayer),
-@@ -276,6 +410,8 @@
+@@ -276,6 +417,8 @@
          HttpRouter.provideRequest(requestServices),
          Layer.merge(defectResponseLayer),
          Layer.merge(RemoteAccess.layer.pipe(Layer.provide(auth))),
@@ -669,6 +724,122 @@
          Layer.provideMerge(services),
          // MCP server names are path parameters, and clients name servers longer than find-my-way's default 100 characters.
          Layer.provideMerge(
+--- /dev/null
++++ w/packages/server/test/neovim-generate.test.ts
+@@ -0,0 +1,113 @@
++import { expect } from "bun:test"
++import { createServer } from "node:http"
++import { NodeHttpServer } from "@effect/platform-node"
++import { OpenCode } from "@opencode/client"
++import { Bus } from "@opencode/core/bus"
++import { Database } from "@opencode/core/database/database"
++import { SessionInbox } from "@opencode/core/session/inbox"
++import { makeGlobalNode } from "@opencode/util/effect/app-node"
++import { Global } from "@opencode/util/global"
++import { Context, Effect, Layer } from "effect"
++import { HttpRouter, HttpServer } from "effect/http"
++import { tempGlobalLayer } from "../../core/test/fixture/global"
++import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
++import { it } from "../../core/test/lib/effect"
++import { createRoutes } from "../src/routes"
++
++const managed = (directory: string) => ({
++  headers: { "x-opencode-neovim": "1", "x-opencode-neovim-directory": encodeURIComponent(directory) },
++})
++
++const locationChanged = {
++  _tag: "InvalidRequestError",
++  message: "Session location changed. Try the action again.",
++}
++
++const startGenerationServer = Effect.fnUntraced(function* () {
++  let beforeAdmission: (() => Promise<unknown>) | undefined
++  const inbox = makeGlobalNode({
++    service: SessionInbox.Service,
++    deps: [Database.node, Bus.node],
++    layer: Layer.effect(
++      SessionInbox.Service,
++      Effect.map(SessionInbox.make(), (service): SessionInbox.Interface => ({
++        ...service,
++        atLocation: (id, effect, lock) =>
++          Effect.gen(function* () {
++            if ((yield* SessionInbox.ExpectedLocalLocation)?.id === id && beforeAdmission) {
++              // Complete a real concurrent request before running the production location check.
++              const change = beforeAdmission
++              beforeAdmission = undefined
++              yield* Effect.promise(change)
++            }
++            return yield* service.atLocation(id, effect, lock)
++          }),
++      })),
++    ),
++  })
++  const { path: directory } = yield* tmpdirScoped()
++  const context = yield* Layer.build(
++    createRoutes(
++      {
++        password: "secret",
++        database: { path: ":memory:" },
++        config: { project: false, content: "{}" },
++        models: { fetch: false },
++        fs: { filewatcher: false },
++      },
++      () => [],
++      [Global.node.replace(tempGlobalLayer), SessionInbox.node.replace(inbox)],
++    ).pipe(Layer.provideMerge(NodeHttpServer.layerHttpServices)),
++  )
++  const server = createServer()
++  const http = yield* NodeHttpServer.make(() => server, { host: "127.0.0.1", port: 0 })
++  yield* Effect.addFinalizer(() => Effect.sync(() => server.closeAllConnections()))
++  yield* http
++    .serve(Context.get(context, HttpRouter.HttpRouter).asHttpEffect())
++    .pipe(Effect.provide(NodeHttpServer.layerHttpServices))
++  const api = OpenCode.make({
++    baseUrl: HttpServer.formatAddress(http.address),
++    headers: { authorization: `Basic ${btoa("opencode:secret")}` },
++  })
++  const session = yield* Effect.promise(() => api.session.create({ location: { directory } }))
++  return {
++    api,
++    session,
++    beforeNextAdmission: (change: () => Promise<unknown>) => {
++      beforeAdmission = change
++    },
++  }
++})
++
++it.live("reports a stale managed generate location before admission", () =>
++  Effect.gen(function* () {
++    const { api, session } = yield* startGenerationServer()
++    const { path: other } = yield* tmpdirScoped()
++    yield* Effect.promise(async () => {
++      await expect(
++        api.session.generate({ sessionID: session.id, prompt: "Explain." }, managed(other)),
++      ).rejects.toMatchObject(locationChanged)
++    })
++  }),
++)
++
++it.live("distinguishes a managed generate move from a missing session at admission", () =>
++  Effect.gen(function* () {
++    const { api, session, beforeNextAdmission } = yield* startGenerationServer()
++    const { path: other } = yield* tmpdirScoped()
++    const input = { sessionID: session.id, prompt: "Explain." }
++    const missing = { _tag: "SessionNotFoundError", sessionID: session.id }
++    yield* Effect.promise(async () => {
++      beforeNextAdmission(() => api.session.move({ sessionID: session.id, directory: other }))
++      await expect(api.session.generate(input, managed(session.location.directory))).rejects.toMatchObject(
++        locationChanged,
++      )
++      const moved = await api.session.get({ sessionID: session.id })
++      expect(moved.location.directory).not.toBe(session.location.directory)
++
++      beforeNextAdmission(() => api.session.remove({ sessionID: session.id }))
++      await expect(api.session.generate(input, managed(moved.location.directory))).rejects.toMatchObject(missing)
++      await expect(api.session.generate(input, managed(moved.location.directory))).rejects.toMatchObject(missing)
++    })
++  }),
++)
 --- i/packages/tui/src/app.tsx
 +++ w/packages/tui/src/app.tsx
 @@ -53,7 +53,8 @@
@@ -882,7 +1053,15 @@
  import { useExit } from "../../context/exit"
  import { expandPromptInputPastedText, realignPromptInputMentions, typedSkillMentions } from "../../prompt/mention"
  import { parseSlashHead } from "../../prompt/parse"
-@@ -119,6 +120,7 @@
+@@ -55,6 +56,7 @@
+ import { usePromptStash } from "../../prompt/stash"
+ import { DialogStash } from "../dialog-stash"
+ import { type AutocompleteOption, type AutocompleteRef, Autocomplete } from "./autocomplete"
++import { argumentSlash, submitArgumentSlash } from "./argument-slash"
+ import { useRenderer } from "@opentui/solid"
+ import { useTerminalDimensions } from "../../util/terminal-dimensions"
+ import { Locale } from "../../util/locale"
+@@ -126,6 +128,7 @@
    focused: boolean
    current: PromptInfo
    mode: "normal" | "shell"
@@ -890,7 +1069,23 @@
    setMode(mode: "normal" | "shell"): void
    set(prompt: PromptInfo): void
    reset(): void
-@@ -762,7 +764,14 @@
+@@ -210,15 +213,3 @@
+-function argumentSlash(input: string, commands: readonly KeymapCommand[]) {
+-  const head = parseSlashHead(input, /\s/)
+-  if (!head) return
+-  const command = commands.find(
+-    (command) =>
+-      command.slash?.arguments &&
+-      (command.slash.name === head.name || command.slash.aliases?.includes(head.name) === true),
+-  )
+-  if (!command) return
+-  return { command, input: head.arguments }
+-}
+-
+ export function Prompt(props: PromptProps) {
+   let input: TextareaRenderable
+   let anchor: BoxRenderable
+@@ -769,7 +760,14 @@
      ],
    }))
  
@@ -905,7 +1100,28 @@
      get focused() {
        return !disabled() && input.focused
      },
-@@ -1415,7 +1424,7 @@
+@@ -1324,9 +1322,17 @@
+       return true
+     }
+     if (slash) {
+-      clearPrompt()
+-      await slash.command.run(slash.input)
+-      return true
++      return submitArgumentSlash(
++        slash,
++        () => {
++          const current = route.data
++          if (current.type !== "session") return
++          const sessionID = current.sessionID
++          return { sessionID, sideThreads: data.location.flag("side_threads", data.session.get(sessionID)?.location) }
++        },
++        clearPrompt,
++        (message) => toast.show({ message, variant: "error" }),
++      )
+     }
+     const slashHead = parseSlashHead(inputText, /\s/)
+     const isCommand =
+@@ -1422,7 +1428,7 @@
        // The location context is where the next session is created: seeded by the home
        // route (launch cwd, inherited session location, or picked project) and updated
        // by /cd before a session exists.
@@ -914,7 +1130,7 @@
  
        // Optimistic create: the data layer mints the ID client-side and admits
        // a local session record synchronously, so the navigation below happens
-@@ -2209,6 +2218,9 @@
+@@ -2222,6 +2228,9 @@
        </box>
        <Autocomplete
          sessionID={props.sessionID}
@@ -924,6 +1140,45 @@
          argumentAutocomplete={(command) => (command.id === "session.cd" ? "directory" : undefined)}
          directoryOptions={(query): AutocompleteOption[] => {
            if (query !== "") return []
+--- /dev/null
++++ w/packages/tui/src/component/prompt/argument-slash.ts
+@@ -0,0 +1,36 @@
++import type { KeymapCommand } from "../../context/keymap"
++import { managedAsideRejection, type ManagedAsideRoute } from "../../editor-lock"
++import { parseSlashHead } from "../../prompt/parse"
++
++type ArgumentCommand = Pick<KeymapCommand, "id" | "slash" | "run">
++type ArgumentSlash = { command: ArgumentCommand; input: string }
++
++export function argumentSlash(input: string, commands: readonly ArgumentCommand[]): ArgumentSlash | undefined {
++  const head = parseSlashHead(input, /\s/)
++  if (!head) return
++  const command = commands.find(
++    (command) =>
++      command.slash?.arguments &&
++      (command.slash.name === head.name || command.slash.aliases?.includes(head.name) === true),
++  )
++  if (!command) return
++  return { command, input: head.arguments }
++}
++
++export async function submitArgumentSlash(
++  slash: ArgumentSlash,
++  asideRoute: ManagedAsideRoute,
++  clear: () => void,
++  reject: (message: string) => void,
++) {
++  if (slash.command.id === "session.aside") {
++    const rejection = managedAsideRejection(slash.input, asideRoute)
++    if (rejection) {
++      reject(rejection)
++      return false
++    }
++  }
++  clear()
++  await slash.command.run(slash.input)
++  return true
++}
 --- i/packages/tui/src/context/client.tsx
 +++ w/packages/tui/src/context/client.tsx
 @@ -1,14 +1,14 @@
@@ -996,7 +1251,7 @@
          if (!persistentPty) throw new Error("Persistent terminal server endpoint is unavailable")
 --- i/packages/tui/src/context/editor.ts
 +++ w/packages/tui/src/context/editor.ts
-@@ -1,10 +1,22 @@
+@@ -1,10 +1,23 @@
 -import { onCleanup, onMount } from "solid-js"
 +import { createEffect, createMemo, onCleanup, onMount } from "solid-js"
  import { createStore } from "solid-js/store"
@@ -1015,12 +1270,13 @@
 +} from "../editor-lock"
 +import { useToast } from "../ui/toast"
 +import { useClient } from "./client"
++import { useLocal } from "./local"
 +import { usePromptRef } from "./prompt"
 +import { useRoute } from "./route"
  
  const MCP_PROTOCOL_VERSION = "2025-11-25"
  
-@@ -109,17 +121,55 @@
+@@ -109,17 +122,56 @@
    selection?(directory: string): Promise<unknown>
  }>
  
@@ -1061,6 +1317,7 @@
 +            () => prompt.current?.homeSubmissionLocation(),
 +            () => (client.connection.status() === "connected" ? handoff() : undefined),
 +            lifetime.signal,
++            useLocal().session.focused,
 +          )
 +        : undefined
 +    let managedConnection: EditorConnection | undefined
@@ -1079,7 +1336,7 @@
      const WebSocketImpl = props.WebSocketImpl ?? WebSocket
      const [store, setStore] = createStore<{
        status: "disabled" | "connecting" | "connected"
-@@ -164,17 +214,30 @@
+@@ -164,17 +216,30 @@
        socket.send(JSON.stringify({ jsonrpc: "2.0", ...payload }))
      }
  
@@ -1111,7 +1368,7 @@
          if (!zedTerminal) {
            setStore("status", "disabled")
            scheduleReconnect()
-@@ -221,15 +284,18 @@
+@@ -221,15 +286,18 @@
          }
  
          attempt = 0
@@ -1131,7 +1388,7 @@
          const message = parseMessage(event.data)
          if (!message) return
  
-@@ -239,7 +305,26 @@
+@@ -239,7 +307,26 @@
            return
          }
  
@@ -1159,7 +1416,7 @@
          if (Option.isSome(mention)) {
            mentionListeners.forEach((listener) => listener(mention.value))
            return
-@@ -268,6 +353,13 @@
+@@ -268,6 +355,13 @@
          pending.clear()
          if (closed) return
  
@@ -1173,7 +1430,7 @@
          setStore("status", "connecting")
          scheduleReconnect()
        })
-@@ -291,7 +383,7 @@
+@@ -291,7 +385,7 @@
        const resolved = nextDirectory || paths.cwd
        const sameDirectory = directory === resolved
        clearSelectionForReconnect({ resetZedSelectionKey: !sameDirectory })
@@ -1182,7 +1439,7 @@
  
        directory = resolved
        attempt = 0
-@@ -309,6 +401,7 @@
+@@ -309,6 +403,7 @@
      }
  
      onMount(() => {
@@ -1190,7 +1447,7 @@
        connect()
  
        onCleanup(() => {
-@@ -319,8 +412,14 @@
+@@ -319,8 +414,14 @@
      })
  
      return {
@@ -1206,7 +1463,7 @@
        },
        connected() {
          return store.status === "connected"
-@@ -344,7 +443,7 @@
+@@ -344,7 +445,7 @@
          if (!store.selection) return "none"
          return store.selectionSent ? "sent" : "pending"
        },
@@ -1227,7 +1484,7 @@
      open,
 --- /dev/null
 +++ w/packages/tui/src/editor-lock.ts
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,370 @@
 +import { AsyncLocalStorage } from "node:async_hooks"
 +import { lookup } from "node:dns"
 +import { existsSync, readFileSync, realpathSync } from "node:fs"
@@ -1247,6 +1504,8 @@
 +type ScopeCheck = ScopeFailure | { current: () => boolean; session?: SessionTarget }
 +const actionTarget = new AsyncLocalStorage<SessionTarget>()
 +const lookupBackoff = [0, 100, 200]
++const nativeSideThread = "Run /btw directly in OpenCode to create a side thread."
++const focusAside = "Focus the session targeted by /btw before using the editor shortcut."
 +
 +export function managedHomeLocation(
 +  destination: WorkspaceSelection | undefined,
@@ -1296,19 +1555,24 @@
 +  homeLocation: () => ManagedHomeLocation | undefined,
 +  getEndpoint: () => ManagedEndpoint | undefined,
 +  signal: AbortSignal,
++  focusedSession: () => string | undefined,
 +) {
 +  const owns = managedWorkspace(cwd)
++  const activeSessionID = (current: Route) =>
++    current.type === "session" ? (focusedSession() ?? current.sessionID) : undefined
 +  return {
 +    async check(file?: string): Promise<ScopeCheck> {
 +      const captured = route()
 +      if (captured.type === "plugin" || (file !== undefined && !owns(file))) return "outside"
 +      const endpoint = getEndpoint()
 +      if (!endpoint?.url || signal.aborted) return "unavailable"
-+      const id = captured.type === "session" ? captured.sessionID : undefined
++      const id = activeSessionID(captured)
 +      const connected = () => !signal.aborted && getEndpoint() === endpoint
 +      const current = () => {
++        if (!connected()) return false
 +        const now = route()
-+        return connected() && (id ? now.type === "session" && now.sessionID === id : now.type === "home")
++        if (captured.type === "home") return now.type === "home"
++        return now.type === "session" && now.sessionID === captured.sessionID && activeSessionID(now) === id
 +      }
 +      const active = id ? await managedSessionLocation(endpoint, id, signal) : homeLocation()
 +      if (!current() || active === undefined) return "unavailable"
@@ -1325,7 +1589,7 @@
 +    },
 +    isActiveComposer(sessionID: string | undefined) {
 +      const current = route()
-+      if (current.type === "session") return current.sessionID === sessionID
++      if (current.type === "session") return activeSessionID(current) === sessionID
 +      return current.type === "home" && sessionID === undefined
 +    },
 +  }
@@ -1369,14 +1633,36 @@
 +  }
 +}
 +
++export type ManagedAsideRoute = () => { sessionID: string; sideThreads: boolean } | undefined
++
++/** Reject known scope conflicts before the composer clears the draft. */
++export function managedAsideRejection(input: string, routed: ManagedAsideRoute) {
++  const target = actionTarget.getStore()
++  if (!target) return
++  const session = routed()
++  if (!session) return
++  // Without a question, durable /btw only opens the thread picker.
++  if (session.sideThreads) return input.trim() ? nativeSideThread : undefined
++  if (session.sessionID !== target.id) return focusAside
++}
++
 +/** Carry the location through deferred API calls made by this one OSC action. */
 +export function managedMutationFetch(fetch: typeof globalThis.fetch): typeof globalThis.fetch {
 +  return ((input, init) => {
 +    const target = actionTarget.getStore()
 +    if (target && input instanceof URL && init?.method && init.method !== "GET") {
-+      const path = `/api/session/${encodeURIComponent(target.id)}`
-+      const experimental = `/api/experimental/session/${encodeURIComponent(target.id)}`
-+      if ([path, experimental].some((prefix) => input.pathname === prefix || input.pathname.startsWith(prefix + "/"))) {
++      const id = encodeURIComponent(target.id)
++      const path = `/api/session/${id}`
++      const experimental = `/api/experimental/session/${id}`
++      // The editor shortcut predates durable side threads; leave thread creation to the native terminal.
++      if (init.method === "POST" && /^\/api\/experimental\/session\/[^/]+\/side$/.test(input.pathname))
++        return Promise.reject(new Error(nativeSideThread))
++      const sameSession =
++        input.pathname === path ||
++        input.pathname.startsWith(path + "/") ||
++        input.pathname === experimental ||
++        input.pathname.startsWith(experimental + "/")
++      if (sameSession) {
 +        if (!target.connected() || managedEndpoint(target.endpoint.launch, input.origin).url !== target.endpoint.url)
 +          return Promise.reject(new Error("OpenCode endpoint changed while sending the action. Try again."))
 +        const headers = new Headers(init.headers)
@@ -1384,6 +1670,9 @@
 +        headers.set("x-opencode-neovim-directory", encodeURIComponent(target.directory))
 +        return fetch(input, { ...init, headers, redirect: "error" })
 +      }
++      // One-shot /btw may target the routed session instead of the focused composer.
++      if (init.method === "POST" && /^\/api\/session\/[^/]+\/generate$/.test(input.pathname))
++        return Promise.reject(new Error(focusAside))
 +    }
 +    return fetch(input, init)
 +  }) as typeof globalThis.fetch

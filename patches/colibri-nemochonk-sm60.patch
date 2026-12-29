@@ -1,0 +1,79 @@
+# base: JustVugg/colibri 250de8cee0a18a2fb5c4fb6ce5cf5a0d8532b5ca
+# prerequisites: none
+# intent: keep the mandatory NemoChonk CUDA install target buildable on sm_60 without changing its native CUDA and HIP dot products.
+# upstream: PR #3504 introduced the NemoChonk CUDA and HIP kernels.
+# removal: when all NemoChonk signed-byte dot products compile for sm_60 without requiring the native sm_61 instruction.
+diff --git a/c/nemochonk_cuda.cu b/c/nemochonk_cuda.cu
+--- a/c/nemochonk_cuda.cu
++++ b/c/nemochonk_cuda.cu
+@@ -44,7 +44,7 @@
+     const unsigned sel = (s & 7) | ((s >> 4) & 7) << 8 | ((s >> 8) & 7) << 16 | ((s >> 12) & 7) << 24;
+     return __builtin_amdgcn_perm(y, x, sel);
+ }
+-#define __dp4a(a, b, c) nc_dp4a((int)(a), (int)(b), (int)(c))
++#define NC_AMD_DP4A(a, b, c) nc_dp4a((int)(a), (int)(b), (int)(c))
+ #define __byte_perm(x, y, s) nc_byte_perm((unsigned)(x), (unsigned)(y), (unsigned)(s))
+ #else
+ #include <cuda_runtime.h>
+@@ -224,8 +224,8 @@
+ #pragma unroll
+     for (int k = 0; k < 4; k++) {
+         const int xe = __byte_perm(xa[2 * k], xa[2 * k + 1], 0x6420), xo = __byte_perm(xa[2 * k], xa[2 * k + 1], 0x7531);
+-        d = __dp4a((int)(ww[k] & 0x0F0F0F0Fu), xe, d);
+-        d = __dp4a((int)((ww[k] >> 4) & 0x0F0F0F0Fu), xo, d);
++        d = nc_dot_s8(ww[k] & 0x0F0F0F0Fu, xe, d);
++        d = nc_dot_s8((ww[k] >> 4) & 0x0F0F0F0Fu, xo, d);
+     }
+     return d;
+ }
+@@ -236,8 +236,8 @@
+ #pragma unroll
+     for (int k = 0; k < 4; k++) {
+         const int xe = __byte_perm(xa[2 * k], xa[2 * k + 1], 0x6420), xo = __byte_perm(xa[2 * k], xa[2 * k + 1], 0x7531);
+-        d = __dp4a(lut4(ww[k] & 0x0F0F0F0Fu, t), xe, d);
+-        d = __dp4a(lut4((ww[k] >> 4) & 0x0F0F0F0Fu, t), xo, d);
++        d = nc_dot_s8(lut4(ww[k] & 0x0F0F0F0Fu, t), xe, d);
++        d = nc_dot_s8(lut4((ww[k] >> 4) & 0x0F0F0F0Fu, t), xo, d);
+     }
+     return d;
+ }
+@@ -2597,8 +2597,8 @@
+ #pragma unroll
+                 for (int j = 0; j < 4; j++) {
+                     const int4 we = *reinterpret_cast<const int4 *>(&wsm[tx + 16 * j][b * 8]), wo = *reinterpret_cast<const int4 *>(&wsm[tx + 16 * j][b * 8 + 4]);
+-                    int d = __dp4a(we.x, xa[0], 0); d = __dp4a(we.y, xa[1], d); d = __dp4a(we.z, xa[2], d); d = __dp4a(we.w, xa[3], d);
+-                    d = __dp4a(wo.x, xb[0], d); d = __dp4a(wo.y, xb[1], d); d = __dp4a(wo.z, xb[2], d); d = __dp4a(wo.w, xb[3], d);
++                    int d = nc_dot_s8(we.x, xa[0], 0); d = nc_dot_s8(we.y, xa[1], d); d = nc_dot_s8(we.z, xa[2], d); d = nc_dot_s8(we.w, xa[3], d);
++                    d = nc_dot_s8(wo.x, xb[0], d); d = nc_dot_s8(wo.y, xb[1], d); d = nc_dot_s8(wo.z, xb[2], d); d = nc_dot_s8(wo.w, xb[3], d);
+                     if (!MX) d -= xsm8;
+                     acc[i][j] += (float)d * xsv * wsc[tx + 16 * j][b];
+                 }
+diff --git a/c/nemochonk_mma.cuh b/c/nemochonk_mma.cuh
+--- a/c/nemochonk_mma.cuh
++++ b/c/nemochonk_mma.cuh
+@@ -54,17 +54,19 @@
+     for (int i = 0; i < 32; i += 8) r += nc_e4m3((a >> i) & 255) * nc_e4m3((b >> i) & 255);
+     return r;
+ }
++#endif
++
+ __device__ __forceinline__ int nc_dot_s8(uint32_t a, uint32_t b, int c) {
+-#if (defined(__HIP_PLATFORM_AMD__) || defined(__HIP__)) && defined(__dp4a)
+-    return __dp4a(a, b, c);   /* nemochonk_cuda.cu's: the AMD dot instruction */
+-#elif defined(__HIP_PLATFORM_AMD__) || defined(__HIP__)
++#ifdef NC_AMD_DP4A
++    return NC_AMD_DP4A(a, b, c);
++#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 610
++    return __dp4a((int)a, (int)b, c);
++#else
++#pragma unroll
+     for (int i = 0; i < 32; i += 8) c += (int)(int8_t)(a >> i) * (int)(int8_t)(b >> i);
+     return c;
+-#else
+-    return __dp4a((int)a, (int)b, c);
+ #endif
+ }
+-#endif
+ 
+ __device__ __forceinline__ void mma16816(float c[4], const uint32_t a[4], uint32_t b0, uint32_t b1) {
+ #ifdef NC_SW_MMA

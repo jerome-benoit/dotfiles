@@ -81,6 +81,14 @@ let
     in
     result.config.modules.core.gpu;
   modern = evaluate { };
+  blackwell = evaluate {
+    capabilities = "8.9,12.0,12.1";
+    configuredCapabilities = [
+      "8.9"
+      "12.0"
+      "12.1"
+    ];
+  };
   legacy = evaluate {
     driver = "580.126.20";
     capabilities = "6.1,7.0,8.9";
@@ -179,6 +187,13 @@ let
     acceleration = "rocm";
     rocmTargets = [ "gfx1201" ];
   };
+  pascalGp100 = evaluate {
+    driver = "580.196.07";
+    capabilities = "6.0";
+  };
+  pascalCuda = pascalGp100.cudaPackages;
+  pascalNvcc = pascalCuda.cuda_nvcc.__spliced.buildHost or pascalCuda.cuda_nvcc;
+  canCompileGpuObjects = pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isx86_64;
   colibriPlans =
     lib.concatLists (
       lib.mapAttrsToList
@@ -193,10 +208,12 @@ let
           x86_64-linux = {
             inherit
               modern
+              blackwell
               legacy
               configuredLegacy
               capturedScope
               capturedConfigured
+              pascalGp100
               ;
             pascal = evaluate {
               driver = "580.196.07";
@@ -285,6 +302,11 @@ let
     let
       isDarwin = platformPkgs.${system}.stdenv.hostPlatform.isDarwin;
       isCuda = backend == "cuda";
+      cudaCapabilities = gpu.cudaPackages.flags.cudaCapabilities;
+      fp4Gencode = lib.concatStringsSep " " (
+        lib.optional (builtins.elem "12.0" cudaCapabilities) "-gencode arch=compute_120a,code=sm_120a"
+        ++ lib.optional (builtins.elem "12.1" cudaCapabilities) "-gencode arch=compute_121a,code=sm_121a"
+      );
       cpuArch = if platformPkgs.${system}.stdenv.hostPlatform.isx86_64 then "x86-64-v3" else "armv8-a";
       buildPhase = (colibriEngines system gpu).buildPhase;
     in
@@ -301,15 +323,42 @@ let
         }
         ${builtins.unsafeDiscardStringContext buildPhase}
       ) > build-plan
+      if [[ -e $COLIBRI_NVIDIA_SMI_LOG ]]; then
+        printf 'Unexpected nvidia-smi probe in Colibri install plan: %s\n' \
+          ${lib.escapeShellArg "${system}/${name}"} >&2
+        cat "$COLIBRI_NVIDIA_SMI_LOG" >&2
+        exit 1
+      fi
       ${
         if isCuda then
           ''
             grep '^"true" .* -c .*\.cu -o ' build-plan > cuda-commands
             test "$(wc -l < cuda-commands)" -ge 5
             v4Command=$(grep ' -c backend_cuda_dsv4.cu ' cuda-commands)
+            fp4Command=$(grep ' -c cuda_fp4.cu ' cuda-commands)
+            ${lib.optionalString (name == "pascalGp100") ''
+              nemoCommand=$(grep ' -c nemochonk_cuda.cu ' cuda-commands)
+              if [[ " $nemoCommand " != *' -gencode=arch=compute_60,code=sm_60 '* ]]; then
+                printf '%s\n' "Missing sm_60 in the NemoChonk CUDA command: $nemoCommand" >&2
+                exit 1
+              fi
+            ''}
+            standardTargets=$(cudaTargets <<< ${lib.escapeShellArg gpu.cudaPackages.flags.gencodeString})
+            fp4Targets=$(cudaTargets <<< ${lib.escapeShellArg fp4Gencode})
             while IFS= read -r command; do
-              if [[ $command != *${lib.escapeShellArg gpu.cudaPackages.flags.gencodeString}* ||
-                    $command == *-arch=native* ||
+              if [[ $command == "$fp4Command" && -n $fp4Targets ]]; then
+                [[ $command == *-DCOLI_FP4_SM120A* ]]
+                expectedTargets=$fp4Targets
+              else
+                [[ $command != *-DCOLI_FP4_SM120A* ]]
+                expectedTargets=$standardTargets
+              fi
+              if [[ $(cudaTargets <<< "$command") != "$expectedTargets" ]]; then
+                printf 'Unexpected %s CUDA targets (expected %s): %s\n' \
+                  ${lib.escapeShellArg "${system}/${name}"} "$expectedTargets" "$command" >&2
+                exit 1
+              fi
+              if [[ $command == *' -arch='* ||
                     $command == *glibc_c23_math_compat.h* ]]; then
                 printf '%s\n' "Unexpected ${system}/${name} CUDA command: $command" >&2
                 exit 1
@@ -423,6 +472,16 @@ in
 assert lib.all (condition: condition) [
   (check "modern GPU uses CUDA 13.4" (
     modern.acceleration == "cuda" && modern.cudaPackages.cudaMajorMinorVersion == "13.4"
+  ))
+  (check "Ada and Blackwell share the configured CUDA 13.4 scope" (
+    blackwell.acceleration == "cuda"
+    && blackwell.cudaPackages.cudaMajorMinorVersion == "13.4"
+    &&
+      blackwell.cudaPackages.flags.cudaCapabilities == [
+        "8.9"
+        "12.0"
+        "12.1"
+      ]
   ))
   (check "mixed legacy and modern GPUs retain CUDA" (
     legacy.acceleration == "cuda"
@@ -627,27 +686,74 @@ pkgs.runCommandLocal "check-gpu-integration"
       pkgs.gnumake
       pkgs.patch
       pkgs.shellcheck
-    ];
+    ]
+    ++ lib.optional canCompileGpuObjects pascalNvcc;
   }
   ''
     shellcheck ${../scripts/gpu-env.sh}
     bash ${./gpu-probe.sh} ${../scripts/gpu-env.sh}
-    # Inspect real upstream recipes without CUDA, a GPU, or runtime dependencies.
+    # Inspect the full install plans without running their compilers or artifact copies.
     # Discarded store references above are only printed by make's dry run.
     cp -R ${inputs.colibri}/c c
     chmod -R u+w c
-    ${lib.concatMapStringsSep "\n" (patch: "patch -p1 --fuzz=0 < ${patch}") colibriPatches}
-    # Recursive dry runs need the parent-built objects to exist as placeholders.
-    touch c/{backend_cuda,cuda_chain,cu_xb,cu_tier}.o
+    for patchFile in ${lib.escapeShellArgs (map (patch: "${patch}") colibriPatches)}; do
+      patchLog=$(patch -p1 --batch --forward --fuzz=0 < "$patchFile") || {
+        printf '%s\n' "$patchLog" >&2
+        exit 1
+      }
+      printf '%s\n' "$patchLog"
+      if [[ $patchLog == *offset* ]]; then
+        exit 1
+      fi
+    done
+    # DeepSeek V4's recursive dry runs need the parent Makefile's CUDA and
+    # Metal prerequisites to exist, although make --dry-run does not write them.
+    touch c/{backend_cuda,cuda_chain,cu_xb,cu_tier,cuda_fp4}.o
+    touch c/{vk_metal,vk_metal_tier,vk_tier_metal,vk_metal_stubs,qwen36_metal}.o
+    cudaTargets() {
+      awk '{
+        for (i = 1; i <= NF; i++) {
+          if ($i ~ /^-gencode=/) printf "%s%s", sep, substr($i, 10)
+          else if ($i == "-gencode") printf "%s%s", sep, $(++i)
+          else continue
+          sep = " "
+        }
+      }'
+    }
+    mkdir probe-bin
+    cat > probe-bin/nvidia-smi <<'EOF'
+    #!${pkgs.bash}/bin/bash
+    printf '%s\n' "$*" >> "$COLIBRI_NVIDIA_SMI_LOG"
+    exit 1
+    EOF
+    chmod +x probe-bin/nvidia-smi
+    export COLIBRI_NVIDIA_SMI_LOG="$PWD/nvidia-smi.log"
+    export PATH="$PWD/probe-bin:$PATH"
     ${colibriPlanChecks}
-    ${lib.optionalString (pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isx86_64) ''
-      # Check the patched translation units without code generation, linking, or a GPU.
+    ${lib.optionalString canCompileGpuObjects ''
+      # Compile one unoptimized sm_60 object. The dry run above checks the full target list.
+      NVCC_PREPEND_FLAGS="-ccbin ${pascalCuda.backendStdenv.cc}/bin/g++ -I${pascalCuda.cuda_cudart}/include -I${pascalCuda.cccl}/include" \
+        NVCC_APPEND_FLAGS="-O0 -G" \
+        make -C c TRIPLET=x86_64-linux UNAME_S=Linux UNAME_M=x86_64 \
+          CUDA=1 CUDA_ARCH=explicit CUDA_GLIBC_MATH_COMPAT=0 \
+          NVCC=${pascalNvcc}/bin/nvcc CUDA_GENCODE=-gencode=arch=compute_60,code=sm_60 \
+          nemochonk_cuda.o
+      test -s c/nemochonk_cuda.o
+      echo COLIBRI_PASCAL_OBJECT_OK
+
+      # Check the HIP fixes without code generation, linking, or a GPU.
+      rm c/cu_xb.o
       checkHipSyntax() {
         make -C c TRIPLET=x86_64-linux UNAME_S=Linux UNAME_M=x86_64 ${colibriHipSyntax.makeArgs} \
           --eval='override export HIPCC_COMPILE_FLAGS_APPEND += -fsyntax-only -nogpulib' "$@"
       }
-      checkHipSyntax backend_cuda_ink.o
+      checkHipSyntax backend_cuda_ink.o cu_xb.o
       checkHipSyntax -f Makefile.deepseek-v4 backend_cuda_dsv4.o
+      if [[ -e $COLIBRI_NVIDIA_SMI_LOG ]]; then
+        printf 'Unexpected nvidia-smi probe in Colibri object checks\n' >&2
+        cat "$COLIBRI_NVIDIA_SMI_LOG" >&2
+        exit 1
+      fi
       echo COLIBRI_HIP_SYNTAX_OK
     ''}
     echo COLIBRI_CUDA_TARGETS_OK

@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { argumentSlash, submitArgumentSlash } from "./packages/tui/src/component/prompt/argument-slash"
 import {
   deliverManagedMention,
   managedCommandHandler,
@@ -46,9 +47,13 @@ const scopePath = "/api/__opencode-neovim/session/"
 const capabilityPath = "/api/__opencode-neovim/capability"
 const editorActivePath = "/api/__opencode-neovim/active"
 const activePath = "/api/session/active"
+function sessionMutation(path: string, method: string) {
+  if (method === "POST") return /^\/api\/session\/([^/]+)\/(prompt|generate)$/.exec(path)
+}
+
 function service(name: string, hostname = "127.0.0.1") {
   const headers = { authorization: `Basic ${btoa(`opencode:${name}`)}` }
-  const requests: { path: string; directory: string; authorized: boolean }[] = []
+  const requests: { path: string; method: string; directory: string; authorized: boolean }[] = []
   const locations = new Map<string, { directory: string; scope?: string }>()
   const lookups = new Map<string, () => Response | Promise<Response>>()
   const active = new Set<string>()
@@ -66,7 +71,7 @@ function service(name: string, hostname = "127.0.0.1") {
       const { pathname: path, search } = new URL(request.url)
       const authorized = request.headers.get("authorization") === headers.authorization
       const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? "")
-      requests.push({ path, directory, authorized })
+      requests.push({ path, method: request.method, directory, authorized })
       if (!authorized) return new Response("Unauthorized", { status: 401 })
       if (path === "/api/info") return Response.json({ version: "test" }, { status: infoStatus })
       if (path === capabilityPath) {
@@ -107,8 +112,8 @@ function service(name: string, hostname = "127.0.0.1") {
           { headers: { "content-type": "text/event-stream" } },
         )
       }
-      const mutation = /^\/api\/session\/([^/]+)\/prompt$/.exec(path)
-      if (mutation && request.method === "POST") {
+      const mutation = sessionMutation(path, request.method)
+      if (mutation) {
         const id = mutation[1]!
         const location = locations.get(id)
         const expected = request.headers.get("x-opencode-neovim-directory")
@@ -119,7 +124,7 @@ function service(name: string, hostname = "127.0.0.1") {
           decodeURIComponent(expected) !== location.directory
         )
           return new Response(null, { status: 409 })
-        prompts.push(id)
+        if (mutation[2] === "prompt") prompts.push(id)
         return Response.json({})
       }
       const privateLookup = path.startsWith(scopePath)
@@ -329,6 +334,7 @@ try {
   first.locations.set("ses_unrecognized", { directory: project, scope: "unknown" })
 
   let route: Route = { type: "home" }
+  let focusedSession: string | undefined
   const home: { directory: string; workspaceID?: string } = { directory: project }
   let destination: WorkspaceSelection | undefined
   first.locations.set("ses_other_inside", { directory: project, scope: "local" })
@@ -347,6 +353,7 @@ try {
      () => managedHomeLocation(destination, () => home),
      () => actionEndpoint,
      new AbortController().signal,
+     () => focusedSession,
    )
    const actions: string[] = []
    let result = Promise.withResolvers<string | undefined>()
@@ -434,7 +441,120 @@ try {
    beforeAdmission = undefined
    first.locations.set("ses_inside", inside)
 
-   for (const change of ["route", "endpoint"] as const) {
+   // A docked side thread owns the composer while the parent remains the route.
+   focusedSession = "ses_outside"
+   await refuses(/outside the managed terminal/)
+   focusedSession = "ses_other_inside"
+   const sideScope = await scope.check()
+   assert.ok(typeof sideScope !== "string")
+   assert.equal(sideScope.session?.id, focusedSession)
+   assert.equal(scope.isActiveComposer("ses_inside"), false)
+   assert.equal(scope.isActiveComposer(focusedSession), true)
+
+   function submitTo(path: string) {
+     const response = Promise.withResolvers<Response>()
+     const handle = managedCommandHandler(
+       ["prompt.submit"],
+       scope.check,
+       () => response.resolve(send(new URL(first.url + path), { method: "POST", headers: first.headers })),
+       (message) => response.reject(new Error(message)),
+     )
+     assert.equal(handle(oscSubmit), true)
+     return response.promise
+   }
+   const sidePath = "/api/experimental/session/ses_inside/side"
+   const generatePath = "/api/session/ses_inside/generate"
+   // Ordinary input stays with the focused composer; /btw cannot retarget its OSC action.
+   assert.equal((await submitTo("/api/session/ses_other_inside/prompt")).status, 200)
+   assert.deepEqual(first.prompts, ["ses_inside", "ses_other_inside"])
+   async function refusesAside(path: string, sessionID: string, error: RegExp) {
+     const requests = first.requests.length
+     await assert.rejects(submitTo(path), error)
+     assert.deepEqual(first.requests.slice(requests).map((request) => request.path), [scopePath + sessionID])
+   }
+   const nativeOnly = /Run \/btw directly in OpenCode to create a side thread/
+   const focusAside = /Focus the session targeted by \/btw/
+   await refusesAside(sidePath, "ses_other_inside", nativeOnly)
+   await refusesAside(generatePath, "ses_other_inside", focusAside)
+
+   async function submitAsideDraft(text: string, sideThreads: boolean, viaEditor = true) {
+     const initial = { text, extmarks: [{ start: text.length - 2, end: text.length }] }
+     let draft = initial
+     const questions: string[] = []
+     const errors: string[] = []
+     const submit = async () => {
+       const slash = argumentSlash(draft.text, [
+         {
+           id: "session.aside",
+           slash: { name: "btw", aliases: ["side"], arguments: true },
+           run: (input) => {
+             questions.push(input?.trim() ?? "")
+           },
+         },
+       ])
+       if (!slash) return false
+       return submitArgumentSlash(
+         slash,
+         () => (route.type === "session" ? { sessionID: route.sessionID, sideThreads } : undefined),
+         () => {
+           draft = { text: "", extmarks: [] }
+         },
+         (message) => errors.push(message),
+       )
+     }
+     let handled: boolean
+     if (viaEditor) {
+       const done = Promise.withResolvers<boolean>()
+       const handle = managedCommandHandler(
+         ["prompt.submit"],
+         scope.check,
+         () => done.resolve(submit()),
+         (message) => done.reject(new Error(message)),
+       )
+       assert.equal(handle(oscSubmit), true)
+       handled = await done.promise
+     } else {
+       handled = await submit()
+     }
+     return { initial, draft, questions, errors, handled }
+   }
+
+   for (const [text, durable, focus, error] of [
+     ["/btw \t@a", true, undefined, nativeOnly],
+     ["/side\n@a", true, "ses_other_inside", nativeOnly],
+     ["/side\t@a", false, "ses_other_inside", focusAside],
+   ] as const) {
+     focusedSession = focus
+     const outcome = await submitAsideDraft(text, durable)
+     assert.equal(outcome.handled, false)
+     assert.match(outcome.errors[0] ?? "", error)
+     assert.deepEqual(outcome.draft, outcome.initial)
+     assert.deepEqual(outcome.questions, [])
+   }
+
+   focusedSession = undefined
+   await refusesAside(sidePath, "ses_inside", nativeOnly)
+   assert.equal((await submitTo(generatePath)).status, 200)
+   for (const [text, durable, viaEditor, question] of [
+     ["/side\t@a", false, true, "@a"],
+     ["/btw \t ", true, true, ""], // Opens the picker; creates no side thread.
+     ["/btw @a", true, false, "@a"],
+     ["/side\n@a", false, false, "@a"],
+   ] as const) {
+     const outcome = await submitAsideDraft(text, durable, viaEditor)
+     assert.equal(outcome.handled, true)
+     assert.deepEqual(outcome.draft, { text: "", extmarks: [] })
+     assert.deepEqual(outcome.questions, [question])
+     assert.deepEqual(outcome.errors, [])
+   }
+   for (const text of ["/sidecar @a", " /btw @a"]) {
+     const outcome = await submitAsideDraft(text, true)
+     assert.equal(outcome.handled, false)
+     assert.deepEqual(outcome.draft, outcome.initial)
+     assert.deepEqual(outcome.errors, [])
+   }
+
+   for (const change of ["route", "endpoint", "focus"] as const) {
      const entered = Promise.withResolvers<void>()
      const held = Promise.withResolvers<Response>()
      first.lookups.set("ses_inside", () => {
@@ -445,11 +565,13 @@ try {
      const obsolete = action()
      await entered.promise
      if (change === "route") route = { type: "home" }
+     else if (change === "focus") focusedSession = "ses_other_inside"
      else actionEndpoint = managedEndpoint(launch.token, second.url, second.headers)
      held.resolve(Response.json({ id: "ses_inside", location: inside }))
      assert.match((await obsolete) ?? "", /cannot verify/)
      assert.equal(actions.length, dispatched)
      route = { type: "session", sessionID: "ses_inside" }
+     focusedSession = undefined
      actionEndpoint = firstEndpoint
      first.lookups.delete("ses_inside")
    }
@@ -518,6 +640,12 @@ try {
   assert.equal(await deliverManagedMention({ filePath: note }, scope.check, [insertMention]), undefined)
   assert.equal(drafts.get("ses_inside"), note)
   drafts.clear()
+  focusedSession = "ses_other_inside"
+  composer = focusedSession
+  assert.equal(await deliverManagedMention({ filePath: note }, scope.check, [insertMention]), undefined)
+  assert.deepEqual(drafts, new Map([["ses_other_inside", note]]))
+  drafts.clear()
+  focusedSession = undefined
   composer = undefined
 
   async function connect() {
@@ -749,11 +877,9 @@ try {
   assert.equal(unrelated.requests.length, 0)
   for (const request of [...first.requests, ...second.requests]) {
     assert.ok(request.authorized, "managed request lacked endpoint authentication")
-    assert.ok(
-      !request.path.startsWith("/api/session/") || request.path.endsWith("/prompt"),
-      "public session reads cannot classify scope",
-    )
-    if (request.directory === "" && (request.path.startsWith(scopePath) || request.path.endsWith("/prompt"))) continue
+    const mutation = sessionMutation(request.path, request.method)
+    assert.ok(!request.path.startsWith("/api/session/") || mutation, "public session reads cannot classify scope")
+    if (request.directory === "" && (request.path.startsWith(scopePath) || mutation)) continue
     assert.equal(request.directory, join(root, "project"))
   }
   writeFileSync(join(root, "accepted"), "")

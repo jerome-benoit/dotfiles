@@ -174,6 +174,8 @@ let
               omp_catalog_ -- --ignored
           cargoWithProfile test --locked --package agent-of-empires --package aoe-core --package aoe-daemon-client --lib -- \
             nix_catalog_ plugin::discover::tests ownership_change_ plugin_settings_merge_tests \
+            session::idle_reap::tests::a_live_pane_without_detection_is_never_an_idle_candidate \
+            session::instance::flags::tests::test_has_recent_activity_ \
             external_plugins_load_in_id_order_regardless_of_dir_order external_duplicate_ids_prefer_canonical_dir \
             acp::adapters::tests::uninstall_sweep_ acp::adapters::tests::sweep_ \
             a_plugin_install_succeeds_and_upgrades_on_a_lock_change \
@@ -182,6 +184,7 @@ let
             local_plugin_jobs_pin_consent_and_preserve_dev_source plugin_manager::mouse_tests \
             lifecycle_jobs_start_and_stop_live_workers daemon_update_survives_tui_runtime_shutdown \
             plugin::host::tests::restart_worker plugin::host::tests::reconcile_ \
+            a_worker_that_keeps_exiting_waits_the_grace_after_each_exit \
             a_worker_edited_since_its_approval_is_not_launched \
             stale_supervisor_keeps_its_slot_for_reconcile \
             settings_selectors_share_registry_snapshot_after_open_and_resync \
@@ -206,6 +209,9 @@ let
             delivery_rechecks_login_and_generation_after_the_recipient_snapshot \
             a_new_pid_is_not_published_if_the_old_address_cannot_be_removed \
             queued_session_wakes_keep_their_order_across_a_status_clear \
+            a_wakeup_outlives_the_clear_of_the_status_notification_it_replaces \
+            a_status_notification_is_remembered_and_withdrawn_only_where_it_was_sent \
+            a_trashed_session_takes_its_notifications_along \
             deferred_session_pushes_keep_source_order_after_reservation_failure \
             session_push_sequence_survives_restart_after_clock_rollback \
             session_push_sequence_preserves_pending_order_after_cold_and_rollover_failures \
@@ -356,7 +362,8 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         unset TMUX TMUX_PANE AOE_BIN AOE_TMUX AOE_TMUX_SOCKET AGENT_OF_EMPIRES_PROFILE
         mkdir -m 700 -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR"
         python3 - ${lib.getExe package} ${package.aoePluginCatalog} ${expected} \
-          ${inputs.agent-of-empires}/plugins/featured.toml ${darwin} ${../scripts/aoe_featured_version.py} <<'PY'
+          ${inputs.agent-of-empires}/plugins/featured.toml ${darwin} ${../scripts/aoe_featured_version.py} \
+          ${../home-manager/modules/development/pins/aoe-plugins.json} <<'PY'
         import asyncio
         import http.client
         import json
@@ -372,8 +379,11 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         import tomllib
         from pathlib import Path
 
-        binary, catalog, expected_file, featured_file, platform, version_helper = sys.argv[1:]
-        version_key = runpy.run_path(version_helper)["version_key"]
+        binary, catalog, expected_file, featured_file, platform, version_helper, pins_file = sys.argv[1:]
+        version_utils = runpy.run_path(version_helper)
+        featured_version = version_utils["featured_version"]
+        held_pin_version = version_utils["held_pin_version"]
+        pins = json.loads(Path(pins_file).read_text())["plugins"]
         catalog = Path(catalog)
         expected = json.loads(Path(expected_file).read_text())
         featured = tomllib.loads(Path(featured_file).read_text())["plugins"]
@@ -382,10 +392,11 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         assert expected.keys() == featured.keys(), (expected.keys(), featured.keys())
         for plugin, metadata in expected.items():
             versions = featured[plugin]["versions"]
-            latest = max(versions, key=version_key)
+            pin = pins[plugin]
+            version = featured_version(versions, held_pin_version(plugin, pin))
             assert metadata == {
-                "version": latest,
-                "treeHash": versions[latest],
+                "version": version,
+                "treeHash": versions[version],
                 "source": featured[plugin]["source"],
             }, (plugin, metadata)
 

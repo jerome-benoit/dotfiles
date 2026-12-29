@@ -1,0 +1,228 @@
+# base: JustVugg/colibri 250de8cee0a18a2fb5c4fb6ce5cf5a0d8532b5ca after colibri-gpu-launch-defaults.patch
+# prerequisites: colibri-gpu-launch-defaults.patch
+# intent: preserve Qwen3.8 CPU-only launch and memory planning with --gpu none on Darwin.
+# removal: when Qwen3.8 honors --gpu none in Metal launch and planning.
+diff --git a/c/coli b/c/coli
+--- a/c/coli
++++ b/c/coli
+@@ -814,6 +814,9 @@
+         if gpu == "none":
+             env["COLI_CUDA"] = "0"
+             env["COLI_VULKAN"] = "0"   # a Vulkan build's device too: a saved COLI_VULKAN=1 kept it (#2127)
++            if arch == "qwen38" and sys.platform == "darwin":
++                env["COLI_METAL"] = "0"
++                explicit_env.add("COLI_METAL")
+             env.pop("CUDA_EXPERT_GB", None); env.pop("CUDA_DENSE", None)
+         elif vulkan:
+             vulkan_gpu_env(env, gpu)
+@@ -1119,12 +1122,13 @@
+     return sycl_binary(engine) and intel_max_cards_only()
+ 
+ def plan_env(a, env, base=None):
+-    """The environment build_plan prices with: base as it is (None: the process's own, as before; a caller that
+-    already gives build_plan an environment of its own passes it here) unless qwen38's SYCL defaults will leave the
+-    MTP head off (q38_sycl_hybrid_expected) and nobody set Q38_MTP -- then base with Q38_MTP=0, so the plan does not
+-    price a head the engine does not load. Nothing else changes, and nothing is written into this process's
+-    environment or the engine's (the engine takes 0 from its own table)."""
++    """Price Qwen3.8's actual KV precision and whether its SYCL default loads MTP.
++    Otherwise pass through base (None means build_plan uses the process environment)."""
+     priced = os.environ if base is None else base
++    if (sys.platform == "darwin" and getattr(a, "gpu", None) == "none"
++            and resolve_model(a.model).descriptor.id == "qwen38"):
++        # Metal defaults to float32 KV; an explicit CPU launch does not.
++        return dict(priced, COLI_METAL="0")
+     if (env.get("Q38_MTP") or "").strip() or (priced.get("Q38_MTP") or "").strip(): return base
+     return dict(priced, Q38_MTP="0") if q38_sycl_hybrid_expected(a, env) else base
+ 
+@@ -1362,7 +1366,10 @@
+         if not plan or plan_has_cache_slot(plan):
+             return ""
+         ram, ctx, devices, vram = resource_request(a, env)
+-        same = dict(policy=a.policy, kv_slots=requested_kv_slots(a, env), env=vulkan_plan_env(a, vulkan),
++        priced = vulkan_plan_env(a, vulkan)
++        if sys.platform == "darwin" and getattr(a, "gpu", None) == "none":
++            priced = plan_env(a, env, priced)
++        same = dict(policy=a.policy, kv_slots=requested_kv_slots(a, env), env=priced,
+                     available_memory=plan["memory"]["available_bytes"],
+                     available_disk=plan["tiers"]["disk"]["available_bytes"],
+                     gpus=[{k: v for k, v in d.items() if k not in ("reserve_bytes", "usable_bytes")}
+@@ -2090,8 +2097,12 @@
+         if ctx<1: raise ValueError("--ctx must be positive")
+         if ram<0: raise ValueError("--ram cannot be negative")
+         if vram<0: raise ValueError("--vram cannot be negative")
+-        # doctor.py plans from this process's environment and starts no engine: plan_env's one value goes there
+-        if plan_env(a,os.environ) is not None: os.environ.setdefault("Q38_MTP","0")
++        # doctor.py plans from this process's environment and starts no engine.
++        priced = plan_env(a, os.environ)
++        if priced is not None:
++            for key in ("COLI_METAL", "Q38_MTP"):
++                if key in priced and priced[key] != os.environ.get(key):
++                    os.environ[key] = priced[key]
+     except ValueError as error:
+         report={"schema_version":1,"status":"error","model":os.path.abspath(a.model) if a.model else None,
+                 "mode":"deep" if a.deep else "standard",
+diff --git a/c/openai_server.py b/c/openai_server.py
+--- a/c/openai_server.py
++++ b/c/openai_server.py
+@@ -8655,11 +8655,13 @@
+             kv_slots = max(1, int(settings.get("KV_SLOTS") or 1))
+         except (TypeError, ValueError):
+             kv_slots = 1
+-        slot_kw = {"kv_slots": kv_slots} if kv_slots > 1 else {}
++        plan_kw = {"kv_slots": kv_slots} if kv_slots > 1 else {}
++        if arch == "qwen38" and sys.platform == "darwin":
++            plan_kw["env"] = settings
+         try:
+             plan = build_plan(model, ram_gb=0 if ram == "auto" else float(ram),
+                               context=int(settings.get(limits.context_env, limits.default_context)),
+-                              gpu_indices=[], **slot_kw)
++                              gpu_indices=[], **plan_kw)
+             slots = plan["tiers"]["ram"]["cache_slots_per_layer"]
+         except (OSError, ValueError, KeyError, TypeError) as error:
+             if arch in ("deepseek_v41", "mimo"):
+diff --git a/c/tests/test_env_defaults.py b/c/tests/test_env_defaults.py
+--- a/c/tests/test_env_defaults.py
++++ b/c/tests/test_env_defaults.py
+@@ -42,6 +42,142 @@
+     return types.SimpleNamespace(**base)
+ 
+ 
++class AcceleratorLaunchOptionsTest(unittest.TestCase):
++    def test_qwen38_gpu_none_disables_metal(self):
++        with mock.patch.object(sys, "platform", "darwin"):
++            for metal in ({}, {"COLI_METAL": "1"}):
++                with self.subTest(metal=metal), \
++                     mock.patch.dict(os.environ, metal, clear=True):
++                    env = coli.env_for_engine(args(gpu="none"), "qwen38")
++                    self.assertEqual(env["COLI_METAL"], "0")
++            with mock.patch.dict(os.environ, {"COLI_METAL": "1"}, clear=True):
++                self.assertEqual(coli.env_for_engine(args(), "qwen38")["COLI_METAL"], "1")
++
++    def test_qwen38_gpu_none_fits_cpu_cache_on_darwin(self):
++        import autotune
++        import openai_server
++        import resource_plan as planner
++        from tests.test_resource_plan import ResourcePlanTest
++
++        fixture = ResourcePlanTest()
++        fixture.setUp()
++        self.addCleanup(fixture.tearDown)
++        fixture.write_qwen38()
++        launch = args(model=str(fixture.model), ctx=128, policy="balanced",
++                      auto_tier=True, no_tune_profile=True, gpu="none", json=True)
++        hardware = dict(gpus=[], physical_cpus=8, cpu_sockets=1, memory_nodes=1,
++                        available_disk=16 * planner.GB)
++
++        with mock.patch.dict(os.environ, {"COLI_METAL": "1"}, clear=True), \
++             mock.patch.object(sys, "platform", "darwin"), \
++             mock.patch.object(coli, "vulkan_binary", return_value=False), \
++             mock.patch.object(planner, "team_cpu_count", return_value=8):
++            real_plan = planner.build_plan
++
++            def used_bytes(metal):
++                result = real_plan(launch.model, context=launch.ctx, env={"COLI_METAL": metal},
++                                   available_memory=16 * planner.GB, **hardware)
++                ram = result["tiers"]["ram"]
++                return ram["dense_bytes"] + ram["runtime_bytes"]
++
++            # Leave room for CPU f16 KV but not the Metal f32 reservation.
++            available = round((used_bytes("0") + used_bytes("1")) / (2 * 0.88))
++
++            def plan(*a, **kw):
++                return real_plan(*a, available_memory=available, **hardware, **kw)
++
++            with mock.patch.object(planner, "build_plan", side_effect=plan):
++                output = io.StringIO()
++                with contextlib.redirect_stdout(output):
++                    coli.cmd_plan(launch)
++                ram = json.loads(output.getvalue())["tiers"]["ram"]
++                self.assertGreaterEqual(ram["cache_slots_per_layer"], 1)
++
++                base_env = coli.env_for_engine(launch, "qwen38")
++                self.assertEqual(int(base_env[coli._PLAN_CAP_ENV]), ram["cache_slots_per_layer"])
++
++                tune = types.SimpleNamespace(**vars(launch), tokens=4, timeout=1, min_gain=0,
++                                             prompt="one", rotate_prompt=["two"], repeats=2,
++                                             profile_dir=fixture.model)
++                with mock.patch.object(coli, "need_model"), \
++                     mock.patch.object(coli, "banner"), \
++                     mock.patch.object(openai_server, "tune_chat_prompt", side_effect=lambda _, text: text), \
++                     mock.patch.object(autotune, "run_tune",
++                                       return_value=({"accepted": False}, fixture.model)) as run, \
++                     contextlib.redirect_stdout(io.StringIO()):
++                    coli.cmd_tune(tune)
++                tuned_env, tuned_plan = run.call_args.args[2:4]
++                self.assertEqual(tuned_plan["tiers"]["ram"]["cache_slots_per_layer"],
++                                 ram["cache_slots_per_layer"])
++                self.assertEqual(tuned_env["COLI_METAL"], "0")
++
++                output = io.StringIO()
++                with contextlib.redirect_stdout(output):
++                    coli.cmd_plan(args(**{**vars(launch), "gpu": None}))
++                metal_ram = json.loads(output.getvalue())["tiers"]["ram"]
++                self.assertEqual(metal_ram["cache_slots_per_layer"], 0)
++                self.assertLess(ram["sequence_state_bytes"], metal_ram["sequence_state_bytes"])
++
++    def test_qwen38_gpu_none_sizes_implicit_serve_cap_on_darwin(self):
++        import openai_server
++        import resource_plan as planner
++        from tests.test_resource_plan import ResourcePlanTest
++
++        fixture = ResourcePlanTest()
++        fixture.setUp()
++        self.addCleanup(fixture.tearDown)
++        fixture.write_qwen38()
++        model = str(fixture.model)
++        hardware = dict(gpus=[], physical_cpus=8, cpu_sockets=1, memory_nodes=1,
++                        available_disk=16 * planner.GB)
++
++        with mock.patch.dict(os.environ, {"COLI_NO_OMP_TUNE": "1"}, clear=True), \
++             mock.patch.object(sys, "platform", "darwin"), \
++             mock.patch.object(coli, "launch_is_sycl", return_value=False):
++            real_plan = planner.build_plan
++            metal = real_plan(model, context=128, available_memory=16 * planner.GB, **hardware)
++            ram = metal["tiers"]["ram"]
++            slot_bytes = planner.analyze_model(model)["per_cap_bytes"]
++            available = round((ram["dense_bytes"] + ram["runtime_bytes"] + 3 * slot_bytes // 2) / 0.88)
++
++            def plan(*a, **kw):
++                return real_plan(*a, available_memory=available, **hardware, **kw)
++
++            with mock.patch.object(planner, "build_plan", side_effect=plan), \
++                 contextlib.redirect_stderr(io.StringIO()):
++                for gpu, expected in (("none", 2), (None, 1)):
++                    with self.subTest(gpu=gpu):
++                        launch = args(model=model, ctx=128, gpu=gpu, port=8080, cap=None,
++                                      auto_tier=False, no_tune_profile=True)
++                        env = coli._serve_engine_env(launch, "qwen38")
++                        cap = openai_server.cap_for_arch("qwen38", launch.cap, env, model=model)
++                        self.assertEqual(cap, expected)
++
++    def test_ergo_auto_tier_keeps_cuda_with_inherited_vulkan(self):
++        plan = {
++            "policy": {"name": "balanced"},
++            "cpu": {"physical_cores": 4},
++            "tiers": {
++                "ram": {"budget_bytes": 8_000_000_000},
++                "vram": {"budget_bytes": 4_000_000_000,
++                         "devices": [{"index": 2, "free_bytes": 4_000_000_000}]},
++            },
++        }
++        with mock.patch.dict(os.environ, {"COLI_VULKAN": "1"}, clear=True), \
++             mock.patch.object(coli, "cuda_binary", return_value=True), \
++             mock.patch.object(coli, "vulkan_binary", return_value=False):
++            env = coli.env_for_engine(args(auto_tier=True, no_tune_profile=True), "ergo", plan=plan)
++        self.assertEqual(env["COLI_CUDA"], "1")
++
++    def test_ergo_cpu_launch_accepts_inactive_cuda_device_list(self):
++        for saved in ({}, {"COLI_CUDA": "00"}):
++            with self.subTest(saved=saved), \
++                 mock.patch.dict(os.environ, {"COLI_GPUS": "1,2", **saved}, clear=True), \
++                 mock.patch.object(coli, "cuda_binary", return_value=True):
++                env = coli.env_for_engine(args(), "ergo")
++                self.assertFalse(coli.env_flag_on(env, "COLI_CUDA"))
++
++
+ class V4ExpertSlotsTest(unittest.TestCase):
+     """DeepSeek V4 keeps its cache sizing for both checkpoint formats."""
+ 

@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 95e707d1a2d73f8624480957e192a7bdb4cb6e5b
+# base: NousResearch/hermes-agent 17208a11b08b4384fb31b3b427b75d8b66556cff
 # prerequisites: none
 # intent: preserve keep-alive admission, credential attribution and cache timing across retries; bound video replay and retire oversized clips.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/165389 proposes the admission fix, not the credential attribution, timing or video replay changes.
@@ -121,7 +121,7 @@ index 6f15872cb41cd1e8acaa98dc1d26d0364a24754b..6a78d478adabbf8d919ceae6c6a2241a
      def _reapply_route_client_config(self, *, route_changed: bool) -> None:
          """Recompute route-derived client kwargs (TLS material, default headers) for ``self.base_url``.
 diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.py
-index 285e1d8ff254291276e0fb10def6bf38195f8dc6..153500a7eec3e2697fbb8a065788b13baeeb66f9 100644
+index 697dbd8cb674ddea4fde2f01e10e3dfe71426040..c66172e7c5eb9667179ad65d7fa60f708f517728 100644
 --- a/agent/credential_auth_recovery.py
 +++ b/agent/credential_auth_recovery.py
 @@ -30,6 +30,7 @@ _MAX_AUTH_REFRESH_ATTEMPTS = 2
@@ -132,8 +132,8 @@ index 285e1d8ff254291276e0fb10def6bf38195f8dc6..153500a7eec3e2697fbb8a065788b13b
  # A 401 this long after the episode's last one starts a new episode (one more refresh allowed):
  # hour-long turns must still recover from a key revoked later in the same turn.
  _EPISODE_IDLE_S = 120.0
-@@ -52,7 +53,54 @@ def key_was_judged(classified: Any) -> bool:
-     return classified.reason is not FailoverReason.timeout
+@@ -60,7 +61,54 @@ _NOT_A_CREDENTIAL_VERDICT = frozenset({
+ })
  
  
 -def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code: Optional[int]) -> AuthRefresh:
@@ -188,7 +188,7 @@ index 285e1d8ff254291276e0fb10def6bf38195f8dc6..153500a7eec3e2697fbb8a065788b13b
      """Per-provider one-shot credential refresh on a 401 (codex/xai, vertex, nous, a profile's
      ``refresh_runtime_credentials``, anthropic) and xAI's stale-token 403. ``retry`` is the attempt's
      ``TurnRetryState``: each provider's guard fires once per attempt. Runs under the agent's
-@@ -63,6 +111,10 @@ def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code:
+@@ -71,6 +119,10 @@ def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code:
      if status_code != 401 and not _is_xai_bad_credentials_403(agent.provider, status_code, api_error):
          return AuthRefresh(False)
      with credential_refresh_lock(agent):
@@ -200,10 +200,10 @@ index 285e1d8ff254291276e0fb10def6bf38195f8dc6..153500a7eec3e2697fbb8a065788b13b
  
  
 diff --git a/agent/image_replay.py b/agent/image_replay.py
-index 66859ab6e492d44348dd71168750c71d14aef86f..04d5498c0e48205b855b283d3f2dd800d448c4c7 100644
+index c8b8bd7146c4410267131ae504c3488e6a923c32..2bb14e71fa5ac285071f5e4dc80d75bf75b5b65b 100644
 --- a/agent/image_replay.py
 +++ b/agent/image_replay.py
-@@ -159,8 +159,20 @@ def native_image_handles(content: list) -> list[tuple[int, int, str]]:
+@@ -169,8 +169,20 @@ def native_image_handles(content: list) -> list[tuple[int, int, str]]:
      return [hint for hint, present in zip(hints, slots) if present]
  
  
@@ -226,7 +226,7 @@ index 66859ab6e492d44348dd71168750c71d14aef86f..04d5498c0e48205b855b283d3f2dd800
      for row in messages:
          if row.get('role') != 'user':
              continue
-@@ -173,7 +185,7 @@ def shorten_attachment_notes(messages: list[dict[str, Any]]) -> None:
+@@ -183,7 +195,7 @@ def shorten_attachment_notes(messages: list[dict[str, Any]]) -> None:
              # As in replay, don't treat a pasted handle as an attachment without its media part.
              paired = {i: start for i, start, _ in reversed(native_image_handles(content))}
              row['content'] = [
@@ -235,7 +235,7 @@ index 66859ab6e492d44348dd71168750c71d14aef86f..04d5498c0e48205b855b283d3f2dd800
                  if isinstance(part, dict) and isinstance(part.get('text'), str) else part for i, part in enumerate(content)
              ]
  
-@@ -193,13 +205,22 @@ def resolve_replay_recent_images(cfg: dict) -> int:
+@@ -238,13 +250,22 @@ def resolve_replay_recent_images(cfg: dict) -> int:
  
  def _saved_videos(lines: list[str]) -> list[tuple[int, int, str]]:
      """``(start, end, path)`` of each saved video in *lines*: its label and every marker that belongs to it."""
@@ -261,7 +261,7 @@ index 66859ab6e492d44348dd71168750c71d14aef86f..04d5498c0e48205b855b283d3f2dd800
      return found
  
  
-@@ -479,6 +500,7 @@ def replay_newest_clips(agent: Any, api_messages: list[dict[str, Any]]) -> None:
+@@ -537,6 +558,7 @@ def replay_newest_clips(agent: Any, api_messages: list[dict[str, Any]]) -> None:
      attached = _attached_in_chat(agent, held)
      too_large = held.setdefault("too_large", set())
      earlier, held["parts"] = held.get("parts", {}), {}
@@ -269,7 +269,7 @@ index 66859ab6e492d44348dd71168750c71d14aef86f..04d5498c0e48205b855b283d3f2dd800
      newest = True
      for msg in reversed(users):
          text = _row_text(msg.get("content"))
-@@ -514,9 +536,12 @@ def recover_replay_too_large(agent: Any, status_code: Any, api_messages: Any) ->
+@@ -572,9 +594,12 @@ def recover_replay_too_large(agent: Any, status_code: Any, api_messages: Any) ->
          hint = video or _AUDIO_HINT_RE.fullmatch(saved)
          if not parts or not hint:
              continue
@@ -283,7 +283,7 @@ index 66859ab6e492d44348dd71168750c71d14aef86f..04d5498c0e48205b855b283d3f2dd800
              if at is not None:
                  note = (video_marker if video else audio_marker)(_NOT_VISIBLE, hint["path"])
                  msg["content"] = [*content[:at], note, *content[at + len(parts):]]
-@@ -527,13 +552,16 @@ def recover_replay_too_large(agent: Any, status_code: Any, api_messages: Any) ->
+@@ -585,13 +610,16 @@ def recover_replay_too_large(agent: Any, status_code: Any, api_messages: Any) ->
      return dropped
  
  
@@ -612,22 +612,22 @@ index adb6cef66d5db34165ce6a086386bdc1782e0797..5abe0826f11ed7ffad2f85c3d21e3091
          kwargs = dict(run.api_kwargs)
          kwargs.pop("stream", None)
 diff --git a/agent/relay_llm.py b/agent/relay_llm.py
-index 51f0532dbf827aaa2032e1c6fdf12b5bd010c89b..0eb4d496a1d2cb462e037bf255f357b71339c5de 100644
+index d68c75706d1050908abdaf89ba8d8a487352ac40..0765202de10b60147f282e012947ab112db10678 100644
 --- a/agent/relay_llm.py
 +++ b/agent/relay_llm.py
-@@ -364,8 +364,10 @@ class ManagedLlmStream(Iterator[Any]):
+@@ -436,8 +436,10 @@ class ManagedLlmStream(Iterator[Any]):
          """Relay's provider callback: run the factory and yield JSON-encoded chunks."""
          run_callback = partial(attempt.run_callback, scope_stack=attempt.callback_stack())
-         raw_stream = None
+         reader = None
 +        provider_kwargs = None
          try:
 -            raw_stream = run_callback(self._stream_factory, attempt.provider_request(next_request))
 +            provider_kwargs = attempt.provider_request(next_request)
 +            raw_stream = run_callback(self._stream_factory, provider_kwargs)
+             close = getattr(raw_stream, "close", None)
+             reader = _ProviderReader(raw_stream, partial(run_callback, close) if callable(close) else None)
              predicate = self._completed_response_predicate
-             if predicate is not None and run_callback(predicate, raw_stream):
-                 self.final_response = raw_stream
-@@ -388,6 +390,14 @@ class ManagedLlmStream(Iterator[Any]):
+@@ -463,6 +465,14 @@ class ManagedLlmStream(Iterator[Any]):
                  yield encoded_chunk
              self._provider_completed = True
          except BaseException as exc:
@@ -698,10 +698,10 @@ index 5c0a42324f5be097c9267da7c6bb61647f94e5fe..767896bd53aba89a6f0808c829e18180
          with _bracket:
              if _model_request_active is not None:
 diff --git a/agent/turn_api_error.py b/agent/turn_api_error.py
-index 5b8be2dc31063e831374b26813d89ba6c91cb7a0..5efd5b24a27f1b29b861e2046521145e99c92eeb 100644
+index af1fbf350ec59d22f22f6a50bdf43d18a1ef51f8..748711ee53d287eb3a160a5274222f28ecddccd2 100644
 --- a/agent/turn_api_error.py
 +++ b/agent/turn_api_error.py
-@@ -157,6 +157,7 @@ def handle_api_error(
+@@ -175,6 +175,7 @@ def handle_api_error(
      _recovered, recovered_with_pool = recover_after_classification(
          agent, api_error, classified, _retry, status_code=status_code, error_context=error_context,
          messages=messages, api_messages=api_messages,
@@ -710,7 +710,7 @@ index 5b8be2dc31063e831374b26813d89ba6c91cb7a0..5efd5b24a27f1b29b861e2046521145e
      if _recovered:
          return _verdict("continue")
 diff --git a/agent/turn_recovery.py b/agent/turn_recovery.py
-index d19f9b9143b1a18149998bb8c13b21112fbe06f7..cbd090a3b0d95bbd19dbbd49d452bfbb1c75ea8b 100644
+index c1c43bedd746952598bd1f73e083581b919fa25c..6190633f2c8df0b1a8d3b465ddfed9abd3973937 100644
 --- a/agent/turn_recovery.py
 +++ b/agent/turn_recovery.py
 @@ -14,6 +14,7 @@ import locale
@@ -721,7 +721,7 @@ index d19f9b9143b1a18149998bb8c13b21112fbe06f7..cbd090a3b0d95bbd19dbbd49d452bfbb
  from dataclasses import dataclass
  from typing import Any, Dict, List, Optional, Tuple
  
-@@ -21,7 +22,7 @@ from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STA
+@@ -21,7 +22,7 @@ from agent.compaction.conversation_compression import COMPRESSION_RETRY_CONTEXT_
  from agent.audio_eviction_policy import recover_audio_too_large
  from agent.image_replay import recover_replay_too_large
  from agent.native_video import recover_video_refused
@@ -729,8 +729,8 @@ index d19f9b9143b1a18149998bb8c13b21112fbe06f7..cbd090a3b0d95bbd19dbbd49d452bfbb
 +from agent.credential_auth_recovery import key_was_judged, refresh_after_401, replay_replaced_nous_bearer
  from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
  from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
- from agent.compaction.native_compaction import is_native_compaction_rejection, native_compaction_enabled
-@@ -412,11 +413,12 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
+ from agent.compaction.modes.native import is_native_compaction_rejection, native_compaction_enabled
+@@ -421,11 +422,12 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
  
  
  def _refresh_credentials_after_401(
@@ -745,7 +745,7 @@ index d19f9b9143b1a18149998bb8c13b21112fbe06f7..cbd090a3b0d95bbd19dbbd49d452bfbb
      for kind, text in outcome.notes:
          _AUTH_REFRESH_NOTES[kind](agent, api_error, text)
      return outcome.refreshed
-@@ -708,13 +710,15 @@ def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bo
+@@ -714,13 +716,15 @@ def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bo
  def recover_after_classification(
      agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *,
      status_code: Optional[int], error_context: Any, messages: list[dict[str, Any]],
@@ -765,7 +765,7 @@ index d19f9b9143b1a18149998bb8c13b21112fbe06f7..cbd090a3b0d95bbd19dbbd49d452bfbb
      format-recovery strips.
      Returns ``(retry_now, recovered_with_pool)``; the latter feeds the Nous rate-limit guard."""
      from agent.conversation_loop import _is_nous_inference_route
-@@ -752,10 +756,18 @@ def recover_after_classification(
+@@ -758,10 +762,18 @@ def recover_after_classification(
              _vlines(agent, "🔐 Nous paid access verified — refreshed runtime credentials and retrying request...")
              return True, False
  
@@ -787,7 +787,7 @@ index d19f9b9143b1a18149998bb8c13b21112fbe06f7..cbd090a3b0d95bbd19dbbd49d452bfbb
      if recovered_with_pool:
          return True, recovered_with_pool
  
-@@ -821,7 +833,9 @@ def recover_after_classification(
+@@ -827,7 +839,9 @@ def recover_after_classification(
              _vlines(agent, "🔕 OAuth subscription doesn't support the 1M-context beta — disabled for this session and retrying...")
              return True, recovered_with_pool
  
@@ -799,10 +799,10 @@ index d19f9b9143b1a18149998bb8c13b21112fbe06f7..cbd090a3b0d95bbd19dbbd49d452bfbb
  
      if _recover_format_errors(agent, api_error, classified, _retry, messages, api_messages):
 diff --git a/agent/turn_request_assembly.py b/agent/turn_request_assembly.py
-index 18df2ce4d16157251a6c9368cfccfb5680375abd..dca41afd958fc145e12eb8530b0c21eae5da9c1e 100644
+index e9797a6f2ea3b05d870ac572b987c42a8bf52ba0..5c6f4bcac8b06ecadd25a446ae9daffbec1a9934 100644
 --- a/agent/turn_request_assembly.py
 +++ b/agent/turn_request_assembly.py
-@@ -165,7 +165,7 @@ def assemble_api_request(
+@@ -166,7 +166,7 @@ def assemble_api_request(
          logger.debug("sanitizer heal notice delivery failed", exc_info=True)
  
      # Pair each turn's own hints and media before merging destroys its part boundaries.

@@ -16,9 +16,14 @@ Its `plugins/featured.toml` also controls the version and tree hash selected
 for each package-managed plugin. `scripts/refresh-aoe-plugins.py` compares the
 previous and selected AoE revisions and updates `pins/aoe-plugins.json` only for
 sources that match the selected attestations and support the selected AoE
-version and plugin API. The refresher accepts explicit stable `>=` and `<`
-bounds; other compatibility ranges require manual review. Renovate lock
-updates call it through `scripts/fix-nix-hashes.sh`. For a manual refresh, run
+version and plugin API. A plugin pin with `"hold": true` retains its version
+only while the new featured index still attests it and the new host supports
+its manifest. To lift a hold, review the release and its capabilities, remove
+`hold`, and run a manual `--update` in the same change. Pass the current AoE
+revision for both arguments if the lock is unchanged. The refresher accepts
+explicit stable `>=` and `<` bounds; other compatibility ranges require manual
+review. Renovate lock updates call it through `scripts/fix-nix-hashes.sh` when
+the AoE revision changes. For a manual refresh, run
 `nix shell --impure --file scripts/aoe-refresh-python.nix --command python3 -B scripts/refresh-aoe-plugins.py`
 from the repository root. Pass `--check` or `--update`, the previous and
 selected revisions, and the pin file. Review catalog membership or packaging
@@ -112,9 +117,10 @@ settings modes is local policy; upstream applies 0600 instead.
 
 ### Colibri
 
-After updating the Colibri source, use `checks/gpu.nix` to verify the CPU,
-CUDA, and Metal install plans. Check that `CUDA_GLIBC_MATH_COMPAT=0` keeps
-the upstream compatibility header out of the CUDA commands.
+After updating the Colibri source, use `checks/gpu.nix` to verify the install
+plans. Check that `CUDA_GLIBC_MATH_COMPAT=0` excludes the upstream compatibility
+header. Only `cuda_fp4.cu` uses the selected Blackwell-specific SASS targets.
+Other CUDA files keep the selected CUDA targets, without `-arch=native`.
 
 Before retiring `colibri-openmp-cgroup-quota.patch`, run the unpatched
 `test_omp_tune` with OpenMP enabled, `/sys/devices/system/cpu` masked, and more
@@ -125,14 +131,17 @@ than one logical CPU available. Verify that both cases run:
 - The default sizing case keeps its expected team size under a finite ambient
   quota below that size. Verify the test uses its own unlimited fixture or
   otherwise isolates this assertion from the ambient quota.
+- An injected failure to set either fixture environment variable makes the
+  test fail rather than use the ambient quota.
 
-A passing exit alone does not prove either condition.
+A passing exit alone does not establish fixture coverage.
 
-Before retiring `colibri-gpu-launch-defaults.patch`, remove only the superseded
-hunks in `c/coli` and `c/coli_env.h`. Keep the test hunks and confirm that the C
-registry regression and all five `cuda_defaults_follow` cases run and pass on
-the selected pin. When equivalent upstream tests land, update the check
-selector and verify that the replacement cases run before removing local tests.
+Before retiring `colibri-gpu-launch-defaults.patch`, remove only the launcher
+hunks the selected source replaces. Verify that auto-tier clears stale V4
+settings, V4 cache sizing follows the selected engine, and OpenMP sizing
+does not assume unverified hardware. Keep the C registry, `cuda_defaults_follow`
+and `V4ExpertSlotsTest` regressions until the selected check runs equivalent
+upstream tests.
 
 ### Hermes local terminal
 
@@ -187,9 +196,12 @@ gateway cases. A source-only import or a patched test copy is not a substitute.
 
 The OpenCode flake supplies the dependency hashes. Compare workspace manifests,
 root catalogs, lock entries, the recipe, normalizers and Bun after updating
-OpenCode or Nixpkgs. If these inputs drift, compare the measured hashes for the
-local `x86_64-linux` and `aarch64-darwin` profiles with upstream. Record the source
-and toolchain separately from the selected pins when reusing a verified result.
+OpenCode or Nixpkgs. A revision-scoped override stops applying when the OpenCode
+pin changes, even if those inputs do not drift. Verify effective hashes for
+both local profiles (`x86_64-linux` and `aarch64-darwin`) before changing that
+pin while an override exists, or whenever dependency inputs drift. Reuse a
+measured hash only after checking that the dependency inputs and toolchain
+match; record the measured source and toolchain separately from the new pin.
 Record dependency-output hash checks separately from CLI builds and ARM-targeted
 `--cpu`/`--os` calculations separately from native builds. Do not carry forward
 verification claims from an older source. Keep hash-only checks serial with

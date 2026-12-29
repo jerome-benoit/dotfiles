@@ -60,6 +60,20 @@ let
       hostCxx = "${cudaPackages.backendStdenv.cc}/bin/g++";
       cudaProfilerApi = cudaPackages.cuda_profiler_api;
       libcublas = cudaPackages.libcublas;
+      # Blackwell's FP4 translation unit needs architecture-specific SASS.
+      fp4Arches =
+        lib.filter
+          (
+            arch:
+            lib.any (target: builtins.match "sm_${arch}[af]?" target != null) cudaPackages.flags.realArches
+          )
+          [
+            "120"
+            "121"
+          ];
+      fp4Gencode = lib.concatMapStringsSep " " (
+        arch: "-gencode arch=compute_${arch}a,code=sm_${arch}a"
+      ) fp4Arches;
       # CUDA=1 resolves cudart, cuda_profiler_api.h, cuBLAS, and cuBLASLt through CUDA_HOME.
       cudaHome = pkgs.symlinkJoin {
         name = "colibri-cuda-home";
@@ -90,6 +104,7 @@ let
         "ARCH=${archBaseline} CUDA=1 CUDA_GLIBC_MATH_COMPAT=0 CUDA_HOME=${cudaHome} NVCC=${cudaNvcc}/bin/nvcc"
         + " ${lib.escapeShellArg "CUDA_GENCODE=${cudaPackages.flags.gencodeString}"}"
         + " ${lib.escapeShellArg "V4_CUDA_GENCODE=${cudaPackages.flags.gencodeString}"}"
+        + " ${lib.escapeShellArg "CUDA_FP4_GENCODE=${fp4Gencode}"}"
         + lib.optionalString (cudaPackages.cudaOlder "12.8") " NO_TC=1";
       installShaders = false;
       rpathExtra = "";
@@ -173,37 +188,32 @@ let
     else
       cpuBuild;
 
+  makeArgs = "CUDA_ARCH=explicit ${build.makeArgs}";
+
   colibriEngines = pkgs.stdenv.mkDerivation (finalAttrs: {
     pname = "colibri-engines";
     version = config.modules.core.lib.mkUnstableVersionWithBase colibriVersion inputs.colibri;
     inherit src;
 
     patches = [
-      # Workaround: tier defaults precede backend selection and strict V4 validation rejects launcher settings.
-      # Remove when upstream selects the backend first, preserves profile precedence and tier opt-outs,
-      # owns V4 cache sizing, and accepts the V4 launcher environment in strict mode.
+      # Workaround: CUDA selection does not prove placement. Keep cache and team
+      # sizing in the engine, and omit V4's inapplicable auto-tier settings.
       ../../../patches/colibri-gpu-launch-defaults.patch
+      # Workaround: keep Qwen3.8's launch and memory plan CPU-only with --gpu none.
+      ../../../patches/colibri-gpu-launch-options.patch
+      # Workaround: NemoChonk's signed-byte dot product needs a fallback on sm_60.
+      ../../../patches/colibri-nemochonk-sm60.patch
       # Workaround: the DeepSeek V4 sub-Makefile does not expand a HIP_ARCH list nor
       # inherit the parent's rocWMMA exclusion.
       # Remove when Makefile.deepseek-v4 does both itself.
       ../../../patches/colibri-deepseek-v4-hip-arch.patch
-      # Workaround: the HIP compatibility header lacks the pointer attribute API used by cu_xb.cu.
-      # Remove when the selected source builds cu_xb.o with HIP without this patch.
-      ../../../patches/colibri-hip-pointer-attributes.patch
-      # Workaround: the HIP Makefile omits Inkling's GPU objects and compiles its kernel with nvcc.
-      # Remove when the HIP install recipe compiles and links Inkling's GPU backend.
-      ../../../patches/colibri-hip-ink-objects.patch
-      # Workaround: Inkling's GPU kernel bypasses the shared HIP compatibility header.
-      # Remove when the selected source compiles backend_cuda_ink.o with hipcc without this patch.
-      ../../../patches/colibri-hip-ink-kernel.patch
     ]
     ++ lib.optionals (pkgs.stdenv.hostPlatform.isLinux && finalAttrs.doCheck) [
-      # Workaround: upstream OpenMP sizing tests depend on the host CPU quota.
-      # Remove when upstream isolates the quota and fails on fixture setup errors.
+      # Workaround: the synthetic OpenMP quota fixture ignores setenv failures.
       ../../../patches/colibri-openmp-cgroup-quota.patch
     ];
 
-    passthru = { inherit (build) makeArgs; };
+    passthru = { inherit makeArgs; };
 
     nativeBuildInputs = build.extraNativeBuildInputs;
     nativeCheckInputs = [ pkgs.buildPackages.python3Minimal ];
@@ -216,7 +226,7 @@ let
     buildPhase = ''
       runHook preBuild
       ${build.preMake}
-      make -C c install ${build.makeArgs} DESTDIR=$out PREFIX= BINDIR=/bin LIBEXECDIR=/lib/colibri
+      make -C c install ${makeArgs} DESTDIR=$out PREFIX= BINDIR=/bin LIBEXECDIR=/lib/colibri
       ${lib.optionalString build.installShaders ''
         mkdir -p "$out/lib/colibri/shaders"
         cp c/shaders/*.spv "$out/lib/colibri/shaders/"
@@ -229,8 +239,10 @@ let
     doCheck = pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isx86_64;
     checkPhase = ''
       runHook preCheck
-      make -C c test-c ARCH=${archBaseline}
-      python3 -m unittest discover -s c/tests -p test_v4_cli.py -k cuda_defaults_follow
+      make -C c test-c ARCH=${archBaseline} CUDA_ARCH=explicit
+      python3 -m unittest discover -s c/tests -p test_v4_cli.py -v -k cuda_defaults_follow
+      python3 -m unittest discover -s c/tests -p test_env_defaults.py -v \
+        -k V4ExpertSlotsTest -k AcceleratorLaunchOptionsTest
       runHook postCheck
     '';
 
@@ -276,7 +288,8 @@ let
       runHook preInstallCheck
       export PYTHONDONTWRITEBYTECODE=1
       for engine in colibri glm53 inkling kimi_k3 olmoe qwen36 qwen38 \
-        deepseek_v41 mimo qwenimage laya gliner_decide colibri-tui; do
+        deepseek_v41 hy4_flash ergo mimo nemochonk qwenimage laya \
+        gliner_decide qwen3_asr colibri-tui; do
         test -x "$out/lib/colibri/$engine"
       done
       test -f "$out/lib/colibri/tools/iq3xxs_grid.json"

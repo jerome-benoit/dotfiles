@@ -225,12 +225,10 @@
           ) input.packages;
         };
 
-      opencodeInput = withUnzipPkgs inputs.opencode;
-
       packageInputs = inputs // {
         agent-of-empires = withUnzipPkgs inputs.agent-of-empires;
         hermes-agent = withUnzipPkgs inputs.hermes-agent;
-        opencode = opencodeInput;
+        opencode = withUnzipPkgs inputs.opencode;
         openspec = withPackageOverlay inputs.openspec "openspec";
         pi = withPackageOverlay inputs.pi "pi";
         qmd = withUnzipPkgs inputs.qmd;
