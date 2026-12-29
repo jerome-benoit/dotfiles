@@ -521,7 +521,7 @@ index 8a51f7912757b9b304f4cbff95b10c6dbc0ee97f..050d44e2100dd24178a0b5998cfa0875
          return agent_of_empires::process::exec_frozen_environment();
      }
 diff --git a/src/plugin/agent_integration.rs b/src/plugin/agent_integration.rs
-index 993fe02de1980df432e443467812259d72658cc4..c6cfa1eec9d9a53fc53c0d7d477bba3ccba4a22e 100644
+index 993fe02de1980df432e443467812259d72658cc4..fb83be7e55bca962801ba8c1d1573d6eefd754b8 100644
 --- a/src/plugin/agent_integration.rs
 +++ b/src/plugin/agent_integration.rs
 @@ -28,7 +28,14 @@ fn provider<'a>(
@@ -1265,7 +1265,7 @@ index 993fe02de1980df432e443467812259d72658cc4..c6cfa1eec9d9a53fc53c0d7d477bba3c
      fn pane_rule_plugins(declarations: &[(&str, &str)]) -> Vec<super::super::LoadedPlugin> {
          declarations
              .iter()
-@@ -5882,6 +6231,316 @@ api_version = 36
+@@ -5882,6 +6231,333 @@ api_version = 36
          }
      }
  
@@ -1322,6 +1322,17 @@ index 993fe02de1980df432e443467812259d72658cc4..c6cfa1eec9d9a53fc53c0d7d477bba3c
 +        explicit.command = "omp --model anthropic/claude-sonnet-4-6".into();
 +        explicit.status = Status::Running;
 +
++        let mut implicit = Instance::new("omp-implicit-status", "/tmp");
++        implicit.tool = "omp".into();
++        implicit.status = Status::Running;
++        let title = "π / Task";
++        let implicit_status = |instance: &Instance, native_foreground: bool| {
++            let plan = plan_for(instance);
++            let observation =
++                plan.observe(instance, title, None, |native| native && native_foreground);
++            plan.detect("$ ", &observation).status
++        };
++
 +        {
 +            let _registry =
 +                super::super::install_test_registry(plugins(ValidationState::NixFeatured));
@@ -1337,12 +1348,17 @@ index 993fe02de1980df432e443467812259d72658cc4..c6cfa1eec9d9a53fc53c0d7d477bba3c
 +            assert_eq!(owned_status(&explicit, false), None);
 +            let plan = plan_for(&explicit);
 +            assert!(!plan.is_owned(), "status fallback must not confer launch ownership");
-+            let title = "π / Task";
 +            let owned = plan.observe(&explicit, title, None, |_| true);
 +            let unowned = plan.observe(&explicit, title, None, |_| false);
 +            assert_eq!(plan.detect("$ ", &owned).status, Some(Status::Running));
 +            assert_eq!(plan.detect("$ ", &unowned).status, Some(Status::Idle));
 +            assert_ne!(plan.observation_key(&owned), plan.observation_key(&unowned));
++
++            assert_eq!(implicit_status(&implicit, true), Some(Status::Running));
++            assert_eq!(implicit_status(&implicit, false), Some(Status::Idle));
++            implicit.launch_executable = Some(temp.path().join("other"));
++            assert_eq!(implicit_status(&implicit, true), Some(Status::Idle));
++            implicit.launch_executable = None;
 +
 +            let native_command = std::mem::take(&mut explicit.command);
 +            for command in ["other omp", "unknown-lhs=1 omp"] {
@@ -1383,6 +1399,7 @@ index 993fe02de1980df432e443467812259d72658cc4..c6cfa1eec9d9a53fc53c0d7d477bba3c
 +            "the manually installed OMP plugin still reads its declared pane rules"
 +        );
 +        assert_eq!(pane_status(&explicit, "$ ", "π / Task", true), Some(Status::Idle));
++        assert_eq!(implicit_status(&implicit, true), Some(Status::Idle));
 +    }
 +
 +    #[test]
@@ -12851,7 +12868,7 @@ index 6009bc3ff0c08e83810dc55b719f3fe04602a501..4a399b76b66a96a9097cc5caf2cd2635
      fn socket_from_config_name_accepts_bare_names_only() {
          let named = |n: &str| Some(TmuxSocket::Name(n.to_string()));
 diff --git a/src/tmux/status_detection.rs b/src/tmux/status_detection.rs
-index 7048930fa4969c97030c8d896448749453fea89e..9270112b65a0105811a4b4984a11c796637dae47 100644
+index 7048930fa4969c97030c8d896448749453fea89e..3e7bfba3cdbfe058d6e3e539e033c8f86f3638ae 100644
 --- a/src/tmux/status_detection.rs
 +++ b/src/tmux/status_detection.rs
 @@ -157,6 +157,20 @@ pub fn detector_applies(profile: &str, agent: &str) -> bool {
@@ -12895,7 +12912,7 @@ index 7048930fa4969c97030c8d896448749453fea89e..9270112b65a0105811a4b4984a11c796
          })
      }
  
-@@ -202,14 +222,25 @@ impl<'a> DetectionPlan<'a> {
+@@ -202,14 +222,24 @@ impl<'a> DetectionPlan<'a> {
      ) -> Option<Self> {
          let mut plan = Self::for_manifest(profile, rules_tool, agent)?;
          if plan.detector.is_some() {
@@ -12913,7 +12930,6 @@ index 7048930fa4969c97030c8d896448749453fea89e..9270112b65a0105811a4b4984a11c796
 +                plan.owned_omp = agent == "omp" && owner == "agent-of-empires.omp";
 +            } else if agent == "omp"
 +                && instance.tool == "omp"
-+                && !instance.command.is_empty()
 +                && instance.launch_declaration.is_none()
 +                && !instance.is_sandboxed()
 +            {
@@ -12924,7 +12940,7 @@ index 7048930fa4969c97030c8d896448749453fea89e..9270112b65a0105811a4b4984a11c796
              }
          }
          Some(plan)
-@@ -233,10 +264,29 @@ impl<'a> DetectionPlan<'a> {
+@@ -233,10 +263,29 @@ impl<'a> DetectionPlan<'a> {
      }
  
      pub fn capture_policy(&self) -> CapturePolicy {
@@ -12956,7 +12972,7 @@ index 7048930fa4969c97030c8d896448749453fea89e..9270112b65a0105811a4b4984a11c796
      }
  
      /// Hook ages at which a manifest rule's verdict can change without a hook write.
-@@ -263,7 +313,7 @@ impl<'a> DetectionPlan<'a> {
+@@ -263,7 +312,7 @@ impl<'a> DetectionPlan<'a> {
      /// For an owned plan, what core's detector reads from the `visible` rows for an input check:
      /// a dialog it reads as waiting whatever the declared status or observation, or, when the
      /// declared read is `idle`, its prompt-box or title rule under the captured `observation`
@@ -12965,7 +12981,7 @@ index 7048930fa4969c97030c8d896448749453fea89e..9270112b65a0105811a4b4984a11c796
      pub fn owned_input_read(
          &self,
          visible: &str,
-@@ -284,14 +334,25 @@ impl<'a> DetectionPlan<'a> {
+@@ -284,14 +333,25 @@ impl<'a> DetectionPlan<'a> {
          if !idle {
              return None;
          }
@@ -12993,7 +13009,7 @@ index 7048930fa4969c97030c8d896448749453fea89e..9270112b65a0105811a4b4984a11c796
      }
  
      /// `clean` is the original ANSI-stripped capture, before any surface masking.
-@@ -315,26 +376,30 @@ impl<'a> DetectionPlan<'a> {
+@@ -315,26 +375,30 @@ impl<'a> DetectionPlan<'a> {
                  ..Detection::idle_by_default()
              },
              |detector| {
