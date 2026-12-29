@@ -125,6 +125,19 @@ class PinRefreshTests(unittest.TestCase):
         self.assertEqual(self.invoke("--update", candidates=(NEW,))[0], 0)
         self.assertEqual(json.loads(self.pins.read_bytes())["plugins"][PLUGIN]["rev"], NEW)
 
+    def test_hold_requires_a_boolean_without_writing(self):
+        for hold in ("false", 1, None):
+            pins = json.loads(self.original)
+            pins["plugins"][PLUGIN]["hold"] = hold
+            invalid = json.dumps(pins).encode()
+            self.pins.write_bytes(invalid)
+            for mode in ("--check", "--update"):
+                with self.subTest(hold=hold, mode=mode):
+                    status, message = self.invoke(mode)
+                    self.assertEqual(status, 1)
+                    self.assertIn(f"{PLUGIN}: hold must be a boolean", message)
+                    self.assertEqual(self.pins.read_bytes(), invalid)
+
     def test_hold_rejects_removed_or_changed_attestation_without_writing(self):
         pins = json.loads(self.original)
         pins["plugins"][PLUGIN]["hold"] = True

@@ -206,6 +206,8 @@ let
             delivery_rechecks_login_and_generation_after_the_recipient_snapshot \
             a_new_pid_is_not_published_if_the_old_address_cannot_be_removed \
             queued_session_wakes_keep_their_order_across_a_status_clear \
+            a_wakeup_outlives_the_clear_of_the_status_notification_it_replaces \
+            a_trashed_session_takes_its_notifications_along \
             deferred_session_pushes_keep_source_order_after_reservation_failure \
             session_push_sequence_survives_restart_after_clock_rollback \
             session_push_sequence_preserves_pending_order_after_cold_and_rollover_failures \
@@ -374,7 +376,9 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         from pathlib import Path
 
         binary, catalog, expected_file, featured_file, platform, version_helper, pins_file = sys.argv[1:]
-        featured_version = runpy.run_path(version_helper)["featured_version"]
+        version_utils = runpy.run_path(version_helper)
+        featured_version = version_utils["featured_version"]
+        held_pin_version = version_utils["held_pin_version"]
         pins = json.loads(Path(pins_file).read_text())["plugins"]
         catalog = Path(catalog)
         expected = json.loads(Path(expected_file).read_text())
@@ -385,7 +389,7 @@ assert empty.aoeUnwrapped.drvPath == (configure { }).aoeUnwrapped.drvPath;
         for plugin, metadata in expected.items():
             versions = featured[plugin]["versions"]
             pin = pins[plugin]
-            version = featured_version(versions, pin["version"] if pin.get("hold", False) else None)
+            version = featured_version(versions, held_pin_version(plugin, pin))
             assert metadata == {
                 "version": version,
                 "treeHash": versions[version],

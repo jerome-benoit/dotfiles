@@ -343,6 +343,24 @@
      const execution = yield* SessionExecution.Service
      const llm = yield* AI.Service
      const transport = yield* SessionModelTransport.Service
+@@ -458,7 +459,7 @@
+       fork: (input) => fork(input),
+       get: sessions.operations.get,
+       createSide: Effect.fn("Session.createSide")(function* (input) {
+-        const thread = yield* fork({ sessionID: input.sessionID }, true)
++        const thread = yield* admission.atLocation(input.sessionID, fork({ sessionID: input.sessionID }, true))
+         yield* result.rename({ sessionID: thread.id, title: SessionSide.title(input.question) })
+         yield* result.synthetic({
+           sessionID: thread.id,
+@@ -576,7 +577,7 @@
+         ),
+       prompt: (input, onAccepted) => sessions.operations.prompt(input.sessionID, input, onAccepted),
+       generate: Effect.fn("Session.generate")(function* (input) {
+-        const session = yield* result.get(input.sessionID)
++        const session = yield* admission.atLocation(input.sessionID, result.get(input.sessionID))
+         const { sessionID: _, ...rest } = input
+         return yield* SessionGenerate.generate({ ...rest, session }).pipe(
+           Effect.provideService(FSUtil.Service, fs),
 @@ -587,7 +588,7 @@
          )
        }),
@@ -1229,7 +1247,7 @@
      open,
 --- /dev/null
 +++ w/packages/tui/src/editor-lock.ts
-@@ -0,0 +1,343 @@
+@@ -0,0 +1,379 @@
 +import { AsyncLocalStorage } from "node:async_hooks"
 +import { lookup } from "node:dns"
 +import { existsSync, readFileSync, realpathSync } from "node:fs"
@@ -1244,8 +1262,14 @@
 +export type ManagedLocation = Readonly<{ directory: string; scope: "local" | "nonlocal" }>
 +export type ManagedHomeLocation = ManagedLocation | "new-worktree"
 +export type ManagedEndpoint = Readonly<{ launch: string; url?: string; authorization?: string; revoked?: true }>
-+type SessionTarget = { id: string; endpoint: ManagedEndpoint; directory: string; connected: () => boolean }
 +type ScopeFailure = "outside" | "unavailable" | "new-worktree"
++type SessionTarget = {
++  id: string
++  endpoint: ManagedEndpoint
++  directory: string
++  connected: () => boolean
++  lookup: (id: string) => Promise<ManagedLocation | ScopeFailure>
++}
 +type ScopeCheck = ScopeFailure | { current: () => boolean; session?: SessionTarget }
 +const actionTarget = new AsyncLocalStorage<SessionTarget>()
 +const lookupBackoff = [0, 100, 200]
@@ -1301,6 +1325,12 @@
 +  focusedSession: () => string | undefined,
 +) {
 +  const owns = managedWorkspace(cwd)
++  const classify = (location: ManagedHomeLocation | undefined): ManagedLocation | ScopeFailure => {
++    if (location === undefined) return "unavailable"
++    if (location === "new-worktree") return location
++    return location.scope === "local" && owns(location.directory) ? location : "outside"
++  }
++  const lookup = (endpoint: ManagedEndpoint, id: string) => managedSessionLocation(endpoint, id, signal).then(classify)
 +  const activeSessionID = (current: Route) =>
 +    current.type === "session" ? (focusedSession() ?? current.sessionID) : undefined
 +  return {
@@ -1317,11 +1347,14 @@
 +        if (captured.type === "home") return now.type === "home"
 +        return now.type === "session" && now.sessionID === captured.sessionID && activeSessionID(now) === id
 +      }
-+      const active = id ? await managedSessionLocation(endpoint, id, signal) : homeLocation()
-+      if (!current() || active === undefined) return "unavailable"
-+      if (active === "new-worktree") return "new-worktree"
-+      if (active.scope !== "local" || !owns(active.directory)) return "outside"
-+      if (id) return { current, session: { id, endpoint, directory: active.directory, connected } }
++      const active = id ? await lookup(endpoint, id) : classify(homeLocation())
++      if (!current()) return "unavailable"
++      if (typeof active === "string") return active
++      if (id)
++        return {
++          current,
++          session: { id, endpoint, directory: active.directory, connected, lookup: (id) => lookup(endpoint, id) },
++        }
 +      return {
 +        current: () => {
 +          if (!current()) return false
@@ -1381,15 +1414,36 @@
 +  return ((input, init) => {
 +    const target = actionTarget.getStore()
 +    if (target && input instanceof URL && init?.method && init.method !== "GET") {
-+      const path = `/api/session/${encodeURIComponent(target.id)}`
-+      const experimental = `/api/experimental/session/${encodeURIComponent(target.id)}`
-+      if ([path, experimental].some((prefix) => input.pathname === prefix || input.pathname.startsWith(prefix + "/"))) {
++      const id = encodeURIComponent(target.id)
++      const path = `/api/session/${id}`
++      const experimental = `/api/experimental/session/${id}`
++      const sameSession =
++        input.pathname === path ||
++        input.pathname.startsWith(path + "/") ||
++        input.pathname === experimental ||
++        input.pathname.startsWith(experimental + "/")
++      // Native /btw may create a thread on the parent or generate on the routed session.
++      // Its request, not the focused composer or a second slash parser, selects the destination.
++      const aside =
++        !sameSession && init.method === "POST"
++          ? /^\/api\/(?:experimental\/session\/([^/]+)\/side|session\/([^/]+)\/generate)$/.exec(input.pathname)
++          : undefined
++      if (sameSession || aside) {
++        const endpointChanged = "OpenCode endpoint changed while sending the action. Try again."
 +        if (!target.connected() || managedEndpoint(target.endpoint.launch, input.origin).url !== target.endpoint.url)
-+          return Promise.reject(new Error("OpenCode endpoint changed while sending the action. Try again."))
-+        const headers = new Headers(init.headers)
-+        headers.set("x-opencode-neovim", "1")
-+        headers.set("x-opencode-neovim-directory", encodeURIComponent(target.directory))
-+        return fetch(input, { ...init, headers, redirect: "error" })
++          return Promise.reject(new Error(endpointChanged))
++        const send = (directory: string) => {
++          const headers = new Headers(init.headers)
++          headers.set("x-opencode-neovim", "1")
++          headers.set("x-opencode-neovim-directory", encodeURIComponent(directory))
++          return fetch(input, { ...init, headers, redirect: "error" })
++        }
++        if (!aside) return send(target.directory)
++        return target.lookup(decodeURIComponent(aside[1] ?? aside[2]!)).then((location) => {
++          if (!target.connected()) throw new Error(endpointChanged)
++          if (typeof location === "string") throw new Error(scopeRejection(location, "action"))
++          return send(location.directory)
++        })
 +      }
 +    }
 +    return fetch(input, init)

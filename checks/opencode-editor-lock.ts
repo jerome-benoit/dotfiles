@@ -46,9 +46,17 @@ const scopePath = "/api/__opencode-neovim/session/"
 const capabilityPath = "/api/__opencode-neovim/capability"
 const editorActivePath = "/api/__opencode-neovim/active"
 const activePath = "/api/session/active"
+function sessionMutation(path: string, method: string) {
+  if (method !== "POST") return
+  return (
+    /^\/api\/session\/([^/]+)\/(prompt|generate)$/.exec(path) ??
+    /^\/api\/experimental\/session\/([^/]+)\/side$/.exec(path)
+  )
+}
+
 function service(name: string, hostname = "127.0.0.1") {
   const headers = { authorization: `Basic ${btoa(`opencode:${name}`)}` }
-  const requests: { path: string; directory: string; authorized: boolean }[] = []
+  const requests: { path: string; method: string; directory: string; authorized: boolean }[] = []
   const locations = new Map<string, { directory: string; scope?: string }>()
   const lookups = new Map<string, () => Response | Promise<Response>>()
   const active = new Set<string>()
@@ -66,7 +74,7 @@ function service(name: string, hostname = "127.0.0.1") {
       const { pathname: path, search } = new URL(request.url)
       const authorized = request.headers.get("authorization") === headers.authorization
       const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? "")
-      requests.push({ path, directory, authorized })
+      requests.push({ path, method: request.method, directory, authorized })
       if (!authorized) return new Response("Unauthorized", { status: 401 })
       if (path === "/api/info") return Response.json({ version: "test" }, { status: infoStatus })
       if (path === capabilityPath) {
@@ -107,8 +115,8 @@ function service(name: string, hostname = "127.0.0.1") {
           { headers: { "content-type": "text/event-stream" } },
         )
       }
-      const mutation = /^\/api\/session\/([^/]+)\/prompt$/.exec(path)
-      if (mutation && request.method === "POST") {
+      const mutation = sessionMutation(path, request.method)
+      if (mutation) {
         const id = mutation[1]!
         const location = locations.get(id)
         const expected = request.headers.get("x-opencode-neovim-directory")
@@ -119,7 +127,7 @@ function service(name: string, hostname = "127.0.0.1") {
           decodeURIComponent(expected) !== location.directory
         )
           return new Response(null, { status: 409 })
-        prompts.push(id)
+        if (mutation[2] === "prompt") prompts.push(id)
         return Response.json({})
       }
       const privateLookup = path.startsWith(scopePath)
@@ -445,6 +453,44 @@ try {
    assert.equal(sideScope.session?.id, focusedSession)
    assert.equal(scope.isActiveComposer("ses_inside"), false)
    assert.equal(scope.isActiveComposer(focusedSession), true)
+
+   function submitTo(path: string) {
+     const response = Promise.withResolvers<Response>()
+     const handle = managedCommandHandler(
+       ["prompt.submit"],
+       scope.check,
+       () => response.resolve(send(new URL(first.url + path), { method: "POST", headers: first.headers })),
+       (message) => response.reject(new Error(message)),
+     )
+     assert.equal(handle(oscSubmit), true)
+     return response.promise
+   }
+   const sidePath = "/api/experimental/session/ses_inside/side"
+   const generatePath = "/api/session/ses_inside/generate"
+   // Ordinary input stays with the docked composer, while native /btw selects the parent or routed session.
+   assert.equal((await submitTo("/api/session/ses_other_inside/prompt")).status, 200)
+   assert.deepEqual(first.prompts, ["ses_inside", "ses_other_inside"])
+   assert.equal((await submitTo(sidePath)).status, 200)
+   assert.equal((await submitTo(generatePath)).status, 200)
+   // A standalone side route can also select its parent instead of the routed composer.
+   route = { type: "session", sessionID: "ses_other_inside" }
+   focusedSession = undefined
+   assert.equal((await submitTo(sidePath)).status, 200)
+   route = { type: "session", sessionID: "ses_inside" }
+   focusedSession = "ses_other_inside"
+
+   for (const location of [
+     { directory: outside, scope: "local" },
+     { directory: inside.directory, scope: "nonlocal" },
+   ]) {
+     first.locations.set("ses_inside", location)
+     for (const path of [sidePath, generatePath]) {
+       const requests = first.requests.filter((request) => request.path === path).length
+       await assert.rejects(submitTo(path), /outside the managed terminal/)
+       assert.equal(first.requests.filter((request) => request.path === path).length, requests)
+     }
+   }
+   first.locations.set("ses_inside", inside)
    focusedSession = undefined
 
    for (const change of ["route", "endpoint", "focus"] as const) {
@@ -533,6 +579,12 @@ try {
   assert.equal(await deliverManagedMention({ filePath: note }, scope.check, [insertMention]), undefined)
   assert.equal(drafts.get("ses_inside"), note)
   drafts.clear()
+  focusedSession = "ses_other_inside"
+  composer = focusedSession
+  assert.equal(await deliverManagedMention({ filePath: note }, scope.check, [insertMention]), undefined)
+  assert.deepEqual(drafts, new Map([["ses_other_inside", note]]))
+  drafts.clear()
+  focusedSession = undefined
   composer = undefined
 
   async function connect() {
@@ -764,11 +816,9 @@ try {
   assert.equal(unrelated.requests.length, 0)
   for (const request of [...first.requests, ...second.requests]) {
     assert.ok(request.authorized, "managed request lacked endpoint authentication")
-    assert.ok(
-      !request.path.startsWith("/api/session/") || request.path.endsWith("/prompt"),
-      "public session reads cannot classify scope",
-    )
-    if (request.directory === "" && (request.path.startsWith(scopePath) || request.path.endsWith("/prompt"))) continue
+    const mutation = sessionMutation(request.path, request.method)
+    assert.ok(!request.path.startsWith("/api/session/") || mutation, "public session reads cannot classify scope")
+    if (request.directory === "" && (request.path.startsWith(scopePath) || mutation)) continue
     assert.equal(request.directory, join(root, "project"))
   }
   writeFileSync(join(root, "accepted"), "")

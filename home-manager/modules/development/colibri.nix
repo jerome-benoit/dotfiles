@@ -235,6 +235,7 @@ let
       runHook preCheck
       make -C c test-c ARCH=${archBaseline}
       python3 -m unittest discover -s c/tests -p test_v4_cli.py -v -k cuda_defaults_follow
+      python3 -m unittest discover -s c/tests -p test_env_defaults.py -v -k V4ExpertSlotsTest
       runHook postCheck
     '';
 

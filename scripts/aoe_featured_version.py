@@ -38,6 +38,14 @@ def version_key(version):
     return (*core, tuple(map(_build_identifier, build)))
 
 
+def held_pin_version(plugin_id, pin):
+    """Return the version to retain, if the pin explicitly holds it."""
+    hold = pin.get("hold", False)
+    if type(hold) is not bool:
+        raise ValueError(f"{plugin_id}: hold must be a boolean")
+    return pin["version"] if hold else None
+
+
 def featured_version(versions, held_version=None):
     if held_version is None:
         return max(versions, key=version_key)

@@ -520,7 +520,7 @@ index 8a51f7912757b9b304f4cbff95b10c6dbc0ee97f..050d44e2100dd24178a0b5998cfa0875
          return agent_of_empires::process::exec_frozen_environment();
      }
 diff --git a/src/plugin/agent_integration.rs b/src/plugin/agent_integration.rs
-index 993fe02de1980df432e443467812259d72658cc4..854c70b4505a1811ea1f77dc24d76d1ca922989e 100644
+index 993fe02de1980df432e443467812259d72658cc4..bb843c4beb9b63718fd68098a46a3b29f1bbe886 100644
 --- a/src/plugin/agent_integration.rs
 +++ b/src/plugin/agent_integration.rs
 @@ -28,7 +28,14 @@ fn provider<'a>(
@@ -769,22 +769,17 @@ index 993fe02de1980df432e443467812259d72658cc4..854c70b4505a1811ea1f77dc24d76d1c
      for plugin in registry.active() {
          for entry in &plugin.manifest.agent_integrations {
              if entry.command.is_none()
-@@ -2028,7 +2075,13 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
+@@ -2028,7 +2075,8 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
              {
                  continue;
              }
 -            *claims.entry(entry.tool.as_str()).or_default() += 1;
 +            let tier = usize::from(plugin.nix_managed());
 +            claims.entry(entry.tool.as_str()).or_default()[tier] += 1;
-+            // Keep the built-in OMP detector's title and pane ownership signals
-+            // when the catalog companion has no fresh report.
-+            if plugin.nix_managed() && plugin.id() == "agent-of-empires.omp" && entry.tool == "omp" {
-+                continue;
-+            }
              let Some(pane) = entry
                  .detection
                  .as_ref()
-@@ -2037,14 +2090,18 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
+@@ -2037,14 +2085,18 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
                  continue;
              };
              let rules = pane.iter().filter_map(pane_rule).collect();
@@ -806,7 +801,7 @@ index 993fe02de1980df432e443467812259d72658cc4..854c70b4505a1811ea1f77dc24d76d1c
              .collect(),
      );
  }
-@@ -2107,13 +2164,13 @@ pub(crate) fn owns_status(
+@@ -2107,13 +2159,13 @@ pub(crate) fn owns_status(
          return false;
      }
      let registry = super::registry();
@@ -824,7 +819,7 @@ index 993fe02de1980df432e443467812259d72658cc4..854c70b4505a1811ea1f77dc24d76d1c
              Ok(None) => false,
              Ok(Some(_)) => true,
              // Two claims on a custom wrapper's alias leave nothing to read.
-@@ -2235,24 +2292,174 @@ fn config_for_profile(profile: &str) -> Result<std::sync::Arc<crate::session::Co
+@@ -2235,24 +2287,174 @@ fn config_for_profile(profile: &str) -> Result<std::sync::Arc<crate::session::Co
  /// that leaves the name to the plugin grants them: with an unreadable profile a
  /// same-name custom wrapper must keep its terminal approval keys.
  fn configured_for(instance: &Instance, replies: bool) -> bool {
@@ -1015,7 +1010,7 @@ index 993fe02de1980df432e443467812259d72658cc4..854c70b4505a1811ea1f77dc24d76d1c
  }
  
  /// Return a fresh verified provider snapshot when available.
-@@ -2380,8 +2587,21 @@ pub(crate) fn omp_plugin_id_predates(plugin_id: &str, min_version: &str) -> bool
+@@ -2380,8 +2582,21 @@ pub(crate) fn omp_plugin_id_predates(plugin_id: &str, min_version: &str) -> bool
      version_less_than(&plugin.manifest.version, min_version)
  }
  
@@ -1038,7 +1033,7 @@ index 993fe02de1980df432e443467812259d72658cc4..854c70b4505a1811ea1f77dc24d76d1c
      plugin.manifest.agent_integrations.iter().any(|entry| {
          entry.tool == tool
              && entry
-@@ -2400,19 +2620,15 @@ pub(crate) fn owned_status(
+@@ -2400,19 +2615,15 @@ pub(crate) fn owned_status(
          return None;
      }
      let registry = super::registry();
@@ -1062,7 +1057,7 @@ index 993fe02de1980df432e443467812259d72658cc4..854c70b4505a1811ea1f77dc24d76d1c
      // Report each ambiguous name once, whichever branch consumes it.
      if let Err(error) = &own_claim {
          warn_ambiguous(&instance.tool, error);
-@@ -2468,12 +2684,15 @@ pub(crate) fn owned_status(
+@@ -2468,12 +2679,15 @@ pub(crate) fn owned_status(
          None
      } else {
          let read = plugin.and_then(|plugin| {
@@ -1079,7 +1074,7 @@ index 993fe02de1980df432e443467812259d72658cc4..854c70b4505a1811ea1f77dc24d76d1c
              ) {
                  Ok(read) => Some(read),
                  Err(failure) => {
-@@ -2493,7 +2712,9 @@ pub(crate) fn owned_status(
+@@ -2493,7 +2707,9 @@ pub(crate) fn owned_status(
              Some(ReportRead::Absent) => {
                  // A provider publishes just after its launch, so this gap is the
                  // normal state and not something to warn about.
@@ -1090,7 +1085,7 @@ index 993fe02de1980df432e443467812259d72658cc4..854c70b4505a1811ea1f77dc24d76d1c
                      warn_unusable_report(
                          &instance.id,
                          tool,
-@@ -2685,6 +2906,17 @@ fn read_report(
+@@ -2685,6 +2901,17 @@ fn read_report(
      plugin: &super::LoadedPlugin,
      sandboxed: bool,
      launch: Option<&str>,
@@ -1108,7 +1103,7 @@ index 993fe02de1980df432e443467812259d72658cc4..854c70b4505a1811ea1f77dc24d76d1c
  ) -> std::result::Result<ReportRead, ReportFailure> {
      let Some(dir) =
          dir_guard::open_instance_dir_read_only(instance_id).map_err(ReportFailure::rejected)?
-@@ -2708,7 +2940,19 @@ fn read_report(
+@@ -2708,7 +2935,19 @@ fn read_report(
              false => Ok(ReportRead::Absent),
          };
      };
@@ -1129,7 +1124,7 @@ index 993fe02de1980df432e443467812259d72658cc4..854c70b4505a1811ea1f77dc24d76d1c
      if bytes.len() > MAX_REPORT_BYTES {
          return Err(ReportFailure::rejected(
              "integration report exceeds size limit",
-@@ -3240,6 +3484,27 @@ sandbox = "{sandbox}"
+@@ -3240,6 +3479,27 @@ sandbox = "{sandbox}"
          declared_agent(registry, "example-helper", std::iter::empty()).unwrap()
      }
  
@@ -1157,7 +1152,7 @@ index 993fe02de1980df432e443467812259d72658cc4..854c70b4505a1811ea1f77dc24d76d1c
      fn pane_rule_plugins(declarations: &[(&str, &str)]) -> Vec<super::super::LoadedPlugin> {
          declarations
              .iter()
-@@ -5882,6 +6147,326 @@ api_version = 36
+@@ -5882,6 +6142,285 @@ api_version = 36
          }
      }
  
@@ -1177,7 +1172,7 @@ index 993fe02de1980df432e443467812259d72658cc4..854c70b4505a1811ea1f77dc24d76d1c
 +
 +    #[test]
 +    #[serial_test::serial(hook_base)]
-+    fn nix_catalog_omp_status_uses_bundled_detector_without_fresh_report() {
++    fn nix_catalog_omp_status_uses_declared_rules_without_fresh_report() {
 +        use crate::session::Status;
 +
 +        let temp = tempfile::tempdir().unwrap();
@@ -1199,64 +1194,23 @@ index 993fe02de1980df432e443467812259d72658cc4..854c70b4505a1811ea1f77dc24d76d1c
 +            plugin: plugin_id.into(),
 +            command: instance.command.clone(),
 +        });
-+        let pane_status = |screen: &str, title: &str, owned: bool| {
++        let pane_status = |screen: &str, title: &str| {
 +            crate::tmux::DetectionPlan::for_instance(
 +                &instance,
 +                &instance.source_profile,
 +                "omp",
 +                "omp",
 +            )
-+            .unwrap()
-+            .detect(screen, &crate::tmux::Observation::new(title, None, owned))
++            .expect("OMP's active declaration supplies its detector")
++            .detect(screen, &crate::tmux::Observation::new(title, None))
 +            .status
 +        };
 +
 +        {
 +            let _registry = super::super::install_test_registry(plugins(ValidationState::NixFeatured));
 +            assert_eq!(owned_status(&instance, false), None);
-+            assert_eq!(pane_status("$ ", "π / Task", true), Some(Status::Running));
-+            assert_eq!(pane_status("$ ", "π: Task", true), Some(Status::Idle));
-+            assert_eq!(pane_status("$ ", "π / Task", false), Some(Status::Idle));
-+
-+            let band_card = "╭─ Ask · 0 of 1 answered ──────────────────────────────────────╮\n\
-+                             │ Name                                                         │\n\
-+                             │                                                              │\n\
-+                             │ Submit                                                       │\n\
-+                             ╰──────────────────────────────────────────────────────────────╯";
-+            let band_input = "╰─ ⏎ submit · ↑/↓ move · ⇥ next field · ⎋ composer · Alt+H hide";
-+            let band = format!("{band_card}\n\u{e0b6} π  > GPT-5.6 Sol \u{e0b4}\n{band_input}");
-+            assert_eq!(pane_status(&band, "π: Task", true), Some(Status::Waiting));
-+            assert_eq!(pane_status(&band, "π: Task", false), Some(Status::Idle));
-+            let intervening = format!("{band_card}\nNot a status row\n{band_input}");
-+            assert_eq!(pane_status(&intervening, "π: Task", true), Some(Status::Idle));
-+
-+            let composer = "╭── π  > GPT-5.6 Sol ─╮\n╰─                   ─╯";
-+            for footer in [
-+                "⏎ submit · n note · ↑/↓ move · ⇥ next field · ⎋ composer",
-+                "↑/↓ highlight · ⏎ choose · n note · ⎋ close",
-+            ] {
-+                let screen = format!("{footer}\n{composer}");
-+                assert_eq!(pane_status(&screen, "π: Task", true), Some(Status::Waiting));
-+                assert_eq!(pane_status(&screen, "π: Task", false), Some(Status::Idle));
-+
-+                let placeholder = format!(
-+                    "╭─ Ask ─╮\n│ Select a value │\n╰─────╯\n\
-+                     ╭── π  > GPT-5.6 Sol ─╮\n│ {footer} │\n╰─────────────────╯"
-+                );
-+                assert_eq!(
-+                    pane_status(&placeholder, "π: Task", true),
-+                    Some(Status::Waiting)
-+                );
-+
-+                let draft = format!("╭── π  > GPT-5.6 Sol ─╮\n│ {footer} │\n╰─ draft ─╯");
-+                assert_eq!(pane_status(&draft, "π: Task", true), Some(Status::Idle));
-+
-+                let resumed = format!("{footer}\n⠋ Working… ⟦esc⟧\n{composer}");
-+                assert_eq!(
-+                    pane_status(&resumed, "π: Task", true),
-+                    Some(Status::Running)
-+                );
-+            }
++            assert_eq!(pane_status("plugin-says-busy", ""), Some(Status::Running));
++            assert_ne!(pane_status("$ ", "π / Task"), Some(Status::Running));
 +
 +            let dir = dir_guard::open_instance_dir(&instance.id).unwrap();
 +            let leaf = "integration-agent-of-empires.omp.json";
@@ -1275,13 +1229,13 @@ index 993fe02de1980df432e443467812259d72658cc4..854c70b4505a1811ea1f77dc24d76d1c
 +                )
 +                .unwrap();
 +            assert_eq!(owned_status(&instance, false), None);
-+            assert_eq!(pane_status("$ ", "π / Task", true), Some(Status::Running));
++            assert_eq!(pane_status("plugin-says-busy", ""), Some(Status::Running));
 +        }
 +
 +        let _registry = super::super::install_test_registry(plugins(ValidationState::Local));
 +        assert_eq!(owned_status(&instance, false), None);
 +        assert_eq!(
-+            pane_status("plugin-says-busy", "", true),
++            pane_status("plugin-says-busy", ""),
 +            Some(Status::Running),
 +            "the manually installed OMP plugin still reads its declared pane rules"
 +        );

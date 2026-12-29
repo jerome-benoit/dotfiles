@@ -15,7 +15,7 @@ import tomllib
 from pathlib import Path
 from urllib.request import urlopen
 
-from aoe_featured_version import featured_version, matches_stable_host, stable_host_core, version_key
+from aoe_featured_version import featured_version, held_pin_version, matches_stable_host, stable_host_core, version_key
 from aoe_plugin_dependencies import refresh_dependencies
 
 
@@ -205,13 +205,9 @@ def selected_pins(pins, current):
         repo = pin["repo"]
         if not REPO.fullmatch(repo):
             raise ValueError(f"invalid plugin repository: {repo!r}")
-        hold = pin.get("hold", False)
-        if type(hold) is not bool:
-            raise ValueError(f"{plugin_id}: hold must be a boolean")
-        target = featured_attestation(
-            current[plugin_id], f"gh:{OWNER}/{repo}", pin["version"] if hold else None
-        )
-        if hold and pin["treeHash"] != target[1]:
+        held = held_pin_version(plugin_id, pin)
+        target = featured_attestation(current[plugin_id], f"gh:{OWNER}/{repo}", held)
+        if held is not None and pin["treeHash"] != target[1]:
             raise ValueError(f"{plugin_id}: held version's featured attestation changed")
         yield plugin_id, pin, target
 
