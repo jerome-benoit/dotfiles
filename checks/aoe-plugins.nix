@@ -210,6 +210,7 @@ let
             a_trashed_session_takes_its_notifications_along \
             lifecycle_clear_reaches_only_original_recipients_after_restart \
             overlapping_lifecycle_clear_retries_failed_recipients_without_duplicate_sends \
+            session_delivery_journal_ \
             deferred_session_pushes_keep_source_order_after_reservation_failure \
             session_push_sequence_survives_restart_after_clock_rollback \
             session_push_sequence_preserves_pending_order_after_cold_and_rollover_failures \

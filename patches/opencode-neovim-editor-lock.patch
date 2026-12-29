@@ -1,3 +1,6 @@
+# base: anomalyco/opencode 569c4e4945acdb93b82e9f42f2ad1795790edc44
+# intent: pin the managed TUI to its Neovim editor lock and report the active server over that authenticated link.
+# removal: drop when OpenCode supports explicit editor pairing and endpoint handoff on reconnect.
 --- i/packages/cli/src/commands/handlers/default.ts
 +++ w/packages/cli/src/commands/handlers/default.ts
 @@ -19,6 +19,19 @@
@@ -274,7 +277,7 @@
  export class Service extends Context.Service<Service, Interface>()("@opencode/SessionInbox") {}
  
  export const make = Effect.fn("SessionInbox.make")(function* () {
-@@ -156,8 +162,33 @@
+@@ -156,8 +162,34 @@
    const serialized = <A, E, R>(sessionID: SessionSchema.ID, effect: Effect.Effect<A, E, R>) =>
      locks.withLock(sessionID)(effect)
  
@@ -287,7 +290,8 @@
 +      .where(eq(SessionTable.id, sessionID))
 +      .get()
 +      .pipe(Effect.orDie)
-+    if (!current || current.workspaceID != null || expected.directory !== current.directory)
++    if (!current) return yield* new NotFoundError({ sessionID })
++    if (current.workspaceID != null || expected.directory !== current.directory)
 +      return yield* new NotFoundError({ sessionID, locationChanged: true })
 +  })
 +
@@ -309,7 +313,7 @@
        Effect.asVoid,
        // Bus projectors abort their transaction through the defect channel.
        Effect.catchDefect((defect) => (defect instanceof LifecycleConflict ? Effect.fail(defect) : Effect.die(defect))),
-@@ -231,6 +262,7 @@
+@@ -231,6 +263,7 @@
      readonly sessionID: SessionSchema.ID
      readonly delivery: Delivery
      readonly wake?: boolean
@@ -317,7 +321,7 @@
    }) {
      const wake = input.wake ?? true
      const coalesced = <A>(item: A) =>
-@@ -238,6 +270,8 @@
+@@ -238,6 +271,8 @@
      return yield* serialized(
        input.sessionID,
        Effect.gen(function* () {
@@ -326,7 +330,7 @@
          const exact = yield* find(db, input.id)
          if (exact) {
            if (exact.type === "compaction" && exact.sessionID === input.sessionID) return yield* coalesced(exact)
-@@ -317,6 +351,7 @@
+@@ -317,6 +352,7 @@
    return {
      list: (sessionID: SessionSchema.ID) => list(db, sessionID),
      serialized,
@@ -547,19 +551,37 @@
          Effect.catchTag("SessionInbox.LifecycleConflict", () => new CompactionConflictError({ sessionID, inputID })),
 --- i/packages/server/src/handlers/session.ts
 +++ w/packages/server/src/handlers/session.ts
-@@ -287,7 +287,11 @@
+@@ -45,6 +45,12 @@
+   "Skill.LoadError": skillLoadFailed,
+ }
+ 
++function missingSessionAtLocation(error: Session.NotFoundError) {
++  return error.locationChanged
++    ? new InvalidRequestError({ message: Session.NotFoundError.locationChangedMessage })
++    : missingSession(error)
++}
++
+ function missingForm(id: Form.ID) {
+   return new FormNotFoundError({ id, message: `Form not found: ${id}` })
+ }
+@@ -287,7 +293,7 @@
                      ...(error._tag === "Session.ForkEmptyError" ? { kind: "empty_session" } : {}),
                    }),
                ),
 -              Effect.catchTag("Session.NotFoundError", missingSession),
-+              Effect.catchTag("Session.NotFoundError", (error) =>
-+                error.locationChanged
-+                  ? new InvalidRequestError({ message: Session.NotFoundError.locationChangedMessage })
-+                  : missingSession(error),
-+              ),
++              Effect.catchTag("Session.NotFoundError", missingSessionAtLocation),
              ),
            }
          }),
+@@ -727,7 +733,7 @@
+         Effect.fnUntraced(function* (ctx) {
+           const result = yield* Effect.catchTags(
+             session.generate({ sessionID: ctx.params.sessionID, ...ctx.payload }),
+-            { "Session.NotFoundError": missingSession, ...promptErrors },
++            { "Session.NotFoundError": missingSessionAtLocation, ...promptErrors },
+             (error) => new ServiceUnavailableError({ message: error.message, service: "session generation" }),
+           )
+           return { data: result }
 --- i/packages/server/src/routes.ts
 +++ w/packages/server/src/routes.ts
 @@ -22,6 +22,8 @@
@@ -706,14 +728,14 @@
 +            } catch {
 +              return HttpServerResponse.empty({ status: 400 })
 +            }
++            // Side creation and one-shot generation declare InvalidRequestError, not ConflictError.
++            const invalidRequestConflict =
++              request.method === "POST" &&
++              ((url.pathname.startsWith("/api/experimental/session/") && match?.[2] === "/side") ||
++                (url.pathname.startsWith("/api/session/") && match?.[2] === "/generate"))
 +            const conflict = () => {
 +              const message = Session.NotFoundError.locationChangedMessage
-+              // side.create declares InvalidRequestError, not ConflictError.
-+              if (
-+                request.method === "POST" &&
-+                url.pathname.startsWith("/api/experimental/session/") &&
-+                match?.[2] === "/side"
-+              )
++              if (invalidRequestConflict)
 +                return HttpServerResponse.jsonUnsafe({ _tag: "InvalidRequestError", message }, { ...noStore, status: 400 })
 +              return HttpServerResponse.jsonUnsafe(
 +                { _tag: "ConflictError", message, resource: id.value },
@@ -722,9 +744,9 @@
 +            }
 +            const location = yield* session.get(id.value).pipe(Effect.map((info) => info.location), Effect.option)
 +            if (
-+              Option.isNone(location) ||
-+              location.value.workspaceID !== undefined ||
-+              location.value.directory !== directory
++              Option.isNone(location)
++                ? !invalidRequestConflict
++                : location.value.workspaceID !== undefined || location.value.directory !== directory
 +            )
 +              return conflict()
 +            // Operations with a shared write guard check location at their admission boundary.
@@ -757,13 +779,88 @@
          Layer.provideMerge(
 --- /dev/null
 +++ w/packages/server/test/neovim-side.test.ts
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,134 @@
 +import { expect } from "bun:test"
++import { createServer } from "node:http"
++import { NodeHttpServer } from "@effect/platform-node"
 +import { OpenCode } from "@opencode/client"
-+import { Effect } from "effect"
++import { Bus } from "@opencode/core/bus"
++import { Database } from "@opencode/core/database/database"
++import { SessionInbox } from "@opencode/core/session/inbox"
++import { makeGlobalNode } from "@opencode/util/effect/app-node"
++import { Global } from "@opencode/util/global"
++import { Context, Effect, Layer } from "effect"
++import { HttpRouter, HttpServer } from "effect/http"
++import { tempGlobalLayer } from "../../core/test/fixture/global"
 +import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 +import { it } from "../../core/test/lib/effect"
++import { createRoutes } from "../src/routes"
 +import { startServer } from "./fixture/server"
++
++const managed = (directory: string) => ({
++  headers: { "x-opencode-neovim": "1", "x-opencode-neovim-directory": encodeURIComponent(directory) },
++})
++
++const locationChanged = {
++  _tag: "InvalidRequestError",
++  message: "Session location changed. Try the action again.",
++}
++
++const startGenerationServer = Effect.fnUntraced(function* () {
++  let beforeAdmission: (() => Promise<unknown>) | undefined
++  const inbox = makeGlobalNode({
++    service: SessionInbox.Service,
++    deps: [Database.node, Bus.node],
++    layer: Layer.effect(
++      SessionInbox.Service,
++      Effect.map(SessionInbox.make(), (service): SessionInbox.Interface => ({
++        ...service,
++        atLocation: (id, effect, lock) =>
++          Effect.gen(function* () {
++            if ((yield* SessionInbox.ExpectedLocalLocation)?.id === id && beforeAdmission) {
++              // Complete a real concurrent request before running the production location check.
++              const change = beforeAdmission
++              beforeAdmission = undefined
++              yield* Effect.promise(change)
++            }
++            return yield* service.atLocation(id, effect, lock)
++          }),
++      })),
++    ),
++  })
++  const { path: directory } = yield* tmpdirScoped()
++  const context = yield* Layer.build(
++    createRoutes(
++      {
++        password: "secret",
++        database: { path: ":memory:" },
++        config: { project: false, content: "{}" },
++        models: { fetch: false },
++        fs: { filewatcher: false },
++      },
++      () => [],
++      [Global.node.replace(tempGlobalLayer), SessionInbox.node.replace(inbox)],
++    ).pipe(Layer.provideMerge(NodeHttpServer.layerHttpServices)),
++  )
++  const server = createServer()
++  const http = yield* NodeHttpServer.make(() => server, { host: "127.0.0.1", port: 0 })
++  yield* Effect.addFinalizer(() => Effect.sync(() => server.closeAllConnections()))
++  yield* http
++    .serve(Context.get(context, HttpRouter.HttpRouter).asHttpEffect())
++    .pipe(Effect.provide(NodeHttpServer.layerHttpServices))
++  const api = OpenCode.make({
++    baseUrl: HttpServer.formatAddress(http.address),
++    headers: { authorization: `Basic ${btoa("opencode:secret")}` },
++  })
++  const session = yield* Effect.promise(() => api.session.create({ location: { directory } }))
++  return {
++    api,
++    session,
++    beforeNextAdmission: (change: () => Promise<unknown>) => {
++      beforeAdmission = change
++    },
++  }
++})
 +
 +it.live("preserves managed side-create errors in the generated client", () =>
 +  Effect.gen(function* () {
@@ -775,22 +872,45 @@
 +    const input = { sessionID: session.id, question: "Can you explain?" }
 +
 +    yield* Effect.promise(async () => {
++      await expect(api.experimental.session.side.create(input, managed(other.path))).rejects.toMatchObject(
++        locationChanged,
++      )
 +      await expect(
-+        api.experimental.session.side.create(input, {
-+          headers: { "x-opencode-neovim": "1", "x-opencode-neovim-directory": encodeURIComponent(other.path) },
-+        }),
-+      ).rejects.toMatchObject({
-+        _tag: "InvalidRequestError",
-+        message: "Session location changed. Try the action again.",
-+      })
-+      await expect(
-+        api.experimental.session.side.create(input, {
-+          headers: {
-+            "x-opencode-neovim": "1",
-+            "x-opencode-neovim-directory": encodeURIComponent(session.location.directory),
-+          },
-+        }),
++        api.experimental.session.side.create(input, managed(session.location.directory)),
 +      ).rejects.toMatchObject({ _tag: "InvalidRequestError", kind: "empty_session" })
++    })
++  }),
++)
++
++it.live("reports a stale managed generate location before admission", () =>
++  Effect.gen(function* () {
++    const { api, session } = yield* startGenerationServer()
++    const { path: other } = yield* tmpdirScoped()
++    yield* Effect.promise(async () => {
++      await expect(
++        api.session.generate({ sessionID: session.id, prompt: "Explain." }, managed(other)),
++      ).rejects.toMatchObject(locationChanged)
++    })
++  }),
++)
++
++it.live("distinguishes a managed generate move from a missing session at admission", () =>
++  Effect.gen(function* () {
++    const { api, session, beforeNextAdmission } = yield* startGenerationServer()
++    const { path: other } = yield* tmpdirScoped()
++    const input = { sessionID: session.id, prompt: "Explain." }
++    const missing = { _tag: "SessionNotFoundError", sessionID: session.id }
++    yield* Effect.promise(async () => {
++      beforeNextAdmission(() => api.session.move({ sessionID: session.id, directory: other }))
++      await expect(api.session.generate(input, managed(session.location.directory))).rejects.toMatchObject(
++        locationChanged,
++      )
++      const moved = await api.session.get({ sessionID: session.id })
++      expect(moved.location.directory).not.toBe(session.location.directory)
++
++      beforeNextAdmission(() => api.session.remove({ sessionID: session.id }))
++      await expect(api.session.generate(input, managed(moved.location.directory))).rejects.toMatchObject(missing)
++      await expect(api.session.generate(input, managed(moved.location.directory))).rejects.toMatchObject(missing)
 +    })
 +  }),
 +)

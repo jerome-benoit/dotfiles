@@ -6,21 +6,26 @@
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7970#pullrequestreview-6501485443 reports the ordering race. https://github.com/agent-of-empires/agent-of-empires/pull/8114 tracks original recipients and withdraws expired alerts, but still sequences with wall time.
 # removal: remove when the pinned daemon orders status, wake and sandbox-login alerts against stop, archive and delete clears, retries failed sequence reservations, assigns higher sequence numbers after restarts even if the clock rolls back, and retains targeted clear recipients across restarts and overlapping requests.
 diff --git a/src/acp/protocol.rs b/src/acp/protocol.rs
-index ed9eb9a5ed5aa8162691ecde229f0fe29b2aa63b..e571580a201970471513105986c753ae30eeedcb 100644
+index ed9eb9a5ed5aa8162691ecde229f0fe29b2aa63b..5aa0eefba038a9b0d78825bbe47460cd5e5ac670 100644
 --- a/src/acp/protocol.rs
 +++ b/src/acp/protocol.rs
-@@ -93,6 +93,18 @@ pub struct AcpBroadcastFrame {
+@@ -93,6 +93,23 @@ pub struct AcpBroadcastFrame {
      /// When the event was recorded in the log, so a live fold stamps rows with
      /// the time a later replay reads. Never serialized.
      pub recorded_at: Option<crate::time::Timestamp>,
 +    /// Carries a potential wake alert's source order across the queue; never serialized.
-+    pub wake_push_order: Option<crate::session::push_order::PushOrder>,
++    #[doc(hidden)]
++    pub wake_push_order: Option<crate::session::push_order::WakePushOrder>,
 +}
 +
 +impl AcpBroadcastFrame {
-+    pub fn record_wake_push_order(event: &Event) -> Option<crate::session::push_order::PushOrder> {
++    #[doc(hidden)]
++    pub fn record_wake_push_order(
++        session_id: &str,
++        event: &Event,
++    ) -> Option<crate::session::push_order::WakePushOrder> {
 +        if matches!(event, Event::UserPromptSent { .. }) {
-+            crate::session::push_order::record_session_push_order()
++            crate::session::push_order::WakePushOrder::record(session_id)
 +        } else {
 +            None
 +        }
@@ -28,7 +33,7 @@ index ed9eb9a5ed5aa8162691ecde229f0fe29b2aa63b..e571580a201970471513105986c753ae
  }
  
  impl Serialize for AcpBroadcastFrame {
-@@ -123,6 +135,7 @@ impl<'de> Deserialize<'de> for AcpBroadcastFrame {
+@@ -123,6 +140,7 @@ impl<'de> Deserialize<'de> for AcpBroadcastFrame {
              worker_generation: None,
              sidebar_status: None,
              recorded_at: None,
@@ -36,7 +41,7 @@ index ed9eb9a5ed5aa8162691ecde229f0fe29b2aa63b..e571580a201970471513105986c753ae
          })
      }
  }
-@@ -432,6 +445,7 @@ mod tests {
+@@ -432,6 +450,7 @@ mod tests {
              worker_generation: None,
              sidebar_status: None,
              recorded_at: None,
@@ -45,7 +50,7 @@ index ed9eb9a5ed5aa8162691ecde229f0fe29b2aa63b..e571580a201970471513105986c753ae
          let agent = frame(Event::BackgroundAgentLaunched {
              agent_id: "a1".into(),
 diff --git a/src/acp/supervisor/sink.rs b/src/acp/supervisor/sink.rs
-index ef130f975191df0f958f82f2f792d944ec72baf3..88f9af8839922be00855b94fbaa10fe89717da84 100644
+index ef130f975191df0f958f82f2f792d944ec72baf3..d9ab2c89d0330f14a394fdfb2f69c0a2b3a1e11b 100644
 --- a/src/acp/supervisor/sink.rs
 +++ b/src/acp/supervisor/sink.rs
 @@ -9,7 +9,9 @@ use crate::acp::approvals::Nonce;
@@ -54,7 +59,7 @@ index ef130f975191df0f958f82f2f792d944ec72baf3..88f9af8839922be00855b94fbaa10fe8
  };
 +use crate::acp::protocol::AcpBroadcastFrame;
  use crate::acp::state::{BackgroundTaskLaunch, Event, RateLimitInfo, SubagentRecord};
-+use crate::session::push_order::PushOrder;
++use crate::session::push_order::WakePushOrder;
  
  /// Destination for published events; test sinks override only what they observe.
  pub trait BroadcastSink: Send + Sync + 'static {
@@ -62,7 +67,7 @@ index ef130f975191df0f958f82f2f792d944ec72baf3..88f9af8839922be00855b94fbaa10fe8
      seq: u64,
      event: Event,
      attachments: Vec<AttachmentBlob>,
-+    wake_push_order: Option<PushOrder>,
++    wake_push_order: Option<WakePushOrder>,
      worker_generation: Option<u64>,
      persisted: Option<std::sync::mpsc::SyncSender<bool>>,
      /// The counter life the seq came from, when a purge must be able to refuse it.
@@ -70,7 +75,7 @@ index ef130f975191df0f958f82f2f792d944ec72baf3..88f9af8839922be00855b94fbaa10fe8
                  seq,
                  event: event.clone(),
                  attachments: Vec::new(),
-+                wake_push_order: AcpBroadcastFrame::record_wake_push_order(event),
++                wake_push_order: AcpBroadcastFrame::record_wake_push_order(session_id, event),
                  worker_generation,
                  persisted: done,
                  life: None,
@@ -78,7 +83,7 @@ index ef130f975191df0f958f82f2f792d944ec72baf3..88f9af8839922be00855b94fbaa10fe8
              seq,
              event: event.clone(),
              attachments: Vec::new(),
-+            wake_push_order: AcpBroadcastFrame::record_wake_push_order(event),
++            wake_push_order: AcpBroadcastFrame::record_wake_push_order(session_id, event),
              worker_generation: Some(generation),
              persisted: None,
              life: None,
@@ -86,7 +91,7 @@ index ef130f975191df0f958f82f2f792d944ec72baf3..88f9af8839922be00855b94fbaa10fe8
              seq,
              event: event.clone(),
              attachments: Vec::new(),
-+            wake_push_order: AcpBroadcastFrame::record_wake_push_order(event),
++            wake_push_order: AcpBroadcastFrame::record_wake_push_order(session_id, event),
              worker_generation: Some(generation),
              persisted: Some(done),
              life: None,
@@ -94,7 +99,7 @@ index ef130f975191df0f958f82f2f792d944ec72baf3..88f9af8839922be00855b94fbaa10fe8
              seq,
              event: event.clone(),
              attachments: Vec::new(),
-+            wake_push_order: AcpBroadcastFrame::record_wake_push_order(event),
++            wake_push_order: AcpBroadcastFrame::record_wake_push_order(session_id, event),
              worker_generation: None,
              persisted: Some(done),
              life: Some(life),
@@ -102,7 +107,7 @@ index ef130f975191df0f958f82f2f792d944ec72baf3..88f9af8839922be00855b94fbaa10fe8
              seq,
              event: event.clone(),
              attachments: attachments.to_vec(),
-+            wake_push_order: AcpBroadcastFrame::record_wake_push_order(event),
++            wake_push_order: AcpBroadcastFrame::record_wake_push_order(session_id, event),
              worker_generation: None,
              persisted: Some(done),
              life: None,
@@ -133,7 +138,7 @@ index ef130f975191df0f958f82f2f792d944ec72baf3..88f9af8839922be00855b94fbaa10fe8
          seq: u64,
          event: &Event,
          worker_generation: Option<u64>,
-+        wake_push_order: Option<PushOrder>,
++        wake_push_order: Option<WakePushOrder>,
      ) -> bool {
          let mut provenance = None;
          let inherited = match event {
@@ -166,9 +171,18 @@ index 0f9c91a752244b37baa67d2b0ada499b3a25e85a..6ae862b42e06ef303d6082a905e1e54c
              boot_seed: false,
          }
 diff --git a/src/server/acp_events.rs b/src/server/acp_events.rs
-index de1f507934a7a7e3ac14233a4ea3e1a7f640fd6b..79fcf808210a57f0c2ffe35690047d1e167510e2 100644
+index de1f507934a7a7e3ac14233a4ea3e1a7f640fd6b..81e2382d1b3c5c36f270ca72695f0d6611976ded 100644
 --- a/src/server/acp_events.rs
 +++ b/src/server/acp_events.rs
+@@ -395,7 +395,7 @@ async fn listen_to_acp_events(
+             _ = state.shutdown.cancelled() => return,
+             frame = rx.recv() => frame,
+         };
+-        let frame = match received {
++        let mut frame = match received {
+             Ok(f) => f,
+             // Unread is edge-triggered; replay missed durable turn ends.
+             Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
 @@ -414,11 +414,8 @@ async fn listen_to_acp_events(
          #[cfg(test)]
          let _assignment_applied = pause_assignment_for_test(&frame).await;
@@ -179,7 +193,7 @@ index de1f507934a7a7e3ac14233a4ea3e1a7f640fd6b..79fcf808210a57f0c2ffe35690047d1e
 -            crate::acp::state::Event::UserPromptSent { .. }
 -        ) {
 +        // A persisted prompt may reach this listener after a newer clear.
-+        if let Some(order) = frame.wake_push_order {
++        if let Some(order) = frame.wake_push_order.take() {
              match state
                  .acp_event_store
                  .fired_wakeup_for_prompt(&frame.session_id, frame.seq)
@@ -470,18 +484,19 @@ index 3310e4b69e827bc728d296474017e947f31e7cfb..8eff05071d78ec32c974fa1a4d7d5018
              boot_seed,
          };
 diff --git a/src/server/plugin_session_api.rs b/src/server/plugin_session_api.rs
-index 62755ad78bfe58eeba8c0a0e8a349313a618f751..b68d5f13ab255d5432f1fa43affddb62fbf249c0 100644
+index 62755ad78bfe58eeba8c0a0e8a349313a618f751..ecf77ac487bf83ac2f306b26b3f8407fc5a91fdb 100644
 --- a/src/server/plugin_session_api.rs
 +++ b/src/server/plugin_session_api.rs
-@@ -1222,6 +1222,7 @@ async fn append_transcript(
+@@ -1222,6 +1222,8 @@ async fn append_transcript(
          .acp_supervisor
          .observe_stored_seq(&req.session_id, last_seq);
      for (offset, event) in events.into_iter().enumerate() {
-+        let wake_push_order = crate::acp::protocol::AcpBroadcastFrame::record_wake_push_order(&event);
++        let wake_push_order =
++            crate::acp::protocol::AcpBroadcastFrame::record_wake_push_order(&req.session_id, &event);
          let _ = deps
              .acp_events_tx
              .send(crate::acp::protocol::AcpBroadcastFrame {
-@@ -1231,6 +1232,7 @@ async fn append_transcript(
+@@ -1231,6 +1233,7 @@ async fn append_transcript(
                  worker_generation: None,
                  sidebar_status: None,
                  recorded_at: Some(recorded_at),
@@ -502,7 +517,7 @@ index 727be7a1282063a3e948e65995f2a7429c555de7..9e5751a9d1c6f5af711e4c9eff42382c
              boot_seed: false,
          }
 diff --git a/src/server/push.rs b/src/server/push.rs
-index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e509f5d267 100644
+index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..3d350c30cfe992d326e15b7d0db372d546a509f7 100644
 --- a/src/server/push.rs
 +++ b/src/server/push.rs
 @@ -10,17 +10,41 @@
@@ -510,13 +525,13 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
  
  use crate::acp::protocol::ApprovalDecisionWire;
 +use crate::session::push_order::{
-+    record_session_push_order, reserve_session_push_order, PushOrder, PushReservation,
++    record_session_push_order, reserve_session_push_order, PushOrder, PushReservation, WakePushOrder,
 +};
  use crate::session::Status;
  use crate::time::Timestamp;
  use serde::{Deserialize, Serialize};
 -use std::collections::HashMap;
-+use std::collections::{hash_map::Entry, HashMap};
++use std::collections::{hash_map::Entry, BTreeSet, HashMap};
  use std::path::{Path, PathBuf};
  use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 +use std::sync::Mutex;
@@ -564,7 +579,49 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
              restores_prior: false,
              boot_seed: false,
          },
-@@ -797,10 +823,12 @@ pub struct PushState {
+@@ -681,9 +707,9 @@ impl SubscriptionStore {
+             }
+             let generation = sub.generation;
+             guard.insert(sub.endpoint.clone(), sub);
++            self.mark_dirty(std::slice::from_ref(&endpoint));
+             generation
+         };
+-        self.mark_dirty(std::slice::from_ref(&endpoint));
+         self.persist().await?;
+         Ok(generation)
+     }
+@@ -699,6 +725,7 @@ impl SubscriptionStore {
+             match guard.get(endpoint) {
+                 Some(s) if s.belongs_to(token, login) => {
+                     guard.remove(endpoint);
++                    self.mark_dirty(&[endpoint.to_string()]);
+                     true
+                 }
+                 _ => false,
+@@ -706,7 +733,6 @@ impl SubscriptionStore {
+         };
+         if removed {
+             self.forget_deliveries([&endpoint.to_string()]);
+-            self.mark_dirty(std::slice::from_ref(&endpoint.to_string()));
+             self.persist().await?;
+         }
+         Ok(removed)
+@@ -721,13 +747,13 @@ impl SubscriptionStore {
+             match guard.get(endpoint) {
+                 Some(s) if s.generation == observed_generation => {
+                     guard.remove(endpoint);
++                    self.mark_dirty(&[endpoint.to_string()]);
+                     true
+                 }
+                 _ => false,
+             }
+         };
+         if removed {
+-            self.mark_dirty(std::slice::from_ref(&endpoint.to_string()));
+             self.persist().await?;
+         }
+         Ok(removed)
+@@ -797,10 +823,13 @@ pub struct PushState {
      pub send_semaphore: std::sync::Arc<tokio::sync::Semaphore>,
      /// Sessions the idle stop is stopping, whose notification stays.
      auto_stops: std::sync::Mutex<std::collections::HashSet<String>>,
@@ -572,23 +629,70 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +    /// The devices each approval or question tag was sent to since the daemon started.
      shown: std::sync::Mutex<HashMap<String, Shown>>,
 +    session_recipients: Mutex<SessionRecipients>,
++    subscriptions_loaded: bool,
      /// When each device's pushes that show nothing were sent, for `MAX_WITHDRAWALS`.
      silent: std::sync::Mutex<HashMap<String, Vec<i64>>>,
 +    pending_session_pushes: Mutex<PendingSessionPushes>,
  }
  
  #[derive(Default)]
-@@ -820,6 +848,214 @@ impl Shown {
+@@ -820,6 +849,293 @@ impl Shown {
      }
  }
  
 +const SESSION_RECIPIENTS_FILE: &str = "push.session-recipients.json";
 +
-+type SessionDevices = HashMap<String, i64>;
++type SessionDevices = HashMap<String, OutstandingAlerts>;
++
++/// Journal every possible delivery until a successful clear covers it. An alert that
++/// replaces an older notification at the browser might still be queued or fail to arrive.
++#[derive(Deserialize, Serialize)]
++#[serde(untagged)]
++enum OutstandingAlerts {
++    One(i64),
++    Many(BTreeSet<i64>),
++}
++
++impl OutstandingAlerts {
++    fn covered_by(&self, clear: i64) -> bool {
++        match self {
++            Self::One(seq) => *seq <= clear,
++            Self::Many(seqs) => seqs.first().is_some_and(|seq| *seq <= clear),
++        }
++    }
++
++    fn insert(&mut self, seq: i64) -> bool {
++        match self {
++            Self::One(old) if *old == seq => false,
++            Self::One(old) => {
++                *self = Self::Many(BTreeSet::from([*old, seq]));
++                true
++            }
++            Self::Many(seqs) => seqs.insert(seq),
++        }
++    }
++
++    /// Remove matching sequences, returning whether any remain.
++    fn keep(&mut self, mut keep: impl FnMut(&i64) -> bool) -> bool {
++        match self {
++            Self::One(seq) => keep(seq),
++            Self::Many(seqs) => {
++                seqs.retain(keep);
++                if seqs.len() == 1 {
++                    *self = Self::One(*seqs.first().unwrap());
++                    true
++                } else {
++                    !seqs.is_empty()
++                }
++            }
++        }
++    }
++}
 +
 +struct SessionRecipients {
 +    path: PathBuf,
-+    /// Latest alert sequence per tag and registration that can receive a clear.
++    loaded: bool,
++    /// Outstanding alert sequences per tag and registration that can receive a clear.
 +    devices: HashMap<String, SessionDevices>,
 +    /// Source-order fences and worker ownership are only needed within a daemon run.
 +    clears: HashMap<String, SessionClear>,
@@ -611,38 +715,55 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +}
 +
 +impl SessionRecipients {
-+    fn load(path: PathBuf, subscriptions: Option<&HashMap<String, Subscription>>) -> Self {
-+        let read = || -> anyhow::Result<HashMap<String, SessionDevices>> {
-+            match std::fs::read_to_string(&path) {
++    fn new(path: PathBuf) -> Self {
++        Self {
++            path,
++            loaded: false,
++            devices: HashMap::new(),
++            clears: HashMap::new(),
++            dirty: false,
++        }
++    }
++
++    fn ensure_loaded(&mut self) -> bool {
++        if self.loaded {
++            return true;
++        }
++        let read = || -> anyhow::Result<_> {
++            match std::fs::read_to_string(&self.path) {
 +                Ok(body) => Ok(serde_json::from_str(&body)?),
 +                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
 +                Err(error) => Err(error.into()),
 +            }
 +        };
-+        let mut devices = read().unwrap_or_else(|error| {
-+            tracing::warn!(target: "push", %error, "load session push recipients");
-+            HashMap::new()
++        match read() {
++            Ok(devices) => {
++                self.devices = devices;
++                self.loaded = true;
++                true
++            }
++            Err(error) => {
++                tracing::warn!(target: "push", %error, "load session push recipients");
++                false
++            }
++        }
++    }
++
++    fn prune(&mut self, subscriptions: &HashMap<String, Subscription>) {
++        if self.devices.is_empty() {
++            return;
++        }
++        let current: std::collections::HashSet<_> = subscriptions
++            .values()
++            .filter(|sub| accepts_silent_push(sub))
++            .map(session_device)
++            .collect();
++        self.devices.retain(|_, recipients| {
++            let before = recipients.len();
++            recipients.retain(|device, _| current.contains(device.as_str()));
++            self.dirty |= before != recipients.len();
++            !recipients.is_empty()
 +        });
-+        let mut dirty = false;
-+        if let Some(subscriptions) = subscriptions {
-+            let current: std::collections::HashSet<_> = subscriptions
-+                .values()
-+                .filter(|sub| accepts_silent_push(sub))
-+                .map(session_device)
-+                .collect();
-+            devices.retain(|_, recipients| {
-+                let before = recipients.len();
-+                recipients.retain(|device, _| current.contains(device.as_str()));
-+                dirty |= before != recipients.len();
-+                !recipients.is_empty()
-+            });
-+        }
-+        Self {
-+            path,
-+            devices,
-+            clears: HashMap::new(),
-+            dirty,
-+        }
 +    }
 +
 +    fn persist(&mut self) -> anyhow::Result<()> {
@@ -672,14 +793,21 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +        if eligible.peek().is_none() {
 +            return true;
 +        }
++        if !self.ensure_loaded() {
++            return false;
++        }
 +        let devices = self.devices.entry(tag.to_string()).or_default();
 +        let mut changes = Vec::new();
 +        for sub in eligible {
 +            let device = session_device(sub);
-+            if devices.get(device.as_ref()).is_none_or(|sent| *sent < seq) {
-+                let device = device.into_owned();
-+                let prior = devices.insert(device.clone(), seq);
-+                changes.push((device, prior));
++            let inserted = if let Some(alerts) = devices.get_mut(device.as_ref()) {
++                alerts.insert(seq)
++            } else {
++                devices.insert(device.clone().into_owned(), OutstandingAlerts::One(seq));
++                true
++            };
++            if inserted {
++                changes.push(device);
 +            }
 +        }
 +        if changes.is_empty() {
@@ -691,11 +819,13 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +            // Do not dispatch an alert that could not be journaled, or let its
 +            // sequence hide a prior alert that still needs a clear.
 +            if let Some(devices) = self.devices.get_mut(tag) {
-+                for (device, prior) in changes {
-+                    if let Some(prior) = prior {
-+                        devices.insert(device, prior);
-+                    } else {
-+                        devices.remove(&device);
++                for device in changes {
++                    if !devices
++                        .get_mut(device.as_ref())
++                        .unwrap()
++                        .keep(|sent| *sent != seq)
++                    {
++                        devices.remove(device.as_ref());
 +                    }
 +                }
 +                if devices.is_empty() {
@@ -708,6 +838,9 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +    }
 +
 +    fn request_clear(&mut self, tag: &str, seq: i64) -> bool {
++        if let Some(session_id) = tag.strip_prefix("session-") {
++            WakePushOrder::fence(session_id, seq);
++        }
 +        let now = Timestamp::now().as_millis();
 +        self.clears.retain(|tag, clear| {
 +            clear.claimed || self.devices.contains_key(tag) || clear.at > now - CLEAR_REMEMBERED_MS
@@ -723,7 +856,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +            || !self
 +                .devices
 +                .get(tag)
-+                .is_some_and(|devices| devices.values().any(|sent| *sent <= clear.seq))
++                .is_some_and(|devices| devices.values().any(|alerts| alerts.covered_by(clear.seq)))
 +        {
 +            return false;
 +        }
@@ -735,9 +868,13 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +        if let Some(devices) = self.devices.get_mut(tag) {
 +            for sub in withdrawn {
 +                let device = session_device(sub);
-+                if devices.get(device.as_ref()).is_some_and(|sent| *sent <= seq) {
-+                    devices.remove(device.as_ref());
-+                    self.dirty = true;
++                if let Some(alerts) = devices.get_mut(device.as_ref()) {
++                    if alerts.covered_by(seq) {
++                        if !alerts.keep(|sent| *sent > seq) {
++                            devices.remove(device.as_ref());
++                        }
++                        self.dirty = true;
++                    }
 +                }
 +            }
 +            if devices.is_empty() {
@@ -767,7 +904,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +            || !recipients
 +                .devices
 +                .get(self.tag)
-+                .is_some_and(|devices| devices.values().any(|sent| *sent <= seq))
++                .is_some_and(|devices| devices.values().any(|alerts| alerts.covered_by(seq)))
 +        {
 +            self.active = false;
 +            recipients.clears.get_mut(self.tag).unwrap().claimed = false;
@@ -793,32 +930,36 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
  /// How long a tag remembers its clear, for a sender that chose its `seq` before it.
  const CLEAR_REMEMBERED_MS: i64 = 60_000;
  
-@@ -1008,7 +1244,13 @@ impl PushState {
+@@ -1008,7 +1324,16 @@ impl PushState {
      pub fn init(app_dir: &Path) -> anyhow::Result<Self> {
          let vapid = VapidKeypair::load_or_generate(&app_dir.join("push.vapid.json"))?;
          let action_key = load_or_generate_action_key(&app_dir.join("push.action.key.json"))?;
 -        let store = SubscriptionStore::load_or_empty(app_dir.join(SUBSCRIPTIONS_FILE));
 +        let path = app_dir.join(SUBSCRIPTIONS_FILE);
 +        let mut store = SubscriptionStore::load(path.clone());
-+        let session_recipients = SessionRecipients::load(
-+            app_dir.join(SESSION_RECIPIENTS_FILE),
-+            store.as_mut().ok().map(|store| &*store.subs.get_mut()),
-+        );
++        let subscriptions_loaded = store.is_ok();
++        let mut session_recipients = SessionRecipients::new(app_dir.join(SESSION_RECIPIENTS_FILE));
++        if session_recipients.ensure_loaded() {
++            if let Ok(store) = &mut store {
++                session_recipients.prune(store.subs.get_mut());
++            }
++        }
 +        let store = store.unwrap_or_else(|_| SubscriptionStore::new(path, HashMap::new()));
          Ok(Self {
              vapid,
              action_key,
-@@ -1017,7 +1259,9 @@ impl PushState {
+@@ -1017,7 +1342,10 @@ impl PushState {
              send_semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(SEND_CONCURRENCY)),
              auto_stops: Default::default(),
              shown: Default::default(),
 +            session_recipients: Mutex::new(session_recipients),
++            subscriptions_loaded,
              silent: Default::default(),
 +            pending_session_pushes: Mutex::default(),
          })
      }
  
-@@ -1061,10 +1305,37 @@ impl PushState {
+@@ -1061,10 +1389,76 @@ impl PushState {
          withdrawn.collect()
      }
  
@@ -836,11 +977,24 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +        self: &Arc<Self>,
 +        tag: String,
 +        seq: i64,
-+        subs: Vec<Subscription>,
++        mut subs: Vec<Subscription>,
++        wake: Option<WakePushOrder>,
 +    ) -> Vec<Subscription> {
 +        let push = self.clone();
 +        tokio::task::spawn_blocking(move || {
-+            if push.session_recipients().note(&tag, seq, &subs) {
++            let mut recipients = push.session_recipients();
++            if wake.is_some_and(|wake| wake.is_cleared(seq)) {
++                return Vec::new();
++            }
++            {
++                let current = push.store.subs.blocking_read();
++                subs.retain(|sub| {
++                    current.get(&sub.endpoint).is_some_and(|row| {
++                        row.generation == sub.generation && row.registration == sub.registration
++                    })
++                });
++            }
++            if recipients.note(&tag, seq, &subs) {
 +                subs
 +            } else {
 +                Vec::new()
@@ -848,6 +1002,32 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +        })
 +        .await
 +        .expect("record session push recipients")
++    }
++
++    fn prune_session_recipients(&self) -> bool {
++        if !self.subscriptions_loaded
++            && self.store.saved_mutation_revision.load(Ordering::SeqCst) == 0
++        {
++            // An unreadable subscription file is not proof of removal.
++            return true;
++        }
++        let mut recipients = self.session_recipients();
++        if !recipients.ensure_loaded() {
++            return false;
++        }
++        {
++            let current = self.store.subs.blocking_read();
++            if self.store.has_unsaved_mutations() {
++                // A failed unsubscribe can still be present on disk after a restart.
++                return false;
++            }
++            recipients.prune(&current);
++        }
++        if let Err(error) = recipients.persist() {
++            tracing::warn!(target: "push", %error, "prune session push recipients");
++            return false;
++        }
++        true
 +    }
 +
 +    fn claim_session_clear<'a>(&'a self, tag: &'a str, seq: i64) -> Option<SessionClearClaim<'a>> {
@@ -860,7 +1040,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
      }
  
      /// Counts a push that shows nothing. False, and not counted, when `limited` and the device
-@@ -1157,23 +1428,21 @@ impl NotificationEvent {
+@@ -1157,23 +1551,21 @@ impl NotificationEvent {
      }
  }
  
@@ -897,7 +1077,17 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
      /// Last time a push fired for this session (any event type). Used
      /// for a shared per-session cooldown: rapid-fire events like
      /// Error → brief Running → Error don't double-buzz.
-@@ -1260,13 +1529,17 @@ pub async fn spawn_consumer(state: std::sync::Arc<super::AppState>) {
+@@ -1252,6 +1644,9 @@ pub async fn spawn_consumer(state: std::sync::Arc<super::AppState>) {
+         // dwell window has elapsed.
+         let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
+         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
++        let mut maintenance = tokio::time::interval(std::time::Duration::from_secs(30));
++        maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
++        let mut pruned_revision = None;
+ 
+         loop {
+             tokio::select! {
+@@ -1260,13 +1655,17 @@ pub async fn spawn_consumer(state: std::sync::Arc<super::AppState>) {
                  recv = rx.recv() => {
                      match recv {
                          Ok(change) => {
@@ -920,7 +1110,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
                                      let state = state.clone();
                                      let work = state.runtime.work.clone();
                                      work.spawn("server.push_clear_status", async move {
-@@ -1287,6 +1560,8 @@ pub async fn spawn_consumer(state: std::sync::Arc<super::AppState>) {
+@@ -1287,8 +1686,23 @@ pub async fn spawn_consumer(state: std::sync::Arc<super::AppState>) {
                      }
                  }
                  _ = tick.tick() => {
@@ -928,8 +1118,23 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +                    state.session_service.sandbox_login.retry_pending_notices(&state.instances).await;
                      fire_due_pushes(state.clone(), &client, &semaphore, &mut dwell, &mut last_suppress_reason).await;
                  }
++                _ = maintenance.tick() => {
++                    let push = state.push.as_ref().unwrap();
++                    let revision = push.store.saved_mutation_revision.load(Ordering::SeqCst);
++                    if pruned_revision != Some(revision) {
++                        let push = push.clone();
++                        if tokio::task::spawn_blocking(move || push.prune_session_recipients())
++                            .await
++                            .expect("prune session push recipients")
++                        {
++                            pruned_revision = Some(revision);
++                        }
++                    }
++                }
              }
-@@ -1302,7 +1577,8 @@ pub(crate) fn pushes_for_test(changes: Vec<StatusChange>) -> usize {
+         }
+     });
+@@ -1302,7 +1716,8 @@ pub(crate) fn pushes_for_test(changes: Vec<StatusChange>) -> usize {
      let mut pushes = 0;
      for change in changes {
          handle_status_change(&mut dwell, change);
@@ -939,7 +1144,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
          dwell
              .values_mut()
              .for_each(|state| state.last_notified = None);
-@@ -1372,12 +1648,12 @@ fn handle_status_change(dwell: &mut HashMap<String, DwellState>, change: StatusC
+@@ -1372,12 +1787,12 @@ fn handle_status_change(dwell: &mut HashMap<String, DwellState>, change: StatusC
      let resumes_a_stop = change.resumes_a_stop();
      let entry = dwell.entry(change.instance_id.clone()).or_default();
      entry.title = change.instance_title;
@@ -956,7 +1161,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
              None
          }
          // Only a rollback resumes the earlier error's dwell; any other launch failure is new.
-@@ -1390,15 +1666,18 @@ fn handle_status_change(dwell: &mut HashMap<String, DwellState>, change: StatusC
+@@ -1390,15 +1805,18 @@ fn handle_status_change(dwell: &mut HashMap<String, DwellState>, change: StatusC
              None
          }
      };
@@ -984,7 +1189,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
      // Drop entries for transitions into Stopped/Deleting so the map doesn't grow forever in
      // long-running servers that create and destroy many sessions. An idle stop keeps the entry
      // of the notification it leaves up.
-@@ -1463,8 +1742,8 @@ fn notification_matches_live_instance(
+@@ -1463,8 +1881,8 @@ fn notification_matches_live_instance(
  struct Due {
      id: String,
      title: String,
@@ -995,7 +1200,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
      last_notified: Option<std::time::Instant>,
  }
  
-@@ -1475,26 +1754,23 @@ fn put_back(dwell: &mut HashMap<String, DwellState>, due: Due) {
+@@ -1475,26 +1893,23 @@ fn put_back(dwell: &mut HashMap<String, DwellState>, due: Due) {
          return;
      };
      state.last_notified = due.last_notified;
@@ -1029,7 +1234,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
          if web_watch.covers(id) {
              continue;
          }
-@@ -1504,34 +1780,33 @@ fn due_events(
+@@ -1504,34 +1919,33 @@ fn due_events(
                  continue;
              }
          }
@@ -1086,7 +1291,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
  async fn fire_due_pushes(
      app_state: std::sync::Arc<super::AppState>,
      client: &reqwest::Client,
-@@ -1574,16 +1849,16 @@ async fn fire_due_pushes(
+@@ -1574,16 +1988,16 @@ async fn fire_due_pushes(
          return;
      }
  
@@ -1109,7 +1314,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
      // Snapshot instances once; fire_due_pushes holds no locks across
      // the tokio::spawn boundary below.
      let instances = app_state.instances.read().await.clone();
-@@ -1599,11 +1874,11 @@ async fn fire_due_pushes(
+@@ -1599,11 +2013,11 @@ async fn fire_due_pushes(
      dwell.retain(|id, _| listed.contains(id.as_str()));
  
      for due in to_fire {
@@ -1123,7 +1328,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
          else {
              continue;
          };
-@@ -1621,6 +1896,13 @@ async fn fire_due_pushes(
+@@ -1621,6 +2035,13 @@ async fn fire_due_pushes(
              continue;
          }
  
@@ -1137,7 +1342,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
          // Acp approval and question pushes are dispatched from
          // `acp_event_listener` with their own tags after the configured response
          // window, and bypass the TUI/web active-session suppression.
-@@ -1656,7 +1938,11 @@ async fn fire_due_pushes(
+@@ -1656,7 +2077,11 @@ async fn fire_due_pushes(
          let semaphore = semaphore.clone();
          work.spawn("server.push_due", async move {
              let subs = subscriptions_for_session(&app_state, &push).await;
@@ -1145,12 +1350,12 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +            if subs.is_empty() {
 +                return;
 +            }
-+            let subs = push.note_session_shown(tag.clone(), seq, subs).await;
++            let subs = push.note_session_shown(tag.clone(), seq, subs, None).await;
 +            if subs.is_empty() {
                  return;
              }
              tracing::info!(
-@@ -1673,14 +1959,14 @@ async fn fire_due_pushes(
+@@ -1673,14 +2098,14 @@ async fn fire_due_pushes(
                  let permit_sem = semaphore.clone();
                  let client = client.clone();
                  let push = push.clone();
@@ -1173,7 +1378,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
                  let login = app_state.login_manager.clone();
                  inner_work.spawn("server.push_send", async move {
                      let Ok(_permit) = permit_sem.acquire_owned().await else {
-@@ -1704,11 +1990,12 @@ async fn fire_due_pushes(
+@@ -1704,11 +2129,11 @@ async fn fire_due_pushes(
  /// open within the last 30s OR a web window showing this session active
  /// within 30s),
  /// and the server-wide `web.notify_on_wake_fire` opt-out. See #1091.
@@ -1181,13 +1386,14 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +async fn fire_wake_fired_push(
      state: std::sync::Arc<super::AppState>,
      session_id: &str,
-     session_title: &str,
-     reason: Option<&str>,
+-    session_title: &str,
+-    reason: Option<&str>,
++    wake: WakePush,
 +    seq: i64,
  ) {
      let Some(push) = state.push.as_ref().cloned() else {
          return;
-@@ -1740,8 +2027,6 @@ pub async fn fire_wake_fired_push(
+@@ -1740,8 +2165,6 @@ pub async fn fire_wake_fired_push(
          return;
      }
  
@@ -1196,7 +1402,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
      let subs = subscriptions_for_session(&state, &push).await;
      if subs.is_empty() {
          return;
-@@ -1757,9 +2042,9 @@ pub async fn fire_wake_fired_push(
+@@ -1757,9 +2180,9 @@ pub async fn fire_wake_fired_push(
          }
      };
  
@@ -1204,12 +1410,21 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 -        return;
 -    }
 +    let subs = push
-+        .note_session_shown(session_tag(session_id), seq, subs)
++        .note_session_shown(session_tag(session_id), seq, subs, Some(wake.order))
 +        .await;
      let path = format!("/session/{}", session_id);
  
      for sub in subs {
-@@ -1780,12 +2065,6 @@ pub async fn fire_wake_fired_push(
+@@ -1769,7 +2192,7 @@ pub async fn fire_wake_fired_push(
+         let client = client.clone();
+         let push = push.clone();
+         let permit_sem = push.send_semaphore.clone();
+-        let payload = wake_fired_payload(session_id, session_title, reason, &url, seq);
++        let payload = wake_fired_payload(session_id, &wake.title, wake.reason.as_deref(), &url, seq);
+         let login = state.login_manager.clone();
+         state.runtime.work.spawn("server.wake_push", async move {
+             let Ok(_permit) = permit_sem.acquire_owned().await else {
+@@ -1780,12 +2203,6 @@ pub async fn fire_wake_fired_push(
      }
  }
  
@@ -1222,7 +1437,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
  fn wake_fired_payload(
      session_id: &str,
      session_title: &str,
-@@ -1826,7 +2105,9 @@ pub(crate) async fn spawn_login_required_consumer(
+@@ -1826,7 +2243,9 @@ pub(crate) async fn spawn_login_required_consumer(
          let shutdown = state.shutdown.clone();
          super::sandbox_login::forward_notices(notices, &shutdown, |notice| {
              let state = state.clone();
@@ -1233,7 +1448,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
          })
          .await;
      });
-@@ -1870,12 +2151,12 @@ impl SandboxLoginPush {
+@@ -1870,12 +2289,12 @@ impl SandboxLoginPush {
  }
  
  /// Fire the one push of a login-needed episode for the unattended session `session_id`.
@@ -1248,18 +1463,20 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
      let Some(push) = state.push.as_ref().cloned() else {
          return;
      };
-@@ -1916,9 +2197,7 @@ pub async fn fire_sandbox_login_push(
+@@ -1916,9 +2335,9 @@ pub async fn fire_sandbox_login_push(
          .find(|i| i.id == session_id)
          .map(|i| i.title.clone());
      let content = SandboxLoginPush::new(session_id, tool, title.as_deref());
 -    if !push.note_shown(&content.tag, seq, &subs) {
 -        return;
 -    }
-+    let subs = push.note_session_shown(content.tag.clone(), seq, subs).await;
++    let subs = push
++        .note_session_shown(content.tag.clone(), seq, subs, None)
++        .await;
  
      for sub in subs {
          let Some(url) = build_push_url(&sub, &content.path) else {
-@@ -2030,29 +2309,176 @@ pub fn build_push_url(sub: &Subscription, path: &str) -> Option<String> {
+@@ -2030,29 +2449,182 @@ pub fn build_push_url(sub: &Subscription, path: &str) -> Option<String> {
      Some(format!("{origin}{path}"))
  }
  
@@ -1303,6 +1520,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +struct WakePush {
 +    title: String,
 +    reason: Option<String>,
++    order: WakePushOrder,
 +}
 +
 +/// Keep at most one failed clear and wake per tag. Newer wakes replace older ones
@@ -1311,7 +1529,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +struct PendingSessionPushes {
 +    clears: HashMap<String, PushOrder>,
 +    login_clears: HashMap<String, PushOrder>,
-+    wakes: HashMap<String, (PushOrder, WakePush)>,
++    wakes: HashMap<String, WakePush>,
 +    through: Option<PushOrder>,
 +}
 +
@@ -1329,10 +1547,10 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +            }
 +            SessionPush::Wake(wake) => match self.wakes.entry(session_id) {
 +                Entry::Vacant(slot) => {
-+                    slot.insert((order, wake));
++                    slot.insert(wake);
 +                }
-+                Entry::Occupied(mut slot) if order > slot.get().0 => {
-+                    slot.insert((order, wake));
++                Entry::Occupied(mut slot) if order > slot.get().order.order => {
++                    slot.insert(wake);
 +                }
 +                Entry::Occupied(_) => {}
 +            },
@@ -1371,13 +1589,17 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +    session_id: String,
 +    title: String,
 +    reason: Option<String>,
-+    order: PushOrder,
++    order: WakePushOrder,
 +) {
 +    schedule_session_push(
 +        state,
 +        session_id,
-+        order,
-+        SessionPush::Wake(WakePush { title, reason }),
++        order.order,
++        SessionPush::Wake(WakePush {
++            title,
++            reason,
++            order,
++        }),
 +    );
 +}
 +
@@ -1415,8 +1637,9 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +    for (id, order) in pending.login_clears {
 +        send_session_push(state, id, SessionPush::ClearLogin, reservation.sequence(order));
 +    }
-+    for (id, (order, wake)) in pending.wakes {
-+        send_session_push(state, id, SessionPush::Wake(wake), reservation.sequence(order));
++    for (id, wake) in pending.wakes {
++        let seq = reservation.sequence(wake.order.order);
++        send_session_push(state, id, SessionPush::Wake(wake), seq);
 +    }
 +}
 +
@@ -1446,30 +1669,37 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +        }
 +        SessionPush::Wake(wake) => {
 +            work.spawn("server.acp_event_effect", async move {
-+                fire_wake_fired_push(state, &session_id, &wake.title, wake.reason.as_deref(), seq).await;
++                fire_wake_fired_push(state, &session_id, wake, seq).await;
 +            });
 +        }
 +    }
  }
  
  /// Send a clear (retract) push for `tag` to the devices that got a notification of it up to `seq`,
-@@ -2070,38 +2496,77 @@ async fn fire_clear_push(
+@@ -2070,38 +2642,90 @@ async fn fire_clear_push(
      if !state.push_enabled {
          return;
      }
 -    let shown = push.take_shown(tag, seq);
 -    if shown.is_empty() {
+-        return;
++    if !push.session_recipients().loaded {
++        let push = push.clone();
++        tokio::task::spawn_blocking(move || push.session_recipients().ensure_loaded())
++            .await
++            .expect("load session push recipients");
+     }
+-    let mut subs = push.store.snapshot().await;
+-    subs.retain(|sub| shown.contains_key(&sub.endpoint) && accepts_silent_push(sub));
+-    let subs = live_subscriptions(&push, &state.login_manager, subs).await;
 +    let Some(mut claim) = push.claim_session_clear(tag, seq) else {
-         return;
++        return;
 +    };
 +    let mut attempted = None;
 +    while let Some(seq) = claim.next(attempted) {
 +        withdraw_session_recipients(state, &push, tag, session_id, seq).await;
 +        attempted = Some(seq);
-     }
--    let mut subs = push.store.snapshot().await;
--    subs.retain(|sub| shown.contains_key(&sub.endpoint) && accepts_silent_push(sub));
--    let subs = live_subscriptions(&push, &state.login_manager, subs).await;
++    }
 +}
 +
 +async fn withdraw_session_recipients(
@@ -1481,21 +1711,28 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +) {
 +    use super::push_send::SendOutcome;
 +    let subs = {
-+        let stored = push.store.subs.read().await;
-+        let recipients = push.session_recipients();
-+        let Some(devices) = recipients.devices.get(tag) else {
-+            return;
-+        };
-+        stored
-+            .values()
-+            .filter(|sub| {
-+                accepts_silent_push(sub)
-+                    && devices
-+                        .get(session_device(sub).as_ref())
-+                        .is_some_and(|sent| *sent <= seq)
-+            })
-+            .cloned()
-+            .collect()
++        let push = push.clone();
++        let tag = tag.to_owned();
++        tokio::task::spawn_blocking(move || {
++            let recipients = push.session_recipients();
++            let Some(devices) = recipients.devices.get(&tag) else {
++                return Vec::new();
++            };
++            push.store
++                .subs
++                .blocking_read()
++                .values()
++                .filter(|sub| {
++                    accepts_silent_push(sub)
++                        && devices
++                            .get(session_device(sub).as_ref())
++                            .is_some_and(|alerts| alerts.covered_by(seq))
++                })
++                .cloned()
++                .collect()
++        })
++        .await
++        .expect("select session push withdrawals")
 +    };
 +    let subs = live_subscriptions(push, &state.login_manager, subs).await;
      if subs.is_empty() {
@@ -1527,13 +1764,13 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
          };
 -        // Before the send, since several clears run side by side.
 -        if !push.count_silent(&sub.endpoint, true) {
-+        // A newer alert may have taken over this recipient while waiting for the permit.
++        // Check for a still-outstanding covered alert, not the latest attempt.
 +        if !push
 +            .session_recipients()
 +            .devices
 +            .get(tag)
 +            .and_then(|devices| devices.get(session_device(&sub).as_ref()))
-+            .is_some_and(|sent| *sent <= seq)
++            .is_some_and(|alerts| alerts.covered_by(seq))
 +            || !push.count_silent(&sub.endpoint, true)
 +        {
              continue;
@@ -1551,7 +1788,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
              &state.login_manager,
              &client,
              &sub,
-@@ -2109,13 +2574,21 @@ async fn fire_clear_push(
+@@ -2109,13 +2733,21 @@ async fn fire_clear_push(
              PUSH_TTL_SECS,
          )
          .await;
@@ -1577,7 +1814,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
      }
  }
  
-@@ -2719,9 +3192,9 @@ pub(crate) fn errors_pushed(changes: impl IntoIterator<Item = StatusChange>) ->
+@@ -2719,9 +3351,9 @@ pub(crate) fn errors_pushed(changes: impl IntoIterator<Item = StatusChange>) ->
      for (tick, change) in (1u32..).zip(changes) {
          handle_status_change(&mut dwell, change);
          let now = start + std::time::Duration::from_secs(3600) * tick;
@@ -1589,14 +1826,14 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
              .count();
      }
      pushed
-@@ -3680,6 +4153,136 @@ mod tests {
+@@ -3680,6 +4312,164 @@ mod tests {
      }
  
      use super::*;
 +    use crate::session::push_order::next_session_push_seq;
 +
-+    #[test]
-+    fn queued_session_wakes_keep_their_order_across_a_status_clear() {
++    #[tokio::test]
++    async fn queued_session_wakes_keep_their_order_across_a_status_clear() {
 +        use crate::acp::control_cache::ControlStateCache;
 +        use crate::acp::event_store::EventStore;
 +        use crate::acp::supervisor::{BroadcastSink, ChannelSink, Supervisor};
@@ -1641,25 +1878,50 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +        publish_status_change(&status_tx, &inst, Status::Running);
 +        let rearmed = sink.queue_persisted(&inst.id, 3, &wake);
 +        let newer = sink.queue_persisted(&inst.id, 4, &prompt);
++
++        let (_dir, push) = push_state();
++        let push = Arc::new(push);
++        let tag = session_tag(&inst.id);
++        let clear = statuses.try_recv().unwrap().push_order.unwrap();
++        let clear = reserve_session_push_order(clear).unwrap().sequence(clear);
++        assert!(push.claim_session_clear(&tag, clear).is_none());
++        // The pre-journal wake is still on the ACP writer after the idle fence expires.
++        push.session_recipients().clears.get_mut(&tag).unwrap().at = i64::MIN;
++        assert!(push.claim_session_clear("session-unrelated", clear).is_none());
++        assert!(!push.session_recipients().clears.contains_key(&tag));
++
 +        release.send(()).unwrap();
 +        assert!(older.wait() && rearmed.wait() && newer.wait());
-+
-+        let clear = statuses.try_recv().unwrap().push_order.unwrap();
-+        let wake_sequences: Vec<_> = std::iter::from_fn(|| frames.try_recv().ok())
-+            .filter_map(|frame| {
-+                let order = frame.wake_push_order?;
-+                let (_, reason) = store
-+                    .fired_wakeup_for_prompt(&frame.session_id, frame.seq)
-+                    .expect("queued prompt fired its scheduled wakeup");
-+                assert_eq!(reason.as_deref(), Some("continue work"));
-+                Some(reserve_session_push_order(order).unwrap().sequence(order))
-+            })
-+            .collect();
-+        let [older, newer] = wake_sequences.as_slice() else {
-+            panic!("expected two wake alert sequences, got {wake_sequences:?}");
-+        };
-+        let clear = reserve_session_push_order(clear).unwrap().sequence(clear);
-+        assert!(*older < clear && clear < *newer);
++        let mut wakes = std::iter::from_fn(|| frames.try_recv().ok()).filter_map(|frame| {
++            let order = frame.wake_push_order?;
++            let (_, reason) = store
++                .fired_wakeup_for_prompt(&frame.session_id, frame.seq)
++                .expect("queued prompt fired its scheduled wakeup");
++            assert_eq!(reason.as_deref(), Some("continue work"));
++            let seq = reserve_session_push_order(order.order)
++                .unwrap()
++                .sequence(order.order);
++            Some((seq, order))
++        });
++        let (old_seq, old) = wakes.next().unwrap();
++        let (new_seq, new) = wakes.next().unwrap();
++        assert!(wakes.next().is_none());
++        assert!(old_seq < clear && clear < new_seq);
++        push.store
++            .upsert(subscription("https://p/a", None))
++            .await
++            .unwrap();
++        let subs = push.store.snapshot().await;
++        assert!(push
++            .note_session_shown(tag.clone(), old_seq, subs.clone(), Some(old))
++            .await
++            .is_empty());
++        assert_eq!(
++            push.note_session_shown(tag, new_seq, subs, Some(new))
++                .await
++                .len(),
++            1
++        );
 +    }
 +
 +    #[test]
@@ -1691,14 +1953,17 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +        assert!(
 +            reserve_or_defer(&pending, id.into(), clear, SessionPush::Clear, |_| None).is_none()
 +        );
-+        let wake = crate::acp::protocol::AcpBroadcastFrame::record_wake_push_order(&prompt).unwrap();
++        let wake =
++            crate::acp::protocol::AcpBroadcastFrame::record_wake_push_order(id, &prompt).unwrap();
++        let order = wake.order;
 +        store.record(id, 2, &prompt).unwrap();
 +        let (_, reason) = store.fired_wakeup_for_prompt(id, 2).unwrap();
 +        let wake_push = SessionPush::Wake(WakePush {
 +            title: "title".into(),
 +            reason,
++            order: wake,
 +        });
-+        assert!(reserve_or_defer(&pending, id.into(), wake, wake_push, |_| None).is_none());
++        assert!(reserve_or_defer(&pending, id.into(), order, wake_push, |_| None).is_none());
 +
 +        // The next prompt cannot redetect the wake while the allocator is unavailable.
 +        store.record(id, 3, &prompt).unwrap();
@@ -1712,10 +1977,10 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +            .unwrap()
 +            .take_ready(reserve_session_push_order)
 +            .unwrap();
-+        let (wake_order, wake) = ready.wakes.remove(id).unwrap();
++        let wake = ready.wakes.remove(id).unwrap();
 +        let clear_seq = reservation.sequence(ready.clears.remove(id).unwrap());
 +        assert_eq!(wake.reason.as_deref(), Some("continue work"));
-+        let wake_seq = reservation.sequence(wake_order);
++        let wake_seq = reservation.sequence(wake.order.order);
 +        assert!(clear_seq < wake_seq && wake_seq < latest);
 +        assert!(pending
 +            .lock()
@@ -1726,7 +1991,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
  
      #[cfg(unix)]
      #[test]
-@@ -4109,11 +4712,12 @@ mod tests {
+@@ -4109,11 +4899,12 @@ mod tests {
                  old: Status::Running,
                  new: Status::Waiting,
                  at: Timestamp::now(),
@@ -1740,7 +2005,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
          assert_eq!(dwell.get(&id).unwrap().title, "my session");
  
          // Leave Waiting: dwell clears (but entry still exists so
-@@ -4127,11 +4731,12 @@ mod tests {
+@@ -4127,11 +4918,12 @@ mod tests {
                  old: Status::Waiting,
                  new: Status::Running,
                  at: Timestamp::now(),
@@ -1754,7 +2019,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
      }
  
      #[test]
-@@ -4144,6 +4749,7 @@ mod tests {
+@@ -4144,6 +4936,7 @@ mod tests {
              old,
              new,
              at: Timestamp::now(),
@@ -1762,7 +2027,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
              restores_prior: false,
              boot_seed: false,
          };
-@@ -4183,18 +4789,35 @@ mod tests {
+@@ -4183,18 +4976,35 @@ mod tests {
          Arc<AppState>,
          tokio::sync::mpsc::UnboundedReceiver<String>,
          Arc<AtomicBool>,
@@ -1805,7 +2070,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
              }
          });
          let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-@@ -4207,6 +4830,7 @@ mod tests {
+@@ -4207,6 +5017,7 @@ mod tests {
              let mut sub = subscription(&format!("http://{addr}/{device}"), None);
              sub.p256dh = base64_url_encode(key.to_sec1_point(false).as_bytes());
              sub.auth = base64_url_encode(&[9; 16]);
@@ -1813,7 +2078,145 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
              sub.client = Some(client);
              push.store.upsert(sub).await.unwrap();
          }
-@@ -4245,9 +4869,12 @@ mod tests {
+@@ -4231,6 +5042,137 @@ mod tests {
+         std::iter::from_fn(|| sent.try_recv().ok()).collect()
+     }
+ 
++    async fn fire_test_wake(state: &Arc<AppState>, id: &str) -> i64 {
++        let order = WakePushOrder::record(id).unwrap();
++        let seq = reserve_session_push_order(order.order)
++            .unwrap()
++            .sequence(order.order);
++        let wake = WakePush {
++            title: "s".into(),
++            reason: None,
++            order,
++        };
++        fire_wake_fired_push(state.clone(), id, wake, seq).await;
++        seq
++    }
++
++    #[tokio::test]
++    #[serial_test::serial]
++    async fn session_delivery_journal_clears_older_alert_before_newer_dispatch() {
++        let _home = crate::session::test_support::isolate_app_dir();
++        let row = crate::session::Instance::new("s", "/tmp");
++        let id = row.id.clone();
++        let (state, mut sent, _) = state_with_two_devices(vec![row]).await;
++        let old = fire_test_wake(&state, &id).await;
++        assert_eq!(devices_sent(&state, &mut sent).await, ["phone"]);
++
++        let push = state.push.as_ref().unwrap();
++        let tag = session_tag(&id);
++        let subs = subscriptions_for_session(&state, push).await;
++        // Reserve two later alerts but hold them before dispatch.
++        let middle = next_session_push_seq().unwrap();
++        let newest = next_session_push_seq().unwrap();
++        for seq in [middle, newest] {
++            let admitted = push
++                .note_session_shown(tag.clone(), seq, subs.clone(), None)
++                .await;
++            assert_eq!(admitted.len(), 1);
++        }
++
++        for (seq, expected) in [
++            (old, vec!["phone"]),
++            (old, vec![]),
++            (middle, vec!["phone"]),
++            (newest, vec!["phone"]),
++        ] {
++            fire_clear_push(&state, &tag, &id, seq).await;
++            assert_eq!(
++                devices_sent(&state, &mut sent).await,
++                expected,
++                "clear {seq}"
++            );
++        }
++    }
++
++    #[test]
++    fn session_delivery_journal_preserves_unreadable_or_corrupt_records_until_recovery() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join(SESSION_RECIPIENTS_FILE);
++        let phone = [subscription("https://p/a", None)];
++        let mut original = SessionRecipients::new(path.clone());
++        assert!(original.note("session-old", 1, &phone));
++        let backup = path.with_extension("backup");
++        std::fs::rename(&path, &backup).unwrap();
++
++        std::fs::create_dir(&path).unwrap();
++        let mut restarted = SessionRecipients::new(path.clone());
++        assert!(!restarted.note("session-new", 3, &phone));
++        assert!(
++            path.is_dir(),
++            "failed read must not overwrite the original path"
++        );
++        std::fs::remove_dir(&path).unwrap();
++
++        let malformed = b"{this journal needs recovery";
++        std::fs::write(&path, malformed).unwrap();
++        assert!(!restarted.note("session-new", 3, &phone));
++        assert_eq!(std::fs::read(&path).unwrap(), malformed);
++
++        std::fs::rename(backup, &path).unwrap();
++        assert!(restarted.note("session-new", 3, &phone));
++        let mut after_recovery = SessionRecipients::new(path);
++        assert!(after_recovery.ensure_loaded());
++        assert!(after_recovery.request_clear("session-old", 2));
++        assert!(after_recovery.request_clear("session-new", 4));
++    }
++
++    #[tokio::test]
++    async fn session_delivery_journal_prunes_retired_registrations_without_restart() {
++        let (dir, push) = push_state();
++        let push = Arc::new(push);
++        let mut old = subscription("https://p/a", None);
++        old.registration = new_registration_id();
++        old.generation = push.store.upsert(old.clone()).await.unwrap();
++        assert_eq!(
++            push.note_session_shown("session-old".into(), 1, vec![old.clone()], None)
++                .await
++                .len(),
++            1
++        );
++        assert!(push
++            .store
++            .remove_if_owner(&old.endpoint, &old.owner_token_hash, None)
++            .await
++            .unwrap());
++
++        let mut new = old.clone();
++        new.registration = new_registration_id();
++        new.generation = push.store.upsert(new.clone()).await.unwrap();
++        let subs = push
++            .note_session_shown("session-new".into(), 2, vec![new], None)
++            .await;
++        assert_eq!(subs.len(), 1);
++        assert!(!push
++            .store
++            .gc_stale(&old.endpoint, old.generation)
++            .await
++            .unwrap());
++
++        let maintenance = push.clone();
++        assert!(tokio::task::spawn_blocking(move || maintenance.prune_session_recipients())
++            .await
++            .unwrap());
++        // Work queued before removal cannot reintroduce the retired registration.
++        assert!(push
++            .note_session_shown("session-old".into(), 3, vec![old], None)
++            .await
++            .is_empty());
++        let mut persisted = SessionRecipients::new(dir.path().join(SESSION_RECIPIENTS_FILE));
++        assert!(persisted.ensure_loaded());
++        assert!(!persisted.request_clear("session-old", 4));
++        assert!(persisted.request_clear("session-new", 4));
++    }
++
+     #[tokio::test]
+     #[serial_test::serial]
+     async fn a_status_notification_is_remembered_and_withdrawn_only_where_it_was_sent() {
+@@ -4245,9 +5187,12 @@ mod tests {
          let gone = [archived.id.clone(), trashed.id.clone()];
          let (state, mut sent, down) = state_with_two_devices(vec![row, archived, trashed]).await;
          let semaphore = state.push.as_ref().unwrap().send_semaphore.clone();
@@ -1828,7 +2231,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
              ..DwellState::default()
          };
          let mut dwell = HashMap::from([(id.clone(), waiting)]);
-@@ -4278,6 +4905,113 @@ mod tests {
+@@ -4278,6 +5223,111 @@ mod tests {
          }
      }
  
@@ -1843,8 +2246,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +        let retired_id = retired.id.clone();
 +        let (state, mut sent, _) = state_with_two_devices(vec![row, retired]).await;
 +        for session_id in [&id, &retired_id] {
-+            let seq = next_session_push_seq().unwrap();
-+            fire_wake_fired_push(state.clone(), session_id, "s", None, seq).await;
++            fire_test_wake(&state, session_id).await;
 +            assert_eq!(devices_sent(&state, &mut sent).await, ["phone"]);
 +        }
 +        // Track the login tag separately on the same subscription.
@@ -1908,8 +2310,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +        let id = row.id.clone();
 +        let gate = Arc::new(tokio::sync::Semaphore::new(1));
 +        let (state, mut sent, down) = state_with_two_devices_gated(vec![row], gate.clone()).await;
-+        let seq = next_session_push_seq().unwrap();
-+        fire_wake_fired_push(state.clone(), &id, "s", None, seq).await;
++        fire_test_wake(&state, &id).await;
 +        assert_eq!(devices_sent(&state, &mut sent).await, ["phone"]);
 +
 +        let reply_blocked = gate.acquire().await.unwrap();
@@ -1942,7 +2343,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
      #[tokio::test]
      #[serial_test::serial]
      async fn a_device_gets_at_most_five_withdrawals_a_day() {
-@@ -4308,7 +5042,7 @@ mod tests {
+@@ -4308,7 +5358,7 @@ mod tests {
              let session = n.to_string();
              let sub = subs.iter().find(|sub| sub.endpoint.ends_with(device));
              let sub = std::slice::from_ref(sub.unwrap());
@@ -1951,7 +2352,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
              down.store(refused, Ordering::SeqCst);
              clear_session_pushes(&state, &session);
              let want = if goes_out { vec![device] } else { vec![] };
-@@ -4337,7 +5071,7 @@ mod tests {
+@@ -4337,7 +5387,7 @@ mod tests {
          }
          assert!(devices_sent(&state, &mut sent).await.is_empty());
          for (session, id) in [("s", 1), ("other", 2)] {
@@ -1960,7 +2361,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
              clear_session_pushes(&state, session);
              assert_eq!(devices_sent(&state, &mut sent).await.len(), 1, "{session}");
  
-@@ -4364,11 +5098,12 @@ mod tests {
+@@ -4364,11 +5414,12 @@ mod tests {
          row.source_profile = "default".into();
          row.status = Status::Stopped;
          let id = row.id.clone();
@@ -1975,7 +2376,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
          assert!(devices_sent(&state, &mut sent).await.is_empty());
          let blocked = crate::session::SandboxLoginRequired {
              tool: "claude".into(),
-@@ -4379,34 +5114,73 @@ mod tests {
+@@ -4379,34 +5430,75 @@ mod tests {
          let origin = crate::server::sandbox_login::LaunchOrigin::Unattended;
          let login = &state.session_service.sandbox_login;
          login.hold(&id, origin, &blocked);
@@ -1983,8 +2384,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 -        fire_wake_fired_push(state.clone(), &id, "s", None).await;
 +        let seq = next_session_push_seq().unwrap();
 +        fire_sandbox_login_push(state.clone(), &id, "claude", seq).await;
-+        let seq = next_session_push_seq().unwrap();
-+        fire_wake_fired_push(state.clone(), &id, "s", None, seq).await;
++        fire_test_wake(&state, &id).await;
          assert_eq!(devices_sent(&state, &mut sent).await, ["phone", "phone"]);
  
 -        let response =
@@ -2018,7 +2418,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +        row.status = Status::Idle;
 +        publish_status_change(&status_tx, &row, Status::Running);
 +        // The prompt enters the ACP queue before the consumer even sees the older Idle.
-+        let wake = AcpBroadcastFrame::record_wake_push_order(&Event::UserPromptSent {
++        let wake = AcpBroadcastFrame::record_wake_push_order(&row.id, &Event::UserPromptSent {
 +            text: "continue".into(),
 +            attachments: Vec::new(),
 +            prompt_id: None,
@@ -2041,7 +2441,9 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 +        let Withdraw::Status(retract) = withdrawn_by(&mut dwell, &change, false) else {
 +            panic!("leaving Idle must retract the status alert");
 +        };
-+        let wake = reserve_session_push_order(wake).unwrap().sequence(wake);
++        let wake = reserve_session_push_order(wake.order)
++            .unwrap()
++            .sequence(wake.order);
 +        assert!(status < retract && retract < wake);
 +        let (tag, phone) = (session_tag(&row.id), [subscription("https://p/a", None)]);
 +        assert!(push.session_recipients().note(&tag, wake, &phone));
@@ -2050,7 +2452,8 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
 -        assert!(push.take_shown(&tag, status + 1).is_empty());
 -        let payload = wake_fired_payload("s", "", None, "https://aoe.example.test/", wake);
 +        assert!(push.session_recipients().note(&tag, status, &phone));
-+        assert!(push.claim_session_clear(&tag, retract).is_none());
++        drop(push.claim_session_clear(&tag, retract).unwrap());
++        push.session_recipients().acknowledge(&tag, retract, &phone);
 +        let payload = wake_fired_payload(&row.id, "", None, "https://aoe.example.test/", wake);
          assert_eq!(payload["tag"], tag);
          assert_eq!(payload["seq"], wake);
@@ -2064,7 +2467,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
      }
  
      #[test]
-@@ -4429,6 +5203,7 @@ mod tests {
+@@ -4429,6 +5521,7 @@ mod tests {
              old,
              new,
              at: Timestamp::now(),
@@ -2072,7 +2475,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
              restores_prior,
              boot_seed: false,
          };
-@@ -4449,11 +5224,15 @@ mod tests {
+@@ -4449,11 +5542,15 @@ mod tests {
                  handle_status_change(&mut dwell, change(pair[0], pair[1], false));
              }
              if notified {
@@ -2090,7 +2493,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
                  assert_eq!(due.len(), 1, "{before:?}");
                  due.into_iter().for_each(|due| put_back(&mut dwell, due));
              }
-@@ -4463,7 +5242,7 @@ mod tests {
+@@ -4463,7 +5560,7 @@ mod tests {
                  &mut dwell,
                  change(Status::Starting, Status::Error, rollback),
              );
@@ -2099,7 +2502,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
              assert_eq!(
                  due.len(),
                  want,
-@@ -4487,21 +5266,82 @@ mod tests {
+@@ -4487,21 +5584,82 @@ mod tests {
                      old: Status::Running,
                      new,
                      at: Timestamp::now(),
@@ -2184,7 +2587,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e5
              title: title.to_string(),
              ..DwellState::default()
          };
-@@ -4518,25 +5358,25 @@ mod tests {
+@@ -4518,25 +5676,25 @@ mod tests {
          let focus_window =
              WebWatch::Sessions(std::collections::HashSet::from(["focused".to_string()]));
          assert_eq!(
@@ -2687,16 +3090,18 @@ index 7c9e7e5424dc68f7e7f06bbc101215961793dfec..76f0d0c0ac43250b06ba47b884c973bd
  pub mod restart;
 diff --git a/src/session/push_order.rs b/src/session/push_order.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ca1e3990693598be66b3cdf8745eb929c17a6d7a
+index 0000000000000000000000000000000000000000..987d54a00348e6f2ce278890ae940e6bee91773e
 --- /dev/null
 +++ b/src/session/push_order.rs
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,272 @@
 +//! Producer-side order for alerts and clears that share a session tag.
 +
++use std::collections::HashMap;
 +use std::fs;
 +use std::io::ErrorKind;
 +use std::path::{Path, PathBuf};
-+use std::sync::{Mutex, OnceLock};
++use std::sync::atomic::{AtomicI64, Ordering};
++use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 +
 +use anyhow::{ensure, Context, Result};
 +
@@ -2710,6 +3115,72 @@ index 0000000000000000000000000000000000000000..ca1e3990693598be66b3cdf8745eb929
 +/// The producer's order, even while the sequence file cannot be read or written.
 +#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 +pub struct PushOrder(i64);
++
++/// A wake keeps its session's fence alive from source queueing through journal admission.
++#[doc(hidden)]
++#[derive(Clone, Debug)]
++pub struct WakePushOrder {
++    pub order: PushOrder,
++    fence: Arc<WakeFence>,
++}
++
++#[derive(Debug)]
++struct WakeFence {
++    session_id: Arc<str>,
++    cleared: AtomicI64,
++}
++
++static WAKE_FENCES: LazyLock<Mutex<HashMap<Arc<str>, Weak<WakeFence>>>> =
++    LazyLock::new(Default::default);
++
++impl Drop for WakeFence {
++    fn drop(&mut self) {
++        let mut fences = WAKE_FENCES.lock().unwrap_or_else(|error| error.into_inner());
++        // A producer can replace the entry after this fence's last strong reference is gone.
++        if fences
++            .get(&self.session_id)
++            .is_some_and(|fence| fence.strong_count() == 0)
++        {
++            fences.remove(&self.session_id);
++        }
++    }
++}
++
++impl WakePushOrder {
++    pub fn is_cleared(&self, seq: i64) -> bool {
++        seq <= self.fence.cleared.load(Ordering::Relaxed)
++    }
++
++    pub fn record(session_id: &str) -> Option<Self> {
++        let mut fences = WAKE_FENCES.lock().unwrap_or_else(|error| error.into_inner());
++        let order = record_session_push_order()?;
++        let fence = fences
++            .get(session_id)
++            .and_then(Weak::upgrade)
++            .unwrap_or_else(|| {
++                let session_id: Arc<str> = session_id.into();
++                let fence = Arc::new(WakeFence {
++                    session_id: session_id.clone(),
++                    cleared: AtomicI64::new(0),
++                });
++                fences.insert(session_id, Arc::downgrade(&fence));
++                fence
++            });
++        Some(Self { order, fence })
++    }
++
++    /// Advance only an existing fence: a clear without outstanding wake work retains no state.
++    pub fn fence(session_id: &str, seq: i64) {
++        let fence = WAKE_FENCES
++            .lock()
++            .unwrap_or_else(|error| error.into_inner())
++            .get(session_id)
++            .and_then(Weak::upgrade);
++        if let Some(fence) = fence {
++            fence.cleared.fetch_max(seq, Ordering::Relaxed);
++        }
++    }
++}
 +
 +/// A durable range through the given order and its following retraction slot.
 +#[derive(Clone, Copy)]
