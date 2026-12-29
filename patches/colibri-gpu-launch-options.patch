@@ -1,111 +1,21 @@
 # base: JustVugg/colibri 250de8cee0a18a2fb5c4fb6ce5cf5a0d8532b5ca after colibri-gpu-launch-defaults.patch
 # prerequisites: colibri-gpu-launch-defaults.patch
-# intent: price and launch Qwen3.8 CPU-only consistently, keep NemoChonk strict launches usable, and pass only GPU settings NemoChonk and Ergo honor.
-# removal: when Qwen3.8 honors --gpu none in Metal launch and planning, NemoChonk accepts strict auto-tier launches, and both NemoChonk and Ergo implement or reject unsupported GPU settings.
+# intent: preserve Qwen3.8 CPU-only launch and memory planning with --gpu none on Darwin.
+# removal: when Qwen3.8 honors --gpu none in Metal launch and planning.
 diff --git a/c/coli b/c/coli
 --- a/c/coli
 +++ b/c/coli
-@@ -803,6 +803,17 @@
-     # getattr: tests build partial Namespaces for env_for_engine.
-     gpu = getattr(a, "gpu", None)
-     vram = getattr(a, "vram", None)
-+    if arch == "nemochonk":
-+        if gpu not in (None, "auto", "none") or (
-+                gpu is None and env.get("COLI_CUDA") != "0"
-+                and (env.get("COLI_GPU") or env.get("COLI_GPUS"))):
-+            sys.exit(f"{C.yel}{family.display_name} does not support --gpu device selection "
-+                     f"or COLI_GPU/COLI_GPUS; use --gpu auto or --gpu none{C.r}")
-+    if arch in ("nemochonk", "ergo") and gpu != "none":
-+        expert_cache = "NC_CACHE_GB" if arch == "nemochonk" else "ERGO_GPU_EXPERT_GB"
-+        if vram or (env.get("CUDA_EXPERT_GB") and (gpu is not None or env.get("COLI_CUDA") != "0")):
-+            sys.exit(f"{C.yel}{family.display_name} does not support a --vram budget "
-+                     f"or CUDA_EXPERT_GB; {expert_cache} controls only its GPU expert cache{C.r}")
-     if not family.supports_accelerator:
-         if gpu not in (None,"none"):
-             sys.exit(f"{C.yel}{family.display_name} currently supports CPU only; --gpu is unavailable{C.r}")
-@@ -814,6 +825,9 @@
+@@ -814,6 +814,9 @@
          if gpu == "none":
              env["COLI_CUDA"] = "0"
              env["COLI_VULKAN"] = "0"   # a Vulkan build's device too: a saved COLI_VULKAN=1 kept it (#2127)
-+            if arch == "qwen38":
++            if arch == "qwen38" and sys.platform == "darwin":
 +                env["COLI_METAL"] = "0"
 +                explicit_env.add("COLI_METAL")
              env.pop("CUDA_EXPERT_GB", None); env.pop("CUDA_DENSE", None)
          elif vulkan:
              vulkan_gpu_env(env, gpu)
-@@ -836,6 +850,25 @@
-             # No CUDA_DENSE here: only colibri.c reads it (env_for() sets it for GLM), and
-             # in another engine's environment coli_env_check() counts it as a variable that
-             # engine does not read, which COLI_ENV_STRICT=1 refuses (#3246).
-+    if arch == "nemochonk":
-+        # Strict validation also checks variables that are inactive on CPU.
-+        env.pop("COLI_GPU", None)
-+        env.pop("COLI_GPUS", None)
-+    ergo_vulkan = arch == "ergo" and (vulkan or (
-+        env_flag_on(env, "COLI_VULKAN") and not env_flag_on(env, "COLI_CUDA")))
-+    if arch == "ergo":
-+        device = env.pop("COLI_GPU", None)
-+        if ergo_vulkan:
-+            env["COLI_CUDA"] = "0"
-+        if env.get("COLI_CUDA") == "0":
-+            env.pop("COLI_GPUS", None)
-+        else:
-+            if device is not None:
-+                env.setdefault("COLI_GPUS", device)
-+            selection = env.get("COLI_GPUS")
-+            if selection is not None and not re.fullmatch(r"[0-9]+", selection.strip()):
-+                sys.exit(f"{C.yel}{family.display_name} supports only one CUDA device; "
-+                         f"pass one device index to --gpu, COLI_GPU or COLI_GPUS{C.r}")
-     if vram and gpu != "none":
-         vulkan_tier_hint = "a Vulkan build sizes its expert tier with COLI_VK_TIER_GB"
-         if arch == "deepseek_v4":
-@@ -871,19 +904,40 @@
-             plan_must_not_choose_omp=("OMP_NUM_THREADS" not in env
-                                       and (arch == "deepseek_v4"
-                                            or env.get("COLI_NO_OMP_TUNE")))
--            gpu_off_by_request = env.get("COLI_CUDA") == "0"
-+            gpu_off_by_request = env.get("COLI_CUDA") == "0" and not ergo_vulkan
-             cuda_on = plan_cuda_enabled(a, arch, env)
-             env=environment_for_plan(plan,env,cuda_enabled=cuda_on)
-+            if arch == "ergo" and "," in env.get("COLI_GPUS", ""):
-+                raise ValueError(f"{family.display_name} supports only one CUDA device, "
-+                                 "but the plan selected multiple; pass --gpu with one device index")
-         except (OSError,ValueError,json.JSONDecodeError) as error:
-             sys.exit(f"{C.yel}invalid resource plan:{C.r} {error}{plan_context_hint(a,env,vulkan,plan)}")
--        if arch == "deepseek_v4":
--            # Keep explicit settings visible to strict validation. The generic
--            # plan adds legacy engine keys and can size V4's cache before placement.
--            for key in ("COLI_POLICY", "REPIN", "COLI_V4_EXPERT_SLOTS"):
-+        if arch in ("deepseek_v4", "ergo", "nemochonk"):
-+            # Keep explicit settings visible to strict validation, but do not
-+            # inject legacy engine keys that these engines cannot read.
-+            for key in ("COLI_POLICY", "REPIN"):
-                 if key not in explicit_env:
-                     env.pop(key, None)
-+        if arch == "deepseek_v4":
-+            # The generic plan can size V4's cache before placement.
-+            if "COLI_V4_EXPERT_SLOTS" not in explicit_env:
-+                env.pop("COLI_V4_EXPERT_SLOTS", None)
-             if "COLI_GPU" not in explicit_env or gpu is not None:
-                 env.pop("COLI_GPU", None)
-+        if arch == "nemochonk":
-+            # The runtime uses its default device, not the planner's ordinals.
-+            env.pop("COLI_GPU", None)
-+            env.pop("COLI_GPUS", None)
-+        if arch == "ergo":
-+            # The generic plan emits COLI_GPU for its single-device case.
-+            device = env.pop("COLI_GPU", None)
-+            if device is not None:
-+                env["COLI_GPUS"] = device
-+        if (arch in ("nemochonk", "ergo") and "CUDA_EXPERT_GB" not in explicit_env
-+                and env.pop("CUDA_EXPERT_GB", None) is not None):
-+            placement = "uses its default GPU and " if arch == "nemochonk" else ""
-+            print(f"  {C.dim}[PLAN] {family.display_name} {placement}sizes VRAM itself; "
-+                  f"the plan's VRAM budget is not applied.{C.r}", file=sys.stderr)
-         # Outside the try on purpose: this only prints, and a display helper
-         # that stumbled inside it would be reported as "invalid resource plan"
-         # and take the launch down with it.
-@@ -1119,12 +1173,13 @@
+@@ -1119,12 +1122,13 @@
      return sycl_binary(engine) and intel_max_cards_only()
  
  def plan_env(a, env, base=None):
@@ -124,17 +34,19 @@ diff --git a/c/coli b/c/coli
      if (env.get("Q38_MTP") or "").strip() or (priced.get("Q38_MTP") or "").strip(): return base
      return dict(priced, Q38_MTP="0") if q38_sycl_hybrid_expected(a, env) else base
  
-@@ -1362,7 +1417,8 @@
+@@ -1362,7 +1366,10 @@
          if not plan or plan_has_cache_slot(plan):
              return ""
          ram, ctx, devices, vram = resource_request(a, env)
 -        same = dict(policy=a.policy, kv_slots=requested_kv_slots(a, env), env=vulkan_plan_env(a, vulkan),
-+        same = dict(policy=a.policy, kv_slots=requested_kv_slots(a, env),
-+                    env=plan_env(a, env, vulkan_plan_env(a, vulkan)),
++        priced = vulkan_plan_env(a, vulkan)
++        if sys.platform == "darwin" and getattr(a, "gpu", None) == "none":
++            priced = plan_env(a, env, priced)
++        same = dict(policy=a.policy, kv_slots=requested_kv_slots(a, env), env=priced,
                      available_memory=plan["memory"]["available_bytes"],
                      available_disk=plan["tiers"]["disk"]["available_bytes"],
                      gpus=[{k: v for k, v in d.items() if k not in ("reserve_bytes", "usable_bytes")}
-@@ -2090,8 +2146,12 @@
+@@ -2090,8 +2097,12 @@
          if ctx<1: raise ValueError("--ctx must be positive")
          if ram<0: raise ValueError("--ram cannot be negative")
          if vram<0: raise ValueError("--vram cannot be negative")
@@ -149,34 +61,23 @@ diff --git a/c/coli b/c/coli
      except ValueError as error:
          report={"schema_version":1,"status":"error","model":os.path.abspath(a.model) if a.model else None,
                  "mode":"deep" if a.deep else "standard",
-diff --git a/c/coli_env.h b/c/coli_env.h
---- a/c/coli_env.h
-+++ b/c/coli_env.h
-@@ -405,7 +405,7 @@
-     {"COLI_EMBED_MMAP", CE_STR, CE_QWEN, 0, NULL},
-     {"COLI_ENGINE_SUPERVISED", CE_BOOL, CE_COLIBRI | CE_KIMI | CE_INKLING | CE_OLMOE | CE_DSV4 | CE_QWEN | CE_GLM53 | CE_QWEN38 | CE_DSV41 | CE_MIMO, CE_LAUNCHER, NULL},   /* the gateway sets it for every engine it keeps (keep_engine) */
-     {"COLI_ENV_DUMP", CE_BOOL, CE_COLIBRI | CE_DSV4 | CE_DSV41 | CE_GLM53 | CE_INKLING | CE_KIMI | CE_OLMOE | CE_QWEN | CE_QWEN38 | CE_QWENIMAGE | CE_MIMO | CE_LAYA | CE_GLINER | CE_ERGO, 0, NULL},
--    {"COLI_ENV_STRICT", CE_BOOL, CE_COLIBRI | CE_DSV4 | CE_DSV41 | CE_GLM53 | CE_INKLING | CE_KIMI | CE_OLMOE | CE_QWEN | CE_QWEN38 | CE_QWENIMAGE | CE_MIMO | CE_LAYA | CE_GLINER | CE_ERGO, 0, NULL},
-+    {"COLI_ENV_STRICT", CE_BOOL, CE_COLIBRI | CE_DSV4 | CE_DSV41 | CE_GLM53 | CE_INKLING | CE_KIMI | CE_OLMOE | CE_QWEN | CE_QWEN38 | CE_QWENIMAGE | CE_MIMO | CE_LAYA | CE_GLINER | CE_ERGO | CE_NEMOCHONK, 0, NULL},
-     {"COLI_EVENT_LOG", CE_PATH, CE_COLIBRI | CE_KIMI | CE_INKLING | CE_OLMOE | CE_DSV4 | CE_QWEN | CE_GLM53 | CE_QWEN38 | CE_DSV41 | CE_QWENIMAGE | CE_MIMO | CE_LAYA | CE_GLINER, 0, NULL},
-     {"COLI_EXACT_VERIFY",                CE_BOOL  , CE_COLIBRI                                      , 0             , NULL},
-     {"COLI_EXPERT_PAGECACHE", CE_BOOL, CE_QWEN, 0, NULL},
 diff --git a/c/tests/test_env_defaults.py b/c/tests/test_env_defaults.py
 --- a/c/tests/test_env_defaults.py
 +++ b/c/tests/test_env_defaults.py
-@@ -42,6 +42,202 @@
+@@ -42,6 +42,107 @@
      return types.SimpleNamespace(**base)
  
  
 +class AcceleratorLaunchOptionsTest(unittest.TestCase):
 +    def test_qwen38_gpu_none_disables_metal(self):
-+        for metal in ({}, {"COLI_METAL": "1"}):
-+            with self.subTest(metal=metal), \
-+                 mock.patch.dict(os.environ, metal, clear=True):
-+                env = coli.env_for_engine(args(gpu="none"), "qwen38")
-+                self.assertEqual(env["COLI_METAL"], "0")
-+        with mock.patch.dict(os.environ, {"COLI_METAL": "1"}, clear=True):
-+            self.assertEqual(coli.env_for_engine(args(), "qwen38")["COLI_METAL"], "1")
++        with mock.patch.object(sys, "platform", "darwin"):
++            for metal in ({}, {"COLI_METAL": "1"}):
++                with self.subTest(metal=metal), \
++                     mock.patch.dict(os.environ, metal, clear=True):
++                    env = coli.env_for_engine(args(gpu="none"), "qwen38")
++                    self.assertEqual(env["COLI_METAL"], "0")
++            with mock.patch.dict(os.environ, {"COLI_METAL": "1"}, clear=True):
++                self.assertEqual(coli.env_for_engine(args(), "qwen38")["COLI_METAL"], "1")
 +
 +    def test_qwen38_gpu_none_fits_cpu_cache_on_darwin(self):
 +        import autotune
@@ -243,96 +144,7 @@ diff --git a/c/tests/test_env_defaults.py b/c/tests/test_env_defaults.py
 +                self.assertEqual(metal_ram["cache_slots_per_layer"], 0)
 +                self.assertLess(ram["sequence_state_bytes"], metal_ram["sequence_state_bytes"])
 +
-+    def test_nemochonk_rejects_unsupported_accelerator_requests(self):
-+        cases = [
-+            (args(gpu="1"), "--gpu device selection"),
-+            (args(gpu="0,1"), "--gpu device selection"),
-+            (args(vram=4), "--vram budget"),
-+        ]
-+        for launch, diagnostic in cases:
-+            with self.subTest(launch=launch), \
-+                 mock.patch.dict(os.environ, {}, clear=True), \
-+                 self.assertRaisesRegex(SystemExit, diagnostic):
-+                coli.env_for_engine(launch, "nemochonk")
-+
-+        for key in ("COLI_GPU", "COLI_GPUS", "CUDA_EXPERT_GB"):
-+            with self.subTest(key=key), \
-+                 mock.patch.dict(os.environ, {key: "1"}, clear=True), \
-+                 self.assertRaisesRegex(SystemExit, key):
-+                coli.env_for_engine(args(), "nemochonk")
-+
-+    def test_cpu_launch_strips_inherited_cuda_selectors(self):
-+        saved = {"COLI_ENV_STRICT": "1", "COLI_CUDA": "0",
-+                 "COLI_GPU": "9", "COLI_GPUS": "9,10"}
-+        for arch in ("nemochonk", "ergo"):
-+            with self.subTest(arch=arch), mock.patch.dict(os.environ, saved, clear=True):
-+                env = coli.env_for_engine(args(), arch)
-+                self.assertEqual(env["COLI_ENV_STRICT"], "1")
-+                self.assertEqual(env["COLI_CUDA"], "0")
-+                self.assertNotIn("COLI_GPU", env)
-+                self.assertNotIn("COLI_GPUS", env)
-+
-+    def test_ergo_rejects_multiple_cuda_devices(self):
-+        for gpu, saved in (("1,2", {}), (None, {"COLI_GPUS": "1,2"}),
-+                           (None, {"COLI_GPU": "1,2"})):
-+            with self.subTest(gpu=gpu, saved=saved), \
-+                 mock.patch.dict(os.environ, {"COLI_CUDA": "1", **saved}, clear=True), \
-+                 mock.patch.object(coli, "cuda_binary", return_value=True), \
-+                 self.assertRaisesRegex(SystemExit, "only one CUDA device"):
-+                coli.env_for_engine(args(gpu=gpu), "ergo")
-+
-+    def test_ergo_preserves_vulkan_device_selection(self):
-+        for gpu, saved in (
-+                ("1,2", {"COLI_CUDA": "1", "COLI_GPUS": "3,4"}),
-+                (None, {"COLI_VULKAN": "1", "COLI_VK_DEV": "1", "COLI_VK_DEV2": "2",
-+                        "COLI_GPUS": "3,4"})):
-+            with self.subTest(gpu=gpu), mock.patch.dict(os.environ, saved, clear=True), \
-+                 mock.patch.object(coli, "cuda_binary", return_value=False), \
-+                 mock.patch.object(coli, "vulkan_binary", return_value=True):
-+                env = coli.env_for_engine(args(gpu=gpu), "ergo")
-+                self.assertEqual(env["COLI_VULKAN"], "1")
-+                self.assertEqual(env["COLI_VK_DEV"], "1")
-+                self.assertEqual(env["COLI_VK_DEV2"], "2")
-+                self.assertNotIn("COLI_GPUS", env)
-+
-+    def test_ergo_rejects_a_total_vram_budget(self):
-+        with mock.patch.dict(os.environ, {}, clear=True), \
-+             self.assertRaisesRegex(SystemExit, "--vram.*ERGO_GPU_EXPERT_GB controls only"):
-+            coli.env_for_engine(args(vram=2), "ergo")
-+
-+    def test_nemochonk_auto_tier_keeps_cpu_plan_and_not_gpu_placement(self):
-+        plan = {
-+            "policy": {"name": "balanced"},
-+            "cpu": {"physical_cores": 4},
-+            "tiers": {
-+                "ram": {"budget_bytes": 8_000_000_000, "cache_slots_per_layer": 6},
-+                "vram": {"budget_bytes": 4_000_000_000,
-+                         "devices": [{"index": 2, "free_bytes": 4_000_000_000}]},
-+            },
-+        }
-+        for gpu, saved, devices in (
-+                (None, {}, [2]), ("none", {"COLI_GPU": "9"}, [2]),
-+                (None, {"COLI_CUDA": "0", "COLI_GPU": "9"}, [2]),
-+                ("auto", {"COLI_GPUS": "9"}, [2, 3])):
-+            plan["tiers"]["vram"]["devices"] = [
-+                {"index": index, "free_bytes": 4_000_000_000} for index in devices]
-+            with self.subTest(gpu=gpu), \
-+                 mock.patch.dict(os.environ, {"COLI_ENV_STRICT": "1", "COLI_CUDA": "1",
-+                                              "NC_CACHE_GB": "2", **saved}, clear=True), \
-+                 mock.patch.object(coli, "cuda_binary", return_value=True), \
-+                 contextlib.redirect_stderr(io.StringIO()) as stderr:
-+                launch = args(gpu=gpu, auto_tier=True, no_tune_profile=True)
-+                env = coli.env_for_engine(launch, "nemochonk", plan=plan)
-+                cuda = "0" if gpu == "none" else saved.get("COLI_CUDA", "1")
-+                self.assertEqual(env["COLI_CUDA"], cuda)
-+                self.assertEqual(env[coli._PLAN_CAP_ENV], "6")
-+                self.assertEqual(env["NC_CACHE_GB"], "2")
-+                for key in ("COLI_GPU", "COLI_GPUS", "CUDA_EXPERT_GB", "COLI_POLICY", "REPIN"):
-+                    self.assertNotIn(key, env)
-+                if cuda == "1":
-+                    self.assertIn("the plan's VRAM budget is not applied", stderr.getvalue())
-+
-+    def test_ergo_auto_tier_uses_the_planned_device_without_legacy_keys(self):
++    def test_ergo_auto_tier_keeps_cuda_with_inherited_vulkan(self):
 +        plan = {
 +            "policy": {"name": "balanced"},
 +            "cpu": {"physical_cores": 4},
@@ -342,45 +154,21 @@ diff --git a/c/tests/test_env_defaults.py b/c/tests/test_env_defaults.py
 +                         "devices": [{"index": 2, "free_bytes": 4_000_000_000}]},
 +            },
 +        }
-+        launch = args(auto_tier=True, no_tune_profile=True)
-+        for settings, expected in (({}, "2"), ({"COLI_GPU": "1"}, "1"),
-+                                   ({"COLI_GPU": "1", "COLI_GPUS": "3"}, "3")):
-+            with self.subTest(settings=settings), \
-+                 mock.patch.dict(os.environ, {"COLI_ENV_STRICT": "1", "COLI_CUDA": "1",
-+                                              **settings}, clear=True):
-+                env = coli.env_for_engine(launch, "ergo", plan=plan)
-+                self.assertEqual(env["COLI_GPUS"], expected)
-+                for key in ("COLI_GPU", "CUDA_EXPERT_GB", "COLI_POLICY", "REPIN"):
-+                    self.assertNotIn(key, env)
++        with mock.patch.dict(os.environ, {"COLI_VULKAN": "1"}, clear=True), \
++             mock.patch.object(coli, "cuda_binary", return_value=True), \
++             mock.patch.object(coli, "vulkan_binary", return_value=False):
++            env = coli.env_for_engine(args(auto_tier=True, no_tune_profile=True), "ergo", plan=plan)
++        self.assertEqual(env["COLI_CUDA"], "1")
 +
-+        devices = plan["tiers"]["vram"]["devices"]
-+        with mock.patch.dict(os.environ, {"COLI_CUDA": "1"}, clear=True):
-+            devices.append({"index": 3, "free_bytes": None})
-+            env = coli.env_for_engine(launch, "ergo", plan=plan)
-+            self.assertEqual(env["COLI_GPUS"], "2")
-+
-+            devices[1]["free_bytes"] = 4_000_000_000
-+            with self.assertRaisesRegex(SystemExit, "plan selected multiple"):
-+                coli.env_for_engine(launch, "ergo", plan=plan)
++    def test_ergo_cpu_launch_accepts_inactive_cuda_device_list(self):
++        for saved in ({}, {"COLI_CUDA": "00"}):
++            with self.subTest(saved=saved), \
++                 mock.patch.dict(os.environ, {"COLI_GPUS": "1,2", **saved}, clear=True), \
++                 mock.patch.object(coli, "cuda_binary", return_value=True):
++                env = coli.env_for_engine(args(), "ergo")
++                self.assertFalse(coli.env_flag_on(env, "COLI_CUDA"))
 +
 +
  class V4ExpertSlotsTest(unittest.TestCase):
      """DeepSeek V4 keeps its cache sizing for both checkpoint formats."""
  
-diff --git a/c/tests/test_env_registry.c b/c/tests/test_env_registry.c
---- a/c/tests/test_env_registry.c
-+++ b/c/tests/test_env_registry.c
-@@ -62,6 +62,13 @@
-     assert(coli_env_find("NGEN")->flags & CE_LAUNCHER);
-     assert(!(coli_env_find("NGEN")->engines & CE_QWEN) && !(coli_env_find("SERVE_BATCH")->engines & CE_QWEN));
-     assert(!coli_env_find("COLI_SERVE_PORT") && coli_env_launcher_only("COLI_SERVE_PORT"));
-+    /* NemoChonk must accept strict startup independently of the runner's environment. */
-+    char *nemochonk_env[] = {"COLI_ENV_STRICT=1", "COLI_CUDA=1", "NC_CACHE_GB=2", NULL};
-+    char **saved_env = COLI_ENVIRON;
-+    COLI_ENVIRON = nemochonk_env;
-+    assert(coli_env_check(CE_NEMOCHONK, "nemochonk") == 0);
-+    COLI_ENVIRON = saved_env;
-+
-     unsetenv("COLI_ENV_STRICT");
-     /* The V4 launcher sets these before the engine validates its environment. */
-     const char *const v4_keys[] = {

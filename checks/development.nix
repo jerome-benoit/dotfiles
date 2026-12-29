@@ -212,13 +212,8 @@ let
           }''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         ''}
         (
-          cd packages/core
-          bun test ./test/session-runner.test.ts \
-            --test-name-pattern="(admits a managed side thread's first prompt|a side thread (repeats|copies))"
-        )
-        (
           cd packages/server
-          bun test --preload ../core/test/preload.ts ./test/neovim-side.test.ts
+          bun test --preload ../core/test/preload.ts ./test/neovim-generate.test.ts
         )
         touch "$out"
       '';

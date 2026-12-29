@@ -197,7 +197,7 @@ let
       # Workaround: CUDA selection does not prove placement. Keep cache and team
       # sizing in the engine, and omit V4's inapplicable auto-tier settings.
       ../../../patches/colibri-gpu-launch-defaults.patch
-      # Workaround: pass only GPU launch settings that Qwen3.8, NemoChonk and Ergo honor.
+      # Workaround: keep Qwen3.8's launch and memory plan CPU-only with --gpu none.
       ../../../patches/colibri-gpu-launch-options.patch
       # Workaround: NemoChonk's signed-byte dot product needs a fallback on sm_60.
       ../../../patches/colibri-nemochonk-sm60.patch

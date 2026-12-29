@@ -47,11 +47,7 @@ const capabilityPath = "/api/__opencode-neovim/capability"
 const editorActivePath = "/api/__opencode-neovim/active"
 const activePath = "/api/session/active"
 function sessionMutation(path: string, method: string) {
-  if (method !== "POST") return
-  return (
-    /^\/api\/session\/([^/]+)\/(prompt|generate)$/.exec(path) ??
-    /^\/api\/experimental\/session\/([^/]+)\/side$/.exec(path)
-  )
+  if (method === "POST") return /^\/api\/session\/([^/]+)\/(prompt|generate)$/.exec(path)
 }
 
 function service(name: string, hostname = "127.0.0.1") {
@@ -467,31 +463,21 @@ try {
    }
    const sidePath = "/api/experimental/session/ses_inside/side"
    const generatePath = "/api/session/ses_inside/generate"
-   // Ordinary input stays with the docked composer, while native /btw selects the parent or routed session.
+   // Ordinary input stays with the focused composer; /btw cannot retarget its OSC action.
    assert.equal((await submitTo("/api/session/ses_other_inside/prompt")).status, 200)
    assert.deepEqual(first.prompts, ["ses_inside", "ses_other_inside"])
-   assert.equal((await submitTo(sidePath)).status, 200)
-   assert.equal((await submitTo(generatePath)).status, 200)
-   // A standalone side route can also select its parent instead of the routed composer.
-   route = { type: "session", sessionID: "ses_other_inside" }
-   focusedSession = undefined
-   assert.equal((await submitTo(sidePath)).status, 200)
-   route = { type: "session", sessionID: "ses_inside" }
-   focusedSession = "ses_other_inside"
-
-   for (const location of [
-     { directory: outside, scope: "local" },
-     { directory: inside.directory, scope: "nonlocal" },
-   ]) {
-     first.locations.set("ses_inside", location)
-     for (const path of [sidePath, generatePath]) {
-       const requests = first.requests.filter((request) => request.path === path).length
-       await assert.rejects(submitTo(path), /outside the managed terminal/)
-       assert.equal(first.requests.filter((request) => request.path === path).length, requests)
-     }
+   async function refusesAside(path: string, sessionID: string, error: RegExp) {
+     const requests = first.requests.length
+     await assert.rejects(submitTo(path), error)
+     assert.deepEqual(first.requests.slice(requests).map((request) => request.path), [scopePath + sessionID])
    }
-   first.locations.set("ses_inside", inside)
+   const nativeOnly = /Run \/btw directly in OpenCode to create a side thread/
+   await refusesAside(sidePath, "ses_other_inside", nativeOnly)
+   await refusesAside(generatePath, "ses_other_inside", /Focus the session targeted by \/btw/)
+
    focusedSession = undefined
+   await refusesAside(sidePath, "ses_inside", nativeOnly)
+   assert.equal((await submitTo(generatePath)).status, 200)
 
    for (const change of ["route", "endpoint", "focus"] as const) {
      const entered = Promise.withResolvers<void>()

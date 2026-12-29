@@ -358,64 +358,7 @@
      const execution = yield* SessionExecution.Service
      const llm = yield* AI.Service
      const transport = yield* SessionModelTransport.Service
-@@ -332,7 +333,7 @@
-     const isDurableSessionEvent = (item: Bus.LogItem): item is SessionEvent.DurableEvent =>
-       Object.hasOwn(SessionEvent.Durable.cases, item.type)
- 
--    const fork = Effect.fn("Session.fork")(function* (input: ForkInput, side = false) {
-+    const fork = Effect.fn("Session.fork")(function* (input: ForkInput, side = false, id?: SessionSchema.ID) {
-       const parent = yield* sessions.operations.get(input.sessionID)
-       // A staged revert hides its message and everything after it, so a full fork stops before it.
-       const before = input.before ?? parent.revert?.messageID
-@@ -355,7 +356,7 @@
-           messageID: input.before,
-         })
-       if (!boundary) return yield* new ForkEmptyError({ sessionID: input.sessionID })
--      const sessionID = SessionSchema.ID.create()
-+      const sessionID = id ?? SessionSchema.ID.create()
-       const inherited = yield* db
-         .transaction(() =>
-           Effect.all({
-@@ -458,17 +459,27 @@
-       fork: (input) => fork(input),
-       get: sessions.operations.get,
-       createSide: Effect.fn("Session.createSide")(function* (input) {
--        const thread = yield* fork({ sessionID: input.sessionID }, true)
--        yield* result.rename({ sessionID: thread.id, title: SessionSide.title(input.question) })
--        yield* result.synthetic({
--          sessionID: thread.id,
--          text: SessionSide.notice,
--          description: SessionSide.noticeDescription,
--          metadata: { notice: SessionSide.NOTICE_KIND },
--          resume: false,
--        })
--        yield* result.prompt({ sessionID: thread.id, text: input.question })
--        return yield* result.get(thread.id)
-+        const expected = yield* SessionInbox.ExpectedLocalLocation
-+        const initialize = (id?: SessionSchema.ID) =>
-+          Effect.gen(function* () {
-+            const thread = yield* admission.atLocation(input.sessionID, fork({ sessionID: input.sessionID }, true, id))
-+            yield* result.rename({ sessionID: thread.id, title: SessionSide.title(input.question) })
-+            yield* result.synthetic({
-+              sessionID: thread.id,
-+              text: SessionSide.notice,
-+              description: SessionSide.noticeDescription,
-+              metadata: { notice: SessionSide.NOTICE_KIND },
-+              resume: false,
-+            })
-+            // Prompt admission wakes the runner without waiting for generation.
-+            yield* result.prompt({ sessionID: thread.id, text: input.question })
-+            return yield* result.get(thread.id)
-+          })
-+        if (expected?.id !== input.sessionID) return yield* initialize()
-+        // Reserve the child's move lock before publishing the fork. The parent guard validates
-+        // the inherited location, and the child cannot move from it until the first prompt is admitted.
-+        const id = SessionSchema.ID.create()
-+        return yield* admission.serialized(id, initialize(id))
-       }),
-       sideParent: store.sideParent,
-       listSides: Effect.fn("Session.listSides")(function* (sessionID) {
-@@ -576,7 +587,7 @@
+@@ -576,7 +577,7 @@
          ),
        prompt: (input, onAccepted) => sessions.operations.prompt(input.sessionID, input, onAccepted),
        generate: Effect.fn("Session.generate")(function* (input) {
@@ -424,7 +367,7 @@
          const { sessionID: _, ...rest } = input
          return yield* SessionGenerate.generate({ ...rest, session }).pipe(
            Effect.provideService(FSUtil.Service, fs),
-@@ -587,7 +598,7 @@
+@@ -587,7 +588,7 @@
          )
        }),
        command: Effect.fn("Session.command")(function* (input) {
@@ -579,15 +522,6 @@
  function missingForm(id: Form.ID) {
    return new FormNotFoundError({ id, message: `Form not found: ${id}` })
  }
-@@ -287,7 +293,7 @@
-                     ...(error._tag === "Session.ForkEmptyError" ? { kind: "empty_session" } : {}),
-                   }),
-               ),
--              Effect.catchTag("Session.NotFoundError", missingSession),
-+              Effect.catchTag("Session.NotFoundError", missingSessionAtLocation),
-             ),
-           }
-         }),
 @@ -727,7 +733,7 @@
          Effect.fnUntraced(function* (ctx) {
            const result = yield* Effect.catchTags(
@@ -638,7 +572,7 @@
    Instance.node,
    SessionTransfer.node,
    SessionAsset.node,
-@@ -264,6 +269,144 @@
+@@ -264,6 +269,142 @@
          ),
          ServerInfo.layer(serviceURLs, Context.get(context, Global.Service).tmp, options.app),
        )
@@ -743,11 +677,9 @@
 +            } catch {
 +              return HttpServerResponse.empty({ status: 400 })
 +            }
-+            // Side creation and one-shot generation declare InvalidRequestError, not ConflictError.
++            // One-shot generation declares InvalidRequestError, not ConflictError.
 +            const invalidRequestConflict =
-+              request.method === "POST" &&
-+              ((url.pathname.startsWith("/api/experimental/session/") && match?.[2] === "/side") ||
-+                (url.pathname.startsWith("/api/session/") && match?.[2] === "/generate"))
++              request.method === "POST" && url.pathname.startsWith("/api/session/") && match?.[2] === "/generate"
 +            const conflict = () => {
 +              const message = Session.NotFoundError.locationChangedMessage
 +              if (invalidRequestConflict)
@@ -783,7 +715,7 @@
        const api = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(
          Layer.provide(handlers.pipe(Layer.provide(services), Layer.provide(Layer.succeed(CorsConfig, options)))),
          Layer.provide(formLocationLayer),
-@@ -276,6 +419,8 @@
+@@ -276,6 +417,8 @@
          HttpRouter.provideRequest(requestServices),
          Layer.merge(defectResponseLayer),
          Layer.merge(RemoteAccess.layer.pipe(Layer.provide(auth))),
@@ -793,8 +725,8 @@
          // MCP server names are path parameters, and clients name servers longer than find-my-way's default 100 characters.
          Layer.provideMerge(
 --- /dev/null
-+++ w/packages/server/test/neovim-side.test.ts
-@@ -0,0 +1,134 @@
++++ w/packages/server/test/neovim-generate.test.ts
+@@ -0,0 +1,113 @@
 +import { expect } from "bun:test"
 +import { createServer } from "node:http"
 +import { NodeHttpServer } from "@effect/platform-node"
@@ -810,7 +742,6 @@
 +import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 +import { it } from "../../core/test/lib/effect"
 +import { createRoutes } from "../src/routes"
-+import { startServer } from "./fixture/server"
 +
 +const managed = (directory: string) => ({
 +  headers: { "x-opencode-neovim": "1", "x-opencode-neovim-directory": encodeURIComponent(directory) },
@@ -876,26 +807,6 @@
 +    },
 +  }
 +})
-+
-+it.live("preserves managed side-create errors in the generated client", () =>
-+  Effect.gen(function* () {
-+    const directory = yield* tmpdirScoped()
-+    const other = yield* tmpdirScoped()
-+    const server = yield* startServer(directory.path)
-+    const api = OpenCode.make({ baseUrl: server.base, headers: server.headers })
-+    const session = yield* Effect.promise(() => api.session.create({ location: { directory: directory.path } }))
-+    const input = { sessionID: session.id, question: "Can you explain?" }
-+
-+    yield* Effect.promise(async () => {
-+      await expect(api.experimental.session.side.create(input, managed(other.path))).rejects.toMatchObject(
-+        locationChanged,
-+      )
-+      await expect(
-+        api.experimental.session.side.create(input, managed(session.location.directory)),
-+      ).rejects.toMatchObject({ _tag: "InvalidRequestError", kind: "empty_session" })
-+    })
-+  }),
-+)
 +
 +it.live("reports a stale managed generate location before admission", () =>
 +  Effect.gen(function* () {
@@ -1489,7 +1400,7 @@
      open,
 --- /dev/null
 +++ w/packages/tui/src/editor-lock.ts
-@@ -0,0 +1,379 @@
+@@ -0,0 +1,355 @@
 +import { AsyncLocalStorage } from "node:async_hooks"
 +import { lookup } from "node:dns"
 +import { existsSync, readFileSync, realpathSync } from "node:fs"
@@ -1504,14 +1415,8 @@
 +export type ManagedLocation = Readonly<{ directory: string; scope: "local" | "nonlocal" }>
 +export type ManagedHomeLocation = ManagedLocation | "new-worktree"
 +export type ManagedEndpoint = Readonly<{ launch: string; url?: string; authorization?: string; revoked?: true }>
++type SessionTarget = { id: string; endpoint: ManagedEndpoint; directory: string; connected: () => boolean }
 +type ScopeFailure = "outside" | "unavailable" | "new-worktree"
-+type SessionTarget = {
-+  id: string
-+  endpoint: ManagedEndpoint
-+  directory: string
-+  connected: () => boolean
-+  lookup: (id: string) => Promise<ManagedLocation | ScopeFailure>
-+}
 +type ScopeCheck = ScopeFailure | { current: () => boolean; session?: SessionTarget }
 +const actionTarget = new AsyncLocalStorage<SessionTarget>()
 +const lookupBackoff = [0, 100, 200]
@@ -1567,12 +1472,6 @@
 +  focusedSession: () => string | undefined,
 +) {
 +  const owns = managedWorkspace(cwd)
-+  const classify = (location: ManagedHomeLocation | undefined): ManagedLocation | ScopeFailure => {
-+    if (location === undefined) return "unavailable"
-+    if (location === "new-worktree") return location
-+    return location.scope === "local" && owns(location.directory) ? location : "outside"
-+  }
-+  const lookup = (endpoint: ManagedEndpoint, id: string) => managedSessionLocation(endpoint, id, signal).then(classify)
 +  const activeSessionID = (current: Route) =>
 +    current.type === "session" ? (focusedSession() ?? current.sessionID) : undefined
 +  return {
@@ -1589,14 +1488,11 @@
 +        if (captured.type === "home") return now.type === "home"
 +        return now.type === "session" && now.sessionID === captured.sessionID && activeSessionID(now) === id
 +      }
-+      const active = id ? await lookup(endpoint, id) : classify(homeLocation())
-+      if (!current()) return "unavailable"
-+      if (typeof active === "string") return active
-+      if (id)
-+        return {
-+          current,
-+          session: { id, endpoint, directory: active.directory, connected, lookup: (id) => lookup(endpoint, id) },
-+        }
++      const active = id ? await managedSessionLocation(endpoint, id, signal) : homeLocation()
++      if (!current() || active === undefined) return "unavailable"
++      if (active === "new-worktree") return "new-worktree"
++      if (active.scope !== "local" || !owns(active.directory)) return "outside"
++      if (id) return { current, session: { id, endpoint, directory: active.directory, connected } }
 +      return {
 +        current: () => {
 +          if (!current()) return false
@@ -1659,34 +1555,25 @@
 +      const id = encodeURIComponent(target.id)
 +      const path = `/api/session/${id}`
 +      const experimental = `/api/experimental/session/${id}`
++      // The editor shortcut predates durable side threads; leave thread creation to the native terminal.
++      if (init.method === "POST" && /^\/api\/experimental\/session\/[^/]+\/side$/.test(input.pathname))
++        return Promise.reject(new Error("Run /btw directly in OpenCode to create a side thread."))
 +      const sameSession =
 +        input.pathname === path ||
 +        input.pathname.startsWith(path + "/") ||
 +        input.pathname === experimental ||
 +        input.pathname.startsWith(experimental + "/")
-+      // Native /btw may create a thread on the parent or generate on the routed session.
-+      // Its request, not the focused composer or a second slash parser, selects the destination.
-+      const aside =
-+        !sameSession && init.method === "POST"
-+          ? /^\/api\/(?:experimental\/session\/([^/]+)\/side|session\/([^/]+)\/generate)$/.exec(input.pathname)
-+          : undefined
-+      if (sameSession || aside) {
-+        const endpointChanged = "OpenCode endpoint changed while sending the action. Try again."
++      if (sameSession) {
 +        if (!target.connected() || managedEndpoint(target.endpoint.launch, input.origin).url !== target.endpoint.url)
-+          return Promise.reject(new Error(endpointChanged))
-+        const send = (directory: string) => {
-+          const headers = new Headers(init.headers)
-+          headers.set("x-opencode-neovim", "1")
-+          headers.set("x-opencode-neovim-directory", encodeURIComponent(directory))
-+          return fetch(input, { ...init, headers, redirect: "error" })
-+        }
-+        if (!aside) return send(target.directory)
-+        return target.lookup(decodeURIComponent(aside[1] ?? aside[2]!)).then((location) => {
-+          if (!target.connected()) throw new Error(endpointChanged)
-+          if (typeof location === "string") throw new Error(scopeRejection(location, "action"))
-+          return send(location.directory)
-+        })
++          return Promise.reject(new Error("OpenCode endpoint changed while sending the action. Try again."))
++        const headers = new Headers(init.headers)
++        headers.set("x-opencode-neovim", "1")
++        headers.set("x-opencode-neovim-directory", encodeURIComponent(target.directory))
++        return fetch(input, { ...init, headers, redirect: "error" })
 +      }
++      // One-shot /btw may target the routed session instead of the focused composer.
++      if (init.method === "POST" && /^\/api\/session\/[^/]+\/generate$/.test(input.pathname))
++        return Promise.reject(new Error("Focus the session targeted by /btw before using the editor shortcut."))
 +    }
 +    return fetch(input, init)
 +  }) as typeof globalThis.fetch
@@ -1869,64 +1756,3 @@
 +
 +  return { url: `ws://127.0.0.1:${port}`, authToken: value.authToken, source: `lock:${port}` }
 +}
---- i/packages/core/test/session-runner.test.ts
-+++ w/packages/core/test/session-runner.test.ts
-@@ -1983,6 +1983,58 @@
-     },
-   )
- 
-+  scenario("admits a managed side thread's first prompt at the inherited location", function* (s) {
-+    yield* s.runPrompt("Parent question")
-+    const parent = yield* s.session.get(sessionID)
-+    const thread = yield* s.session.createSide({ sessionID, question: "Side question" }).pipe(
-+      Effect.provideService(SessionInbox.ExpectedLocalLocation, { id: sessionID, directory: parent.location.directory }),
-+    )
-+    yield* s.session.wait(thread.id)
-+
-+    expect(thread.location).toEqual(parent.location)
-+    expect(userTexts(s.requests.at(-1)!)).toContain("Side question")
-+  })
-+
-+  scenario("admits a managed side thread's first prompt before a concurrent move", function* (s) {
-+    yield* s.runPrompt("Parent question")
-+    const parent = yield* s.session.get(sessionID)
-+    const destination = Location.Ref.make({ directory: AbsolutePath.make("/moved") })
-+    const scope = yield* Effect.scope
-+    const moved = yield* Deferred.make<void>()
-+    const unlisten = yield* s.bus.listen((event) =>
-+      Effect.gen(function* () {
-+        if (event.type !== SessionEvent.Forked.type || !event.durable) return
-+        const child = Session.ID.make(event.durable.aggregateID)
-+        // Start the idle-move commit as soon as the fork is visible. It uses the same
-+        // lock as the production move and cannot finish while the bus is publishing the fork.
-+        yield* s.sessionInbox
-+          .serialized(
-+            child,
-+            s.bus.publish(SessionEvent.Moved, {
-+              sessionID: child,
-+              location: destination,
-+              projectID: Project.ID.global,
-+            }),
-+          )
-+          .pipe(Effect.andThen(Deferred.succeed(moved, undefined)), Effect.forkIn(scope, { startImmediately: true }))
-+      }),
-+    )
-+    yield* Effect.addFinalizer(() => unlisten)
-+
-+    const thread = yield* s.session.createSide({ sessionID, question: "Side question" }).pipe(
-+      Effect.provideService(SessionInbox.ExpectedLocalLocation, { id: sessionID, directory: parent.location.directory }),
-+    )
-+    yield* Deferred.await(moved)
-+    expect((yield* s.session.get(thread.id)).location).toEqual(destination)
-+    const enqueued = Bus.versionedType(SessionEvent.InboxEnqueued.type, 1)
-+    const move = Bus.versionedType(SessionEvent.Moved.type, 1)
-+    expect((yield* recordedEventTypes(thread.id)).filter((event) => event === enqueued || event === move)).toEqual([
-+      enqueued,
-+      enqueued,
-+      move,
-+    ])
-+  })
-+
-   scenario(
-     "a side thread copies the history from the latest summary on and is listed only with its session",
-     function* (s) {

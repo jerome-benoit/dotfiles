@@ -520,7 +520,7 @@ index 8a51f7912757b9b304f4cbff95b10c6dbc0ee97f..050d44e2100dd24178a0b5998cfa0875
          return agent_of_empires::process::exec_frozen_environment();
      }
 diff --git a/src/plugin/agent_integration.rs b/src/plugin/agent_integration.rs
-index 993fe02de1980df432e443467812259d72658cc4..96d272fff3fa8f3dac1685d7365c2d2f753e1602 100644
+index 993fe02de1980df432e443467812259d72658cc4..646261ea7a92dd4bbf54b9e5864a754f2bdf8f18 100644
 --- a/src/plugin/agent_integration.rs
 +++ b/src/plugin/agent_integration.rs
 @@ -28,7 +28,14 @@ fn provider<'a>(
@@ -779,7 +779,7 @@ index 993fe02de1980df432e443467812259d72658cc4..96d272fff3fa8f3dac1685d7365c2d2f
              let Some(pane) = entry
                  .detection
                  .as_ref()
-@@ -2036,34 +2084,114 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
+@@ -2036,34 +2084,117 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
              else {
                  continue;
              };
@@ -857,16 +857,19 @@ index 993fe02de1980df432e443467812259d72658cc4..96d272fff3fa8f3dac1685d7365c2d2f
 +    if !matches!(hint, OMP_ASK_FORM | OMP_ASK_SELECT) {
 +        return None;
 +    }
-+    // A standalone footer needs no card. A footer in the composer is a
-+    // placeholder only when the Ask card sits directly above the composer.
-+    let card = r"[^\S\n]*╭[─ ]*Ask\b.*╮[^\S\n]*\n(?:[^\S\n]*│.*│[^\S\n]*\n)*[^\S\n]*╰─+╯[^\S\n]*\n";
-+    // OMP's top-band renderer omits caps for transparent and non-powerline
-+    // bars. Recognize its brand (or Ask timer) before a segment separator or
-+    // the context rule, not arbitrary text between the card and the gutter.
++    // A standalone footer needs no card. A composer placeholder does. HTML
++    // forms can replace "Ask" with their own title before the progress.
++    let card = concat!(
++        r"[^\S\n]*╭[─ ]*(?:Ask\b.*|.+ · [0-9]+ of [0-9]+ answered(?: \([0-9]+s\))? +─+)╮[^\S\n]*\n",
++        r"(?:[^\S\n]*│.*│[^\S\n]*\n)*[^\S\n]*╰─+╯[^\S\n]*\n"
++    );
++    // A top band need not have caps or a brand. Keep the brand/timer cases,
++    // and recognize an unbranded band by its padded group and context rule.
 +    let brand = r"(?:(?:π|󰵗|pi)(?:-\S+)?|[❓?](?:-\S+)? +[0-9]+[smh])";
 +    let separator = r"(?: +[>▶/│|▌█#\x{e0b0}\x{e0b1}\x{e0b3}\x{e0bb}] +| {3,})";
++    let gauge = r" [^\s╭╮╰╯][^\n╭╮╰╯]* +─{2,}[^\n╭╮╰╯]*";
 +    let band = format!(
-+        r"(?:[^\S\n]*(?:\x{{e0b6}}|{brand}(?:{separator}\S| +─)).*\n)?[^\S\n]*╰[─ ]*"
++        r"(?:(?:[^\S\n]*(?:\x{{e0b6}}|{brand}(?:{separator}\S| +─)).*|{gauge})\n)?[^\S\n]*╰[─ ]*"
 +    );
 +    let hint = format!(r"[^\n│|╰]*[^\s│|╰] {hint}");
 +    // Rounded Box can merge the hint into its last row. Its closing corner requires
@@ -900,7 +903,7 @@ index 993fe02de1980df432e443467812259d72658cc4..96d272fff3fa8f3dac1685d7365c2d2f
  /// Resolve a unique plugin-provided agent launch command.
  pub fn agent_command<'a>(
      tool: &str,
-@@ -2107,13 +2235,13 @@ pub(crate) fn owns_status(
+@@ -2107,13 +2238,13 @@ pub(crate) fn owns_status(
          return false;
      }
      let registry = super::registry();
@@ -918,7 +921,7 @@ index 993fe02de1980df432e443467812259d72658cc4..96d272fff3fa8f3dac1685d7365c2d2f
              Ok(None) => false,
              Ok(Some(_)) => true,
              // Two claims on a custom wrapper's alias leave nothing to read.
-@@ -2235,24 +2363,174 @@ fn config_for_profile(profile: &str) -> Result<std::sync::Arc<crate::session::Co
+@@ -2235,24 +2366,174 @@ fn config_for_profile(profile: &str) -> Result<std::sync::Arc<crate::session::Co
  /// that leaves the name to the plugin grants them: with an unreadable profile a
  /// same-name custom wrapper must keep its terminal approval keys.
  fn configured_for(instance: &Instance, replies: bool) -> bool {
@@ -1109,7 +1112,7 @@ index 993fe02de1980df432e443467812259d72658cc4..96d272fff3fa8f3dac1685d7365c2d2f
  }
  
  /// Return a fresh verified provider snapshot when available.
-@@ -2380,8 +2658,21 @@ pub(crate) fn omp_plugin_id_predates(plugin_id: &str, min_version: &str) -> bool
+@@ -2380,8 +2661,21 @@ pub(crate) fn omp_plugin_id_predates(plugin_id: &str, min_version: &str) -> bool
      version_less_than(&plugin.manifest.version, min_version)
  }
  
@@ -1132,7 +1135,7 @@ index 993fe02de1980df432e443467812259d72658cc4..96d272fff3fa8f3dac1685d7365c2d2f
      plugin.manifest.agent_integrations.iter().any(|entry| {
          entry.tool == tool
              && entry
-@@ -2400,19 +2691,15 @@ pub(crate) fn owned_status(
+@@ -2400,19 +2694,15 @@ pub(crate) fn owned_status(
          return None;
      }
      let registry = super::registry();
@@ -1156,7 +1159,7 @@ index 993fe02de1980df432e443467812259d72658cc4..96d272fff3fa8f3dac1685d7365c2d2f
      // Report each ambiguous name once, whichever branch consumes it.
      if let Err(error) = &own_claim {
          warn_ambiguous(&instance.tool, error);
-@@ -2468,12 +2755,15 @@ pub(crate) fn owned_status(
+@@ -2468,12 +2758,15 @@ pub(crate) fn owned_status(
          None
      } else {
          let read = plugin.and_then(|plugin| {
@@ -1173,7 +1176,7 @@ index 993fe02de1980df432e443467812259d72658cc4..96d272fff3fa8f3dac1685d7365c2d2f
              ) {
                  Ok(read) => Some(read),
                  Err(failure) => {
-@@ -2493,7 +2783,9 @@ pub(crate) fn owned_status(
+@@ -2493,7 +2786,9 @@ pub(crate) fn owned_status(
              Some(ReportRead::Absent) => {
                  // A provider publishes just after its launch, so this gap is the
                  // normal state and not something to warn about.
@@ -1184,7 +1187,7 @@ index 993fe02de1980df432e443467812259d72658cc4..96d272fff3fa8f3dac1685d7365c2d2f
                      warn_unusable_report(
                          &instance.id,
                          tool,
-@@ -2685,6 +2977,17 @@ fn read_report(
+@@ -2685,6 +2980,17 @@ fn read_report(
      plugin: &super::LoadedPlugin,
      sandboxed: bool,
      launch: Option<&str>,
@@ -1202,7 +1205,7 @@ index 993fe02de1980df432e443467812259d72658cc4..96d272fff3fa8f3dac1685d7365c2d2f
  ) -> std::result::Result<ReportRead, ReportFailure> {
      let Some(dir) =
          dir_guard::open_instance_dir_read_only(instance_id).map_err(ReportFailure::rejected)?
-@@ -2708,7 +3011,19 @@ fn read_report(
+@@ -2708,7 +3014,19 @@ fn read_report(
              false => Ok(ReportRead::Absent),
          };
      };
@@ -1223,7 +1226,7 @@ index 993fe02de1980df432e443467812259d72658cc4..96d272fff3fa8f3dac1685d7365c2d2f
      if bytes.len() > MAX_REPORT_BYTES {
          return Err(ReportFailure::rejected(
              "integration report exceeds size limit",
-@@ -3240,6 +3555,27 @@ sandbox = "{sandbox}"
+@@ -3240,6 +3558,27 @@ sandbox = "{sandbox}"
          declared_agent(registry, "example-helper", std::iter::empty()).unwrap()
      }
  
@@ -1251,7 +1254,7 @@ index 993fe02de1980df432e443467812259d72658cc4..96d272fff3fa8f3dac1685d7365c2d2f
      fn pane_rule_plugins(declarations: &[(&str, &str)]) -> Vec<super::super::LoadedPlugin> {
          declarations
              .iter()
-@@ -5882,6 +6218,285 @@ api_version = 36
+@@ -5882,6 +6221,285 @@ api_version = 36
          }
      }
  
@@ -10933,7 +10936,7 @@ index ecbbc7ca7e0aa1df13d5d8531887eef349ea3048..34b288339e81c71fff2ddde5dcb4e530
 +    }
  }
 diff --git a/src/server/api/sessions/cli_create.rs b/src/server/api/sessions/cli_create.rs
-index 0cff2841d57b6ae909b8fffd642a30a68c10c82a..883a1bc6681fc7555f34efe290eeec1a09c49801 100644
+index 0cff2841d57b6ae909b8fffd642a30a68c10c82a..23027a8e4a7691cbc65b3d54a71b56e6451a50ea 100644
 --- a/src/server/api/sessions/cli_create.rs
 +++ b/src/server/api/sessions/cli_create.rs
 @@ -573,13 +573,22 @@ fn resolve_host_creation(
@@ -11009,7 +11012,7 @@ index 0cff2841d57b6ae909b8fffd642a30a68c10c82a..883a1bc6681fc7555f34efe290eeec1a
          {
              body.command_override = command.to_owned();
          }
-@@ -829,6 +850,204 @@ fn resolve_host_creation(
+@@ -829,6 +850,214 @@ fn resolve_host_creation(
  mod tests {
      use super::*;
  
@@ -11153,15 +11156,25 @@ index 0cff2841d57b6ae909b8fffd642a30a68c10c82a..883a1bc6681fc7555f34efe290eeec1a
 +                         │ Submit                                                       │\n\
 +                         ╰──────────────────────────────────────────────────────────────╯";
 +        let band_footer = "╰─ ⏎ submit · ↑/↓ move · ⇥ next field · ⎋ composer · Alt+H hide";
++        let minimal_band = " ~/work / main    ──────────";
 +        for status_band in [
 +            "\u{e0b6} π  > GPT-5.6 Sol \u{e0b4}",
 +            " π  > GPT-5.6 Sol",
 +            " ❓ 8s / GPT-5.6 Sol ─────",
 +            " 󰵗   GPT-5.6 Sol ─────",
++            minimal_band,
 +        ] {
 +            waiting(&format!("{band_card}\n{status_band}\n{band_footer}"));
 +        }
 +        waiting(&format!("{band_card}\n{band_footer}"));
++        let custom_card = "╭─ Choose database · 0 of 1 answered ─╮\n\
++                           │ PostgreSQL                          │\n\
++                           ╰─────────────────────────────────────╯";
++        waiting(&format!("{custom_card}\n π  > GPT-5.6 Sol\n{band_footer}"));
++
++        let band_draft = format!("{minimal_band}\n{band_footer}");
++        assert_eq!(plan.detect(&band_draft, &observation).status, Some(Status::Idle));
++        assert_eq!(plan.owned_input_read(&band_draft, true, &observation), None);
 +        for unrelated in ["Not a status row", "Unrelated > GPT-5.6 Sol"] {
 +            let detached = format!("{band_card}\n{unrelated}\n{band_footer}");
 +            assert_eq!(plan.detect(&detached, &observation).status, Some(Status::Idle));

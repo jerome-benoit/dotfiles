@@ -182,6 +182,7 @@ let
             local_plugin_jobs_pin_consent_and_preserve_dev_source plugin_manager::mouse_tests \
             lifecycle_jobs_start_and_stop_live_workers daemon_update_survives_tui_runtime_shutdown \
             plugin::host::tests::restart_worker plugin::host::tests::reconcile_ \
+            a_worker_that_keeps_exiting_waits_the_grace_after_each_exit \
             a_worker_edited_since_its_approval_is_not_launched \
             stale_supervisor_keeps_its_slot_for_reconcile \
             settings_selectors_share_registry_snapshot_after_open_and_resync \
@@ -207,10 +208,8 @@ let
             a_new_pid_is_not_published_if_the_old_address_cannot_be_removed \
             queued_session_wakes_keep_their_order_across_a_status_clear \
             a_wakeup_outlives_the_clear_of_the_status_notification_it_replaces \
+            a_status_notification_is_remembered_and_withdrawn_only_where_it_was_sent \
             a_trashed_session_takes_its_notifications_along \
-            lifecycle_clear_reaches_only_original_recipients_after_restart \
-            overlapping_lifecycle_clear_retries_failed_recipients_without_duplicate_sends \
-            session_delivery_journal_ \
             deferred_session_pushes_keep_source_order_after_reservation_failure \
             session_push_sequence_survives_restart_after_clock_rollback \
             session_push_sequence_preserves_pending_order_after_cold_and_rollover_failures \
