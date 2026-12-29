@@ -187,6 +187,13 @@ let
     acceleration = "rocm";
     rocmTargets = [ "gfx1201" ];
   };
+  pascalGp100 = evaluate {
+    driver = "580.196.07";
+    capabilities = "6.0";
+  };
+  pascalCuda = pascalGp100.cudaPackages;
+  pascalNvcc = pascalCuda.cuda_nvcc.__spliced.buildHost or pascalCuda.cuda_nvcc;
+  canCompileGpuObjects = pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isx86_64;
   colibriPlans =
     lib.concatLists (
       lib.mapAttrsToList
@@ -206,14 +213,11 @@ let
               configuredLegacy
               capturedScope
               capturedConfigured
+              pascalGp100
               ;
             pascal = evaluate {
               driver = "580.196.07";
               capabilities = "6.1";
-            };
-            pascalGp100 = evaluate {
-              driver = "580.196.07";
-              capabilities = "6.0";
             };
             pre128 = evaluate { driver = "560.35.05"; };
           };
@@ -682,12 +686,13 @@ pkgs.runCommandLocal "check-gpu-integration"
       pkgs.gnumake
       pkgs.patch
       pkgs.shellcheck
-    ];
+    ]
+    ++ lib.optional canCompileGpuObjects pascalNvcc;
   }
   ''
     shellcheck ${../scripts/gpu-env.sh}
     bash ${./gpu-probe.sh} ${../scripts/gpu-env.sh}
-    # Inspect real upstream recipes without CUDA, a GPU, or runtime dependencies.
+    # Inspect the full install plans without running their compilers or artifact copies.
     # Discarded store references above are only printed by make's dry run.
     cp -R ${inputs.colibri}/c c
     chmod -R u+w c
@@ -725,7 +730,17 @@ pkgs.runCommandLocal "check-gpu-integration"
     export COLIBRI_NVIDIA_SMI_LOG="$PWD/nvidia-smi.log"
     export PATH="$PWD/probe-bin:$PATH"
     ${colibriPlanChecks}
-    ${lib.optionalString (pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isx86_64) ''
+    ${lib.optionalString canCompileGpuObjects ''
+      # Compile one unoptimized sm_60 object. The dry run above checks the full target list.
+      NVCC_PREPEND_FLAGS="-ccbin ${pascalCuda.backendStdenv.cc}/bin/g++ -I${pascalCuda.cuda_cudart}/include -I${pascalCuda.cccl}/include" \
+        NVCC_APPEND_FLAGS="-O0 -G" \
+        make -C c TRIPLET=x86_64-linux UNAME_S=Linux UNAME_M=x86_64 \
+          CUDA=1 CUDA_ARCH=explicit CUDA_GLIBC_MATH_COMPAT=0 \
+          NVCC=${pascalNvcc}/bin/nvcc CUDA_GENCODE=-gencode=arch=compute_60,code=sm_60 \
+          nemochonk_cuda.o
+      test -s c/nemochonk_cuda.o
+      echo COLIBRI_PASCAL_OBJECT_OK
+
       # Check the HIP fixes without code generation, linking, or a GPU.
       rm c/cu_xb.o
       checkHipSyntax() {
@@ -735,7 +750,7 @@ pkgs.runCommandLocal "check-gpu-integration"
       checkHipSyntax backend_cuda_ink.o cu_xb.o
       checkHipSyntax -f Makefile.deepseek-v4 backend_cuda_dsv4.o
       if [[ -e $COLIBRI_NVIDIA_SMI_LOG ]]; then
-        printf 'Unexpected nvidia-smi probe in Colibri HIP syntax check\n' >&2
+        printf 'Unexpected nvidia-smi probe in Colibri object checks\n' >&2
         cat "$COLIBRI_NVIDIA_SMI_LOG" >&2
         exit 1
       fi

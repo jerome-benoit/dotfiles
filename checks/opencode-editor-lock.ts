@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { argumentSlash, submitArgumentSlash } from "./packages/tui/src/component/prompt/argument-slash"
 import {
   deliverManagedMention,
   managedCommandHandler,
@@ -472,12 +473,86 @@ try {
      assert.deepEqual(first.requests.slice(requests).map((request) => request.path), [scopePath + sessionID])
    }
    const nativeOnly = /Run \/btw directly in OpenCode to create a side thread/
+   const focusAside = /Focus the session targeted by \/btw/
    await refusesAside(sidePath, "ses_other_inside", nativeOnly)
-   await refusesAside(generatePath, "ses_other_inside", /Focus the session targeted by \/btw/)
+   await refusesAside(generatePath, "ses_other_inside", focusAside)
+
+   async function submitAsideDraft(text: string, sideThreads: boolean, viaEditor = true) {
+     const initial = { text, extmarks: [{ start: text.length - 2, end: text.length }] }
+     let draft = initial
+     const questions: string[] = []
+     const errors: string[] = []
+     const submit = async () => {
+       const slash = argumentSlash(draft.text, [
+         {
+           id: "session.aside",
+           slash: { name: "btw", aliases: ["side"], arguments: true },
+           run: (input) => {
+             questions.push(input?.trim() ?? "")
+           },
+         },
+       ])
+       if (!slash) return false
+       return submitArgumentSlash(
+         slash,
+         () => (route.type === "session" ? { sessionID: route.sessionID, sideThreads } : undefined),
+         () => {
+           draft = { text: "", extmarks: [] }
+         },
+         (message) => errors.push(message),
+       )
+     }
+     let handled: boolean
+     if (viaEditor) {
+       const done = Promise.withResolvers<boolean>()
+       const handle = managedCommandHandler(
+         ["prompt.submit"],
+         scope.check,
+         () => done.resolve(submit()),
+         (message) => done.reject(new Error(message)),
+       )
+       assert.equal(handle(oscSubmit), true)
+       handled = await done.promise
+     } else {
+       handled = await submit()
+     }
+     return { initial, draft, questions, errors, handled }
+   }
+
+   for (const [text, durable, focus, error] of [
+     ["/btw \t@a", true, undefined, nativeOnly],
+     ["/side\n@a", true, "ses_other_inside", nativeOnly],
+     ["/side\t@a", false, "ses_other_inside", focusAside],
+   ] as const) {
+     focusedSession = focus
+     const outcome = await submitAsideDraft(text, durable)
+     assert.equal(outcome.handled, false)
+     assert.match(outcome.errors[0] ?? "", error)
+     assert.deepEqual(outcome.draft, outcome.initial)
+     assert.deepEqual(outcome.questions, [])
+   }
 
    focusedSession = undefined
    await refusesAside(sidePath, "ses_inside", nativeOnly)
    assert.equal((await submitTo(generatePath)).status, 200)
+   for (const [text, durable, viaEditor, question] of [
+     ["/side\t@a", false, true, "@a"],
+     ["/btw \t ", true, true, ""], // Opens the picker; creates no side thread.
+     ["/btw @a", true, false, "@a"],
+     ["/side\n@a", false, false, "@a"],
+   ] as const) {
+     const outcome = await submitAsideDraft(text, durable, viaEditor)
+     assert.equal(outcome.handled, true)
+     assert.deepEqual(outcome.draft, { text: "", extmarks: [] })
+     assert.deepEqual(outcome.questions, [question])
+     assert.deepEqual(outcome.errors, [])
+   }
+   for (const text of ["/sidecar @a", " /btw @a"]) {
+     const outcome = await submitAsideDraft(text, true)
+     assert.equal(outcome.handled, false)
+     assert.deepEqual(outcome.draft, outcome.initial)
+     assert.deepEqual(outcome.errors, [])
+   }
 
    for (const change of ["route", "endpoint", "focus"] as const) {
      const entered = Promise.withResolvers<void>()
