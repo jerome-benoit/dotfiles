@@ -185,23 +185,16 @@ let
         nativeBuildInputs = [
           pkgs.bun
           pkgs.curl
+          pkgs.git
           pkgs.neovim-unwrapped
           pkgs.patch
+          pkgs.ripgrep
+          pkgs.writableTmpDirAsHomeHook
         ];
       }
       ''
-        mkdir -p packages/tui packages/cli/src/commands/handlers packages/cli/src/services packages/server/src/handlers packages/client/src/{solid,effect} packages/core/{src/session,test}
-        cp -R ${inputs.opencode}/packages/tui/src packages/tui/
-        cp ${inputs.opencode}/packages/cli/src/commands/handlers/default.ts packages/cli/src/commands/handlers/
-        cp ${inputs.opencode}/packages/server/src/routes.ts packages/server/src/
-        cp ${inputs.opencode}/packages/server/src/handlers/session.ts packages/server/src/handlers/
-        cp ${inputs.opencode}/packages/client/src/solid/connection.ts packages/client/src/solid/
-        cp ${inputs.opencode}/packages/client/src/effect/service.ts packages/client/src/effect/
-        cp ${inputs.opencode}/packages/cli/src/services/server-connection.ts packages/cli/src/services/
-        cp ${inputs.opencode}/packages/core/src/session/{error,execution,inbox,move,session}.ts packages/core/src/session/
-        cp ${inputs.opencode}/packages/core/src/session.ts packages/core/src/
-        cp ${inputs.opencode}/packages/core/test/session-runner.test.ts packages/core/test/
-        chmod -R u+w packages/tui/src packages/cli/src packages/server/src packages/client/src packages/core
+        cp -R ${inputs.opencode}/. .
+        chmod -R u+w packages
         patch -p1 --fuzz=0 < ${../patches/opencode-neovim-editor-lock.patch}
         cp -R ${inputs.opencode-nvim} opencode-nvim
         chmod -R u+w opencode-nvim
@@ -209,6 +202,24 @@ let
         cp ${./opencode-nvim-managed-routing.lua} neovim-routing.lua
         cp ${./opencode-editor-lock.ts} regression.ts
         bun ./regression.ts
+
+        # Keep Bun's relative workspace links intact, as in the pinned CLI build.
+        cp -R ${explicitCli.node_modules}/. .
+        export OPENCODE_DISABLE_MODELS_FETCH=true
+        ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+          export LD_LIBRARY_PATH="${
+            lib.makeLibraryPath [ pkgs.stdenv.cc.cc ]
+          }''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        ''}
+        (
+          cd packages/core
+          bun test ./test/session-runner.test.ts \
+            --test-name-pattern="(admits a managed side thread's first prompt|a side thread (repeats|copies))"
+        )
+        (
+          cd packages/server
+          bun test --preload ../core/test/preload.ts ./test/neovim-side.test.ts
+        )
         touch "$out"
       '';
   opencodeStages =

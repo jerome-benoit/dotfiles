@@ -358,7 +358,25 @@
      const execution = yield* SessionExecution.Service
      const llm = yield* AI.Service
      const transport = yield* SessionModelTransport.Service
-@@ -458,17 +459,31 @@
+@@ -332,7 +333,7 @@
+     const isDurableSessionEvent = (item: Bus.LogItem): item is SessionEvent.DurableEvent =>
+       Object.hasOwn(SessionEvent.Durable.cases, item.type)
+ 
+-    const fork = Effect.fn("Session.fork")(function* (input: ForkInput, side = false) {
++    const fork = Effect.fn("Session.fork")(function* (input: ForkInput, side = false, id?: SessionSchema.ID) {
+       const parent = yield* sessions.operations.get(input.sessionID)
+       // A staged revert hides its message and everything after it, so a full fork stops before it.
+       const before = input.before ?? parent.revert?.messageID
+@@ -355,7 +356,7 @@
+           messageID: input.before,
+         })
+       if (!boundary) return yield* new ForkEmptyError({ sessionID: input.sessionID })
+-      const sessionID = SessionSchema.ID.create()
++      const sessionID = id ?? SessionSchema.ID.create()
+       const inherited = yield* db
+         .transaction(() =>
+           Effect.all({
+@@ -458,17 +459,27 @@
        fork: (input) => fork(input),
        get: sessions.operations.get,
        createSide: Effect.fn("Session.createSide")(function* (input) {
@@ -370,37 +388,34 @@
 -          description: SessionSide.noticeDescription,
 -          metadata: { notice: SessionSide.NOTICE_KIND },
 -          resume: false,
-+        const thread = yield* admission.atLocation(input.sessionID, fork({ sessionID: input.sessionID }, true))
-+        const expected = yield* SessionInbox.ExpectedLocalLocation
-+        const initialize = Effect.gen(function* () {
-+          yield* admission.atLocation(
-+            thread.id,
-+            Effect.gen(function* () {
-+              yield* result.rename({ sessionID: thread.id, title: SessionSide.title(input.question) })
-+              yield* result.synthetic({
-+                sessionID: thread.id,
-+                text: SessionSide.notice,
-+                description: SessionSide.noticeDescription,
-+                metadata: { notice: SessionSide.NOTICE_KIND },
-+                resume: false,
-+              })
-+            }),
-+          )
-+          yield* result.prompt({ sessionID: thread.id, text: input.question })
-+          return yield* result.get(thread.id)
-         })
+-        })
 -        yield* result.prompt({ sessionID: thread.id, text: input.question })
 -        return yield* result.get(thread.id)
-+        // A fork can move independently of its parent. Carry the original directory into child admission.
-+        return yield* (expected?.id === input.sessionID
-+          ? initialize.pipe(
-+              Effect.provideService(SessionInbox.ExpectedLocalLocation, { id: thread.id, directory: expected.directory }),
-+            )
-+          : initialize)
++        const expected = yield* SessionInbox.ExpectedLocalLocation
++        const initialize = (id?: SessionSchema.ID) =>
++          Effect.gen(function* () {
++            const thread = yield* admission.atLocation(input.sessionID, fork({ sessionID: input.sessionID }, true, id))
++            yield* result.rename({ sessionID: thread.id, title: SessionSide.title(input.question) })
++            yield* result.synthetic({
++              sessionID: thread.id,
++              text: SessionSide.notice,
++              description: SessionSide.noticeDescription,
++              metadata: { notice: SessionSide.NOTICE_KIND },
++              resume: false,
++            })
++            // Prompt admission wakes the runner without waiting for generation.
++            yield* result.prompt({ sessionID: thread.id, text: input.question })
++            return yield* result.get(thread.id)
++          })
++        if (expected?.id !== input.sessionID) return yield* initialize()
++        // Reserve the child's move lock before publishing the fork. The parent guard validates
++        // the inherited location, and the child cannot move from it until the first prompt is admitted.
++        const id = SessionSchema.ID.create()
++        return yield* admission.serialized(id, initialize(id))
        }),
        sideParent: store.sideParent,
        listSides: Effect.fn("Session.listSides")(function* (sessionID) {
-@@ -576,7 +591,7 @@
+@@ -576,7 +587,7 @@
          ),
        prompt: (input, onAccepted) => sessions.operations.prompt(input.sessionID, input, onAccepted),
        generate: Effect.fn("Session.generate")(function* (input) {
@@ -409,7 +424,7 @@
          const { sessionID: _, ...rest } = input
          return yield* SessionGenerate.generate({ ...rest, session }).pipe(
            Effect.provideService(FSUtil.Service, fs),
-@@ -587,7 +602,7 @@
+@@ -587,7 +598,7 @@
          )
        }),
        command: Effect.fn("Session.command")(function* (input) {
@@ -1856,35 +1871,60 @@
 +}
 --- i/packages/core/test/session-runner.test.ts
 +++ w/packages/core/test/session-runner.test.ts
-@@ -1983,6 +1983,33 @@
+@@ -1983,6 +1983,58 @@
      },
    )
  
 +  scenario("admits a managed side thread's first prompt at the inherited location", function* (s) {
 +    yield* s.runPrompt("Parent question")
 +    const parent = yield* s.session.get(sessionID)
-+    const directory = parent.location.directory
-+    const observed: Array<{ id: Session.ID; directory: string } | undefined> = []
++    const thread = yield* s.session.createSide({ sessionID, question: "Side question" }).pipe(
++      Effect.provideService(SessionInbox.ExpectedLocalLocation, { id: sessionID, directory: parent.location.directory }),
++    )
++    yield* s.session.wait(thread.id)
++
++    expect(thread.location).toEqual(parent.location)
++    expect(userTexts(s.requests.at(-1)!)).toContain("Side question")
++  })
++
++  scenario("admits a managed side thread's first prompt before a concurrent move", function* (s) {
++    yield* s.runPrompt("Parent question")
++    const parent = yield* s.session.get(sessionID)
++    const destination = Location.Ref.make({ directory: AbsolutePath.make("/moved") })
++    const scope = yield* Effect.scope
++    const moved = yield* Deferred.make<void>()
 +    const unlisten = yield* s.bus.listen((event) =>
 +      Effect.gen(function* () {
-+        if (event.type === SessionEvent.InboxEnqueued.type) {
-+          observed.push(yield* SessionInbox.ExpectedLocalLocation)
-+        }
++        if (event.type !== SessionEvent.Forked.type || !event.durable) return
++        const child = Session.ID.make(event.durable.aggregateID)
++        // Start the idle-move commit as soon as the fork is visible. It uses the same
++        // lock as the production move and cannot finish while the bus is publishing the fork.
++        yield* s.sessionInbox
++          .serialized(
++            child,
++            s.bus.publish(SessionEvent.Moved, {
++              sessionID: child,
++              location: destination,
++              projectID: Project.ID.global,
++            }),
++          )
++          .pipe(Effect.andThen(Deferred.succeed(moved, undefined)), Effect.forkIn(scope, { startImmediately: true }))
 +      }),
 +    )
 +    yield* Effect.addFinalizer(() => unlisten)
 +
 +    const thread = yield* s.session.createSide({ sessionID, question: "Side question" }).pipe(
-+      Effect.provideService(SessionInbox.ExpectedLocalLocation, { id: sessionID, directory }),
++      Effect.provideService(SessionInbox.ExpectedLocalLocation, { id: sessionID, directory: parent.location.directory }),
 +    )
-+    yield* s.session.wait(thread.id)
-+
-+    // The setup notice and first prompt are separate inbox admissions, both scoped to the child.
-+    expect(observed).toEqual([
-+      { id: thread.id, directory },
-+      { id: thread.id, directory },
++    yield* Deferred.await(moved)
++    expect((yield* s.session.get(thread.id)).location).toEqual(destination)
++    const enqueued = Bus.versionedType(SessionEvent.InboxEnqueued.type, 1)
++    const move = Bus.versionedType(SessionEvent.Moved.type, 1)
++    expect((yield* recordedEventTypes(thread.id)).filter((event) => event === enqueued || event === move)).toEqual([
++      enqueued,
++      enqueued,
++      move,
 +    ])
-+    expect(userTexts(s.requests.at(-1)!)).toContain("Side question")
 +  })
 +
    scenario(
