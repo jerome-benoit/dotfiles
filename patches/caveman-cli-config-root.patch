@@ -3,7 +3,7 @@
 # intent: share literal OpenCode config discovery and limit Auto cleanup to the journaled config.
 # upstream: PR #1507 remains open; PR #1518 (8d31f1b9) covers path bytes in the CLI paths it changed. Absolute-root refusal is local policy.
 # issues: https://github.com/JuliusBrussee/caveman/issues/1766 (Code Mode config discovery), https://github.com/JuliusBrussee/caveman/issues/1767 (Auto cleanup).
-# removal: when the CLI preserves literal absolute overrides and shared precedence, rejects nonempty relative overrides, and disables Auto only in the journaled config after a directory change.
+# removal: when the CLI preserves literal absolute overrides and shared precedence, rejects nonempty relative OPENCODE_CONFIG_DIR overrides, restores configs resolved through relative XDG_CONFIG_HOME after a working-directory change, and clears Auto only in the journaled config.
 diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts
 index e9883c43..8b637fd7 100644
 --- a/packages/cli/src/codemode.ts
