@@ -333,13 +333,20 @@ let
                 exit 1
               fi
             ''}
+            standardTargets=$(cudaTargets <<< ${lib.escapeShellArg gpu.cudaPackages.flags.gencodeString})
+            fp4Targets=$(cudaTargets <<< ${lib.escapeShellArg fp4Gencode})
             while IFS= read -r command; do
-              if [[ $command == "$fp4Command" && ${lib.boolToString (fp4Gencode != "")} == true ]]; then
+              if [[ $command == "$fp4Command" && -n $fp4Targets ]]; then
                 [[ $command == *-DCOLI_FP4_SM120A* ]]
-                [[ $(grep -oE -- '-gencode[ =]arch=[^ ]+' <<< "$command" | paste -sd ' ' -) == ${lib.escapeShellArg fp4Gencode} ]]
+                expectedTargets=$fp4Targets
               else
-                [[ $command == *${lib.escapeShellArg gpu.cudaPackages.flags.gencodeString}* &&
-                   $command != *-DCOLI_FP4_SM120A* ]]
+                [[ $command != *-DCOLI_FP4_SM120A* ]]
+                expectedTargets=$standardTargets
+              fi
+              if [[ $(cudaTargets <<< "$command") != "$expectedTargets" ]]; then
+                printf 'Unexpected %s CUDA targets (expected %s): %s\n' \
+                  ${lib.escapeShellArg "${system}/${name}"} "$expectedTargets" "$command" >&2
+                exit 1
               fi
               if [[ $command == *-arch=native* ||
                     $command == *glibc_c23_math_compat.h* ]]; then
@@ -692,6 +699,16 @@ pkgs.runCommandLocal "check-gpu-integration"
     # Metal prerequisites to exist, although make --dry-run does not write them.
     touch c/{backend_cuda,cuda_chain,cu_xb,cu_tier,cuda_fp4}.o
     touch c/{vk_metal,vk_metal_tier,vk_tier_metal,vk_metal_stubs,qwen36_metal}.o
+    cudaTargets() {
+      awk '{
+        for (i = 1; i <= NF; i++) {
+          if ($i ~ /^-gencode=/) printf "%s%s", sep, substr($i, 10)
+          else if ($i == "-gencode") printf "%s%s", sep, $(++i)
+          else continue
+          sep = " "
+        }
+      }'
+    }
     ${colibriPlanChecks}
     ${lib.optionalString (pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isx86_64) ''
       # Check the HIP fixes without code generation, linking, or a GPU.

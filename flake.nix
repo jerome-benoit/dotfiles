@@ -225,45 +225,10 @@
           ) input.packages;
         };
 
-      opencodeInput =
-        let
-          input = withUnzipPkgs inputs.opencode;
-          # Workaround: this pin updates psychoscript but ships stale Bun dependency hashes.
-          # Remove when the selected revision ships hashes matching its frozen install.
-          nodeModulesHashes =
-            nixpkgs.lib.optionalAttrs ((input.rev or null) == "569c4e4945acdb93b82e9f42f2ad1795790edc44")
-              {
-                x86_64-linux = "sha256-9CszY6RA5YdjsyziL94ul8xabGUEaS/1MNjHub4s2pQ=";
-                aarch64-darwin = "sha256-TTCOuptIbTZGUMVttpnZPzp4RIXwhHHtOjaY/sBuPKA=";
-              };
-        in
-        input
-        // {
-          packages = nixpkgs.lib.mapAttrs (
-            arch: packages:
-            if nodeModulesHashes ? ${arch} then
-              let
-                cli = packages.default.override {
-                  node_modules = packages.default.node_modules.override { hash = nodeModulesHashes.${arch}; };
-                };
-                desktop = packages.desktop.override { opencode = cli; };
-              in
-              packages
-              // {
-                default = cli;
-                opencode = cli;
-                inherit desktop;
-                opencode-desktop = desktop;
-              }
-            else
-              packages
-          ) input.packages;
-        };
-
       packageInputs = inputs // {
         agent-of-empires = withUnzipPkgs inputs.agent-of-empires;
         hermes-agent = withUnzipPkgs inputs.hermes-agent;
-        opencode = opencodeInput;
+        opencode = withUnzipPkgs inputs.opencode;
         openspec = withPackageOverlay inputs.openspec "openspec";
         pi = withPackageOverlay inputs.pi "pi";
         qmd = withUnzipPkgs inputs.qmd;
