@@ -449,6 +449,7 @@ let
         $(printf 'c%.0s' {1..64})) hash=sha256-3333333333333333333333333333333333333333333= ;;
         $(printf 'd%.0s' {1..64})) hash=sha256-4444444444444444444444444444444444444444444= ;;
         $(printf 'e%.0s' {1..64})) hash=sha256-5555555555555555555555555555555555555555555= ;;
+        $(printf 'f%.0s' {1..64})) hash=sha256-6666666666666666666666666666666666666666666= ;;
         *)
           echo "unexpected hash conversion:$7" >&2
           exit 1
@@ -902,10 +903,14 @@ pkgs.runCommandLocal "check-ci-contract"
     assert_tracked_clean
     assert_remote_unchanged "$remoteBefore"
 
-    # One stale wheel must retain the pair without blocking unrelated lock updates.
+    # Retain both HTTP wheels when one is stale and the other changes in the lock.
     cp "$primePin" "$TMPDIR/prime-before-stale-lock.json"
+    updatedHttpxHash=$(printf 'f%.0s' {1..64})
     sed -e 's/^version = "20\.0\.1"$/version = "2.16.0"/' \
       -e 's/httpcore2-20\.0\.1-py3/httpcore2-2.16.0-py3/' \
+      -e 's/^version = "20\.0\.2"$/version = "20.1.2"/' \
+      -e 's/httpx2-20\.0\.2-py3/httpx2-20.1.2-py3/' \
+      -e "/httpx2-20\.1\.2-py3/s/sha256:[0-9a-f]*/sha256:$updatedHttpxHash/" \
       -e 's/^version = "20\.0\.3"$/version = "20.1.3"/' \
       -e 's/mcp-20\.0\.3-py3/mcp-20.1.3-py3/' \
       "$primeFixture/prime-agent-runtime/uv.lock" > "$TMPDIR/prime-stale-uv.lock"

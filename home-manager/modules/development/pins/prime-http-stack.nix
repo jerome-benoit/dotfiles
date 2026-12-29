@@ -3,7 +3,7 @@ let
     "httpcore2"
     "httpx2"
   ];
-  # First stable release fixed by GHSA-7px4-cqxm-cg2p.
+  # Accept plain X.Y.Z releases at or above the fix for GHSA-7px4-cqxm-cg2p.
   validVersion =
     version:
     builtins.match "[0-9]+\\.[0-9]+\\.[0-9]+" version != null
