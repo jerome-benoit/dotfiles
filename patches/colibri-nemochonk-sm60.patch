@@ -2,6 +2,7 @@
 # prerequisites: none
 # intent: keep the mandatory NemoChonk CUDA install target buildable on sm_60 without changing its native CUDA and HIP dot products.
 # upstream: PR #3504 introduced the NemoChonk CUDA and HIP kernels.
+# issues: https://github.com/JustVugg/colibri/issues/3666
 # removal: when all NemoChonk signed-byte dot products compile for sm_60 without requiring the native sm_61 instruction.
 diff --git a/c/nemochonk_cuda.cu b/c/nemochonk_cuda.cu
 --- a/c/nemochonk_cuda.cu

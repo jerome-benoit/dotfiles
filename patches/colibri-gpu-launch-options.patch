@@ -1,7 +1,8 @@
 # base: JustVugg/colibri 250de8cee0a18a2fb5c4fb6ce5cf5a0d8532b5ca after colibri-gpu-launch-defaults.patch
 # prerequisites: colibri-gpu-launch-defaults.patch
 # intent: preserve Qwen3.8 CPU-only launch and memory planning with --gpu none on Darwin.
-# removal: when Qwen3.8 honors --gpu none in Metal launch and planning.
+# issues: https://github.com/JustVugg/colibri/issues/3668
+# removal: when Qwen3.8 honors --gpu none during serve, plan, tune and doctor, and fallback cache sizing uses the child environment. Keep the Qwen3.8 and ERGO accelerator-selection regressions until the package check runs equivalent cases. Update its test selectors when replacing the local tests.
 diff --git a/c/coli b/c/coli
 --- a/c/coli
 +++ b/c/coli
