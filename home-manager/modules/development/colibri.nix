@@ -197,6 +197,10 @@ let
       # Workaround: CUDA selection does not prove placement. Keep cache and team
       # sizing in the engine, and omit V4's inapplicable auto-tier settings.
       ../../../patches/colibri-gpu-launch-defaults.patch
+      # Workaround: pass only GPU launch settings that Qwen3.8, NemoChonk and Ergo honor.
+      ../../../patches/colibri-gpu-launch-options.patch
+      # Workaround: NemoChonk's signed-byte dot product needs a fallback on sm_60.
+      ../../../patches/colibri-nemochonk-sm60.patch
       # Workaround: the DeepSeek V4 sub-Makefile does not expand a HIP_ARCH list nor
       # inherit the parent's rocWMMA exclusion.
       # Remove when Makefile.deepseek-v4 does both itself.
@@ -235,7 +239,8 @@ let
       runHook preCheck
       make -C c test-c ARCH=${archBaseline}
       python3 -m unittest discover -s c/tests -p test_v4_cli.py -v -k cuda_defaults_follow
-      python3 -m unittest discover -s c/tests -p test_env_defaults.py -v -k V4ExpertSlotsTest
+      python3 -m unittest discover -s c/tests -p test_env_defaults.py -v \
+        -k V4ExpertSlotsTest -k AcceleratorLaunchOptionsTest
       runHook postCheck
     '';
 

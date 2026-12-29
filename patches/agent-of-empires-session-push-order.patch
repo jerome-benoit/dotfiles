@@ -1,9 +1,10 @@
 # base: agent-of-empires/agent-of-empires a7c5ca3ce4c121f32943f971ceb054f7495f8263
 # prerequisites: apply agent-of-empires-nix-plugin-catalog.patch first.
-# intent: order session alerts and lifecycle clears at their source, and retry pending notifications after a failed sequence reservation.
+# intent: order session alerts and lifecycle clears at their source, retry failed sequence reservations, and retain targeted clear recipients across restarts and overlapping requests.
 # compatibility: on first upgrade after clock rollback, there is no saved sequence ceiling. A browser service worker can still reject new alerts for a tag if it retained a higher legacy timestamp.
+# recipient migration: the daemon does not broadcast silent clears for pre-journal alerts with unknown recipients.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7970#pullrequestreview-6501485443 reports the ordering race. https://github.com/agent-of-empires/agent-of-empires/pull/8114 tracks original recipients and withdraws expired alerts, but still sequences with wall time.
-# removal: remove when the pinned daemon orders status, wake and sandbox-login alerts against stop, archive and delete clears, retries failed sequence reservations, and assigns higher sequence numbers after restarts even if the clock rolls back.
+# removal: remove when the pinned daemon orders status, wake and sandbox-login alerts against stop, archive and delete clears, retries failed sequence reservations, assigns higher sequence numbers after restarts even if the clock rolls back, and retains targeted clear recipients across restarts and overlapping requests.
 diff --git a/src/acp/protocol.rs b/src/acp/protocol.rs
 index ed9eb9a5ed5aa8162691ecde229f0fe29b2aa63b..e571580a201970471513105986c753ae30eeedcb 100644
 --- a/src/acp/protocol.rs
@@ -501,7 +502,7 @@ index 727be7a1282063a3e948e65995f2a7429c555de7..9e5751a9d1c6f5af711e4c9eff42382c
              boot_seed: false,
          }
 diff --git a/src/server/push.rs b/src/server/push.rs
-index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648c1ab9011 100644
+index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..99a760408ed4d5b5c9ddf4598342e2e509f5d267 100644
 --- a/src/server/push.rs
 +++ b/src/server/push.rs
 @@ -10,17 +10,41 @@
@@ -563,23 +564,303 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
              restores_prior: false,
              boot_seed: false,
          },
-@@ -801,6 +827,7 @@ pub struct PushState {
+@@ -797,10 +823,12 @@ pub struct PushState {
+     pub send_semaphore: std::sync::Arc<tokio::sync::Semaphore>,
+     /// Sessions the idle stop is stopping, whose notification stays.
+     auto_stops: std::sync::Mutex<std::collections::HashSet<String>>,
+-    /// The devices each notification tag was sent to since the daemon started.
++    /// The devices each approval or question tag was sent to since the daemon started.
      shown: std::sync::Mutex<HashMap<String, Shown>>,
++    session_recipients: Mutex<SessionRecipients>,
      /// When each device's pushes that show nothing were sent, for `MAX_WITHDRAWALS`.
      silent: std::sync::Mutex<HashMap<String, Vec<i64>>>,
 +    pending_session_pushes: Mutex<PendingSessionPushes>,
  }
  
  #[derive(Default)]
-@@ -1018,6 +1045,7 @@ impl PushState {
+@@ -820,6 +848,214 @@ impl Shown {
+     }
+ }
+ 
++const SESSION_RECIPIENTS_FILE: &str = "push.session-recipients.json";
++
++type SessionDevices = HashMap<String, i64>;
++
++struct SessionRecipients {
++    path: PathBuf,
++    /// Latest alert sequence per tag and registration that can receive a clear.
++    devices: HashMap<String, SessionDevices>,
++    /// Source-order fences and worker ownership are only needed within a daemon run.
++    clears: HashMap<String, SessionClear>,
++    dirty: bool,
++}
++
++struct SessionClear {
++    seq: i64,
++    at: i64,
++    claimed: bool,
++}
++
++fn session_device(sub: &Subscription) -> std::borrow::Cow<'_, str> {
++    if sub.registration.is_empty() {
++        // Legacy rows lack an id; a fresh registration never inherits this key.
++        format!("legacy-{}", registration_binding(&sub.endpoint)).into()
++    } else {
++        sub.registration.as_str().into()
++    }
++}
++
++impl SessionRecipients {
++    fn load(path: PathBuf, subscriptions: Option<&HashMap<String, Subscription>>) -> Self {
++        let read = || -> anyhow::Result<HashMap<String, SessionDevices>> {
++            match std::fs::read_to_string(&path) {
++                Ok(body) => Ok(serde_json::from_str(&body)?),
++                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
++                Err(error) => Err(error.into()),
++            }
++        };
++        let mut devices = read().unwrap_or_else(|error| {
++            tracing::warn!(target: "push", %error, "load session push recipients");
++            HashMap::new()
++        });
++        let mut dirty = false;
++        if let Some(subscriptions) = subscriptions {
++            let current: std::collections::HashSet<_> = subscriptions
++                .values()
++                .filter(|sub| accepts_silent_push(sub))
++                .map(session_device)
++                .collect();
++            devices.retain(|_, recipients| {
++                let before = recipients.len();
++                recipients.retain(|device, _| current.contains(device.as_str()));
++                dirty |= before != recipients.len();
++                !recipients.is_empty()
++            });
++        }
++        Self {
++            path,
++            devices,
++            clears: HashMap::new(),
++            dirty,
++        }
++    }
++
++    fn persist(&mut self) -> anyhow::Result<()> {
++        if self.dirty {
++            let tmp = self.path.with_extension("json.tmp");
++            write_private_file(&tmp, &serde_json::to_string(&self.devices)?)?;
++            std::fs::rename(tmp, &self.path)?;
++            #[cfg(unix)]
++            if let Some(dir) = self.path.parent() {
++                std::fs::File::open(dir)?.sync_all()?;
++            }
++            self.dirty = false;
++        }
++        Ok(())
++    }
++
++    fn note(&mut self, tag: &str, seq: i64, subs: &[Subscription]) -> bool {
++        if self.clears.get(tag).is_some_and(|clear| seq <= clear.seq) {
++            return false;
++        }
++        // Journal possible recipients before dispatch, so a crash after a send cannot
++        // lose its recipient. Never store endpoint URLs or subscription keys.
++        let mut eligible = subs
++            .iter()
++            .filter(|sub| !sub.origin.is_empty() && accepts_silent_push(sub))
++            .peekable();
++        if eligible.peek().is_none() {
++            return true;
++        }
++        let devices = self.devices.entry(tag.to_string()).or_default();
++        let mut changes = Vec::new();
++        for sub in eligible {
++            let device = session_device(sub);
++            if devices.get(device.as_ref()).is_none_or(|sent| *sent < seq) {
++                let device = device.into_owned();
++                let prior = devices.insert(device.clone(), seq);
++                changes.push((device, prior));
++            }
++        }
++        if changes.is_empty() {
++            return true;
++        }
++        self.dirty = true;
++        if let Err(error) = self.persist() {
++            tracing::warn!(target: "push", %error, "save session push recipients");
++            // Do not dispatch an alert that could not be journaled, or let its
++            // sequence hide a prior alert that still needs a clear.
++            if let Some(devices) = self.devices.get_mut(tag) {
++                for (device, prior) in changes {
++                    if let Some(prior) = prior {
++                        devices.insert(device, prior);
++                    } else {
++                        devices.remove(&device);
++                    }
++                }
++                if devices.is_empty() {
++                    self.devices.remove(tag);
++                }
++            }
++            return false;
++        }
++        true
++    }
++
++    fn request_clear(&mut self, tag: &str, seq: i64) -> bool {
++        let now = Timestamp::now().as_millis();
++        self.clears.retain(|tag, clear| {
++            clear.claimed || self.devices.contains_key(tag) || clear.at > now - CLEAR_REMEMBERED_MS
++        });
++        let clear = self.clears.entry(tag.to_string()).or_insert(SessionClear {
++            seq,
++            at: now,
++            claimed: false,
++        });
++        clear.seq = clear.seq.max(seq);
++        clear.at = now;
++        if clear.claimed
++            || !self
++                .devices
++                .get(tag)
++                .is_some_and(|devices| devices.values().any(|sent| *sent <= clear.seq))
++        {
++            return false;
++        }
++        clear.claimed = true;
++        true
++    }
++
++    fn acknowledge(&mut self, tag: &str, seq: i64, withdrawn: &[Subscription]) {
++        if let Some(devices) = self.devices.get_mut(tag) {
++            for sub in withdrawn {
++                let device = session_device(sub);
++                if devices.get(device.as_ref()).is_some_and(|sent| *sent <= seq) {
++                    devices.remove(device.as_ref());
++                    self.dirty = true;
++                }
++            }
++            if devices.is_empty() {
++                self.devices.remove(tag);
++            }
++        }
++        if let Err(error) = self.persist() {
++            tracing::warn!(target: "push", %error, "save session push withdrawals");
++        }
++    }
++}
++
++/// One worker per tag. A later request updates its fence instead of racing it for
++/// recipients. On failure it can retry at the newer sequence; on success it has no
++/// need to send to those same recipients again.
++struct SessionClearClaim<'a> {
++    push: &'a PushState,
++    tag: &'a str,
++    active: bool,
++}
++
++impl SessionClearClaim<'_> {
++    fn next(&mut self, attempted: Option<i64>) -> Option<i64> {
++        let mut recipients = self.push.session_recipients();
++        let seq = recipients.clears[self.tag].seq;
++        if attempted.is_some_and(|attempted| attempted >= seq)
++            || !recipients
++                .devices
++                .get(self.tag)
++                .is_some_and(|devices| devices.values().any(|sent| *sent <= seq))
++        {
++            self.active = false;
++            recipients.clears.get_mut(self.tag).unwrap().claimed = false;
++            return None;
++        }
++        Some(seq)
++    }
++}
++
++impl Drop for SessionClearClaim<'_> {
++    fn drop(&mut self) {
++        if self.active {
++            self.push
++                .session_recipients()
++                .clears
++                .get_mut(self.tag)
++                .unwrap()
++                .claimed = false;
++        }
++    }
++}
++
+ /// How long a tag remembers its clear, for a sender that chose its `seq` before it.
+ const CLEAR_REMEMBERED_MS: i64 = 60_000;
+ 
+@@ -1008,7 +1244,13 @@ impl PushState {
+     pub fn init(app_dir: &Path) -> anyhow::Result<Self> {
+         let vapid = VapidKeypair::load_or_generate(&app_dir.join("push.vapid.json"))?;
+         let action_key = load_or_generate_action_key(&app_dir.join("push.action.key.json"))?;
+-        let store = SubscriptionStore::load_or_empty(app_dir.join(SUBSCRIPTIONS_FILE));
++        let path = app_dir.join(SUBSCRIPTIONS_FILE);
++        let mut store = SubscriptionStore::load(path.clone());
++        let session_recipients = SessionRecipients::load(
++            app_dir.join(SESSION_RECIPIENTS_FILE),
++            store.as_mut().ok().map(|store| &*store.subs.get_mut()),
++        );
++        let store = store.unwrap_or_else(|_| SubscriptionStore::new(path, HashMap::new()));
+         Ok(Self {
+             vapid,
+             action_key,
+@@ -1017,7 +1259,9 @@ impl PushState {
+             send_semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(SEND_CONCURRENCY)),
              auto_stops: Default::default(),
              shown: Default::default(),
++            session_recipients: Mutex::new(session_recipients),
              silent: Default::default(),
 +            pending_session_pushes: Mutex::default(),
          })
      }
  
-@@ -1157,23 +1185,21 @@ impl NotificationEvent {
+@@ -1061,10 +1305,37 @@ impl PushState {
+         withdrawn.collect()
+     }
+ 
+-    /// Remembers a device again whose clear failed, so a later one reaches it.
+-    fn put_back_shown(&self, tag: &str, endpoint: &str, seq: i64) {
+-        let mut shown = self.shown.lock().unwrap_or_else(|e| e.into_inner());
+-        shown.entry(tag.to_string()).or_default().add(endpoint, seq);
++    fn session_recipients(&self) -> std::sync::MutexGuard<'_, SessionRecipients> {
++        self.session_recipients
++            .lock()
++            .unwrap_or_else(|e| e.into_inner())
++    }
++
++    async fn note_session_shown(
++        self: &Arc<Self>,
++        tag: String,
++        seq: i64,
++        subs: Vec<Subscription>,
++    ) -> Vec<Subscription> {
++        let push = self.clone();
++        tokio::task::spawn_blocking(move || {
++            if push.session_recipients().note(&tag, seq, &subs) {
++                subs
++            } else {
++                Vec::new()
++            }
++        })
++        .await
++        .expect("record session push recipients")
++    }
++
++    fn claim_session_clear<'a>(&'a self, tag: &'a str, seq: i64) -> Option<SessionClearClaim<'a>> {
++        let claimed = self.session_recipients().request_clear(tag, seq);
++        claimed.then(|| SessionClearClaim {
++            push: self,
++            tag,
++            active: true,
++        })
+     }
+ 
+     /// Counts a push that shows nothing. False, and not counted, when `limited` and the device
+@@ -1157,23 +1428,21 @@ impl NotificationEvent {
      }
  }
  
@@ -616,7 +897,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
      /// Last time a push fired for this session (any event type). Used
      /// for a shared per-session cooldown: rapid-fire events like
      /// Error → brief Running → Error don't double-buzz.
-@@ -1260,13 +1286,17 @@ pub async fn spawn_consumer(state: std::sync::Arc<super::AppState>) {
+@@ -1260,13 +1529,17 @@ pub async fn spawn_consumer(state: std::sync::Arc<super::AppState>) {
                  recv = rx.recv() => {
                      match recv {
                          Ok(change) => {
@@ -639,7 +920,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
                                      let state = state.clone();
                                      let work = state.runtime.work.clone();
                                      work.spawn("server.push_clear_status", async move {
-@@ -1287,6 +1317,8 @@ pub async fn spawn_consumer(state: std::sync::Arc<super::AppState>) {
+@@ -1287,6 +1560,8 @@ pub async fn spawn_consumer(state: std::sync::Arc<super::AppState>) {
                      }
                  }
                  _ = tick.tick() => {
@@ -648,7 +929,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
                      fire_due_pushes(state.clone(), &client, &semaphore, &mut dwell, &mut last_suppress_reason).await;
                  }
              }
-@@ -1302,7 +1334,8 @@ pub(crate) fn pushes_for_test(changes: Vec<StatusChange>) -> usize {
+@@ -1302,7 +1577,8 @@ pub(crate) fn pushes_for_test(changes: Vec<StatusChange>) -> usize {
      let mut pushes = 0;
      for change in changes {
          handle_status_change(&mut dwell, change);
@@ -658,7 +939,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
          dwell
              .values_mut()
              .for_each(|state| state.last_notified = None);
-@@ -1372,12 +1405,12 @@ fn handle_status_change(dwell: &mut HashMap<String, DwellState>, change: StatusC
+@@ -1372,12 +1648,12 @@ fn handle_status_change(dwell: &mut HashMap<String, DwellState>, change: StatusC
      let resumes_a_stop = change.resumes_a_stop();
      let entry = dwell.entry(change.instance_id.clone()).or_default();
      entry.title = change.instance_title;
@@ -675,7 +956,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
              None
          }
          // Only a rollback resumes the earlier error's dwell; any other launch failure is new.
-@@ -1390,15 +1423,18 @@ fn handle_status_change(dwell: &mut HashMap<String, DwellState>, change: StatusC
+@@ -1390,15 +1666,18 @@ fn handle_status_change(dwell: &mut HashMap<String, DwellState>, change: StatusC
              None
          }
      };
@@ -703,7 +984,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
      // Drop entries for transitions into Stopped/Deleting so the map doesn't grow forever in
      // long-running servers that create and destroy many sessions. An idle stop keeps the entry
      // of the notification it leaves up.
-@@ -1463,8 +1499,8 @@ fn notification_matches_live_instance(
+@@ -1463,8 +1742,8 @@ fn notification_matches_live_instance(
  struct Due {
      id: String,
      title: String,
@@ -714,7 +995,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
      last_notified: Option<std::time::Instant>,
  }
  
-@@ -1475,26 +1511,23 @@ fn put_back(dwell: &mut HashMap<String, DwellState>, due: Due) {
+@@ -1475,26 +1754,23 @@ fn put_back(dwell: &mut HashMap<String, DwellState>, due: Due) {
          return;
      };
      state.last_notified = due.last_notified;
@@ -748,7 +1029,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
          if web_watch.covers(id) {
              continue;
          }
-@@ -1504,34 +1537,33 @@ fn due_events(
+@@ -1504,34 +1780,33 @@ fn due_events(
                  continue;
              }
          }
@@ -805,7 +1086,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
  async fn fire_due_pushes(
      app_state: std::sync::Arc<super::AppState>,
      client: &reqwest::Client,
-@@ -1574,16 +1606,16 @@ async fn fire_due_pushes(
+@@ -1574,16 +1849,16 @@ async fn fire_due_pushes(
          return;
      }
  
@@ -828,7 +1109,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
      // Snapshot instances once; fire_due_pushes holds no locks across
      // the tokio::spawn boundary below.
      let instances = app_state.instances.read().await.clone();
-@@ -1599,11 +1631,11 @@ async fn fire_due_pushes(
+@@ -1599,11 +1874,11 @@ async fn fire_due_pushes(
      dwell.retain(|id, _| listed.contains(id.as_str()));
  
      for due in to_fire {
@@ -842,7 +1123,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
          else {
              continue;
          };
-@@ -1621,6 +1653,13 @@ async fn fire_due_pushes(
+@@ -1621,6 +1896,13 @@ async fn fire_due_pushes(
              continue;
          }
  
@@ -856,7 +1137,20 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
          // Acp approval and question pushes are dispatched from
          // `acp_event_listener` with their own tags after the configured response
          // window, and bypass the TUI/web active-session suppression.
-@@ -1673,14 +1712,14 @@ async fn fire_due_pushes(
+@@ -1656,7 +1938,11 @@ async fn fire_due_pushes(
+         let semaphore = semaphore.clone();
+         work.spawn("server.push_due", async move {
+             let subs = subscriptions_for_session(&app_state, &push).await;
+-            if subs.is_empty() || !push.note_shown(&tag, seq, &subs) {
++            if subs.is_empty() {
++                return;
++            }
++            let subs = push.note_session_shown(tag.clone(), seq, subs).await;
++            if subs.is_empty() {
+                 return;
+             }
+             tracing::info!(
+@@ -1673,14 +1959,14 @@ async fn fire_due_pushes(
                  let permit_sem = semaphore.clone();
                  let client = client.clone();
                  let push = push.clone();
@@ -879,7 +1173,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
                  let login = app_state.login_manager.clone();
                  inner_work.spawn("server.push_send", async move {
                      let Ok(_permit) = permit_sem.acquire_owned().await else {
-@@ -1704,11 +1743,12 @@ async fn fire_due_pushes(
+@@ -1704,11 +1990,12 @@ async fn fire_due_pushes(
  /// open within the last 30s OR a web window showing this session active
  /// within 30s),
  /// and the server-wide `web.notify_on_wake_fire` opt-out. See #1091.
@@ -893,7 +1187,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
  ) {
      let Some(push) = state.push.as_ref().cloned() else {
          return;
-@@ -1740,8 +1780,6 @@ pub async fn fire_wake_fired_push(
+@@ -1740,8 +2027,6 @@ pub async fn fire_wake_fired_push(
          return;
      }
  
@@ -902,7 +1196,20 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
      let subs = subscriptions_for_session(&state, &push).await;
      if subs.is_empty() {
          return;
-@@ -1780,12 +1818,6 @@ pub async fn fire_wake_fired_push(
+@@ -1757,9 +2042,9 @@ pub async fn fire_wake_fired_push(
+         }
+     };
+ 
+-    if !push.note_shown(&session_tag(session_id), seq, &subs) {
+-        return;
+-    }
++    let subs = push
++        .note_session_shown(session_tag(session_id), seq, subs)
++        .await;
+     let path = format!("/session/{}", session_id);
+ 
+     for sub in subs {
+@@ -1780,12 +2065,6 @@ pub async fn fire_wake_fired_push(
      }
  }
  
@@ -915,7 +1222,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
  fn wake_fired_payload(
      session_id: &str,
      session_title: &str,
-@@ -1826,7 +1858,9 @@ pub(crate) async fn spawn_login_required_consumer(
+@@ -1826,7 +2105,9 @@ pub(crate) async fn spawn_login_required_consumer(
          let shutdown = state.shutdown.clone();
          super::sandbox_login::forward_notices(notices, &shutdown, |notice| {
              let state = state.clone();
@@ -926,7 +1233,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
          })
          .await;
      });
-@@ -1870,12 +1904,12 @@ impl SandboxLoginPush {
+@@ -1870,12 +2151,12 @@ impl SandboxLoginPush {
  }
  
  /// Fire the one push of a login-needed episode for the unattended session `session_id`.
@@ -941,7 +1248,18 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
      let Some(push) = state.push.as_ref().cloned() else {
          return;
      };
-@@ -2030,29 +2064,176 @@ pub fn build_push_url(sub: &Subscription, path: &str) -> Option<String> {
+@@ -1916,9 +2197,7 @@ pub async fn fire_sandbox_login_push(
+         .find(|i| i.id == session_id)
+         .map(|i| i.title.clone());
+     let content = SandboxLoginPush::new(session_id, tool, title.as_deref());
+-    if !push.note_shown(&content.tag, seq, &subs) {
+-        return;
+-    }
++    let subs = push.note_session_shown(content.tag.clone(), seq, subs).await;
+ 
+     for sub in subs {
+         let Some(url) = build_push_url(&sub, &content.path) else {
+@@ -2030,29 +2309,176 @@ pub fn build_push_url(sub: &Subscription, path: &str) -> Option<String> {
      Some(format!("{origin}{path}"))
  }
  
@@ -1135,7 +1453,131 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
  }
  
  /// Send a clear (retract) push for `tag` to the devices that got a notification of it up to `seq`,
-@@ -2719,9 +2900,9 @@ pub(crate) fn errors_pushed(changes: impl IntoIterator<Item = StatusChange>) ->
+@@ -2070,38 +2496,77 @@ async fn fire_clear_push(
+     if !state.push_enabled {
+         return;
+     }
+-    let shown = push.take_shown(tag, seq);
+-    if shown.is_empty() {
++    let Some(mut claim) = push.claim_session_clear(tag, seq) else {
+         return;
++    };
++    let mut attempted = None;
++    while let Some(seq) = claim.next(attempted) {
++        withdraw_session_recipients(state, &push, tag, session_id, seq).await;
++        attempted = Some(seq);
+     }
+-    let mut subs = push.store.snapshot().await;
+-    subs.retain(|sub| shown.contains_key(&sub.endpoint) && accepts_silent_push(sub));
+-    let subs = live_subscriptions(&push, &state.login_manager, subs).await;
++}
++
++async fn withdraw_session_recipients(
++    state: &AppState,
++    push: &Arc<PushState>,
++    tag: &str,
++    session_id: &str,
++    seq: i64,
++) {
++    use super::push_send::SendOutcome;
++    let subs = {
++        let stored = push.store.subs.read().await;
++        let recipients = push.session_recipients();
++        let Some(devices) = recipients.devices.get(tag) else {
++            return;
++        };
++        stored
++            .values()
++            .filter(|sub| {
++                accepts_silent_push(sub)
++                    && devices
++                        .get(session_device(sub).as_ref())
++                        .is_some_and(|sent| *sent <= seq)
++            })
++            .cloned()
++            .collect()
++    };
++    let subs = live_subscriptions(push, &state.login_manager, subs).await;
+     if subs.is_empty() {
+         return;
+     }
+     let client = match super::push_send::build_client() {
+         Ok(c) => c,
+-        Err(_) => return,
+-    };
+-    for sub in subs {
+-        let permit = push.send_semaphore.clone().acquire_owned().await;
+-        let Ok(permit) = permit else {
++        Err(error) => {
++            tracing::warn!(target: "push", %error, "build session clear client");
+             return;
++        }
++    };
++    let payload = serde_json::json!({
++        "kind": "clear",
++        "tag": tag,
++        "seq": seq,
++        "session_id": session_id,
++        "toast": false,
++    });
++    let mut withdrawn = Vec::new();
++    for sub in subs {
++        let Ok(_permit) = push.send_semaphore.acquire().await else {
++            break;
+         };
+-        // Before the send, since several clears run side by side.
+-        if !push.count_silent(&sub.endpoint, true) {
++        // A newer alert may have taken over this recipient while waiting for the permit.
++        if !push
++            .session_recipients()
++            .devices
++            .get(tag)
++            .and_then(|devices| devices.get(session_device(&sub).as_ref()))
++            .is_some_and(|sent| *sent <= seq)
++            || !push.count_silent(&sub.endpoint, true)
++        {
+             continue;
+         }
+-        let payload = serde_json::json!({
+-            "kind": "clear",
+-            "tag": tag,
+-            "seq": seq,
+-            "session_id": session_id,
+-            "toast": false,
+-        });
+         let outcome = deliver(
+-            &push,
++            push,
+             &state.login_manager,
+             &client,
+             &sub,
+@@ -2109,13 +2574,21 @@ async fn fire_clear_push(
+             PUSH_TTL_SECS,
+         )
+         .await;
+-        if outcome != super::push_send::SendOutcome::Delivered {
++        if outcome != SendOutcome::Delivered {
+             push.uncount_silent(&sub.endpoint);
+         }
+-        if outcome == super::push_send::SendOutcome::Failed {
+-            push.put_back_shown(tag, &sub.endpoint, shown[&sub.endpoint]);
++        if outcome == SendOutcome::Delivered || outcome.is_dead() {
++            withdrawn.push(sub);
+         }
+-        drop(permit);
++    }
++    if !withdrawn.is_empty() {
++        let push = push.clone();
++        let tag = tag.to_string();
++        tokio::task::spawn_blocking(move || {
++            push.session_recipients().acknowledge(&tag, seq, &withdrawn);
++        })
++        .await
++        .expect("record session push withdrawals");
+     }
+ }
+ 
+@@ -2719,9 +3192,9 @@ pub(crate) fn errors_pushed(changes: impl IntoIterator<Item = StatusChange>) ->
      for (tick, change) in (1u32..).zip(changes) {
          handle_status_change(&mut dwell, change);
          let now = start + std::time::Duration::from_secs(3600) * tick;
@@ -1147,7 +1589,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
              .count();
      }
      pushed
-@@ -3680,6 +3861,136 @@ mod tests {
+@@ -3680,6 +4153,136 @@ mod tests {
      }
  
      use super::*;
@@ -1284,7 +1726,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
  
      #[cfg(unix)]
      #[test]
-@@ -4109,11 +4420,12 @@ mod tests {
+@@ -4109,11 +4712,12 @@ mod tests {
                  old: Status::Running,
                  new: Status::Waiting,
                  at: Timestamp::now(),
@@ -1298,7 +1740,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
          assert_eq!(dwell.get(&id).unwrap().title, "my session");
  
          // Leave Waiting: dwell clears (but entry still exists so
-@@ -4127,11 +4439,12 @@ mod tests {
+@@ -4127,11 +4731,12 @@ mod tests {
                  old: Status::Waiting,
                  new: Status::Running,
                  at: Timestamp::now(),
@@ -1312,7 +1754,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
      }
  
      #[test]
-@@ -4144,6 +4457,7 @@ mod tests {
+@@ -4144,6 +4749,7 @@ mod tests {
              old,
              new,
              at: Timestamp::now(),
@@ -1320,7 +1762,58 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
              restores_prior: false,
              boot_seed: false,
          };
-@@ -4245,9 +4559,12 @@ mod tests {
+@@ -4183,18 +4789,35 @@ mod tests {
+         Arc<AppState>,
+         tokio::sync::mpsc::UnboundedReceiver<String>,
+         Arc<AtomicBool>,
++    ) {
++        state_with_two_devices_gated(rows, Arc::new(tokio::sync::Semaphore::new(1))).await
++    }
++
++    async fn state_with_two_devices_gated(
++        rows: Vec<crate::session::Instance>,
++        gate: Arc<tokio::sync::Semaphore>,
++    ) -> (
++        Arc<AppState>,
++        tokio::sync::mpsc::UnboundedReceiver<String>,
++        Arc<AtomicBool>,
+     ) {
+         use p256::elliptic_curve::sec1::ToSec1Point;
+         let (tx, sent) = tokio::sync::mpsc::unbounded_channel();
+         let down = Arc::new(AtomicBool::new(false));
+         let refuses = down.clone();
+-        let service = axum::Router::new().fallback(move |uri: axum::http::Uri| async move {
+-            tx.send(uri.path().trim_start_matches('/').to_string())
+-                .unwrap();
+-            if refuses.load(Ordering::SeqCst) {
+-                StatusCode::SERVICE_UNAVAILABLE
+-            } else {
+-                StatusCode::CREATED
++        let service = axum::Router::new().fallback(move |uri: axum::http::Uri| {
++            let tx = tx.clone();
++            let refuses = refuses.clone();
++            let gate = gate.clone();
++            async move {
++                tx.send(uri.path().trim_start_matches('/').to_string())
++                    .unwrap();
++                let _permit = gate.acquire().await.unwrap();
++                if refuses.load(Ordering::SeqCst) {
++                    StatusCode::SERVICE_UNAVAILABLE
++                } else {
++                    StatusCode::CREATED
++                }
+             }
+         });
+         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+@@ -4207,6 +4830,7 @@ mod tests {
+             let mut sub = subscription(&format!("http://{addr}/{device}"), None);
+             sub.p256dh = base64_url_encode(key.to_sec1_point(false).as_bytes());
+             sub.auth = base64_url_encode(&[9; 16]);
++            sub.registration = new_registration_id();
+             sub.client = Some(client);
+             push.store.upsert(sub).await.unwrap();
+         }
+@@ -4245,9 +4869,12 @@ mod tests {
          let gone = [archived.id.clone(), trashed.id.clone()];
          let (state, mut sent, down) = state_with_two_devices(vec![row, archived, trashed]).await;
          let semaphore = state.push.as_ref().unwrap().send_semaphore.clone();
@@ -1335,7 +1828,139 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
              ..DwellState::default()
          };
          let mut dwell = HashMap::from([(id.clone(), waiting)]);
-@@ -4364,11 +4681,12 @@ mod tests {
+@@ -4278,6 +4905,113 @@ mod tests {
+         }
+     }
+ 
++    #[tokio::test]
++    #[serial_test::serial]
++    async fn lifecycle_clear_reaches_only_original_recipients_after_restart() {
++        let _home = crate::session::test_support::isolate_app_dir();
++        let app_dir = crate::session::get_app_dir().unwrap();
++        let row = crate::session::Instance::new("s", "/tmp");
++        let id = row.id.clone();
++        let retired = crate::session::Instance::new("retired", "/tmp");
++        let retired_id = retired.id.clone();
++        let (state, mut sent, _) = state_with_two_devices(vec![row, retired]).await;
++        for session_id in [&id, &retired_id] {
++            let seq = next_session_push_seq().unwrap();
++            fire_wake_fired_push(state.clone(), session_id, "s", None, seq).await;
++            assert_eq!(devices_sent(&state, &mut sent).await, ["phone"]);
++        }
++        // Track the login tag separately on the same subscription.
++        let blocked = crate::session::SandboxLoginRequired {
++            tool: "claude".into(),
++            credential: "/tmp/login".into(),
++            profile: None,
++            command: None,
++        };
++        state.session_service.sandbox_login.hold(
++            &id,
++            crate::server::sandbox_login::LaunchOrigin::Unattended,
++            &blocked,
++        );
++        let seq = next_session_push_seq().unwrap();
++        fire_sandbox_login_push(state.clone(), &id, "claude", seq).await;
++        assert_eq!(devices_sent(&state, &mut sent).await, ["phone"]);
++        drop(state);
++
++        let restart = || {
++            crate::server::test_support::build_test_app_state_configured(vec![], |state| {
++                state.push = Some(Arc::new(PushState::init(&app_dir).unwrap()));
++                state.push_enabled = true;
++            })
++        };
++        let state = restart();
++        clear_session_pushes(&state, &id);
++        assert_eq!(devices_sent(&state, &mut sent).await, ["phone", "phone"]);
++        drop(state);
++
++        let state = restart();
++        clear_session_pushes(&state, &id);
++        assert!(devices_sent(&state, &mut sent).await.is_empty());
++
++        // Reusing the endpoint must not inherit the original registration's alert.
++        let store = &state.push.as_ref().unwrap().store;
++        let mut phone = store
++            .snapshot()
++            .await
++            .into_iter()
++            .find(|sub| sub.endpoint.ends_with("/phone"))
++            .unwrap();
++        assert!(store
++            .remove_if_owner(&phone.endpoint, &phone.owner_token_hash, None)
++            .await
++            .unwrap());
++        phone.registration = new_registration_id();
++        store.upsert(phone).await.unwrap();
++        drop(state);
++
++        let state = restart();
++        clear_session_pushes(&state, &retired_id);
++        assert!(devices_sent(&state, &mut sent).await.is_empty());
++    }
++
++    #[tokio::test]
++    #[serial_test::serial]
++    async fn overlapping_lifecycle_clear_retries_failed_recipients_without_duplicate_sends() {
++        let _home = crate::session::test_support::isolate_app_dir();
++        let row = crate::session::Instance::new("s", "/tmp");
++        let id = row.id.clone();
++        let gate = Arc::new(tokio::sync::Semaphore::new(1));
++        let (state, mut sent, down) = state_with_two_devices_gated(vec![row], gate.clone()).await;
++        let seq = next_session_push_seq().unwrap();
++        fire_wake_fired_push(state.clone(), &id, "s", None, seq).await;
++        assert_eq!(devices_sent(&state, &mut sent).await, ["phone"]);
++
++        let reply_blocked = gate.acquire().await.unwrap();
++        down.store(true, Ordering::SeqCst);
++        clear_session_pushes(&state, &id);
++        let first = tokio::time::timeout(std::time::Duration::from_secs(5), sent.recv()).await;
++        assert_eq!(first.unwrap().as_deref(), Some("phone"));
++
++        // Submit a second source-ordered clear while the first request waits for its reply.
++        let tag = session_tag(&id);
++        let seq = next_session_push_seq().unwrap();
++        tokio::time::timeout(
++            std::time::Duration::from_secs(2),
++            fire_clear_push(&state, &tag, &id, seq),
++        )
++        .await
++        .expect("overlap must not wait for the in-flight delivery");
++        assert!(sent.try_recv().is_err(), "only one send can claim the tag");
++        drop(reply_blocked);
++        assert_eq!(devices_sent(&state, &mut sent).await, ["phone"]);
++
++        // Even when the fallback also fails, a later lifecycle clear still reaches the device.
++        down.store(false, Ordering::SeqCst);
++        clear_session_pushes(&state, &id);
++        assert_eq!(devices_sent(&state, &mut sent).await, ["phone"]);
++        clear_session_pushes(&state, &id);
++        assert!(devices_sent(&state, &mut sent).await.is_empty());
++    }
++
+     #[tokio::test]
+     #[serial_test::serial]
+     async fn a_device_gets_at_most_five_withdrawals_a_day() {
+@@ -4308,7 +5042,7 @@ mod tests {
+             let session = n.to_string();
+             let sub = subs.iter().find(|sub| sub.endpoint.ends_with(device));
+             let sub = std::slice::from_ref(sub.unwrap());
+-            assert!(push.note_shown(&session_tag(&session), 1, sub));
++            assert!(push.session_recipients().note(&session_tag(&session), 1, sub));
+             down.store(refused, Ordering::SeqCst);
+             clear_session_pushes(&state, &session);
+             let want = if goes_out { vec![device] } else { vec![] };
+@@ -4337,7 +5071,7 @@ mod tests {
+         }
+         assert!(devices_sent(&state, &mut sent).await.is_empty());
+         for (session, id) in [("s", 1), ("other", 2)] {
+-            assert!(push.note_shown(&session_tag(session), 1, &subs[..1]));
++            assert!(push.session_recipients().note(&session_tag(session), 1, &subs[..1]));
+             clear_session_pushes(&state, session);
+             assert_eq!(devices_sent(&state, &mut sent).await.len(), 1, "{session}");
+ 
+@@ -4364,11 +5098,12 @@ mod tests {
          row.source_profile = "default".into();
          row.status = Status::Stopped;
          let id = row.id.clone();
@@ -1350,7 +1975,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
          assert!(devices_sent(&state, &mut sent).await.is_empty());
          let blocked = crate::session::SandboxLoginRequired {
              tool: "claude".into(),
-@@ -4379,28 +4697,66 @@ mod tests {
+@@ -4379,34 +5114,73 @@ mod tests {
          let origin = crate::server::sandbox_login::LaunchOrigin::Unattended;
          let login = &state.session_service.sandbox_login;
          login.hold(&id, origin, &blocked);
@@ -1387,6 +2012,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
 -        let (tag, phone) = (session_tag("s"), [subscription("https://p/a", None)]);
 -        let status = Timestamp::now().as_millis();
 -        let wake = wake_seq();
+-        assert!(push.note_shown(&tag, wake, &phone));
 +        let mut row = crate::session::Instance::new("s", "/tmp");
 +        let (status_tx, mut changes) = tokio::sync::broadcast::channel(4);
 +        row.status = Status::Idle;
@@ -1418,17 +2044,27 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
 +        let wake = reserve_session_push_order(wake).unwrap().sequence(wake);
 +        assert!(status < retract && retract < wake);
 +        let (tag, phone) = (session_tag(&row.id), [subscription("https://p/a", None)]);
-         assert!(push.note_shown(&tag, wake, &phone));
++        assert!(push.session_recipients().note(&tag, wake, &phone));
          // The status sender can be the later one to note its older notification.
-         assert!(push.note_shown(&tag, status, &phone));
+-        assert!(push.note_shown(&tag, status, &phone));
 -        assert!(push.take_shown(&tag, status + 1).is_empty());
 -        let payload = wake_fired_payload("s", "", None, "https://aoe.example.test/", wake);
-+        assert!(push.take_shown(&tag, retract).is_empty());
++        assert!(push.session_recipients().note(&tag, status, &phone));
++        assert!(push.claim_session_clear(&tag, retract).is_none());
 +        let payload = wake_fired_payload(&row.id, "", None, "https://aoe.example.test/", wake);
          assert_eq!(payload["tag"], tag);
          assert_eq!(payload["seq"], wake);
  
-@@ -4429,6 +4785,7 @@ mod tests {
+         // A stop withdraws it, also when the sender notes it after the clear.
+-        assert_eq!(push.take_shown(&tag, wake + 1).len(), 1);
+-        assert!(!push.note_shown(&tag, wake, &phone));
++        let claim = push.claim_session_clear(&tag, wake + 1).unwrap();
++        assert!(!push.session_recipients().note(&tag, wake, &phone));
++        drop(claim);
+     }
+ 
+     #[test]
+@@ -4429,6 +5203,7 @@ mod tests {
              old,
              new,
              at: Timestamp::now(),
@@ -1436,7 +2072,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
              restores_prior,
              boot_seed: false,
          };
-@@ -4449,11 +4806,15 @@ mod tests {
+@@ -4449,11 +5224,15 @@ mod tests {
                  handle_status_change(&mut dwell, change(pair[0], pair[1], false));
              }
              if notified {
@@ -1454,7 +2090,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
                  assert_eq!(due.len(), 1, "{before:?}");
                  due.into_iter().for_each(|due| put_back(&mut dwell, due));
              }
-@@ -4463,7 +4824,7 @@ mod tests {
+@@ -4463,7 +5242,7 @@ mod tests {
                  &mut dwell,
                  change(Status::Starting, Status::Error, rollback),
              );
@@ -1463,7 +2099,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
              assert_eq!(
                  due.len(),
                  want,
-@@ -4487,21 +4848,82 @@ mod tests {
+@@ -4487,21 +5266,82 @@ mod tests {
                      old: Status::Running,
                      new,
                      at: Timestamp::now(),
@@ -1548,7 +2184,7 @@ index 2669b4899acba8bbb14c54dd9776ba6466d6afa6..6d77df2f2f033b06c3b08883bb841648
              title: title.to_string(),
              ..DwellState::default()
          };
-@@ -4518,25 +4940,25 @@ mod tests {
+@@ -4518,25 +5358,25 @@ mod tests {
          let focus_window =
              WebWatch::Sessions(std::collections::HashSet::from(["focused".to_string()]));
          assert_eq!(

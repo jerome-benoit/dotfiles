@@ -211,6 +211,10 @@ let
               driver = "580.196.07";
               capabilities = "6.1";
             };
+            pascalGp100 = evaluate {
+              driver = "580.196.07";
+              capabilities = "6.0";
+            };
             pre128 = evaluate { driver = "560.35.05"; };
           };
           aarch64-linux = {
@@ -322,6 +326,13 @@ let
             test "$(wc -l < cuda-commands)" -ge 5
             v4Command=$(grep ' -c backend_cuda_dsv4.cu ' cuda-commands)
             fp4Command=$(grep ' -c cuda_fp4.cu ' cuda-commands)
+            ${lib.optionalString (name == "pascalGp100") ''
+              nemoCommand=$(grep ' -c nemochonk_cuda.cu ' cuda-commands)
+              if [[ " $nemoCommand " != *' -gencode=arch=compute_60,code=sm_60 '* ]]; then
+                printf '%s\n' "Missing sm_60 in the NemoChonk CUDA command: $nemoCommand" >&2
+                exit 1
+              fi
+            ''}
             while IFS= read -r command; do
               if [[ $command == "$fp4Command" && ${lib.boolToString (fp4Gencode != "")} == true ]]; then
                 [[ $command == *-DCOLI_FP4_SM120A* ]]

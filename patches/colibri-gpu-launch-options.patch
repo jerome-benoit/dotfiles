@@ -1,0 +1,117 @@
+# base: JustVugg/colibri 250de8cee0a18a2fb5c4fb6ce5cf5a0d8532b5ca after colibri-gpu-launch-defaults.patch
+# prerequisites: colibri-gpu-launch-defaults.patch
+# intent: honor Qwen3.8 CPU-only requests, reject unsupported NemoChonk GPU options, and translate Ergo auto-tier placement to settings the engine reads.
+# removal: when Qwen3.8 honors --gpu none on Metal, NemoChonk implements or rejects explicit device and VRAM selection, and Ergo accepts a strict single-card auto-tier launch.
+diff --git a/c/coli b/c/coli
+--- a/c/coli
++++ b/c/coli
+@@ -803,6 +803,13 @@
+     # getattr: tests build partial Namespaces for env_for_engine.
+     gpu = getattr(a, "gpu", None)
+     vram = getattr(a, "vram", None)
++    if arch == "nemochonk":
++        if gpu not in (None, "auto", "none"):
++            sys.exit(f"{C.yel}{family.display_name} does not support --gpu device selection; "
++                     f"use --gpu auto or --gpu none{C.r}")
++        if vram and gpu != "none":
++            sys.exit(f"{C.yel}{family.display_name} does not support a --vram budget; "
++                     f"NC_CACHE_GB controls only its GPU expert cache{C.r}")
+     if not family.supports_accelerator:
+         if gpu not in (None,"none"):
+             sys.exit(f"{C.yel}{family.display_name} currently supports CPU only; --gpu is unavailable{C.r}")
+@@ -814,6 +821,9 @@
+         if gpu == "none":
+             env["COLI_CUDA"] = "0"
+             env["COLI_VULKAN"] = "0"   # a Vulkan build's device too: a saved COLI_VULKAN=1 kept it (#2127)
++            if arch == "qwen38":
++                env["COLI_METAL"] = "0"
++                explicit_env.add("COLI_METAL")
+             env.pop("CUDA_EXPERT_GB", None); env.pop("CUDA_DENSE", None)
+         elif vulkan:
+             vulkan_gpu_env(env, gpu)
+@@ -876,12 +886,16 @@
+             env=environment_for_plan(plan,env,cuda_enabled=cuda_on)
+         except (OSError,ValueError,json.JSONDecodeError) as error:
+             sys.exit(f"{C.yel}invalid resource plan:{C.r} {error}{plan_context_hint(a,env,vulkan,plan)}")
+-        if arch == "deepseek_v4":
+-            # Keep explicit settings visible to strict validation. The generic
+-            # plan adds legacy engine keys and can size V4's cache before placement.
+-            for key in ("COLI_POLICY", "REPIN", "COLI_V4_EXPERT_SLOTS"):
++        if arch in ("deepseek_v4", "ergo"):
++            # Keep explicit settings visible to strict validation, but do not
++            # inject legacy engine keys that these engines cannot read.
++            for key in ("COLI_POLICY", "REPIN"):
+                 if key not in explicit_env:
+                     env.pop(key, None)
++        if arch == "deepseek_v4":
++            # The generic plan can size V4's cache before placement.
++            if "COLI_V4_EXPERT_SLOTS" not in explicit_env:
++                env.pop("COLI_V4_EXPERT_SLOTS", None)
+             if "COLI_GPU" not in explicit_env or gpu is not None:
+                 env.pop("COLI_GPU", None)
+         # Outside the try on purpose: this only prints, and a display helper
+@@ -918,6 +932,11 @@
+         # V4 sizes its own cache; neither launcher-private argv cap applies.
+         env.pop(_PLAN_CAP_ENV, None)
+         env.pop(_PROFILE_CAP_ENV, None)
++    if arch == "ergo":
++        # Ergo reads the first COLI_GPUS ordinal, even on a single-card plan.
++        device = env.pop("COLI_GPU", None)
++        if device is not None:
++            env.setdefault("COLI_GPUS", device)
+     # Kimi's CUDA path is gated on K3_CUDA, not COLI_CUDA. --gpu / --vram /
+     # auto-tier write COLI_CUDA=1 after proving the build; without this copy
+     # the flag was accepted and the experts still stayed on the CPU.
+diff --git a/c/tests/test_env_defaults.py b/c/tests/test_env_defaults.py
+--- a/c/tests/test_env_defaults.py
++++ b/c/tests/test_env_defaults.py
+@@ -42,6 +42,49 @@
+     return types.SimpleNamespace(**base)
+ 
+ 
++class AcceleratorLaunchOptionsTest(unittest.TestCase):
++    def test_qwen38_gpu_none_disables_metal(self):
++        for metal in ({}, {"COLI_METAL": "1"}):
++            with self.subTest(metal=metal), \
++                 mock.patch.dict(os.environ, metal, clear=True):
++                env = coli.env_for_engine(args(gpu="none"), "qwen38")
++                self.assertEqual(env["COLI_METAL"], "0")
++        with mock.patch.dict(os.environ, {"COLI_METAL": "1"}, clear=True):
++            self.assertEqual(coli.env_for_engine(args(), "qwen38")["COLI_METAL"], "1")
++
++    def test_nemochonk_rejects_unsupported_accelerator_requests(self):
++        cases = [
++            (args(gpu="1"), "--gpu device selection"),
++            (args(gpu="0,1"), "--gpu device selection"),
++            (args(vram=4), "--vram budget"),
++        ]
++        for launch, diagnostic in cases:
++            with self.subTest(launch=launch), \
++                 self.assertRaisesRegex(SystemExit, diagnostic):
++                coli.env_for_engine(launch, "nemochonk")
++
++    def test_ergo_auto_tier_uses_the_planned_device_without_legacy_keys(self):
++        plan = {
++            "policy": {"name": "balanced"},
++            "cpu": {"physical_cores": 4},
++            "tiers": {
++                "ram": {"budget_bytes": 8_000_000_000},
++                "vram": {"budget_bytes": 4_000_000_000,
++                         "devices": [{"index": 2, "free_bytes": 4_000_000_000}]},
++            },
++        }
++        launch = args(auto_tier=True, no_tune_profile=True)
++        for settings, expected in (({}, "2"), ({"COLI_GPU": "1"}, "1"),
++                                   ({"COLI_GPU": "1", "COLI_GPUS": "3"}, "3")):
++            with self.subTest(settings=settings), \
++                 mock.patch.dict(os.environ, {"COLI_ENV_STRICT": "1", "COLI_CUDA": "1",
++                                              **settings}, clear=True):
++                env = coli.env_for_engine(launch, "ergo", plan=plan)
++                self.assertEqual(env["COLI_GPUS"], expected)
++                for key in ("COLI_GPU", "COLI_POLICY", "REPIN"):
++                    self.assertNotIn(key, env)
++
++
+ class V4ExpertSlotsTest(unittest.TestCase):
+     """DeepSeek V4 keeps its cache sizing for both checkpoint formats."""
+ 

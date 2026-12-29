@@ -208,6 +208,8 @@ let
             queued_session_wakes_keep_their_order_across_a_status_clear \
             a_wakeup_outlives_the_clear_of_the_status_notification_it_replaces \
             a_trashed_session_takes_its_notifications_along \
+            lifecycle_clear_reaches_only_original_recipients_after_restart \
+            overlapping_lifecycle_clear_retries_failed_recipients_without_duplicate_sends \
             deferred_session_pushes_keep_source_order_after_reservation_failure \
             session_push_sequence_survives_restart_after_clock_rollback \
             session_push_sequence_preserves_pending_order_after_cold_and_rollover_failures \

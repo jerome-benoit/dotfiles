@@ -1,6 +1,3 @@
-# base: anomalyco/opencode 569c4e4945acdb93b82e9f42f2ad1795790edc44
-# intent: pin the managed TUI to its Neovim editor lock and report the active server over that authenticated link.
-# removal: drop when OpenCode supports explicit editor pairing and endpoint handoff on reconnect.
 --- i/packages/cli/src/commands/handlers/default.ts
 +++ w/packages/cli/src/commands/handlers/default.ts
 @@ -19,6 +19,19 @@
@@ -248,6 +245,20 @@
        isActive: coordinator.isActive,
        interrupt: (sessionID, options) =>
          Effect.gen(function* () {
+--- i/packages/core/src/session/error.ts
++++ w/packages/core/src/session/error.ts
+@@ -9,7 +9,10 @@
+ 
+ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Session.NotFoundError", {
+   sessionID: SessionSchema.ID,
+-}) {}
++  locationChanged: Schema.optional(Schema.Literal(true)),
++}) {
++  static readonly locationChangedMessage = "Session location changed. Try the action again."
++}
+ 
+ export class FolderNotFoundError extends Schema.TaggedError<FolderNotFoundError>()("Session.FolderNotFoundError", {
+   directory: Schema.String,
 --- i/packages/core/src/session/inbox.ts
 +++ w/packages/core/src/session/inbox.ts
 @@ -145,6 +145,12 @@
@@ -277,7 +288,7 @@
 +      .get()
 +      .pipe(Effect.orDie)
 +    if (!current || current.workspaceID != null || expected.directory !== current.directory)
-+      return yield* new NotFoundError({ sessionID })
++      return yield* new NotFoundError({ sessionID, locationChanged: true })
 +  })
 +
 +  const atLocation = <A, E, R>(
@@ -343,16 +354,49 @@
      const execution = yield* SessionExecution.Service
      const llm = yield* AI.Service
      const transport = yield* SessionModelTransport.Service
-@@ -458,7 +459,7 @@
+@@ -458,17 +459,31 @@
        fork: (input) => fork(input),
        get: sessions.operations.get,
        createSide: Effect.fn("Session.createSide")(function* (input) {
 -        const thread = yield* fork({ sessionID: input.sessionID }, true)
+-        yield* result.rename({ sessionID: thread.id, title: SessionSide.title(input.question) })
+-        yield* result.synthetic({
+-          sessionID: thread.id,
+-          text: SessionSide.notice,
+-          description: SessionSide.noticeDescription,
+-          metadata: { notice: SessionSide.NOTICE_KIND },
+-          resume: false,
 +        const thread = yield* admission.atLocation(input.sessionID, fork({ sessionID: input.sessionID }, true))
-         yield* result.rename({ sessionID: thread.id, title: SessionSide.title(input.question) })
-         yield* result.synthetic({
-           sessionID: thread.id,
-@@ -576,7 +577,7 @@
++        const expected = yield* SessionInbox.ExpectedLocalLocation
++        const initialize = Effect.gen(function* () {
++          yield* admission.atLocation(
++            thread.id,
++            Effect.gen(function* () {
++              yield* result.rename({ sessionID: thread.id, title: SessionSide.title(input.question) })
++              yield* result.synthetic({
++                sessionID: thread.id,
++                text: SessionSide.notice,
++                description: SessionSide.noticeDescription,
++                metadata: { notice: SessionSide.NOTICE_KIND },
++                resume: false,
++              })
++            }),
++          )
++          yield* result.prompt({ sessionID: thread.id, text: input.question })
++          return yield* result.get(thread.id)
+         })
+-        yield* result.prompt({ sessionID: thread.id, text: input.question })
+-        return yield* result.get(thread.id)
++        // A fork can move independently of its parent. Carry the original directory into child admission.
++        return yield* (expected?.id === input.sessionID
++          ? initialize.pipe(
++              Effect.provideService(SessionInbox.ExpectedLocalLocation, { id: thread.id, directory: expected.directory }),
++            )
++          : initialize)
+       }),
+       sideParent: store.sideParent,
+       listSides: Effect.fn("Session.listSides")(function* (sessionID) {
+@@ -576,7 +591,7 @@
          ),
        prompt: (input, onAccepted) => sessions.operations.prompt(input.sessionID, input, onAccepted),
        generate: Effect.fn("Session.generate")(function* (input) {
@@ -361,7 +405,7 @@
          const { sessionID: _, ...rest } = input
          return yield* SessionGenerate.generate({ ...rest, session }).pipe(
            Effect.provideService(FSUtil.Service, fs),
-@@ -587,7 +588,7 @@
+@@ -587,7 +602,7 @@
          )
        }),
        command: Effect.fn("Session.command")(function* (input) {
@@ -501,6 +545,21 @@
        })
        .pipe(
          Effect.catchTag("SessionInbox.LifecycleConflict", () => new CompactionConflictError({ sessionID, inputID })),
+--- i/packages/server/src/handlers/session.ts
++++ w/packages/server/src/handlers/session.ts
+@@ -287,7 +287,11 @@
+                     ...(error._tag === "Session.ForkEmptyError" ? { kind: "empty_session" } : {}),
+                   }),
+               ),
+-              Effect.catchTag("Session.NotFoundError", missingSession),
++              Effect.catchTag("Session.NotFoundError", (error) =>
++                error.locationChanged
++                  ? new InvalidRequestError({ message: Session.NotFoundError.locationChangedMessage })
++                  : missingSession(error),
++              ),
+             ),
+           }
+         }),
 --- i/packages/server/src/routes.ts
 +++ w/packages/server/src/routes.ts
 @@ -22,6 +22,8 @@
@@ -542,7 +601,7 @@
    Instance.node,
    SessionTransfer.node,
    SessionAsset.node,
-@@ -264,6 +269,135 @@
+@@ -264,6 +269,144 @@
          ),
          ServerInfo.layer(serviceURLs, Context.get(context, Global.Service).tmp, options.app),
        )
@@ -647,11 +706,20 @@
 +            } catch {
 +              return HttpServerResponse.empty({ status: 400 })
 +            }
-+            const conflict = () =>
-+              HttpServerResponse.jsonUnsafe(
-+                { _tag: "ConflictError", message: "Session location changed. Try the action again.", resource: id.value },
++            const conflict = () => {
++              const message = Session.NotFoundError.locationChangedMessage
++              // side.create declares InvalidRequestError, not ConflictError.
++              if (
++                request.method === "POST" &&
++                url.pathname.startsWith("/api/experimental/session/") &&
++                match?.[2] === "/side"
++              )
++                return HttpServerResponse.jsonUnsafe({ _tag: "InvalidRequestError", message }, { ...noStore, status: 400 })
++              return HttpServerResponse.jsonUnsafe(
++                { _tag: "ConflictError", message, resource: id.value },
 +                { ...noStore, status: 409 },
 +              )
++            }
 +            const location = yield* session.get(id.value).pipe(Effect.map((info) => info.location), Effect.option)
 +            if (
 +              Option.isNone(location) ||
@@ -678,7 +746,7 @@
        const api = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(
          Layer.provide(handlers.pipe(Layer.provide(services), Layer.provide(Layer.succeed(CorsConfig, options)))),
          Layer.provide(formLocationLayer),
-@@ -276,6 +410,8 @@
+@@ -276,6 +419,8 @@
          HttpRouter.provideRequest(requestServices),
          Layer.merge(defectResponseLayer),
          Layer.merge(RemoteAccess.layer.pipe(Layer.provide(auth))),
@@ -687,6 +755,45 @@
          Layer.provideMerge(services),
          // MCP server names are path parameters, and clients name servers longer than find-my-way's default 100 characters.
          Layer.provideMerge(
+--- /dev/null
++++ w/packages/server/test/neovim-side.test.ts
+@@ -0,0 +1,36 @@
++import { expect } from "bun:test"
++import { OpenCode } from "@opencode/client"
++import { Effect } from "effect"
++import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
++import { it } from "../../core/test/lib/effect"
++import { startServer } from "./fixture/server"
++
++it.live("preserves managed side-create errors in the generated client", () =>
++  Effect.gen(function* () {
++    const directory = yield* tmpdirScoped()
++    const other = yield* tmpdirScoped()
++    const server = yield* startServer(directory.path)
++    const api = OpenCode.make({ baseUrl: server.base, headers: server.headers })
++    const session = yield* Effect.promise(() => api.session.create({ location: { directory: directory.path } }))
++    const input = { sessionID: session.id, question: "Can you explain?" }
++
++    yield* Effect.promise(async () => {
++      await expect(
++        api.experimental.session.side.create(input, {
++          headers: { "x-opencode-neovim": "1", "x-opencode-neovim-directory": encodeURIComponent(other.path) },
++        }),
++      ).rejects.toMatchObject({
++        _tag: "InvalidRequestError",
++        message: "Session location changed. Try the action again.",
++      })
++      await expect(
++        api.experimental.session.side.create(input, {
++          headers: {
++            "x-opencode-neovim": "1",
++            "x-opencode-neovim-directory": encodeURIComponent(session.location.directory),
++          },
++        }),
++      ).rejects.toMatchObject({ _tag: "InvalidRequestError", kind: "empty_session" })
++    })
++  }),
++)
 --- i/packages/tui/src/app.tsx
 +++ w/packages/tui/src/app.tsx
 @@ -53,7 +53,8 @@
@@ -1627,3 +1734,39 @@
 +
 +  return { url: `ws://127.0.0.1:${port}`, authToken: value.authToken, source: `lock:${port}` }
 +}
+--- i/packages/core/test/session-runner.test.ts
++++ w/packages/core/test/session-runner.test.ts
+@@ -1983,6 +1983,33 @@
+     },
+   )
+ 
++  scenario("admits a managed side thread's first prompt at the inherited location", function* (s) {
++    yield* s.runPrompt("Parent question")
++    const parent = yield* s.session.get(sessionID)
++    const directory = parent.location.directory
++    const observed: Array<{ id: Session.ID; directory: string } | undefined> = []
++    const unlisten = yield* s.bus.listen((event) =>
++      Effect.gen(function* () {
++        if (event.type === SessionEvent.InboxEnqueued.type) {
++          observed.push(yield* SessionInbox.ExpectedLocalLocation)
++        }
++      }),
++    )
++    yield* Effect.addFinalizer(() => unlisten)
++
++    const thread = yield* s.session.createSide({ sessionID, question: "Side question" }).pipe(
++      Effect.provideService(SessionInbox.ExpectedLocalLocation, { id: sessionID, directory }),
++    )
++    yield* s.session.wait(thread.id)
++
++    // The setup notice and first prompt are separate inbox admissions, both scoped to the child.
++    expect(observed).toEqual([
++      { id: thread.id, directory },
++      { id: thread.id, directory },
++    ])
++    expect(userTexts(s.requests.at(-1)!)).toContain("Side question")
++  })
++
+   scenario(
+     "a side thread copies the history from the latest summary on and is listed only with its session",
+     function* (s) {
