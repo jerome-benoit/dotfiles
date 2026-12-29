@@ -319,6 +319,12 @@ let
         }
         ${builtins.unsafeDiscardStringContext buildPhase}
       ) > build-plan
+      if [[ -e $COLIBRI_NVIDIA_SMI_LOG ]]; then
+        printf 'Unexpected nvidia-smi probe in Colibri install plan: %s\n' \
+          ${lib.escapeShellArg "${system}/${name}"} >&2
+        cat "$COLIBRI_NVIDIA_SMI_LOG" >&2
+        exit 1
+      fi
       ${
         if isCuda then
           ''
@@ -348,7 +354,7 @@ let
                   ${lib.escapeShellArg "${system}/${name}"} "$expectedTargets" "$command" >&2
                 exit 1
               fi
-              if [[ $command == *-arch=native* ||
+              if [[ $command == *' -arch='* ||
                     $command == *glibc_c23_math_compat.h* ]]; then
                 printf '%s\n' "Unexpected ${system}/${name} CUDA command: $command" >&2
                 exit 1
@@ -709,6 +715,15 @@ pkgs.runCommandLocal "check-gpu-integration"
         }
       }'
     }
+    mkdir probe-bin
+    cat > probe-bin/nvidia-smi <<'EOF'
+    #!${pkgs.bash}/bin/bash
+    printf '%s\n' "$*" >> "$COLIBRI_NVIDIA_SMI_LOG"
+    exit 1
+    EOF
+    chmod +x probe-bin/nvidia-smi
+    export COLIBRI_NVIDIA_SMI_LOG="$PWD/nvidia-smi.log"
+    export PATH="$PWD/probe-bin:$PATH"
     ${colibriPlanChecks}
     ${lib.optionalString (pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isx86_64) ''
       # Check the HIP fixes without code generation, linking, or a GPU.
@@ -719,6 +734,11 @@ pkgs.runCommandLocal "check-gpu-integration"
       }
       checkHipSyntax backend_cuda_ink.o cu_xb.o
       checkHipSyntax -f Makefile.deepseek-v4 backend_cuda_dsv4.o
+      if [[ -e $COLIBRI_NVIDIA_SMI_LOG ]]; then
+        printf 'Unexpected nvidia-smi probe in Colibri HIP syntax check\n' >&2
+        cat "$COLIBRI_NVIDIA_SMI_LOG" >&2
+        exit 1
+      fi
       echo COLIBRI_HIP_SYNTAX_OK
     ''}
     echo COLIBRI_CUDA_TARGETS_OK

@@ -104,7 +104,7 @@ let
         "ARCH=${archBaseline} CUDA=1 CUDA_GLIBC_MATH_COMPAT=0 CUDA_HOME=${cudaHome} NVCC=${cudaNvcc}/bin/nvcc"
         + " ${lib.escapeShellArg "CUDA_GENCODE=${cudaPackages.flags.gencodeString}"}"
         + " ${lib.escapeShellArg "V4_CUDA_GENCODE=${cudaPackages.flags.gencodeString}"}"
-        + " CUDA_CC_NATIVE= ${lib.escapeShellArg "CUDA_FP4_GENCODE=${fp4Gencode}"}"
+        + " ${lib.escapeShellArg "CUDA_FP4_GENCODE=${fp4Gencode}"}"
         + lib.optionalString (cudaPackages.cudaOlder "12.8") " NO_TC=1";
       installShaders = false;
       rpathExtra = "";
@@ -188,6 +188,8 @@ let
     else
       cpuBuild;
 
+  makeArgs = "CUDA_ARCH=explicit ${build.makeArgs}";
+
   colibriEngines = pkgs.stdenv.mkDerivation (finalAttrs: {
     pname = "colibri-engines";
     version = config.modules.core.lib.mkUnstableVersionWithBase colibriVersion inputs.colibri;
@@ -211,7 +213,7 @@ let
       ../../../patches/colibri-openmp-cgroup-quota.patch
     ];
 
-    passthru = { inherit (build) makeArgs; };
+    passthru = { inherit makeArgs; };
 
     nativeBuildInputs = build.extraNativeBuildInputs;
     nativeCheckInputs = [ pkgs.buildPackages.python3Minimal ];
@@ -224,7 +226,7 @@ let
     buildPhase = ''
       runHook preBuild
       ${build.preMake}
-      make -C c install ${build.makeArgs} DESTDIR=$out PREFIX= BINDIR=/bin LIBEXECDIR=/lib/colibri
+      make -C c install ${makeArgs} DESTDIR=$out PREFIX= BINDIR=/bin LIBEXECDIR=/lib/colibri
       ${lib.optionalString build.installShaders ''
         mkdir -p "$out/lib/colibri/shaders"
         cp c/shaders/*.spv "$out/lib/colibri/shaders/"
@@ -237,7 +239,7 @@ let
     doCheck = pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isx86_64;
     checkPhase = ''
       runHook preCheck
-      make -C c test-c ARCH=${archBaseline}
+      make -C c test-c ARCH=${archBaseline} CUDA_ARCH=explicit
       python3 -m unittest discover -s c/tests -p test_v4_cli.py -v -k cuda_defaults_follow
       python3 -m unittest discover -s c/tests -p test_env_defaults.py -v \
         -k V4ExpertSlotsTest -k AcceleratorLaunchOptionsTest

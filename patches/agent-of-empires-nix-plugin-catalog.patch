@@ -2,8 +2,8 @@
 # prerequisites: apply agent-of-empires-serve-url-safety.patch first.
 # intent: load read-only Nix-managed plugins with grants tied to the pinned source tree, without overriding manual installations.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/6838 retires built-in OMP pane parsing; pinned plugin-omp 0.9.1 supplies the ask-form rules. Without it, native launch still works and upstream refuses input on an undecided pane.
-# upstream: https://github.com/agent-of-empires/agent-of-empires/pull/8201 (bdab2b3253fcc06c4e578f51574194496a5325a1), idle auto-stop guards only.
-# removal: retire the catalog when upstream supports grants tied to read-only plugin trees and preserves manual precedence. Retire the Nix OMP launch hunks when upstream attests native launches and resolves Nix-wrapped commands; the Desks hunks when manual uninstall preserves the Nix terminal and Desks resolves state and relative tmux sockets in the worker's context; the orphan sweep when upstream reclaims retired manual adapters after their last lease, even if a Nix fallback keeps their settings. Retire the Nix OMP Ask footer correction when the attested rules distinguish composer drafts and detached footers from an active Ask. Retire the idle auto-stop guards when the pin includes them and the owned OMP title fallback when upstream covers it in the host or the attested detector understands titles.
+# upstream: https://github.com/agent-of-empires/agent-of-empires/pull/8201 (bdab2b3253fcc06c4e578f51574194496a5325a1), bundled fallback guards for idle auto-stop and the sleep inhibitor only.
+# removal: retire the catalog when upstream supports grants tied to read-only plugin trees and preserves manual precedence. Retire the Nix OMP launch hunks when upstream attests native launches and resolves Nix-wrapped commands; the Desks hunks when manual uninstall preserves the Nix terminal and Desks resolves state and relative tmux sockets in the worker's context; the orphan sweep when upstream reclaims retired manual adapters after their last lease, even if a Nix fallback keeps their settings. Retire the Nix OMP Ask footer correction when the attested rules distinguish composer drafts and detached footers from an active Ask. Retire the idle auto-stop and sleep-inhibitor guards when the pin includes them. Retire the OMP title fallback when the host or attested detector covers both plugin-declared and explicit native launches on owned panes.
 diff --git a/aoe-daemon-client/src/error.rs b/aoe-daemon-client/src/error.rs
 index 2ade873637e4a6b972ac651e05d1567ab3fb2c46..996a1e7c9c20bc8651525448fc1824161b104bb9 100644
 --- a/aoe-daemon-client/src/error.rs
@@ -521,7 +521,7 @@ index 8a51f7912757b9b304f4cbff95b10c6dbc0ee97f..050d44e2100dd24178a0b5998cfa0875
          return agent_of_empires::process::exec_frozen_environment();
      }
 diff --git a/src/plugin/agent_integration.rs b/src/plugin/agent_integration.rs
-index 993fe02de1980df432e443467812259d72658cc4..8f1d8518bb71a76722a6a1efaf5a5384ebc049c8 100644
+index 993fe02de1980df432e443467812259d72658cc4..c6cfa1eec9d9a53fc53c0d7d477bba3ccba4a22e 100644
 --- a/src/plugin/agent_integration.rs
 +++ b/src/plugin/agent_integration.rs
 @@ -28,7 +28,14 @@ fn provider<'a>(
@@ -922,7 +922,7 @@ index 993fe02de1980df432e443467812259d72658cc4..8f1d8518bb71a76722a6a1efaf5a5384
              Ok(None) => false,
              Ok(Some(_)) => true,
              // Two claims on a custom wrapper's alias leave nothing to read.
-@@ -2235,24 +2366,174 @@ fn config_for_profile(profile: &str) -> Result<std::sync::Arc<crate::session::Co
+@@ -2235,24 +2366,184 @@ fn config_for_profile(profile: &str) -> Result<std::sync::Arc<crate::session::Co
  /// that leaves the name to the plugin grants them: with an unreadable profile a
  /// same-name custom wrapper must keep its terminal approval keys.
  fn configured_for(instance: &Instance, replies: bool) -> bool {
@@ -1027,6 +1027,16 @@ index 993fe02de1980df432e443467812259d72658cc4..8f1d8518bb71a76722a6a1efaf5a5384
 +    definition.and_then(|agent| agent.permission_response)
 +}
 +
++/// A native OMP launch may read a working title through the attested pane rules
++/// without acquiring the plugin's launch identity or input policy.
++pub(crate) fn native_omp_title_fallback(instance: &Instance) -> bool {
++    let registry = super::registry();
++    let Ok(Some(plugin)) = provider(&registry, "omp") else {
++        return false;
++    };
++    nix_omp_091(plugin, "omp") && exact_native_reply_agent(instance, plugin.id()).is_some()
++}
++
 +fn exact_native_reply_agent(
 +    instance: &Instance,
 +    plugin_id: &str,
@@ -1113,7 +1123,7 @@ index 993fe02de1980df432e443467812259d72658cc4..8f1d8518bb71a76722a6a1efaf5a5384
  }
  
  /// Return a fresh verified provider snapshot when available.
-@@ -2380,8 +2661,21 @@ pub(crate) fn omp_plugin_id_predates(plugin_id: &str, min_version: &str) -> bool
+@@ -2380,8 +2671,21 @@ pub(crate) fn omp_plugin_id_predates(plugin_id: &str, min_version: &str) -> bool
      version_less_than(&plugin.manifest.version, min_version)
  }
  
@@ -1136,7 +1146,7 @@ index 993fe02de1980df432e443467812259d72658cc4..8f1d8518bb71a76722a6a1efaf5a5384
      plugin.manifest.agent_integrations.iter().any(|entry| {
          entry.tool == tool
              && entry
-@@ -2400,19 +2694,15 @@ pub(crate) fn owned_status(
+@@ -2400,19 +2704,15 @@ pub(crate) fn owned_status(
          return None;
      }
      let registry = super::registry();
@@ -1160,7 +1170,7 @@ index 993fe02de1980df432e443467812259d72658cc4..8f1d8518bb71a76722a6a1efaf5a5384
      // Report each ambiguous name once, whichever branch consumes it.
      if let Err(error) = &own_claim {
          warn_ambiguous(&instance.tool, error);
-@@ -2468,12 +2758,15 @@ pub(crate) fn owned_status(
+@@ -2468,12 +2768,15 @@ pub(crate) fn owned_status(
          None
      } else {
          let read = plugin.and_then(|plugin| {
@@ -1177,7 +1187,7 @@ index 993fe02de1980df432e443467812259d72658cc4..8f1d8518bb71a76722a6a1efaf5a5384
              ) {
                  Ok(read) => Some(read),
                  Err(failure) => {
-@@ -2493,7 +2786,9 @@ pub(crate) fn owned_status(
+@@ -2493,7 +2796,9 @@ pub(crate) fn owned_status(
              Some(ReportRead::Absent) => {
                  // A provider publishes just after its launch, so this gap is the
                  // normal state and not something to warn about.
@@ -1188,7 +1198,7 @@ index 993fe02de1980df432e443467812259d72658cc4..8f1d8518bb71a76722a6a1efaf5a5384
                      warn_unusable_report(
                          &instance.id,
                          tool,
-@@ -2685,6 +2980,17 @@ fn read_report(
+@@ -2685,6 +2990,17 @@ fn read_report(
      plugin: &super::LoadedPlugin,
      sandboxed: bool,
      launch: Option<&str>,
@@ -1206,7 +1216,7 @@ index 993fe02de1980df432e443467812259d72658cc4..8f1d8518bb71a76722a6a1efaf5a5384
  ) -> std::result::Result<ReportRead, ReportFailure> {
      let Some(dir) =
          dir_guard::open_instance_dir_read_only(instance_id).map_err(ReportFailure::rejected)?
-@@ -2708,7 +3014,19 @@ fn read_report(
+@@ -2708,7 +3024,19 @@ fn read_report(
              false => Ok(ReportRead::Absent),
          };
      };
@@ -1227,7 +1237,7 @@ index 993fe02de1980df432e443467812259d72658cc4..8f1d8518bb71a76722a6a1efaf5a5384
      if bytes.len() > MAX_REPORT_BYTES {
          return Err(ReportFailure::rejected(
              "integration report exceeds size limit",
-@@ -3240,6 +3558,27 @@ sandbox = "{sandbox}"
+@@ -3240,6 +3568,27 @@ sandbox = "{sandbox}"
          declared_agent(registry, "example-helper", std::iter::empty()).unwrap()
      }
  
@@ -1255,7 +1265,7 @@ index 993fe02de1980df432e443467812259d72658cc4..8f1d8518bb71a76722a6a1efaf5a5384
      fn pane_rule_plugins(declarations: &[(&str, &str)]) -> Vec<super::super::LoadedPlugin> {
          declarations
              .iter()
-@@ -5882,6 +6221,287 @@ api_version = 36
+@@ -5882,6 +6231,316 @@ api_version = 36
          }
      }
  
@@ -1286,6 +1296,7 @@ index 993fe02de1980df432e443467812259d72658cc4..8f1d8518bb71a76722a6a1efaf5a5384
 +        let plugins = |validation| {
 +            let mut plugins = takeover_plugin(plugin_id, "omp", true, true);
 +            plugins[0].manifest.agent_integrations[0].command = Some("omp".into());
++            plugins[0].manifest.version = "0.9.1".into();
 +            plugins[0].validation = validation;
 +            plugins
 +        };
@@ -1297,25 +1308,52 @@ index 993fe02de1980df432e443467812259d72658cc4..8f1d8518bb71a76722a6a1efaf5a5384
 +            plugin: plugin_id.into(),
 +            command: instance.command.clone(),
 +        });
-+        let pane_status = |screen: &str, title: &str, pane_owned: bool| {
-+            let plan = crate::tmux::DetectionPlan::for_instance(
-+                &instance,
-+                &instance.source_profile,
-+                "omp",
-+                "omp",
-+            )
-+            .expect("OMP's active declaration supplies its detector");
-+            plan.detect(screen, &plan.observe(title, None, || pane_owned))
++        let plan_for = |instance: &Instance| {
++            crate::tmux::DetectionPlan::for_instance(instance, "default", "omp", "omp")
++                .expect("OMP's active declaration supplies its detector")
++        };
++        let pane_status = |instance: &Instance, screen: &str, title: &str, pane_owned: bool| {
++            let plan = plan_for(instance);
++            plan.detect(screen, &plan.observe(instance, title, None, |_| pane_owned))
 +                .status
 +        };
++        let mut explicit = Instance::new("omp-explicit-status", "/tmp");
++        explicit.tool = "omp".into();
++        explicit.command = "omp --model anthropic/claude-sonnet-4-6".into();
++        explicit.status = Status::Running;
 +
 +        {
-+            let _registry = super::super::install_test_registry(plugins(ValidationState::NixFeatured));
++            let _registry =
++                super::super::install_test_registry(plugins(ValidationState::NixFeatured));
 +            assert_eq!(owned_status(&instance, false), None);
-+            assert_eq!(pane_status("plugin-says-busy", "", true), Some(Status::Running));
-+            assert_eq!(pane_status("$ ", "π / Task", true), Some(Status::Running));
-+            assert_eq!(pane_status("$ ", "π: Task", true), Some(Status::Idle));
-+            assert_eq!(pane_status("$ ", "π / Task", false), Some(Status::Idle));
++            assert_eq!(
++                pane_status(&instance, "plugin-says-busy", "", true),
++                Some(Status::Running)
++            );
++            assert_eq!(pane_status(&instance, "$ ", "π / Task", true), Some(Status::Running));
++            assert_eq!(pane_status(&instance, "$ ", "π: Task", true), Some(Status::Idle));
++            assert_eq!(pane_status(&instance, "$ ", "π / Task", false), Some(Status::Idle));
++
++            assert_eq!(owned_status(&explicit, false), None);
++            let plan = plan_for(&explicit);
++            assert!(!plan.is_owned(), "status fallback must not confer launch ownership");
++            let title = "π / Task";
++            let owned = plan.observe(&explicit, title, None, |_| true);
++            let unowned = plan.observe(&explicit, title, None, |_| false);
++            assert_eq!(plan.detect("$ ", &owned).status, Some(Status::Running));
++            assert_eq!(plan.detect("$ ", &unowned).status, Some(Status::Idle));
++            assert_ne!(plan.observation_key(&owned), plan.observation_key(&unowned));
++
++            let native_command = std::mem::take(&mut explicit.command);
++            for command in ["other omp", "unknown-lhs=1 omp"] {
++                explicit.command = command.into();
++                assert_eq!(
++                    pane_status(&explicit, "$ ", title, true),
++                    Some(Status::Idle),
++                    "{command} did not launch native OMP"
++                );
++            }
++            explicit.command = native_command;
 +
 +            let dir = dir_guard::open_instance_dir(&instance.id).unwrap();
 +            let leaf = "integration-agent-of-empires.omp.json";
@@ -1334,16 +1372,17 @@ index 993fe02de1980df432e443467812259d72658cc4..8f1d8518bb71a76722a6a1efaf5a5384
 +                )
 +                .unwrap();
 +            assert_eq!(owned_status(&instance, false), None);
-+            assert_eq!(pane_status("$ ", "π / Task", true), Some(Status::Running));
++            assert_eq!(pane_status(&instance, "$ ", "π / Task", true), Some(Status::Running));
 +        }
 +
 +        let _registry = super::super::install_test_registry(plugins(ValidationState::Local));
 +        assert_eq!(owned_status(&instance, false), None);
 +        assert_eq!(
-+            pane_status("plugin-says-busy", "", true),
++            pane_status(&instance, "plugin-says-busy", "", true),
 +            Some(Status::Running),
 +            "the manually installed OMP plugin still reads its declared pane rules"
 +        );
++        assert_eq!(pane_status(&explicit, "$ ", "π / Task", true), Some(Status::Idle));
 +    }
 +
 +    #[test]
@@ -11741,7 +11780,7 @@ index 2b2e942302d2477057e5932e475c4f03142c0059..82603c70f8ac0c17c530dc44aaa50431
      pub grant: Option<CapabilityGrant>,
  
 diff --git a/src/session/idle_reap.rs b/src/session/idle_reap.rs
-index f38be9081e0a0c1599d621e05d031887a1ca4002..350c9e4b611eec26fb45c159a8f487ae387e2a4b 100644
+index f38be9081e0a0c1599d621e05d031887a1ca4002..f39389e027fdd6715f339e63cfe5e687af7c5ef1 100644
 --- a/src/session/idle_reap.rs
 +++ b/src/session/idle_reap.rs
 @@ -41,7 +41,7 @@ pub fn idle_reap_candidates(
@@ -11749,44 +11788,20 @@ index f38be9081e0a0c1599d621e05d031887a1ca4002..350c9e4b611eec26fb45c159a8f487ae
          if should_auto_stop_session(
              now,
 -            inst.status,
-+            status_for_idle_reap(inst),
++            inst.status_for_inactivity(),
              inst.idle_entered_at,
              inst.last_accessed_at,
              is_attached,
-@@ -57,6 +57,23 @@ pub fn idle_reap_candidates(
-     candidates
- }
- 
-+/// An unreadable bundled agent can have stored Idle while it still shows as Running.
-+fn status_for_idle_reap(inst: &Instance) -> Status {
-+    if inst.status == Status::Idle
-+        && crate::tmux::is_bundled_fallback_without_pane_detector(
-+            &crate::tmux::status_rules::detection_tool(
-+                &inst.source_profile,
-+                &inst.tool,
-+                &inst.detect_as,
-+            ),
-+        )
-+    {
-+        inst.shown_status()
-+    } else {
-+        inst.status
-+    }
-+}
-+
- /// Decide whether a plain (non-structured view) session should be auto-stopped for inactivity.
- pub fn should_auto_stop_session(
-     now: Timestamp,
-@@ -113,7 +130,7 @@ pub fn claim_idle_stop(
+@@ -113,7 +113,7 @@ pub fn claim_idle_stop(
          }
          let eligible = should_auto_stop_session(
              now,
 -            inst.status,
-+            status_for_idle_reap(inst),
++            inst.status_for_inactivity(),
              inst.idle_entered_at,
              inst.last_accessed_at,
              false,
-@@ -217,4 +234,38 @@ mod tests {
+@@ -217,4 +217,42 @@ mod tests {
          let stored = storage.load().unwrap();
          assert_eq!(stored[0].status, Status::Stopped);
      }
@@ -11801,6 +11816,10 @@ index f38be9081e0a0c1599d621e05d031887a1ca4002..350c9e4b611eec26fb45c159a8f487ae
 +        let mut inst = idle_instance("unreadable-live-pane");
 +        inst.tool = "omp".into();
 +        assert_eq!(inst.shown_status(), Status::Running);
++        assert!(
++            inst.has_recent_activity(std::time::Duration::from_secs(5)),
++            "an unreadable live pane must hold the sleep inhibitor past idle grace"
++        );
 +        let id = inst.id.clone();
 +        let now = Timestamp::now();
 +        assert!(
@@ -11958,6 +11977,52 @@ index 3c3c58254d4aeb8f3bd5b5f1b373f11169603060..0b804f133331b9eafaba7044cac4a7bb
      }
  
      /// The basename of the program this launch actually runs, which is the
+diff --git a/src/session/instance/flags.rs b/src/session/instance/flags.rs
+index 3dee2c27042cb8e59231cbd4d46dcceab2c5651f..e200a6903255e3b8ed5b501f763c8a5329eb54f5 100644
+--- a/src/session/instance/flags.rs
++++ b/src/session/instance/flags.rs
+@@ -675,11 +675,29 @@ impl Instance {
+         std::time::Duration::try_from(Timestamp::now() - since).ok()
+     }
+ 
++    /// An unreadable bundled agent can have stored Idle or Unknown while it shows as Running.
++    pub(in crate::session) fn status_for_inactivity(&self) -> Status {
++        if matches!(self.status, Status::Idle | Status::Unknown)
++            && crate::tmux::is_bundled_fallback_without_pane_detector(
++                &crate::tmux::status_rules::detection_tool(
++                    &self.source_profile,
++                    &self.tool,
++                    &self.detect_as,
++                ),
++            )
++        {
++            self.shown_status()
++        } else {
++            self.status
++        }
++    }
++
+     /// True iff this session should keep the machine awake: it is active
+     /// (`Running`, `Waiting`, `Starting`, or `Creating`), or it went idle less
+-    /// than `window` ago. A session idle for `>= window` (or
+-    /// Stopped/Error/Unknown/Deleting) returns false, so the sleep-inhibit
+-    /// assertion may release. `Waiting`, `Starting`, and `Creating` all count
++    /// than `window` ago. A bundled fallback shown as `Running` counts as
++    /// active even when its stored status is `Idle` or `Unknown`. Otherwise,
++    /// an expired idle grace or Stopped/Error/Unknown/Deleting releases the
++    /// assertion. `Waiting`, `Starting`, and `Creating` all count
+     /// as active unconditionally, so a session parked waiting for input, or
+     /// one still starting or mid-create, holds sleep until it leaves that
+     /// status: the predicate ages out only `Idle`, never these three. That is
+@@ -690,7 +708,7 @@ impl Instance {
+     /// `update_status_with_metadata_inner` and then re-resolves.
+     pub fn has_recent_activity(&self, window: std::time::Duration) -> bool {
+         matches!(
+-            self.status,
++            self.status_for_inactivity(),
+             Status::Running | Status::Waiting | Status::Starting | Status::Creating
+         ) || matches!(self.idle_age(), Some(age) if age < window)
+     }
 diff --git a/src/session/instance/launch_command.rs b/src/session/instance/launch_command.rs
 index ac0efe28a817d7ddc8726e8b8d8abed76f8a59d9..bf8a830cddf21a14be9d309890c821dcab9a2fa8 100644
 --- a/src/session/instance/launch_command.rs
@@ -12013,7 +12078,7 @@ index 732eaf5c343a9ca41e83558701a47012ae531a9d..bba4da17892236a3f4591602d2eea69e
  
      /// Wait up to three seconds for a newly born live pane to leave its boot shell.
 diff --git a/src/session/instance/status_update.rs b/src/session/instance/status_update.rs
-index ead082a078a0b87d89f9c72a1bfd8a8f462469ab..9061043b58d9aa06ce898836ee8a8f4d729dcb0d 100644
+index ead082a078a0b87d89f9c72a1bfd8a8f462469ab..50c4a08d62696a61c611aef49a43918edd99f2e3 100644
 --- a/src/session/instance/status_update.rs
 +++ b/src/session/instance/status_update.rs
 @@ -1143,7 +1143,9 @@ impl Instance {
@@ -12021,19 +12086,60 @@ index ead082a078a0b87d89f9c72a1bfd8a8f462469ab..9061043b58d9aa06ce898836ee8a8f4d
          }
          .unwrap_or_default();
 -        let observation = tmux::Observation::new(&title, hook);
-+        let observation = plan.observe(&title, hook, || {
-+            !for_input && self.live_pane_owned(session, None, pane, dead)
++        let observation = plan.observe(self, &title, hook, |native| {
++            !for_input && self.title_pane_owned(session, None, pane, dead, native)
 +        });
          let clean = tmux::utils::strip_ansi(content);
          let detection = plan.detect(&clean, &observation);
          if !for_input && plan.declared_wait(detection.status) {
-@@ -1356,7 +1358,9 @@ impl Instance {
+@@ -1311,6 +1313,36 @@ impl Instance {
+                 })
+     }
+ 
++    /// A native override does not get the generic override exception for an OSC title.
++    /// Require the live foreground executable, including the Nix-wrapped OMP binary.
++    fn title_pane_owned(
++        &self,
++        session: &tmux::Session,
++        metadata: Option<&tmux::PaneMetadata>,
++        pane: Option<&str>,
++        is_dead: bool,
++        native: bool,
++    ) -> bool {
++        if !native {
++            return self.live_pane_owned(session, metadata, pane, is_dead);
++        }
++        if is_dead {
++            return false;
++        }
++        let fetched;
++        let command = match metadata.and_then(|m| m.pane_current_command.as_deref()) {
++            Some(command) => Some(command),
++            None => {
++                fetched = match pane {
++                    Some(pane) => tmux::utils::pane_current_command_at(pane),
++                    None => tmux::utils::pane_current_command(session.name()),
++                };
++                fetched.as_deref()
++            }
++        };
++        matches!(command, Some("omp" | ".omp-wrapped"))
++    }
++
+     /// Resolve status from the agent's detection manifest.
+     fn update_status_from_manifest(
+         &mut self,
+@@ -1356,7 +1388,13 @@ impl Instance {
          let live_owned =
              !policy.observe_ownership || self.live_pane_owned(session, metadata, None, is_dead);
          let ownership = policy.observe_ownership.then_some(live_owned);
 -        let observation = tmux::Observation::new(osc_title, observed_hook);
-+        let observation = plan.observe(osc_title, observed_hook, || {
-+            ownership.unwrap_or_else(|| self.live_pane_owned(session, metadata, None, is_dead))
++        let observation = plan.observe(self, osc_title, observed_hook, |native| {
++            if native {
++                self.title_pane_owned(session, metadata, None, is_dead, true)
++            } else {
++                ownership.unwrap_or_else(|| self.live_pane_owned(session, metadata, None, is_dead))
++            }
 +        });
          let observation_key = plan.observation_key(&observation);
          // Configured rules never reuse a hook stamp, so removing them recaptures.
@@ -12745,7 +12851,7 @@ index 6009bc3ff0c08e83810dc55b719f3fe04602a501..4a399b76b66a96a9097cc5caf2cd2635
      fn socket_from_config_name_accepts_bare_names_only() {
          let named = |n: &str| Some(TmuxSocket::Name(n.to_string()));
 diff --git a/src/tmux/status_detection.rs b/src/tmux/status_detection.rs
-index 7048930fa4969c97030c8d896448749453fea89e..5bce3189709906bc54e0714616f614ef58f76ae0 100644
+index 7048930fa4969c97030c8d896448749453fea89e..9270112b65a0105811a4b4984a11c796637dae47 100644
 --- a/src/tmux/status_detection.rs
 +++ b/src/tmux/status_detection.rs
 @@ -157,6 +157,20 @@ pub fn detector_applies(profile: &str, agent: &str) -> bool {
@@ -12769,24 +12875,27 @@ index 7048930fa4969c97030c8d896448749453fea89e..5bce3189709906bc54e0714616f614ef
  /// One policy and detector selection shared by polling and CLI captures.
  pub struct DetectionPlan<'a> {
      profile: &'a str,
-@@ -170,6 +184,8 @@ pub struct DetectionPlan<'a> {
+@@ -170,6 +184,10 @@ pub struct DetectionPlan<'a> {
      /// An OMP session launched by a plugin older than 0.9.1 whose declared pane
      /// rules did not match: treat an undecided screen as Waiting (ADR 0008).
      legacy_omp_undecided: bool,
 +    /// The active OMP declaration owns this launch; only its unmatched panes may use the title.
 +    owned_omp: bool,
++    /// The attested OMP rules may read a native launch's title for status only.
++    native_omp: bool,
  }
  
  impl<'a> DetectionPlan<'a> {
-@@ -188,6 +204,7 @@ impl<'a> DetectionPlan<'a> {
+@@ -188,6 +206,8 @@ impl<'a> DetectionPlan<'a> {
              declared_fallback: !configured && !super::detect::has_manifest(agent),
              owned: false,
              legacy_omp_undecided: false,
 +            owned_omp: false,
++            native_omp: false,
          })
      }
  
-@@ -202,14 +219,15 @@ impl<'a> DetectionPlan<'a> {
+@@ -202,14 +222,25 @@ impl<'a> DetectionPlan<'a> {
      ) -> Option<Self> {
          let mut plan = Self::for_manifest(profile, rules_tool, agent)?;
          if plan.detector.is_some() {
@@ -12802,10 +12911,20 @@ index 7048930fa4969c97030c8d896448749453fea89e..5bce3189709906bc54e0714616f614ef
                  plan.legacy_omp_undecided =
                      crate::plugin::agent_integration::omp_plugin_predates(instance, "0.9.1");
 +                plan.owned_omp = agent == "omp" && owner == "agent-of-empires.omp";
++            } else if agent == "omp"
++                && instance.tool == "omp"
++                && !instance.command.is_empty()
++                && instance.launch_declaration.is_none()
++                && !instance.is_sandboxed()
++            {
++                plan.native_omp = super::detect::declared_detector_of(agent, "agent-of-empires.omp")
++                    .is_some_and(|declared| {
++                        plan.detector.is_some_and(|detector| std::ptr::eq(declared, detector))
++                    });
              }
          }
          Some(plan)
-@@ -233,10 +251,24 @@ impl<'a> DetectionPlan<'a> {
+@@ -233,10 +264,29 @@ impl<'a> DetectionPlan<'a> {
      }
  
      pub fn capture_policy(&self) -> CapturePolicy {
@@ -12815,24 +12934,29 @@ index 7048930fa4969c97030c8d896448749453fea89e..5bce3189709906bc54e0714616f614ef
              Detector::capture_policy,
 -        )
 +        );
-+        policy.fetch_missing_title |= self.owned_omp;
++        policy.fetch_missing_title |= self.owned_omp || self.native_omp;
 +        policy
 +    }
 +
-+    /// Check pane ownership only if the owned detector can use this working title.
++    /// Check pane ownership only if this detector can use a working title.
 +    pub(crate) fn observe<'capture>(
 +        &self,
++        instance: &Instance,
 +        title: &'capture str,
 +        hook: Option<HookObservation>,
-+        pane_owned: impl FnOnce() -> bool,
++        pane_owned: impl FnOnce(bool) -> bool,
 +    ) -> Observation<'capture> {
 +        let mut observation = Observation::new(title, hook);
-+        observation.omp_working_title = self.owned_omp && omp_title_is_working(title) && pane_owned();
++        observation.omp_working_title = (self.owned_omp || self.native_omp)
++            && omp_title_is_working(title)
++            && pane_owned(self.native_omp)
++            && (!self.native_omp
++                || crate::plugin::agent_integration::native_omp_title_fallback(instance));
 +        observation
      }
  
      /// Hook ages at which a manifest rule's verdict can change without a hook write.
-@@ -263,7 +295,7 @@ impl<'a> DetectionPlan<'a> {
+@@ -263,7 +313,7 @@ impl<'a> DetectionPlan<'a> {
      /// For an owned plan, what core's detector reads from the `visible` rows for an input check:
      /// a dialog it reads as waiting whatever the declared status or observation, or, when the
      /// declared read is `idle`, its prompt-box or title rule under the captured `observation`
@@ -12841,7 +12965,7 @@ index 7048930fa4969c97030c8d896448749453fea89e..5bce3189709906bc54e0714616f614ef
      pub fn owned_input_read(
          &self,
          visible: &str,
-@@ -284,14 +316,25 @@ impl<'a> DetectionPlan<'a> {
+@@ -284,14 +334,25 @@ impl<'a> DetectionPlan<'a> {
          if !idle {
              return None;
          }
@@ -12860,7 +12984,7 @@ index 7048930fa4969c97030c8d896448749453fea89e..5bce3189709906bc54e0714616f614ef
 -            .map(|detector| detector.observation_key(observation))
 +        self.detector.map(|detector| {
 +            let key = detector.observation_key(observation);
-+            if self.owned_omp {
++            if self.owned_omp || self.native_omp {
 +                key.with_omp_working_title(observation.omp_working_title)
 +            } else {
 +                key
@@ -12869,8 +12993,19 @@ index 7048930fa4969c97030c8d896448749453fea89e..5bce3189709906bc54e0714616f614ef
      }
  
      /// `clean` is the original ANSI-stripped capture, before any surface masking.
-@@ -319,14 +362,13 @@ impl<'a> DetectionPlan<'a> {
-                 if !self.owned {
+@@ -315,26 +376,30 @@ impl<'a> DetectionPlan<'a> {
+                 ..Detection::idle_by_default()
+             },
+             |detector| {
+-                let detection = detector.detect(clean, observation);
+-                if !self.owned {
++                let mut detection = detector.detect(clean, observation);
++                if self.owned {
++                    detection.mode = self.mode_detector.mode_label(clean);
++                }
++                if detection.rule != Detection::idle_by_default().rule
++                    || (!self.owned && !observation.omp_working_title)
++                {
                      return detection;
                  }
 -                // A declaration carries no hook rule: a declared pane rule that matches decides,
@@ -12879,31 +13014,31 @@ index 7048930fa4969c97030c8d896448749453fea89e..5bce3189709906bc54e0714616f614ef
 -                let hook = observation
 -                    .hook()
 -                    .filter(|hook| !matched && !hook.running_expired());
-                 let mode = self.mode_detector.mode_label(clean);
+-                let mode = self.mode_detector.mode_label(clean);
 -                match hook {
-+                if detection.rule != Detection::idle_by_default().rule {
-+                    return Detection { mode, ..detection };
-+                }
+-                    Some(hook) => Detection {
 +                // A declaration carries no hook rule: the hook decides an unmatched pane unless
 +                // it is a `running` write older than the bound. Only then consult the OMP title.
 +                match observation.hook().filter(|hook| !hook.running_expired()) {
-                     Some(hook) => Detection {
++                    Some(hook) if self.owned => Detection {
                          status: Some(hook.status),
-                         visible: false,
-@@ -334,6 +376,13 @@ impl<'a> DetectionPlan<'a> {
-                         diagnostic: None,
-                         mode,
+-                        visible: false,
+                         rule: "owned_hook",
+-                        diagnostic: None,
+-                        mode,
++                        ..detection
                      },
-+                    None if self.owned_omp && observation.omp_working_title => Detection {
+-                    None => Detection { mode, ..detection },
++                    None if observation.omp_working_title => Detection {
 +                        status: Some(Status::Running),
 +                        visible: true,
 +                        rule: "osc_title_working",
-+                        diagnostic: None,
-+                        mode,
++                        ..detection
 +                    },
-                     None => Detection { mode, ..detection },
++                    _ => detection,
                  }
              },
+         )
 diff --git a/src/tui/app.rs b/src/tui/app.rs
 index af1e67825c62d2c1f068a2b380a52d0dd7eeebb1..ce532437c5c22d23048716cf173d4f4fbcfde793 100644
 --- a/src/tui/app.rs

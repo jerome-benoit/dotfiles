@@ -175,6 +175,7 @@ let
           cargoWithProfile test --locked --package agent-of-empires --package aoe-core --package aoe-daemon-client --lib -- \
             nix_catalog_ plugin::discover::tests ownership_change_ plugin_settings_merge_tests \
             session::idle_reap::tests::a_live_pane_without_detection_is_never_an_idle_candidate \
+            session::instance::flags::tests::test_has_recent_activity_ \
             external_plugins_load_in_id_order_regardless_of_dir_order external_duplicate_ids_prefer_canonical_dir \
             acp::adapters::tests::uninstall_sweep_ acp::adapters::tests::sweep_ \
             a_plugin_install_succeeds_and_upgrades_on_a_lock_change \
