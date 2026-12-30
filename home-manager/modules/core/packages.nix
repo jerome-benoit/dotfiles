@@ -25,17 +25,7 @@ let
         rocmGpuTargets = gpu.rocmTargets;
       }
     else if acceleration == "vulkan" then
-      let
-        # Workaround: Supply llama.cpp's pinned shaderc sources to the Vulkan sandbox.
-        # Remove when the pinned Nixpkgs recipe configures Shaderc offline.
-        shadercSources = import ./shaderc-sources.nix { inherit lib pkgs; };
-      in
-      (pkgs.llama-cpp.override { vulkanSupport = true; }).overrideAttrs (old: {
-        nativeBuildInputs = lib.remove pkgs.shaderc old.nativeBuildInputs ++ [ pkgs.python3 ];
-        cmakeFlags = old.cmakeFlags ++ [
-          (lib.cmakeFeature "GGML_VULKAN_SHADERC_SOURCE_DIR" shadercSources.outPath)
-        ];
-      })
+      pkgs.llama-cpp.override { vulkanSupport = true; }
     else
       pkgs.llama-cpp;
   stableDiffusionCpp =

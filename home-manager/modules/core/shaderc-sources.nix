@@ -1,11 +1,8 @@
-# Shaderc source tree for offline Vulkan builds. llama.cpp >= 1.2.0 compiles
-# Shaderc from pinned archives fetched inside the sandbox, which has no
-# network. This lays the four pinned releases out the way
-# ggml/src/ggml-vulkan/cmake/shaderc/CMakeLists.txt expects: the Shaderc root
-# plus third_party/{glslang,spirv-tools,spirv-headers}.
-# Workaround: consumed by the llama-cpp and ollama-vulkan packages.
-# Remove together with llama-cpp-shaderc-sources.json when the pinned Nixpkgs
-# recipes configure the Shaderc subproject offline.
+# Workaround: Stage Shaderc for Ollama's Vulkan build without network access.
+# The pinned archives provide the Shaderc root and third_party/{glslang,spirv-tools,spirv-headers}
+# expected by llama.cpp's Shaderc subproject.
+# Remove with llama-cpp-shaderc-sources.json when the pinned Ollama recipe
+# configures Shaderc offline.
 { lib, pkgs }:
 let
   shadercArchives = lib.mapAttrs (_: pkgs.fetchurl) (lib.importJSON ./llama-cpp-shaderc-sources.json);

@@ -79,8 +79,6 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 ### [`flake.nix`](../flake.nix)
 
 - **Debian Sources returns 404 for UnZip 6.0-31 patches.** Tracked — [nixpkgs PR #596146](https://github.com/NixOS/nixpkgs/pull/596146) (open). Fetch the patches from Debian Snapshot without changing their normalized hashes or store paths. Remove the overlay and adapters when the pinned Nixpkgs recipe can fetch and apply its patches.
-- **FastAPI 0.162 emits native spans that break the instrumentation package's span-count tests.** Tracked — [Nixpkgs #607096](https://github.com/NixOS/nixpkgs/pull/607096) is merged but absent from the pin. Remove when the pin carries the exclusions or the tests pass without them.
-- **Podman 5.8.0 tests expect lowercase URL escapes, which urllib3 2.8 uppercases.** Local — backport [podman-py `649e91b`](https://github.com/containers/podman-py/commit/649e91b8fd462d2c1fce54c1d905d3b11c41f7af) for LiteLLM's test dependency. Remove when the pinned Podman source or recipe normalizes the comparisons.
 
 - **Crush tests hard-code /tmp instead of using the build's temporary directory.** Tracked — [crush #4242](https://github.com/charmbracelet/crush/issues/4242) (open), [crush PR #4267](https://github.com/charmbracelet/crush/pull/4267) (open), [crush PR #4268](https://github.com/charmbracelet/crush/pull/4268) (open). Remove when upstream isolates each test workspace under the configured temporary directory.
 - **Darwin Nheko resolves to insecure olm-3.2.16.** Local — [nheko #1786](https://github.com/Nheko-Reborn/nheko/issues/1786) (open). Remove when that dependency leaves Nheko's closure or is no longer insecure.
@@ -88,10 +86,6 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 ### [`home-manager/modules/core/home-manager.nix`](../home-manager/modules/core/home-manager.nix)
 
 - **Home Manager passes GC options as one launchd argument.** Tracked — [home-manager #7211](https://github.com/nix-community/home-manager/issues/7211) (open). Remove when upstream preserves shell option semantics on Darwin.
-
-### [`home-manager/modules/core/packages.nix`](../home-manager/modules/core/packages.nix)
-
-- **The `llama-cpp` Vulkan build tries to download shaderc sources inside the sandbox.** Tracked — [Nixpkgs #607336](https://github.com/NixOS/nixpkgs/issues/607336) is fixed by [Nixpkgs #605331](https://github.com/NixOS/nixpkgs/pull/605331), absent from the pin. Supply the four archives from the selected llama.cpp release's source manifest. Remove the `llama-cpp` override when its pinned recipe configures the Shaderc subproject offline without it. Remove the shared helper and manifest only after both the `llama-cpp` and `ollama-vulkan` overrides are gone.
 
 ### [`home-manager/modules/core/sops.nix`](../home-manager/modules/core/sops.nix)
 
@@ -167,7 +161,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 ### [`home-manager/modules/development/ollama.nix`](../home-manager/modules/development/ollama.nix)
 
-- **The `ollama-vulkan` build tries to download shaderc sources inside the sandbox.** Tracked — [Nixpkgs build report](https://github.com/NixOS/nixpkgs/pull/604822#issuecomment-7888219163); [Nixpkgs #606755](https://github.com/NixOS/nixpkgs/pull/606755) (open). Supply the four archives in the shared [source manifest](../home-manager/modules/core/llama-cpp-shaderc-sources.json) to Ollama's internal llama.cpp via `GGML_VULKAN_SHADERC_SOURCE_DIR`. Remove the Ollama override when its pinned recipe configures the Shaderc subproject offline without it.
+- **The `ollama-vulkan` build tries to download shaderc sources inside the sandbox.** Tracked — [Nixpkgs build report](https://github.com/NixOS/nixpkgs/pull/604822#issuecomment-7888219163); [Nixpkgs #606755](https://github.com/NixOS/nixpkgs/pull/606755) (open). Supply the four archives in the [source manifest](../home-manager/modules/core/llama-cpp-shaderc-sources.json) to Ollama's internal llama.cpp via `GGML_VULKAN_SHADERC_SOURCE_DIR`. Remove the Ollama override when its pinned recipe configures the Shaderc subproject offline without it.
 
 ### [`home-manager/modules/development/omp.nix`](../home-manager/modules/development/omp.nix)
 

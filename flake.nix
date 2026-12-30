@@ -133,50 +133,7 @@
         };
       };
 
-      # Workaround: FastAPI's native spans break the instrumentation span-count tests (Nixpkgs #607096).
-      # Remove when the pin includes the exclusions or the tests pass without them.
-      otelFastapiOverlay = _: prev: {
-        python3Packages = prev.python3Packages.overrideScope (
-          _self: super: {
-            opentelemetry-instrumentation-fastapi =
-              super.opentelemetry-instrumentation-fastapi.overrideAttrs
-                (old: {
-                  disabledTestPaths = (old.disabledTestPaths or [ ]) ++ [
-                    "instrumentation/opentelemetry-instrumentation-fastapi/tests/test_fastapi_instrumentation.py::TestFastAPIManualInstrumentation::test_sub_app_fastapi_call"
-                    "instrumentation/opentelemetry-instrumentation-fastapi/tests/test_fastapi_instrumentation.py::TestFastAPIManualInstrumentation::test_uninstrument_app"
-                    "instrumentation/opentelemetry-instrumentation-fastapi/tests/test_fastapi_instrumentation.py::TestFastAPIManualInstrumentation::test_uninstrument_app_after_instrument"
-                    "instrumentation/opentelemetry-instrumentation-fastapi/tests/test_fastapi_instrumentation.py::TestFastAPIFallback::test_no_instrumentation"
-                    "instrumentation/opentelemetry-instrumentation-fastapi/tests/test_fastapi_instrumentation.py::TestFastAPIHostHeaderURL::test_sub_app_fastapi_call"
-                    "instrumentation/opentelemetry-instrumentation-fastapi/tests/test_fastapi_instrumentation.py::TestFastAPIHostHeaderURLNewSemconv::test_sub_app_fastapi_call"
-                    "instrumentation/opentelemetry-instrumentation-fastapi/tests/test_fastapi_instrumentation.py::TestFastAPIHostHeaderURLBothSemconv::test_sub_app_fastapi_call"
-                  ];
-                });
-          }
-        );
-      };
-
-      # Workaround: urllib3 2.8 uppercases socket URL escapes that podman-py 5.8.0 tests expect lowercase.
-      # Remove when the pinned source or recipe normalizes the test comparisons.
-      podmanOverlay = _: prev: {
-        python3Packages = prev.python3Packages.overrideScope (
-          _self: super: {
-            podman = super.podman.overridePythonAttrs (old: {
-              patches = (old.patches or [ ]) ++ [
-                (prev.fetchpatch {
-                  url = "https://github.com/containers/podman-py/commit/649e91b8fd462d2c1fce54c1d905d3b11c41f7af.patch";
-                  hash = "sha256-YC8hOE7z1SX7dqh71DkOk385H274Ws5trEyu6HofFGE=";
-                })
-              ];
-            });
-          }
-        );
-      };
-
-      baseOverlays = [
-        unzipOverlay
-        otelFastapiOverlay
-        podmanOverlay
-      ];
+      baseOverlays = [ unzipOverlay ];
 
       unzipPkgs = nixpkgs.lib.mapAttrs (_: pkgs: pkgs.appendOverlays baseOverlays) nixpkgs.legacyPackages;
 
