@@ -59,8 +59,11 @@ let
           # Remove when upstream can publish and clean read-only provider snapshots.
           ../../../patches/hermes-agent-nix-provider-snapshot.patch
           # Workaround: keep-alive renewal can outlast admission or misattribute a 401.
-          # Remove when upstream preserves retry admission and budgets, adopts .env credentials
-          # atomically, attributes 401s before pool recovery, and uses per-attempt cache timing.
+          # Remove when upstream preserves keep-alive admission and budgets, adopts .env
+          # credentials atomically, attributes 401s to the sending client before pool recovery,
+          # replays requests rejected with a superseded Nous bearer without consulting the pool,
+          # keeps Anthropic-compatible keep-alives independent of the shared transport on the
+          # first send and retry, and uses per-attempt cache timing.
           # Keep replay hunks until upstream bounds frame parsing and retires oversized clips
           # after shortening attachment paths.
           ../../../patches/hermes-agent-cache-warm-admission.patch
