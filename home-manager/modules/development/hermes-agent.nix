@@ -60,7 +60,8 @@ let
           ../../../patches/hermes-agent-nix-provider-snapshot.patch
           # Workaround: keep-alive renewal can outlast admission or misattribute a 401.
           # Remove when upstream preserves retry admission and budgets, adopts .env credentials
-          # atomically, attributes 401s before pool recovery, and uses per-attempt cache timing.
+          # atomically, attributes 401s before pool recovery, retries after the shared transport
+          # closes, and uses per-attempt cache timing.
           # Keep replay hunks until upstream bounds frame parsing and retires oversized clips
           # after shortening attachment paths.
           ../../../patches/hermes-agent-cache-warm-admission.patch
