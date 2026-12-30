@@ -626,6 +626,18 @@ assert lib.all (condition: condition) [
     in
     gpu.acceleration == "rocm" && gpu.rocmTargets == [ "gfx1201" ]
   ))
+  # The install plans below bypass the module's `clr.gpuTargets` filter, so a
+  # nixpkgs bump dropping one of their targets would otherwise still pass while
+  # the real host silently falls back to Vulkan.
+  (check "ROCm install plan targets are supported by the pinned package set" (
+    let
+      supported = platformPkgs.x86_64-linux.rocmPackages.clr.gpuTargets;
+      planned = lib.unique (
+        lib.concatMap (plan: plan.gpu.rocmTargets) (lib.filter (plan: plan.backend == "rocm") colibriPlans)
+      );
+    in
+    lib.all (target: builtins.elem target supported) planned
+  ))
   (check "unsupported AMD targets retain Vulkan and CPU fallbacks" (
     let
       amd =
