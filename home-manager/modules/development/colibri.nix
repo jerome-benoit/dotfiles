@@ -216,8 +216,7 @@ let
     passthru = { inherit makeArgs; };
 
     nativeBuildInputs = build.extraNativeBuildInputs;
-    # The checkPhase imports openai_server, which pulls in image_engine's zlib
-    # import; python3-minimal is built without that stdlib extension.
+    # Engine checks need Python's zlib extension, which python3Minimal omits.
     nativeCheckInputs = [ pkgs.buildPackages.python3 ];
     buildInputs = build.extraBuildInputs;
     postFixup = lib.optionalString (build.rpathExtra != "") ''
