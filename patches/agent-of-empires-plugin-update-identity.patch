@@ -2,6 +2,7 @@
 # prerequisites: apply agent-of-empires-nix-plugin-catalog.patch first.
 # intent: prevent stale update badges when an in-flight check overlaps plugin publication or a reinstall keeps the same revision.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7916 fixes issue #7898 by dropping dashboard results when the installed revision changes. The stale-list case is tracked in https://github.com/agent-of-empires/agent-of-empires/pull/7916#pullrequestreview-6485092495.
+# issues: https://github.com/agent-of-empires/agent-of-empires/pull/8177#discussion_r5100161878 tracks same-revision reinstall coverage.
 # removal: retire with the dashboard identity hunks when upstream rejects results from replaced installations or superseded baselines even when the installed revision matches.
 diff --git a/src/plugin/update_check.rs b/src/plugin/update_check.rs
 index 62924d37d2f35705e7ed6e12eccafeba345c34c2..dad814bcc458d912cdc18c287a342fa41344ef72 100644
