@@ -26,6 +26,7 @@ let
       render ? false,
       kfd ? false,
       targets ? "",
+      snapshotRun ? true,
       nixos ? false,
     }:
     let
@@ -46,6 +47,7 @@ let
         NIX_GPU_CUDA_PROBE_STATUS = status;
         NIX_GPU_CUDA_CAPABILITIES = capabilities;
         NIX_GPU_ROCM_TARGETS = targets;
+        NIX_GPU_SYSFS_SNAPSHOT = if snapshotRun then "1" else "";
       };
       shadow = builtins // {
         getEnv = name: environment.${name} or "";
@@ -659,6 +661,31 @@ assert lib.all (condition: condition) [
       targets = "gfx90a";
       render = true;
     }).acceleration == "vulkan"
+  ))
+  (check "snapshot without AMD targets keeps the Vulkan fallback" (
+    (evaluate {
+      modules = [ "amdgpu" ];
+      kfd = true;
+      render = true;
+      targets = "";
+    }).acceleration == "vulkan"
+  ))
+  (check "missing AMD snapshot fails closed" (
+    let
+      module = builtins.scopedImport {
+        builtins = builtins // {
+          pathExists = path: toString path == "/sys/module/amdgpu";
+          getEnv = _: "";
+        };
+      } ../home-manager/modules/core/gpu.nix;
+    in
+    !(builtins.tryEval (module {
+      inherit lib;
+      pkgs = platformPkgs.x86_64-linux;
+      config = {
+        modules.core.gpu.enable = true;
+      };
+    })).success
   ))
   (check "Intel render node selects Vulkan" (
     (evaluate {

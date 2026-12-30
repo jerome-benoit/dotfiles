@@ -7,6 +7,10 @@ gpu_snapshot_sysfs() {
   local integer_pattern='^[0-9]{1,9}$'
 
   unset NIX_GPU_NVIDIA_DRIVER_VERSION NIX_GPU_ROCM_TARGETS
+  # Marks a snapshot taken for this evaluation. The Nix module fails closed when
+  # an AMD GPU is present but no snapshot reached it, instead of silently
+  # selecting Vulkan. Pure evaluations never see the marker.
+  export NIX_GPU_SYSFS_SNAPSHOT=1
 
   if { IFS= read -r version || [[ -n $version ]]; } 2>/dev/null < "$root/module/nvidia/version"; then
     if [[ $version =~ $version_pattern ]]; then
