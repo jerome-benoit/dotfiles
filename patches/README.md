@@ -169,6 +169,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 
 ### [`home-manager/modules/development/opencode.nix`](../home-manager/modules/development/opencode.nix)
 
+- **Desktop's Nix recipe omits system AWS-LC.** Tracked — [OpenCode #77584](https://github.com/anomalyco/opencode/issues/77584) (open). Remove when the pinned recipe builds against system AWS-LC without the override.
 - **OpenCode discovers the newest IDE lock for the workspace rather than the Neovim instance that opened the TUI.** See [`opencode-neovim-editor-lock.patch`](opencode-neovim-editor-lock.patch) and [`opencode-nvim-managed-routing.patch`](opencode-nvim-managed-routing.patch). The Neovim shortcut supports one-shot `/btw` in the focused session. Use the native TUI for opt-in durable side threads.
 - **An adopted Nix CLI wrapper can execute outside its stage.** See [`opencode-nix-cli-stages.patch`](opencode-nix-cli-stages.patch).
 - **The macOS installer links the CLI to a removable app bundle.** See [`opencode-nix-managed-cli.patch`](opencode-nix-managed-cli.patch).
