@@ -134,27 +134,7 @@
         };
       };
 
-      # Workaround: urllib3 2.8 uppercases socket URL escapes that podman-py 5.8.0 tests expect lowercase.
-      # Remove when the pinned source or recipe normalizes the test comparisons.
-      podmanOverlay = _: prev: {
-        python3Packages = prev.python3Packages.overrideScope (
-          _self: super: {
-            podman = super.podman.overridePythonAttrs (old: {
-              patches = (old.patches or [ ]) ++ [
-                (prev.fetchpatch {
-                  url = "https://github.com/containers/podman-py/commit/649e91b8fd462d2c1fce54c1d905d3b11c41f7af.patch";
-                  hash = "sha256-YC8hOE7z1SX7dqh71DkOk385H274Ws5trEyu6HofFGE=";
-                })
-              ];
-            });
-          }
-        );
-      };
-
-      baseOverlays = [
-        unzipOverlay
-        podmanOverlay
-      ];
+      baseOverlays = [ unzipOverlay ];
 
       unzipPkgs = nixpkgs.lib.mapAttrs (_: pkgs: pkgs.appendOverlays baseOverlays) nixpkgs.legacyPackages;
 
