@@ -216,7 +216,9 @@ let
     passthru = { inherit makeArgs; };
 
     nativeBuildInputs = build.extraNativeBuildInputs;
-    nativeCheckInputs = [ pkgs.buildPackages.python3Minimal ];
+    # The checkPhase imports openai_server, which pulls in image_engine's zlib
+    # import; python3-minimal is built without that stdlib extension.
+    nativeCheckInputs = [ pkgs.buildPackages.python3 ];
     buildInputs = build.extraBuildInputs;
     postFixup = lib.optionalString (build.rpathExtra != "") ''
       find "$out/lib/colibri" -type f -perm -111 -exec patchelf --add-rpath ${build.rpathExtra} {} +
