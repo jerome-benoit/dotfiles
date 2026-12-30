@@ -749,13 +749,17 @@ pkgs.runCommandLocal "check-gpu-integration"
       pkgs.coreutils
       pkgs.gnumake
       pkgs.patch
+      pkgs.python3
       pkgs.shellcheck
     ]
     ++ lib.optional canCompileGpuObjects pascalNvcc;
   }
   ''
     shellcheck ${../scripts/gpu-env.sh}
-    bash ${./gpu-probe.sh} ${../scripts/gpu-env.sh}
+    cp ${../scripts/gpu-env.sh} gpu-env.sh
+    cp ${../scripts/gpu-kfd-snapshot.py} gpu-kfd-snapshot.py
+    bash ${./gpu-probe.sh} ./gpu-env.sh
+    python3 -B ${./gpu-kfd-snapshot-test.py} ./gpu-kfd-snapshot.py
     # Inspect the full install plans without running their compilers or artifact copies.
     # Discarded store references above are only printed by make's dry run.
     cp -R ${inputs.colibri}/c c

@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 
+gpu_read_kfd_snapshot() {
+  local script_dir
+  script_dir=$(dirname -- "${BASH_SOURCE[0]}")
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -I -B "$script_dir/gpu-kfd-snapshot.py" "$1"
+  else
+    nix run --inputs-from "$script_dir/.." nixpkgs#python3 -- -I -B "$script_dir/gpu-kfd-snapshot.py" "$1"
+  fi
+}
+
 gpu_snapshot_sysfs() {
-  local root=$1 version='' node gpu_id='' encoded='' key='' value='' extra=''
-  local major minor stepping target targets='' snapshot_complete=1
-  local nodes="$root/class/kfd/kfd/topology/nodes"
+  local root=$1 version='' targets
+  local topology="$root/class/kfd/kfd/topology"
   local version_pattern='^[0-9]{3}\.[0-9]{2,3}(\.[0-9]{2,3})?$'
-  local integer_pattern='^[0-9]{1,9}$'
 
   unset NIX_GPU_NVIDIA_DRIVER_VERSION NIX_GPU_ROCM_TARGETS NIX_GPU_SYSFS_SNAPSHOT
 
@@ -15,55 +23,12 @@ gpu_snapshot_sysfs() {
     fi
   fi
 
-  # An unreadable topology is not an empty set of ROCm targets.
-  [[ -d $nodes && -r $nodes && -x $nodes ]] || return 0
-  for node in "$nodes"/*; do
-    [[ -d $node ]] || continue
-    gpu_id=$(LC_ALL=C cat -- "$node/gpu_id" 2>&1) || {
-      # KFD returns EPERM for GPU IDs hidden by the device cgroup. Match the
-      # C-locale diagnostic for this read, not a failure to start cat.
-      [[ $? == 1 && $gpu_id == "cat: $node/gpu_id: Operation not permitted" ]] && continue
-      snapshot_complete=0
-      continue
-    }
-    if [[ ! $gpu_id =~ ^[0-9]+$ ]]; then
-      snapshot_complete=0
-      continue
-    fi
-    [[ $gpu_id =~ ^0+$ ]] && continue
-
-    encoded=
-    if ! {
-      while IFS=$' \t' read -r key value extra || [[ -n $key ]]; do
-        if [[ $key == gfx_target_version ]]; then
-          [[ -z $extra ]] && encoded=$value
-          break
-        fi
-      done
-    } 2>/dev/null < "$node/properties" || [[ ! $encoded =~ $integer_pattern ]]; then
-      snapshot_complete=0
-      continue
-    fi
-    encoded=$((10#$encoded))
-    major=$((encoded / 10000))
-    minor=$((encoded / 100 % 100))
-    stepping=$((encoded % 100))
-    if ((major == 0 || minor >= 16 || stepping >= 16)); then
-      snapshot_complete=0
-      continue
-    fi
-    printf -v target 'gfx%d%x%x' "$major" "$minor" "$stepping"
-    case ",$targets," in
-      *",$target,"*) ;;
-      *) targets=${targets:+$targets,}$target ;;
-    esac
-  done
-
+  [[ -d $topology/nodes ]] || return 0
+  if targets=$(gpu_read_kfd_snapshot "$topology"); then
+    export NIX_GPU_SYSFS_SNAPSHOT=1
+  fi
   if [[ -n $targets ]]; then
     export NIX_GPU_ROCM_TARGETS=$targets
-  fi
-  if ((snapshot_complete)); then
-    export NIX_GPU_SYSFS_SNAPSHOT=1
   fi
   return 0
 }

@@ -27,8 +27,12 @@ rm "$root/module/nvidia/version"
 gpu_snapshot_sysfs "$root"
 [[ -z ${NIX_GPU_NVIDIA_DRIVER_VERSION-} ]] || fail 'missing driver retained'
 
-nodes="$root/class/kfd/kfd/topology/nodes"
+topology="$root/class/kfd/kfd/topology"
+nodes="$topology/nodes"
 mkdir -p "$nodes"
+gpu_snapshot_sysfs "$root"
+bash -c '[[ ! -v NIX_GPU_SYSFS_SNAPSHOT ]]' || fail 'topology without a generation was marked complete'
+printf '1\n' > "$topology/generation_id"
 gpu_snapshot_sysfs "$root"
 bash -c '[[ ${NIX_GPU_SYSFS_SNAPSHOT-} == 1 && ! -v NIX_GPU_ROCM_TARGETS ]]' || fail 'readable empty topology was not exported'
 for node in 0 1 2 3 4; do
@@ -63,28 +67,6 @@ for encoded in invalid 0 90016 901600 1000000000; do
   printf 'gfx_target_version %s\n' "$encoded" > "$nodes/4/properties"
   check_incomplete_node 'invalid GFX target was accepted'
 done
-printf 'gfx_target_version 90010\n' > "$nodes/4/properties"
-
-check_denied_node() (
-  local diagnostic=$1 expected_marker=$2 status=${3:-1}
-  cat() {
-    if [[ ${2-} == "$nodes/4/gpu_id" ]]; then
-      [[ ${LC_ALL-} == C ]] || fail 'GPU ID diagnostics must use the C locale'
-      builtin printf 'cat: %s: %s\n' "$2" "$diagnostic" >&2
-      return "$status"
-    fi
-    command cat "$@"
-  }
-
-  gpu_snapshot_sysfs "$root"
-  bash -c '[[ ${NIX_GPU_SYSFS_SNAPSHOT-} == "$1" && ${NIX_GPU_ROCM_TARGETS-} == gfx1201 ]]' \
-    _ "$expected_marker" || fail "GPU ID error was misclassified: $diagnostic"
-)
-
-check_denied_node 'Operation not permitted' 1
-check_denied_node 'Permission denied' ''
-check_denied_node 'Operation not permitted' '' 126
-
 rm "$nodes/1/properties" "$nodes/4/properties"
 gpu_snapshot_sysfs "$root"
 [[ -z ${NIX_GPU_ROCM_TARGETS-} ]] || fail 'removed topology retained'

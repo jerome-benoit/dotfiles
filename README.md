@@ -68,6 +68,9 @@ For raw evaluation, run `make decrypt-private` from the checkout root. Prefix
 set `NIX_PRIVATE_CONFIG_FILE="$PWD/secrets/private.dec.json"` if needed. Without
 an override, the loader reads `$HOME/.nix/secrets/private.dec.json`.
 
+For AMD KFD capture, the wrapper uses `python3` on `PATH` or the Python from the
+flake's Nixpkgs input. A topology change during capture requires a new capture.
+
 If you already edited `secrets/private.dec.json` after `make decrypt-private`,
 leave it in place and run `make edit-private`. In the SOPS editor, use the local
 file to merge your changes without creating another plaintext copy. Avoid editor
