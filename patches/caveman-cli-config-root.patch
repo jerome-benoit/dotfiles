@@ -1,7 +1,7 @@
 # base: JuliusBrussee/caveman 95227c7c981aa64e97c2398cb3d704e2612fe4b7
 # prerequisites: caveman-opencode-shrink-workdir.patch
 # intent: share literal OpenCode config discovery and limit Auto cleanup to the journaled config.
-# upstream: PR #1507 remains open; PR #1518 (8d31f1b9) covers path bytes in the CLI paths it changed. Absolute-root refusal is local policy.
+# upstream: PR #1507 remains open; PR #1518 (8d31f1b9) covers path bytes in the CLI paths it changed. https://github.com/JuliusBrussee/caveman/pull/1770 proposes literal Code Mode discovery, not journal-scoped Auto cleanup. Absolute-root refusal is local policy.
 # issues: https://github.com/JuliusBrussee/caveman/issues/1766 (Code Mode config discovery), https://github.com/JuliusBrussee/caveman/issues/1767 (Auto cleanup).
 # removal: when the CLI preserves literal absolute overrides and shared precedence, rejects nonempty relative OPENCODE_CONFIG_DIR overrides, restores configs resolved through relative XDG_CONFIG_HOME after a working-directory change, and clears Auto only in the journaled config. Keep the literal Code Mode discovery, cross-directory restore, and journal-scoped Auto cleanup regressions until the packaged CLI check runs equivalent cases. Update its test selectors when replacing the local tests.
 diff --git a/packages/cli/src/codemode.ts b/packages/cli/src/codemode.ts

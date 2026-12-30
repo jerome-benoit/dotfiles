@@ -1,6 +1,7 @@
 # base: JustVugg/colibri 250de8cee0a18a2fb5c4fb6ce5cf5a0d8532b5ca
 # prerequisites: none
 # intent: give the DeepSeek V4 sub-Makefile the parent Makefile's HIP_ARCH list expansion and rocWMMA exclusion.
+# upstream: https://github.com/JustVugg/colibri/pull/3672 proposes per-target HIP flags and the rocWMMA exclusion.
 # issues: https://github.com/JustVugg/colibri/issues/3667 (multi-architecture flag expansion and rocWMMA exclusion).
 # removal: when Makefile.deepseek-v4 expands HIP_ARCH per target and applies the same rocWMMA exclusion as the parent.
 diff --git a/c/Makefile.deepseek-v4 b/c/Makefile.deepseek-v4

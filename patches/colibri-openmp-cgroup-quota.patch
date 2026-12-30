@@ -2,7 +2,7 @@
 # prerequisites: none
 # intent: fail the OpenMP sizing tests if a synthetic cgroup fixture cannot set its environment.
 # upstream: PR #3106 (36ad7197) and PR #3597 (5c86f803) are in the pin. They supply runtime quota handling and independent finite and unlimited fixtures.
-# issues: https://github.com/JustVugg/colibri/issues/3243
+# issues: https://github.com/JustVugg/colibri/issues/3243 (quota isolation); https://github.com/JustVugg/colibri/issues/3243#issuecomment-8219340254 (fixture setup failures).
 # removal: when test_omp_tune fails on cgroup fixture environment setup errors.
 diff --git a/c/tests/test_omp_tune.c b/c/tests/test_omp_tune.c
 --- a/c/tests/test_omp_tune.c
