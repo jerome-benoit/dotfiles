@@ -19,9 +19,14 @@ gpu_snapshot_sysfs() {
   [[ -d $nodes && -r $nodes && -x $nodes ]] || return 0
   for node in "$nodes"/*; do
     [[ -d $node ]] || continue
-    gpu_id=
-    if ! { IFS= read -r gpu_id || [[ -n $gpu_id ]]; } 2>/dev/null < "$node/gpu_id" ||
-      [[ ! $gpu_id =~ ^[0-9]+$ ]]; then
+    gpu_id=$(LC_ALL=C cat -- "$node/gpu_id" 2>&1) || {
+      # KFD returns EPERM for GPU IDs hidden by the device cgroup. Match the
+      # C-locale diagnostic for this read, not a failure to start cat.
+      [[ $? == 1 && $gpu_id == "cat: $node/gpu_id: Operation not permitted" ]] && continue
+      snapshot_complete=0
+      continue
+    }
+    if [[ ! $gpu_id =~ ^[0-9]+$ ]]; then
       snapshot_complete=0
       continue
     fi

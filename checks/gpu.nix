@@ -664,6 +664,7 @@ assert lib.all (condition: condition) [
           modules = [ "amdgpu" ];
           kfd = true;
           targets = "gfx90a";
+          snapshotComplete = false;
           inherit render;
         };
     in

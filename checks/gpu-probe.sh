@@ -44,17 +44,48 @@ printf 'gfx_target_version 90010\n' > "$nodes/4/properties"
 gpu_snapshot_sysfs "$root"
 bash -c '[[ ${NIX_GPU_SYSFS_SNAPSHOT-} == 1 && ${NIX_GPU_ROCM_TARGETS-} == gfx90a,gfx1100 ]]' || fail 'complete topology, CPU filtering or target deduplication'
 printf 'gfx_target_version 120001\n' > "$nodes/1/properties"
-printf 'gfx_target_version invalid\n' > "$nodes/4/properties"
-rm "$nodes/2/properties" "$nodes/3/properties"
-gpu_snapshot_sysfs "$root"
-[[ ${NIX_GPU_ROCM_TARGETS-} == gfx1201 ]] || fail 'topology snapshot stayed stale or missing node blocked a sibling'
-bash -c '[[ ! -v NIX_GPU_SYSFS_SNAPSHOT ]]' || fail 'partial topology was marked complete'
-for encoded in 0 90016 901600 1000000000; do
-  printf 'gfx_target_version %s\n' "$encoded" > "$nodes/4/properties"
+rm -r "$nodes/2" "$nodes/3"
+
+check_incomplete_node() {
   gpu_snapshot_sysfs "$root"
-  [[ ${NIX_GPU_ROCM_TARGETS-} == gfx1201 ]] || fail 'out-of-range GFX target accepted'
+  bash -c '[[ ! -v NIX_GPU_SYSFS_SNAPSHOT && ${NIX_GPU_ROCM_TARGETS-} == gfx1201 ]]' || fail "$1"
+}
+
+rm "$nodes/4/gpu_id"
+check_incomplete_node 'missing GPU ID was ignored or the usable target was lost'
+printf 'invalid\n' > "$nodes/4/gpu_id"
+check_incomplete_node 'invalid GPU ID was accepted'
+printf '42\n' > "$nodes/4/gpu_id"
+
+rm "$nodes/4/properties"
+check_incomplete_node 'missing GPU properties were ignored'
+for encoded in invalid 0 90016 901600 1000000000; do
+  printf 'gfx_target_version %s\n' "$encoded" > "$nodes/4/properties"
+  check_incomplete_node 'invalid GFX target was accepted'
 done
-rm "$nodes/1/properties"
+printf 'gfx_target_version 90010\n' > "$nodes/4/properties"
+
+check_denied_node() (
+  local diagnostic=$1 expected_marker=$2 status=${3:-1}
+  cat() {
+    if [[ ${2-} == "$nodes/4/gpu_id" ]]; then
+      [[ ${LC_ALL-} == C ]] || fail 'GPU ID diagnostics must use the C locale'
+      builtin printf 'cat: %s: %s\n' "$2" "$diagnostic" >&2
+      return "$status"
+    fi
+    command cat "$@"
+  }
+
+  gpu_snapshot_sysfs "$root"
+  bash -c '[[ ${NIX_GPU_SYSFS_SNAPSHOT-} == "$1" && ${NIX_GPU_ROCM_TARGETS-} == gfx1201 ]]' \
+    _ "$expected_marker" || fail "GPU ID error was misclassified: $diagnostic"
+)
+
+check_denied_node 'Operation not permitted' 1
+check_denied_node 'Permission denied' ''
+check_denied_node 'Operation not permitted' '' 126
+
+rm "$nodes/1/properties" "$nodes/4/properties"
 gpu_snapshot_sysfs "$root"
 [[ -z ${NIX_GPU_ROCM_TARGETS-} ]] || fail 'removed topology retained'
 
