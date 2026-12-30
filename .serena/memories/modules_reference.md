@@ -220,7 +220,8 @@ Hermes Agent configuration:
 - Uses a private recursive Python 3.12 package set to preserve kernel snapshot compatibility. The Sphinx 9.1.1 override applies only to Prime's package set.
 - Rust compilation is separate from Python, catalog and launcher assembly. Python or catalog updates retain the native build; final executable copies preserve daemon-generation identity.
 - Nixpkgs `httpcore2` 2.18.1 uses the [upstream virtual-clock fixture](https://github.com/pydantic/httpx2/pull/1231) for its tests. Prime's runtime uses a separately pinned `httpcore2` 2.16.0 wheel.
-- OpenAI's mTLS tests have a 15-second timeout on cold builds. LiteLLM's dependency checks use the FastAPI test exclusions and Podman URL comparison backport in [`patches/README.md`](../../patches/README.md).
+- OpenAI's mTLS tests have a 15-second timeout on cold builds.
+- LiteLLM uses the pinned Nixpkgs [FastAPI instrumentation test exclusions](https://github.com/NixOS/nixpkgs/blob/6c59ec34264d197018d9025e28ee7dbfca99c74b/pkgs/development/python-modules/opentelemetry-instrumentation-fastapi/default.nix#L41-L50). The [Podman URL comparison patch](https://github.com/NixOS/nixpkgs/blob/6c59ec34264d197018d9025e28ee7dbfca99c74b/pkgs/development/python-modules/podman/default.nix#L28-L34) applies to a [test dependency of `llm-sandbox`](https://github.com/NixOS/nixpkgs/blob/6c59ec34264d197018d9025e28ee7dbfca99c74b/pkgs/development/python-modules/llm-sandbox/default.nix#L33-L58), not a LiteLLM runtime dependency.
 
 ### aoe.nix
 
