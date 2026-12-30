@@ -113,8 +113,8 @@ For raw `--impure` evaluation, follow the README's
 For the impure examples, first prepare the private configuration as
 [described in the README](../../README.md#private-configuration-and-credentials).
 
-| Command                                                                           | Description                                         |
-| --------------------------------------------------------------------------------- | --------------------------------------------------- |
-| `nix repl --option pure-eval true .`                                              | Explore flake outputs without private configuration |
-| `nix eval --impure ".#homeConfigurations.$(whoami).config.home.packages"`         | Evaluate expression                                 |
-| `nix build --impure ".#homeConfigurations.$(whoami).activationPackage" --dry-run` | Dry-run build                                       |
+| Command                                                                                                | Description                                         |
+| ------------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
+| `nix repl --option pure-eval true .`                                                                   | Explore flake outputs without private configuration |
+| `./scripts/gpu-env.sh nix eval --impure ".#homeConfigurations.$(whoami).config.home.packages"`         | Evaluate expression                                 |
+| `./scripts/gpu-env.sh nix build --impure ".#homeConfigurations.$(whoami).activationPackage" --dry-run` | Dry-run build                                       |

@@ -127,12 +127,7 @@ let
   cudaPkgs = if selectedCuda == null then cudaMetadataPkgs.cudaPackages_12_6 else selectedCuda;
 
   hasAmdgpu = isLinux && builtins.pathExists /sys/module/amdgpu;
-  # Set by scripts/gpu-env.sh, which every supported entry point wraps the
-  # evaluation with (Makefile targets and the zsh switch hook).
-  gpuSnapshotRun = builtins.getEnv "NIX_GPU_SYSFS_SNAPSHOT" == "1";
-  # Module-body asserts cannot touch `pkgs` or `config` (both cycle through
-  # `_module.args`), so the guard reads the raw primitive instead of `hasAmdgpu`.
-  amdGpuModulePresent = builtins.pathExists /sys/module/amdgpu;
+  kfdSnapshotComplete = builtins.getEnv "NIX_GPU_SYSFS_SNAPSHOT" == "1";
   hasIntelGpu =
     isLinux && (builtins.pathExists /sys/module/i915 || builtins.pathExists /sys/module/xe);
   driDirectory = "/dev/dri";
@@ -199,6 +194,12 @@ let
       "modules.core.gpu: ROCm compiler is not available on ${pkgs.stdenv.hostPlatform.system}; ROCm disabled"
       rocmPlatformSupported
     )
+    && lib.assertMsg kfdSnapshotComplete ''
+      modules.core.gpu: ROCm requires a complete AMD KFD snapshot.
+      Use 'make switch', 'make build', or prefix the impure Nix command
+      with './scripts/gpu-env.sh'. If already wrapped, check the KFD
+      topology under /sys/class/kfd/kfd/topology/nodes.
+    ''
     && (lib.warnIf (supportedRocmTargets == [ ])
       "modules.core.gpu: no detected AMD GFX target is supported by the selected ROCm package set: ${builtins.toJSON detectedGfxTargets}"
       (supportedRocmTargets != [ ])
@@ -232,14 +233,6 @@ let
       hashAlgo = "sha256";
     };
 in
-
-# Module-body asserts cannot read `config` or `pkgs` (both cycle through
-# `_module.args`), so the guard uses the raw sysfs primitive. `home.nix` enables
-# the module on every Linux host, and pure evaluations never see
-# /sys/module/amdgpu.
-assert lib.assertMsg (!amdGpuModulePresent || gpuSnapshotRun)
-  "modules.core.gpu: AMD GPU detected (/sys/module/amdgpu) but no KFD snapshot was provided. Use 'make switch' or 'make build', which wrap scripts/gpu-env.sh; a bare 'home-manager switch'/'nh home switch' cannot see the GPU and would silently select Vulkan.";
-
 {
   options.modules.core.gpu = {
     enable = lib.mkEnableOption "GPU acceleration integration";

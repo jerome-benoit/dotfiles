@@ -11,8 +11,10 @@ fail() {
 root="$TMPDIR/gpu-sysfs"
 mkdir -p "$root/module/nvidia"
 printf '615.71.09' > "$root/module/nvidia/version"
+export NIX_GPU_SYSFS_SNAPSHOT=1
 gpu_snapshot_sysfs "$root"
 [[ ${NIX_GPU_NVIDIA_DRIVER_VERSION-} == 615.71.09 ]] || fail 'driver without trailing newline'
+bash -c '[[ ! -v NIX_GPU_SYSFS_SNAPSHOT ]]' || fail 'missing topology retained the old snapshot marker'
 printf '580.126.20\n' > "$root/module/nvidia/version"
 gpu_snapshot_sysfs "$root"
 [[ ${NIX_GPU_NVIDIA_DRIVER_VERSION-} == 580.126.20 ]] || fail 'driver snapshot stayed stale'
@@ -26,6 +28,9 @@ gpu_snapshot_sysfs "$root"
 [[ -z ${NIX_GPU_NVIDIA_DRIVER_VERSION-} ]] || fail 'missing driver retained'
 
 nodes="$root/class/kfd/kfd/topology/nodes"
+mkdir -p "$nodes"
+gpu_snapshot_sysfs "$root"
+bash -c '[[ ${NIX_GPU_SYSFS_SNAPSHOT-} == 1 && ! -v NIX_GPU_ROCM_TARGETS ]]' || fail 'readable empty topology was not exported'
 for node in 0 1 2 3 4; do
   mkdir -p "$nodes/$node"
   printf '42\n' > "$nodes/$node/gpu_id"
@@ -35,13 +40,15 @@ printf 'gfx_target_version 120001\n' > "$nodes/0/properties"
 printf 'gfx_target_version\t90010' > "$nodes/1/properties"
 printf 'gfx_target_version 90010\n' > "$nodes/2/properties"
 printf 'gfx_target_version 110000\n' > "$nodes/3/properties"
-printf 'gfx_target_version invalid\n' > "$nodes/4/properties"
+printf 'gfx_target_version 90010\n' > "$nodes/4/properties"
 gpu_snapshot_sysfs "$root"
-[[ ${NIX_GPU_ROCM_TARGETS-} == gfx90a,gfx1100 ]] || fail 'CPU filtering, hex decoding or target deduplication'
+bash -c '[[ ${NIX_GPU_SYSFS_SNAPSHOT-} == 1 && ${NIX_GPU_ROCM_TARGETS-} == gfx90a,gfx1100 ]]' || fail 'complete topology, CPU filtering or target deduplication'
 printf 'gfx_target_version 120001\n' > "$nodes/1/properties"
+printf 'gfx_target_version invalid\n' > "$nodes/4/properties"
 rm "$nodes/2/properties" "$nodes/3/properties"
 gpu_snapshot_sysfs "$root"
 [[ ${NIX_GPU_ROCM_TARGETS-} == gfx1201 ]] || fail 'topology snapshot stayed stale or missing node blocked a sibling'
+bash -c '[[ ! -v NIX_GPU_SYSFS_SNAPSHOT ]]' || fail 'partial topology was marked complete'
 for encoded in 0 90016 901600 1000000000; do
   printf 'gfx_target_version %s\n' "$encoded" > "$nodes/4/properties"
   gpu_snapshot_sysfs "$root"

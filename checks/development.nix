@@ -45,7 +45,6 @@ let
           name:
           {
             NIX_GPU_ROCM_TARGETS = "gfx902";
-            NIX_GPU_SYSFS_SNAPSHOT = "1";
           }
           .${name} or "";
         pathExists =
