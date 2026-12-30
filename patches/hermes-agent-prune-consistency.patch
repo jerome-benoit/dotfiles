@@ -3,7 +3,6 @@
 # intent: preserve whole conversations and retained attachments, report committed batches across interruption, and retry incomplete cleanup.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/167936 proposes reporting incomplete pruning; https://github.com/NousResearch/hermes-agent/commit/a52207f55327722bed3d8465ae25164494693035 separates shared encodes from attachments.
 # issues: https://github.com/NousResearch/hermes-agent/issues/165053 (transcript cleanup); https://github.com/NousResearch/hermes-agent/issues/167631 (incomplete status); https://github.com/NousResearch/hermes-agent/issues/175989 (legacy encode collision).
-# issues: https://github.com/NousResearch/hermes-agent/pull/175388#discussion_r5037806365 (linked spillover retry).
 # removal: once upstream preserves whole conversations on all prune paths; retries incomplete deletion, transcript cleanup, and retired-media collection without unrelated maintenance; and safely migrates legacy encodes to separate storage while protecting active publication stages from sweeps.
 diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
 index 4632e489afed8aa420c666d75d67d2a7ed1d98d9..803eaa52c6977a34dd95cee3e3745e15b06ae690 100644

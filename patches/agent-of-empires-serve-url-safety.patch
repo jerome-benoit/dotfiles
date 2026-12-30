@@ -2,7 +2,7 @@
 # prerequisites: no prior patches.
 # intent: prevent a stale serve.url from being read as the new daemon's URL if unlinking fails.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7789 removes the old URL before writing the PID but ignores unlink errors.
-# issues: https://github.com/agent-of-empires/agent-of-empires/issues/6888 (normal restart); https://github.com/agent-of-empires/agent-of-empires/issues/6888#issuecomment-8226576152 (cleanup failure).
+# issues: https://github.com/agent-of-empires/agent-of-empires/issues/6888
 # removal: remove when the pinned daemon aborts startup before writing the PID if removing serve.url fails for any reason other than absence.
 diff --git a/src/cli/serve.rs b/src/cli/serve.rs
 index 628717f77a35ac6483eebb73d3152c16b13c015c..6268eb61618ea38632ab8c426a689cab545338f2 100644

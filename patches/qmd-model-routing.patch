@@ -2,7 +2,6 @@
 # prerequisites: qmd-rerank-candidate-cache.patch
 # intent: route models by role, atomically publish HTTP model generations per URL, retry unused-generation cleanup, and redact signed URLs.
 # upstream: #1172 and PR #1178 remain open; PR #1169 (335195b7) is present for Decisions endpoints, not role routing, HTTP cache, or GGUF reranking.
-# issues: https://github.com/tobi/qmd/issues/1228 tracks HTTP model cache collisions.
 # removal: remove when upstream routes by role, atomically refreshes isolated and validated HTTP downloads, removes unused generations when cleanup succeeds and retries failures on subsequent downloads, avoids stale inference scores, and redacts signed URLs.
 diff --git a/src/cli/qmd.ts b/src/cli/qmd.ts
 index abe4cf3..c99c6a2 100644
