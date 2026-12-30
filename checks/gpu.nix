@@ -26,7 +26,7 @@ let
       render ? false,
       kfd ? false,
       targets ? "",
-      snapshotComplete ? true,
+      snapshotUsable ? true,
       enable ? true,
       vendor ? "auto",
       nixos ? false,
@@ -49,7 +49,7 @@ let
         NIX_GPU_CUDA_PROBE_STATUS = status;
         NIX_GPU_CUDA_CAPABILITIES = capabilities;
         NIX_GPU_ROCM_TARGETS = targets;
-        NIX_GPU_SYSFS_SNAPSHOT = if snapshotComplete then "1" else "";
+        NIX_GPU_SYSFS_SNAPSHOT = if snapshotUsable then "1" else "";
       };
       shadow = builtins // {
         getEnv = name: environment.${name} or "";
@@ -664,7 +664,7 @@ assert lib.all (condition: condition) [
           modules = [ "amdgpu" ];
           kfd = true;
           targets = "gfx90a";
-          snapshotComplete = false;
+          snapshotUsable = false;
           inherit render;
         };
     in
@@ -675,7 +675,7 @@ assert lib.all (condition: condition) [
       modules = [ "amdgpu" ];
       targets = "gfx90a";
       render = true;
-      snapshotComplete = false;
+      snapshotUsable = false;
     }).acceleration == "vulkan"
   ))
   (check "snapshot without AMD targets keeps the Vulkan fallback" (
@@ -686,7 +686,7 @@ assert lib.all (condition: condition) [
       targets = "";
     }).acceleration == "vulkan"
   ))
-  (check "incomplete KFD snapshots reject a ROCm-capable host" (
+  (check "unusable KFD captures reject a ROCm-capable host" (
     let
       gpu =
         targets:
@@ -694,7 +694,7 @@ assert lib.all (condition: condition) [
           modules = [ "amdgpu" ];
           kfd = true;
           render = true;
-          snapshotComplete = false;
+          snapshotUsable = false;
           inherit targets;
         };
     in
@@ -707,7 +707,7 @@ assert lib.all (condition: condition) [
         modules = [ "amdgpu" ];
         kfd = true;
         render = true;
-        snapshotComplete = false;
+        snapshotUsable = false;
       };
       mixed = evaluate (
         host

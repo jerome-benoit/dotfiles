@@ -3,7 +3,7 @@
 gpu_read_kfd_snapshot() {
   local script_dir
   script_dir=$(dirname -- "${BASH_SOURCE[0]}")
-  if command -v python3 >/dev/null 2>&1; then
+  if python3 -I -B -c 'import sys; sys.exit(sys.version_info < (3, 6))' >/dev/null 2>&1; then
     python3 -I -B "$script_dir/gpu-kfd-snapshot.py" "$1"
   else
     nix run --inputs-from "$script_dir/.." nixpkgs#python3 -- -I -B "$script_dir/gpu-kfd-snapshot.py" "$1"

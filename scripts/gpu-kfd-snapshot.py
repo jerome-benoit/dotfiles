@@ -22,18 +22,23 @@ def gpu_id(node: Path) -> Optional[int]:
     return int(value)
 
 
-def gfx_target(node: Path) -> str:
+def node_property(node: Path, key: bytes) -> int:
     with (node / "properties").open("rb") as stream:
         for line in stream:
             fields = line.split()
-            if fields and fields[0] == b"gfx_target_version":
-                if len(fields) == 2 and fields[1].isdigit() and len(fields[1]) <= 9:
-                    major, remainder = divmod(int(fields[1]), 10000)
-                    minor, stepping = divmod(remainder, 100)
-                    if major > 0 and minor < 16 and stepping < 16:
-                        return f"gfx{major}{minor:x}{stepping:x}"
+            if fields and fields[0] == key:
+                if len(fields) == 2 and len(fields[1]) <= 9 and fields[1].isdigit():
+                    return int(fields[1])
                 break
-    raise ValueError("missing or invalid GFX target")
+    raise ValueError(f"missing or invalid {key.decode()}")
+
+
+def gfx_target(node: Path) -> str:
+    major, remainder = divmod(node_property(node, b"gfx_target_version"), 10000)
+    minor, stepping = divmod(remainder, 100)
+    if major == 0 or minor >= 16 or stepping >= 16:
+        raise ValueError("invalid GFX target")
+    return f"gfx{major}{minor:x}{stepping:x}"
 
 
 def snapshot_kfd(topology: Path) -> Tuple[List[str], bool]:
@@ -47,32 +52,42 @@ def snapshot_kfd(topology: Path) -> Tuple[List[str], bool]:
     except OSError:
         return [], False
 
+    # KFD can temporarily expose an empty directory while rebuilding the tree.
+    if not inventory:
+        return [], False
+
     targets: List[str] = []
-    complete = True
+    usable = True
     for node in inventory:
         try:
-            if gpu_id(node) in (None, 0):
+            identity = gpu_id(node)
+            if identity is None:
+                continue
+            if identity == 0:
+                # A GPU can be published before KFD assigns its ID.
+                if node_property(node, b"simd_count") != 0:
+                    usable = False
                 continue
             target = gfx_target(node)
         except (OSError, ValueError):
-            complete = False
+            usable = False
             continue
         if target not in targets:
             targets.append(target)
 
-    if complete:
+    if usable:
         try:
-            # Bracket enumeration and reads; do not certify an observed change.
-            complete = (
+            # KFD's generation detects some changes, not an atomic snapshot.
+            usable = (
                 sorted(nodes.iterdir()) == inventory
                 and generation_file.read_bytes().strip() == generation
             )
         except OSError:
-            complete = False
-    return targets, complete
+            usable = False
+    return targets, usable
 
 
 if __name__ == "__main__":
-    targets, complete = snapshot_kfd(Path(sys.argv[1]))
+    targets, usable = snapshot_kfd(Path(sys.argv[1]))
     print(",".join(targets))
-    sys.exit(0 if complete else 1)
+    sys.exit(0 if usable else 1)

@@ -112,6 +112,8 @@ For raw `--impure` evaluation, follow the README's
 
 For the impure examples, first prepare the private configuration as
 [described in the README](../../README.md#private-configuration-and-credentials).
+The GPU wrapper runs before `--dry-run` takes effect. AMD KFD capture may need
+to fetch or build the pinned Python first.
 
 | Command                                                                                                | Description                                         |
 | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
