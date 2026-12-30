@@ -45,6 +45,8 @@ let
       throw "OpenCode Desktop: set modules.development.opencode.desktopPackage to match the selected CLI, or disable enableDesktop. The generated package requires the upstream CLI channel."
     else
       (desktop.override { opencode = cfg.opencodePackage; }).overrideAttrs (previousAttrs: {
+        # Workaround: The Desktop recipe omits the system AWS-LC required by the Cargo hook.
+        buildInputs = previousAttrs.buildInputs ++ [ pkgs.aws-lc ];
         patches =
           (previousAttrs.patches or [ ])
           # Workaround: Keep adopted stages whose wrapper execs into the Nix store.
