@@ -127,6 +127,7 @@ let
   cudaPkgs = if selectedCuda == null then cudaMetadataPkgs.cudaPackages_12_6 else selectedCuda;
 
   hasAmdgpu = isLinux && builtins.pathExists /sys/module/amdgpu;
+  kfdSnapshotUsable = builtins.getEnv "NIX_GPU_SYSFS_SNAPSHOT" == "1";
   hasIntelGpu =
     isLinux && (builtins.pathExists /sys/module/i915 || builtins.pathExists /sys/module/xe);
   driDirectory = "/dev/dri";
@@ -193,6 +194,12 @@ let
       "modules.core.gpu: ROCm compiler is not available on ${pkgs.stdenv.hostPlatform.system}; ROCm disabled"
       rocmPlatformSupported
     )
+    && lib.assertMsg kfdSnapshotUsable ''
+      modules.core.gpu: ROCm requires a usable AMD KFD capture.
+      Use 'make switch', 'make build', or prefix the impure Nix command
+      with './scripts/gpu-env.sh'. If already wrapped, check that the KFD
+      topology under /sys/class/kfd/kfd/topology/nodes is readable and stable.
+    ''
     && (lib.warnIf (supportedRocmTargets == [ ])
       "modules.core.gpu: no detected AMD GFX target is supported by the selected ROCm package set: ${builtins.toJSON detectedGfxTargets}"
       (supportedRocmTargets != [ ])

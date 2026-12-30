@@ -26,6 +26,9 @@ let
       render ? false,
       kfd ? false,
       targets ? "",
+      snapshotUsable ? true,
+      enable ? true,
+      vendor ? "auto",
       nixos ? false,
     }:
     let
@@ -46,6 +49,7 @@ let
         NIX_GPU_CUDA_PROBE_STATUS = status;
         NIX_GPU_CUDA_CAPABILITIES = capabilities;
         NIX_GPU_ROCM_TARGETS = targets;
+        NIX_GPU_SYSFS_SNAPSHOT = if snapshotUsable then "1" else "";
       };
       shadow = builtins // {
         getEnv = name: environment.${name} or "";
@@ -74,7 +78,7 @@ let
               type = lib.types.attrs;
               default = { };
             };
-            config.modules.core.gpu.enable = true;
+            config.modules.core.gpu = { inherit enable vendor; };
           }
         ];
       };
@@ -624,6 +628,18 @@ assert lib.all (condition: condition) [
     in
     gpu.acceleration == "rocm" && gpu.rocmTargets == [ "gfx1201" ]
   ))
+  # The install plans below bypass the module's `clr.gpuTargets` filter, so a
+  # nixpkgs bump dropping one of their targets would otherwise still pass while
+  # the real host silently falls back to Vulkan.
+  (check "ROCm install plan targets are supported by the pinned package set" (
+    let
+      supported = platformPkgs.x86_64-linux.rocmPackages.clr.gpuTargets;
+      planned = lib.unique (
+        lib.concatMap (plan: plan.gpu.rocmTargets) (lib.filter (plan: plan.backend == "rocm") colibriPlans)
+      );
+    in
+    lib.all (target: builtins.elem target supported) planned
+  ))
   (check "unsupported AMD targets retain Vulkan and CPU fallbacks" (
     let
       amd =
@@ -648,17 +664,65 @@ assert lib.all (condition: condition) [
           modules = [ "amdgpu" ];
           kfd = true;
           targets = "gfx90a";
+          snapshotUsable = false;
           inherit render;
         };
     in
     (arm true).acceleration == "vulkan" && (arm false).acceleration == "default"
   ))
-  (check "AMD without KFD falls back to Vulkan" (
+  (check "AMD without KFD falls back to Vulkan without a snapshot" (
     (evaluate {
       modules = [ "amdgpu" ];
       targets = "gfx90a";
       render = true;
+      snapshotUsable = false;
     }).acceleration == "vulkan"
+  ))
+  (check "snapshot without AMD targets keeps the Vulkan fallback" (
+    (evaluate {
+      modules = [ "amdgpu" ];
+      kfd = true;
+      render = true;
+      targets = "";
+    }).acceleration == "vulkan"
+  ))
+  (check "unusable KFD captures reject a ROCm-capable host" (
+    let
+      gpu =
+        targets:
+        evaluate {
+          modules = [ "amdgpu" ];
+          kfd = true;
+          render = true;
+          snapshotUsable = false;
+          inherit targets;
+        };
+    in
+    !(builtins.tryEval (gpu "").acceleration).success
+    && !(builtins.tryEval (gpu "gfx1201").acceleration).success
+  ))
+  (check "missing KFD snapshot leaves unrelated GPU policies usable" (
+    let
+      host = {
+        modules = [ "amdgpu" ];
+        kfd = true;
+        render = true;
+        snapshotUsable = false;
+      };
+      mixed = evaluate (
+        host
+        // {
+          modules = [
+            "amdgpu"
+            "nvidia"
+          ];
+        }
+      );
+    in
+    (evaluate (host // { enable = false; })).acceleration == "default"
+    && (evaluate (host // { vendor = "none"; })).acceleration == "default"
+    && (evaluate (host // { system = "aarch64-darwin"; })).acceleration == "default"
+    && mixed.acceleration == "cuda"
   ))
   (check "Intel render node selects Vulkan" (
     (evaluate {
@@ -685,13 +749,17 @@ pkgs.runCommandLocal "check-gpu-integration"
       pkgs.coreutils
       pkgs.gnumake
       pkgs.patch
+      pkgs.python3
       pkgs.shellcheck
     ]
     ++ lib.optional canCompileGpuObjects pascalNvcc;
   }
   ''
     shellcheck ${../scripts/gpu-env.sh}
-    bash ${./gpu-probe.sh} ${../scripts/gpu-env.sh}
+    cp ${../scripts/gpu-env.sh} gpu-env.sh
+    cp ${../scripts/gpu-kfd-snapshot.py} gpu-kfd-snapshot.py
+    bash ${./gpu-probe.sh} ./gpu-env.sh
+    python3 -B ${./gpu-kfd-snapshot-test.py} ./gpu-kfd-snapshot.py
     # Inspect the full install plans without running their compilers or artifact copies.
     # Discarded store references above are only printed by make's dry run.
     cp -R ${inputs.colibri}/c c

@@ -1,12 +1,21 @@
 #!/usr/bin/env bash
 
-gpu_snapshot_sysfs() {
-  local root=$1 version='' node gpu_id='' encoded='' key='' value='' extra=''
-  local major minor stepping target targets=
-  local version_pattern='^[0-9]{3}\.[0-9]{2,3}(\.[0-9]{2,3})?$'
-  local integer_pattern='^[0-9]{1,9}$'
+gpu_read_kfd_snapshot() {
+  local script_dir
+  script_dir=$(dirname -- "${BASH_SOURCE[0]}")
+  if python3 -I -B -c 'import sys; sys.exit(sys.version_info < (3, 6))' >/dev/null 2>&1; then
+    python3 -I -B "$script_dir/gpu-kfd-snapshot.py" "$1"
+  else
+    nix run --inputs-from "$script_dir/.." nixpkgs#python3 -- -I -B "$script_dir/gpu-kfd-snapshot.py" "$1"
+  fi
+}
 
-  unset NIX_GPU_NVIDIA_DRIVER_VERSION NIX_GPU_ROCM_TARGETS
+gpu_snapshot_sysfs() {
+  local root=$1 version='' targets
+  local topology="$root/class/kfd/kfd/topology"
+  local version_pattern='^[0-9]{3}\.[0-9]{2,3}(\.[0-9]{2,3})?$'
+
+  unset NIX_GPU_NVIDIA_DRIVER_VERSION NIX_GPU_ROCM_TARGETS NIX_GPU_SYSFS_SNAPSHOT
 
   if { IFS= read -r version || [[ -n $version ]]; } 2>/dev/null < "$root/module/nvidia/version"; then
     if [[ $version =~ $version_pattern ]]; then
@@ -14,40 +23,10 @@ gpu_snapshot_sysfs() {
     fi
   fi
 
-  for node in "$root"/class/kfd/kfd/topology/nodes/*; do
-    [[ -d $node ]] || continue
-    gpu_id=
-    if ! { IFS= read -r gpu_id || [[ -n $gpu_id ]]; } 2>/dev/null < "$node/gpu_id"; then
-      continue
-    fi
-    [[ $gpu_id =~ ^[0-9]+$ ]] || continue
-    [[ $gpu_id =~ ^0+$ ]] && continue
-
-    encoded=
-    if ! {
-      while IFS=$' \t' read -r key value extra || [[ -n $key ]]; do
-        if [[ $key == gfx_target_version ]]; then
-          [[ -z $extra ]] && encoded=$value
-          break
-        fi
-      done
-    } 2>/dev/null < "$node/properties"; then
-      continue
-    fi
-
-    [[ $encoded =~ $integer_pattern ]] || continue
-    encoded=$((10#$encoded))
-    major=$((encoded / 10000))
-    minor=$((encoded / 100 % 100))
-    stepping=$((encoded % 100))
-    ((major > 0 && minor < 16 && stepping < 16)) || continue
-    printf -v target 'gfx%d%x%x' "$major" "$minor" "$stepping"
-    case ",$targets," in
-      *",$target,"*) ;;
-      *) targets=${targets:+$targets,}$target ;;
-    esac
-  done
-
+  [[ -d $topology/nodes ]] || return 0
+  if targets=$(gpu_read_kfd_snapshot "$topology"); then
+    export NIX_GPU_SYSFS_SNAPSHOT=1
+  fi
   if [[ -n $targets ]]; then
     export NIX_GPU_ROCM_TARGETS=$targets
   fi

@@ -63,10 +63,15 @@ edit, start with `make decrypt`, then run `make encrypt` before `make clean`.
 `make decrypt-private` is for inspection only: it does not produce the credentials
 JSON that `make encrypt` also needs.
 
-For raw evaluation, run `make decrypt-private` from the checkout root and set
-`NIX_PRIVATE_CONFIG_FILE="$PWD/secrets/private.dec.json"` on the `nix` command
-with `--impure`. Without an override, the loader reads
-`$HOME/.nix/secrets/private.dec.json`.
+For raw evaluation, run `make decrypt-private` from the checkout root. Prefix
+`nix ... --impure` with `./scripts/gpu-env.sh` to capture the host GPU state, and
+set `NIX_PRIVATE_CONFIG_FILE="$PWD/secrets/private.dec.json"` if needed. Without
+an override, the loader reads `$HOME/.nix/secrets/private.dec.json`.
+
+For AMD KFD capture, the wrapper uses a working `python3` on `PATH` or the Python
+from the flake's Nixpkgs input. Retry after the topology stabilizes if the capture
+is rejected. The kernel does not provide an atomic sysfs snapshot; don't attach
+or detach GPUs during capture.
 
 If you already edited `secrets/private.dec.json` after `make decrypt-private`,
 leave it in place and run `make edit-private`. In the SOPS editor, use the local
