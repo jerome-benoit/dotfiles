@@ -216,7 +216,8 @@ let
     passthru = { inherit makeArgs; };
 
     nativeBuildInputs = build.extraNativeBuildInputs;
-    nativeCheckInputs = [ pkgs.buildPackages.python3Minimal ];
+    # Engine checks need Python's zlib extension, which python3Minimal omits.
+    nativeCheckInputs = [ pkgs.buildPackages.python3 ];
     buildInputs = build.extraBuildInputs;
     postFixup = lib.optionalString (build.rpathExtra != "") ''
       find "$out/lib/colibri" -type f -perm -111 -exec patchelf --add-rpath ${build.rpathExtra} {} +
