@@ -5238,7 +5238,7 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
                  json!({}),
                  Duration::from_millis(20),
 diff --git a/src/plugin/install.rs b/src/plugin/install.rs
-index 2dd9baab9fe180ee774c87f295ea5427fef40ec4..90751b5256cbad852ffdf211c3a2ba85032c26d4 100644
+index 2dd9baab9..a717b18b4 100644
 --- a/src/plugin/install.rs
 +++ b/src/plugin/install.rs
 @@ -11,33 +11,28 @@ use aoe_plugin_api::agent_integration::{AcpDeclaration, AcpEnv, AgentIntegration
@@ -6225,12 +6225,12 @@ index 2dd9baab9fe180ee774c87f295ea5427fef40ec4..90751b5256cbad852ffdf211c3a2ba85
 +        };
 +        let load_for_panes = load.clone();
 +        with_test_registry(load_for_panes, || {
-+            let (manual, started, _) = open(id, "board", None, false, false).unwrap();
-+            let _manual = TmuxTestSession::from_name(&manual);
-+            assert!(started);
++            let manual = open(id, "board", None, false, false).unwrap();
++            let _manual = TmuxTestSession::from_name(&manual.tmux_session);
++            assert!(manual.created);
 +            wait_for(&manual_marker);
-+            let manual_pane = open(id, "board", None, false, true).unwrap().2.unwrap();
-+            let (other, _, _) = open(other_id, "board", None, false, false).unwrap();
++            let manual_pane = open(id, "board", None, false, true).unwrap().input_pane.unwrap();
++            let other = open(other_id, "board", None, false, false).unwrap().tmux_session;
 +            let _other = TmuxTestSession::from_name(&other);
 +
 +            let mut fallback = None;
@@ -6250,23 +6250,23 @@ index 2dd9baab9fe180ee774c87f295ea5427fef40ec4..90751b5256cbad852ffdf211c3a2ba85
 +                mark_views(&registry, &mut pages);
 +                assert_eq!(pages[0].tmux_session, None);
 +
-+                let (name, started, _) = open(id, "board", None, false, false).unwrap();
-+                fallback = Some(TmuxTestSession::from_name(&name));
-+                assert!(started);
++                let opened = open(id, "board", None, false, false).unwrap();
++                fallback = Some(TmuxTestSession::from_name(&opened.tmux_session));
++                assert!(opened.created);
 +                wait_for(&nix_marker);
 +                mark_views(&registry, &mut pages);
-+                assert_eq!(pages[0].tmux_session.as_deref(), Some(name.as_str()));
++                assert_eq!(pages[0].tmux_session.as_deref(), Some(opened.tmux_session.as_str()));
 +                registry
 +            };
 +            uninstall_with_catalog(id, || plan, Some(plan), None, reload).unwrap();
 +
-+            assert_eq!(probe_pane(&manual), PaneProbe::Missing);
++            assert_eq!(probe_pane(&manual.tmux_session), PaneProbe::Missing);
 +            assert_eq!(probe_pane(&other), PaneProbe::Alive);
 +            let fallback = fallback.unwrap();
-+            let (name, started, pane) = open(id, "board", None, false, true).unwrap();
-+            assert_eq!(name, fallback.name());
-+            assert!(!started);
-+            assert_ne!(pane.unwrap(), manual_pane);
++            let opened = open(id, "board", None, false, true).unwrap();
++            assert_eq!(opened.tmux_session, fallback.name());
++            assert!(!opened.created);
++            assert_ne!(opened.input_pane.unwrap(), manual_pane);
 +        });
 +    }
 +
@@ -9965,7 +9965,7 @@ index b84995cfafc849029758f52512194370eb5503b5..5e368c8a51118e8da5590d536db92a43
          ),
          (
 diff --git a/src/server/api/plugins.rs b/src/server/api/plugins.rs
-index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..8b0842812818032b9b4b23c4714ade483d62e32c 100644
+index a83be8d17..2979db911 100644
 --- a/src/server/api/plugins.rs
 +++ b/src/server/api/plugins.rs
 @@ -87,12 +87,14 @@ fn source_gate(source: &str, dev: bool, principal: Option<&Principal>) -> Result
@@ -10620,6 +10620,18 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..8b0842812818032b9b4b23c4714ade48
          let limit = std::time::Duration::from_secs(30);
          let ready = host.request_worker(worker, "ready", json!({}), limit).await;
          ready.unwrap();
+@@ -2802,9 +3010,9 @@ mod tests {
+         assert_eq!(std::fs::read_to_string(sent.path()).unwrap(), "");
+ 
+         // Until the old worker is replaced, nobody can answer for the new version.
+-        let registry = plugin::reload_registry();
++        plugin::reload_registry();
+         assert_eq!(named().await, None);
+-        host.restart_worker("acme.notes", &registry).await;
++        host.restart_worker("acme.notes").await;
+         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+         let new = loop {
+             let name = named().await;
 @@ -2855,6 +3063,128 @@ mod tests {
          assert!(matches!(status, PluginJobStatus::Succeeded), "{status:?}");
      }
@@ -12738,7 +12750,7 @@ index f631e1f92592e61470ce887c02968bd249a7fa71..2aaba7b526e5c720cc409b51450e7869
      manifest: Manifest,
      adapter: &'static Adapter,
 diff --git a/src/tmux/mod.rs b/src/tmux/mod.rs
-index 5ac263d0bee014e64c2c86efb519480b03afe5c5..b1678512ac92c3956a07145bad34fdf11d3b7582 100644
+index 5ac263d0b..32e31cfe6 100644
 --- a/src/tmux/mod.rs
 +++ b/src/tmux/mod.rs
 @@ -79,12 +79,12 @@ pub mod test_support {
@@ -12813,7 +12825,7 @@ index 5ac263d0bee014e64c2c86efb519480b03afe5c5..b1678512ac92c3956a07145bad34fdf1
  }
  
  /// Which socket namespace this binary belongs to.
-@@ -249,20 +256,23 @@ fn tmux_client_cwd() -> Option<PathBuf> {
+@@ -249,11 +256,13 @@ fn tmux_client_cwd() -> Option<PathBuf> {
  /// `Command::new("tmux")` would fall back to the default socket and split state
  /// across two servers.
  pub fn tmux_command() -> Command {
@@ -12821,31 +12833,17 @@ index 5ac263d0bee014e64c2c86efb519480b03afe5c5..b1678512ac92c3956a07145bad34fdf1
 -        Some(TmuxSocket::Path(path)) => tmux_client_command(Some(("-S", path.as_os_str()))),
 -        Some(TmuxSocket::Name(name)) => tmux_client_command(Some(("-L", name.as_ref()))),
 -        None => tmux_client_command(None),
-+    let mut cmd = new_tmux_command();
 +    #[cfg(unix)]
 +    if let Some(route) = freebuf_capture_route() {
++        let mut cmd = tmux_client_command(None);
 +        route.apply(&mut cmd);
 +        return cmd;
      }
-+    if let Some(socket) = tmux_socket() {
-+        let (flag, target) = socket.args();
-+        cmd.arg(flag).arg(target);
-+    }
-+    cmd
++    tmux_client_command(tmux_socket().map(TmuxSocket::args))
  }
  
--fn tmux_client_command(socket: Option<(&str, &std::ffi::OsStr)>) -> Command {
-+fn new_tmux_command() -> Command {
-     #[cfg(any(test, debug_assertions))]
-     fork_probe::record();
-     let mut cmd = Command::new("tmux");
--    if let Some((flag, value)) = socket {
--        cmd.arg(flag).arg(value);
--    }
-     if let Some(cwd) = tmux_client_cwd() {
-         cmd.current_dir(cwd);
-     }
-@@ -279,6 +289,183 @@ fn tmux_client_command(socket: Option<(&str, &std::ffi::OsStr)>) -> Command {
+ fn tmux_client_command(socket: Option<(&str, &std::ffi::OsStr)>) -> Command {
+@@ -279,6 +288,183 @@ fn tmux_client_command(socket: Option<(&str, &std::ffi::OsStr)>) -> Command {
      cmd
  }
  
@@ -13010,7 +13008,7 @@ index 5ac263d0bee014e64c2c86efb519480b03afe5c5..b1678512ac92c3956a07145bad34fdf1
 +        subcommand == "list-sessions" || subcommand == "send-keys",
 +        "unsupported FreeBuf tmux command"
 +    );
-+    let mut cmd = new_tmux_command();
++    let mut cmd = tmux_client_command(None);
 +    route.apply(&mut cmd);
 +    cmd.arg(subcommand).args(args);
 +    Ok(cmd)
@@ -13029,7 +13027,7 @@ index 5ac263d0bee014e64c2c86efb519480b03afe5c5..b1678512ac92c3956a07145bad34fdf1
  /// Like [`tmux_command`], but pins `LC_MESSAGES=C` so tmux's connection-failure
  /// messages on stderr stay stable English for callers that match them. tmux's
  /// `client.c` prints `error connecting to <socket> (strerror(errno))` for a
-@@ -5545,6 +5732,145 @@ pub(crate) mod tests {
+@@ -5545,6 +5731,145 @@ pub(crate) mod tests {
          );
      }
  
@@ -13139,7 +13137,7 @@ index 5ac263d0bee014e64c2c86efb519480b03afe5c5..b1678512ac92c3956a07145bad34fdf1
 +
 +            let capture_args = ["session", "capture", session].map(OsString::from);
 +            let capture = capture_route(&route, capture_args.into_iter()).unwrap();
-+            let mut capture_cmd = new_tmux_command();
++            let mut capture_cmd = tmux_client_command(None);
 +            capture.apply(&mut capture_cmd);
 +            capture_cmd
 +                .current_dir(&worker_dir)

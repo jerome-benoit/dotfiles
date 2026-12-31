@@ -193,6 +193,8 @@ let
             session_events_reach_only_the_published_copy_after_nix_fallback \
             same_manifest_update_is_reconciled_once \
             plugin::page_terminal::tests::a_view_runs_only_for_an_approved_plugin_and_ends_with_it \
+            a_plugin_gets_a_link_only_once_its_view_is_open \
+            an_updated_plugin_gets_no_link_of_before_and_its_new_worker_another_name \
             installed_selection_follows_nix_fallback_then_clamps_when_id_disappears \
             committed_disable_recovers_crashed_worker_during_another_restart \
             legacy_dev_install_unlinks_only_a_corroborated_entry \

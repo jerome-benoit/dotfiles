@@ -163,7 +163,7 @@ index f7b5ed2..9941206 100644
  
  def _request():
 diff --git a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py b/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
-index f70d20c..bfe1caa 100644
+index f70d20caf..261dddc48 100644
 --- a/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
 +++ b/tests/agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py
 @@ -11,6 +11,7 @@ import json
@@ -258,7 +258,7 @@ index f70d20c..bfe1caa 100644
  
      assert reply.usage.cache_read_input_tokens == 5000
      before, after = sent
-@@ -127,6 +179,699 @@ def test_keepalive_after_a_pool_row_renewal_sends_the_renewed_token_and_the_same
+@@ -127,6 +179,700 @@ def test_keepalive_after_a_pool_row_renewal_sends_the_renewed_token_and_the_same
      assert agent._anthropic_api_key == run.billing["api_key"] == RENEWED and run.client is agent._anthropic_client
  
  
@@ -758,7 +758,8 @@ index f70d20c..bfe1caa 100644
 +            relay_runtime.SESSION_COORDINATOR.release_conversation(lease)
 +            relay_runtime._reset_for_tests()
 +
-+    manager = SimpleNamespace(_middleware={"llm_execution": [authorize]})
++    manager = plugins.PluginManager()
++    manager._middleware["llm_execution"] = [authorize]
 +    monkeypatch.setattr(plugins, "_delivery_manager", lambda: manager)
 +    monkeypatch.setattr(turn_api_call, "_should_stream", lambda _: dispatch != "buffered")
 +    monkeypatch.setattr(agent, "_has_pending_redirect", lambda: False)
@@ -958,7 +959,7 @@ index f70d20c..bfe1caa 100644
  @pytest.mark.parametrize("renewed_works", [True, False])
  def test_a_401_gets_the_loops_one_refresh_and_exactly_one_resend(wire, monkeypatch, renewed_works):
      """A token revoked before its local expiry: the pre-request step finds nothing newer, the 401 gets the
-@@ -141,11 +886,11 @@ def test_a_401_gets_the_loops_one_refresh_and_exactly_one_resend(wire, monkeypat
+@@ -141,11 +887,11 @@ def test_a_401_gets_the_loops_one_refresh_and_exactly_one_resend(wire, monkeypat
      agent = _agent()
      warmer, run = _armed(agent)
  
@@ -973,7 +974,7 @@ index f70d20c..bfe1caa 100644
      assert [r.headers["Authorization"] for r in sent] == [f"Bearer {ARMED}", f"Bearer {RENEWED}"]
      assert refreshed == [ARMED] and sent[0].content == sent[1].content
      assert agent._anthropic_api_key == RENEWED
-@@ -174,12 +919,13 @@ def test_a_late_401_never_renews_or_resends_past_the_turn(wire, monkeypatch, mea
+@@ -174,12 +920,13 @@ def test_a_late_401_never_renews_or_resends_past_the_turn(wire, monkeypatch, mea
          agent._anthropic_client = anthropic_adapter.build_anthropic_client(RENEWED, _BASE)
      sent.on_send = turn_acts
  
@@ -990,7 +991,7 @@ index f70d20c..bfe1caa 100644
          assert len(sent) == 1
  
  
-@@ -209,14 +955,14 @@ def test_a_pool_row_revoked_before_expiry_is_renewed_and_never_rotated(wire, bou
+@@ -209,14 +956,14 @@ def test_a_pool_row_revoked_before_expiry_is_renewed_and_never_rotated(wire, bou
      monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_oauth_pure", post)
      agent = _agent(pool=load_pool("anthropic"))
      warmer, run = _armed(agent)
@@ -1008,7 +1009,7 @@ index f70d20c..bfe1caa 100644
          assert len(sent) == 1 and agent._anthropic_api_key == ARMED
      assert posts == ["fake-refresh"] and agent._credential_pool_entry_id == "bound"
  
-@@ -235,6 +981,5 @@ def test_a_relayed_connect_failure_401_is_not_a_rejected_key(monkeypatch):
+@@ -235,6 +982,5 @@ def test_a_relayed_connect_failure_401_is_not_a_rejected_key(monkeypatch):
      agent = _agent()
      warmer, run = _armed(agent)
  

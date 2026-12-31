@@ -1,9 +1,9 @@
 # base: NousResearch/hermes-agent 1d9b2d23e73d62144fd0242435a1d01eabaa5c7e
 # prerequisites: none
-# intent: preserve whole conversations and retained attachments, report committed batches across interruption, and retry incomplete cleanup.
-# upstream: https://github.com/NousResearch/hermes-agent/pull/167936 proposes reporting incomplete pruning; https://github.com/NousResearch/hermes-agent/commit/a52207f55327722bed3d8465ae25164494693035 separates shared encodes from attachments. https://github.com/NousResearch/hermes-agent/pull/178533 centralizes filesystem-safe transcript names; keep hashed request dumps and verified cleanup of readable dumps from both layouts.
+# intent: preserve whole conversations and retained attachments and ambiguous historical transcripts, report committed batches across interruption, and retry incomplete cleanup.
+# upstream: https://github.com/NousResearch/hermes-agent/pull/167936 proposes reporting incomplete pruning; https://github.com/NousResearch/hermes-agent/commit/a52207f55327722bed3d8465ae25164494693035 separates shared encodes from attachments. https://github.com/NousResearch/hermes-agent/pull/178533 centralizes filesystem-safe transcript names; keep hashed request dumps, verified cleanup of readable dumps, and a separate namespace for generated rescues.
 # issues: https://github.com/NousResearch/hermes-agent/issues/165053 (transcript cleanup); https://github.com/NousResearch/hermes-agent/issues/167631 (incomplete status); https://github.com/NousResearch/hermes-agent/issues/175989 (legacy encode collision).
-# removal: once upstream preserves whole conversations on all prune paths; retries incomplete deletion, transcript cleanup, and retired-media collection without unrelated maintenance; and safely migrates legacy encodes to separate storage while protecting active publication stages from sweeps.
+# removal: once upstream preserves whole conversations on all prune paths; retries incomplete deletion, ownership-safe transcript cleanup, and retired-media collection without unrelated maintenance; and safely migrates legacy encodes to separate storage while protecting active publication stages from sweeps.
 diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
 index dcd961e..4fe95ab 100644
 --- a/agent/agent_runtime_helpers.py
@@ -839,10 +839,16 @@ index b6190cb..0b53eb1 100644
          elif denied_dir is not None and stuck.tracking_supported():
              # A dir this user may not list (root-owned 0700) fails every idle scan: kept
 diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
-index 76fa104..c5d8578 100644
+index 76fa104f3..e065fac25 100644
 --- a/persistence/core/artifacts.py
 +++ b/persistence/core/artifacts.py
-@@ -7,29 +7,64 @@ Layout includes ``<id>.json`` and ``<id>.jsonl`` (the transcript pair), ``sessio
+@@ -2,34 +2,73 @@
+ 
+ The transcript files of the sessions a destructive verb removes are unlinked after the deleting transaction commits. ``RoutingRepository.prune_never_active`` takes them as an explicit ``artifacts`` argument carrying the directory and the layout, never as a filesystem location the backend resolves on its own: profile scope (root AGENTS.md, never hardcode the home) is the caller's to bind. The other destructive verbs take no artifacts argument; they return the removed ids, and the caller removes the files after the commit (``session_retention.after_sessions_removed``).
+ 
+-Layout includes ``<id>.json`` and ``<id>.jsonl`` (the transcript pair), ``session_<id>.json`` (the snapshot), and every ``request_dump_<id>_*.json`` (gateway request dumps), with the id matched literally. Removal is best-effort by design: a missing file is nothing, an ``OSError`` is swallowed, and the store transition has already committed, so a filesystem hiccup never fails or rolls back a delete. Removal covers exactly the ids the transition removed (a cascaded delegate child's files go with it; a refused or unknown target's files stay).
++The layout includes literal transcripts and snapshots, generated rescues under ``.rescued-v2``, and request dumps. Cleanup runs after the store commits and preserves historical files with unverified ownership.
+ """
  
  from __future__ import annotations
  
@@ -857,7 +863,10 @@ index 76fa104..c5d8578 100644
  from pathlib import Path
  from typing import Iterable, Tuple
  
-+from session_rules.session_files import safe_session_filename_component, session_file_stem
++from hermes_dir_acl import is_reparse_point
++from session_rules.session_files import (
++    is_session_filename_component, rescue_transcript_path, safe_session_filename_component, session_file_stem,
++)
 +
  from .identity import SessionId
  
@@ -872,6 +881,7 @@ index 76fa104..c5d8578 100644
 +_DUMP_TIMESTAMP = re.compile(r"(.+)_[0-9]{8}_[0-9]{6}_[0-9]{6}")
 +_DUMP_SEQUENCE = re.compile(r"(.+)_[0-9]+")
 +_DUMP_ID_PREFIX = "v2."
++_LEGACY_GENERATED_END = re.compile(r"~[0-9a-f]{12}\Z", re.IGNORECASE)
 +logger = logging.getLogger(__name__)
  
  
@@ -915,19 +925,28 @@ index 76fa104..c5d8578 100644
  
  
  @dataclass(frozen=True, slots=True)
-@@ -39,30 +74,110 @@ class SessionArtifacts:
+@@ -38,31 +77,129 @@ class SessionArtifacts:
+ 
      transcript_dir: Path
  
-     def _fixed_paths(self, sid: str) -> list[Path]:
+-    def _fixed_paths(self, sid: str) -> list[Path]:
 -        return [self.transcript_dir / f"{sid}{suffix}" for suffix in TRANSCRIPT_SUFFIXES] + [
 -            self.transcript_dir / f"session_{sid}.json"]
-+        # Keep the writer's names distinct from an ID that looks like a generated name.
-+        paths = []
-+        for stem in dict.fromkeys((session_file_stem(sid), safe_session_filename_component(sid))):
-+            if "\0" not in stem:
-+                paths.extend(self.transcript_dir / f"{stem}{suffix}" for suffix in TRANSCRIPT_SUFFIXES)
-+                paths.append(self.transcript_dir / f"session_{stem}.json")
-+        return paths
++    def _transcript_paths(self, sid: str) -> Iterable[tuple[Path, bool]]:
++        """Yield paths and whether the filename establishes ownership."""
++        directory = self.transcript_dir
++        rescue = rescue_transcript_path(directory, sid)
++        yield rescue, True
++        generated = rescue.parent != directory
++        if not generated or is_session_filename_component(f"{sid}.jsonl"):
++            yield directory / f"{sid}.json", True
++            yield directory / f"session_{sid}.json", True
++            if generated:
++                yield directory / f"{sid}.jsonl", not _LEGACY_GENERATED_END.search(sid)
++        if generated:
++            stem = session_file_stem(sid)
++            # The old rescue filename could also be another session's literal ID.
++            yield directory / f"{stem}.jsonl", False
  
 -    def _request_dumps(self, ids: frozenset[str]) -> list[Path]:
 -        """Existing request dumps of any id in *ids*, from ONE directory listing: a bulk prune of
@@ -990,35 +1009,46 @@ index 76fa104..c5d8578 100644
 +                yield path, owner
  
      def paths_for(self, session_id: SessionId) -> tuple[Path, ...]:
-         """Existing request dumps plus the three transcript and snapshot paths whether or not they exist."""
+-        """Existing request dumps plus the three transcript and snapshot paths whether or not they exist."""
++        """Owned transcript and snapshot paths plus existing request dumps."""
          sid = str(session_id)
 -        return tuple(self._fixed_paths(sid) + self._request_dumps(frozenset((sid,))))
-+        return tuple(self._fixed_paths(sid) + sorted(path for path, _ in self._request_dumps(frozenset((sid,)))))
++        return (*(path for path, owned in self._transcript_paths(sid) if owned),
++                *sorted(path for path, _ in self._request_dumps(frozenset((sid,)))))
  
      def remove_for(self, session_ids: Iterable[SessionId]) -> None:
 -        """Unlink every artifact of every id, best-effort: missing files and ``OSError`` are ignored."""
 +        """Unlink matching artifacts, best-effort."""
-         ids = frozenset(str(sid) for sid in session_ids)
-         if not ids:
-             return
--        for path in [p for sid in sorted(ids) for p in self._fixed_paths(sid)] + self._request_dumps(ids):
-+        for path in [p for sid in sorted(ids) for p in self._fixed_paths(sid)] + sorted(
-+            path for path, _ in self._request_dumps(ids)
-+        ):
-             try:
-                 path.unlink(missing_ok=True)
-             except OSError:
-                 pass
++        self.remove_for_retry(tuple(session_ids))
 +
 +    def remove_for_retry(self, session_ids: tuple[SessionId, ...]) -> tuple[SessionId, ...]:
 +        """Attempt all removals; return only IDs with no artifacts left to retry."""
-+        ids = frozenset(str(sid) for sid in session_ids)
++        if not session_ids:
++            return ()
+         ids = frozenset(str(sid) for sid in session_ids)
+-        if not ids:
+-            return
+-        for path in [p for sid in sorted(ids) for p in self._fixed_paths(sid)] + self._request_dumps(ids):
 +        failed: set[str] = set()
 +        name_max: int | None = None
++        ambiguous = False
 +        for sid in ids:
-+            for path in self._fixed_paths(sid):
++            for path, owned in self._transcript_paths(sid):
 +                try:
++                    if not owned:
++                        path.lstat()
++                        failed.add(sid)
++                        ambiguous = True
++                        continue
++                    if (parent := path.parent) != self.transcript_dir:
++                        # Do not follow a generated directory redirected to another profile.
++                        parent.lstat()
++                        if is_reparse_point(parent):
++                            failed.add(sid)
++                            continue
 +                    path.unlink(missing_ok=True)
++                except FileNotFoundError:
++                    continue
 +                except OSError as exc:
 +                    if exc.errno == errno.ENAMETOOLONG:
 +                        if name_max is None:
@@ -1030,10 +1060,14 @@ index 76fa104..c5d8578 100644
 +                        if name_max > 0 and len(os.fsencode(path.name)) > name_max:
 +                            continue
 +                    failed.add(sid)
++        if ambiguous:
++            logger.warning("Kept legacy rescued transcript with unverified session ownership; "
++                           "inspect the transcript directory before retrying cleanup")
 +        for path, owner in self._request_dumps(ids, failed):
-+            try:
-+                path.unlink(missing_ok=True)
-+            except OSError:
+             try:
+                 path.unlink(missing_ok=True)
+             except OSError:
+-                pass
 +                failed.add(owner)
 +        return tuple(sid for sid in session_ids if sid not in failed)
 diff --git a/persistence/core/context.py b/persistence/core/context.py
@@ -1595,6 +1629,36 @@ index 5d6696c..eeec0ec 100644
          return tuple(SessionId(sid) for sid in removed_ids)
  
      def sweep_orphaned_sessions(
+diff --git a/session_rescue.py b/session_rescue.py
+index 45e926e33..6d20a06ce 100644
+--- a/session_rescue.py
++++ b/session_rescue.py
+@@ -4,18 +4,19 @@ import json
+ from pathlib import Path
+ from typing import Optional
+ 
+-from hermes_dir_acl import make_user_dir
+-from session_rules.session_files import session_file_stem
++from hermes_dir_acl import ReparsePointRefused, is_reparse_point, make_user_dir
++from session_rules.session_files import rescue_transcript_path
+ 
+ 
+ def divert_session_transcript_jsonl(session_id: str, messages, *, sessions_dir: Path) -> Optional[Path]:
+-    """Append pending messages to ``<sessions_dir>/<id>.jsonl`` (``session_file_stem``; state.db was replaced under a
+-    live process). Returns the path, or None if nothing to write."""
++    """Append pending messages when state.db was replaced; return the JSONL file written."""
+     sid = str(session_id or "").strip()
+     if not sid or not messages:
+         return None
+-    make_user_dir(sessions_dir, parents=True, exist_ok=True)
+-    path = sessions_dir / f"{session_file_stem(sid)}.jsonl"
++    path = rescue_transcript_path(sessions_dir, sid)
++    make_user_dir(path.parent, parents=True, exist_ok=True)
++    if path.parent != sessions_dir and is_reparse_point(path.parent):
++        raise ReparsePointRefused("generated transcript directory is not a local directory")
+     with path.open("a", encoding="utf-8") as handle:
+         for msg in messages:
+             if msg is not None:
 diff --git a/session_retention.py b/session_retention.py
 index bafc07f..38d6b64 100644
 --- a/session_retention.py
@@ -1934,6 +1998,47 @@ index bafc07f..38d6b64 100644
          if closed or pruned > 0 or reaped_count > 0:
              logger.info("state.db auto-maintenance: closed %d stale open session(s), "
                          "pruned %d session(s) inactive for %d days%s",
+diff --git a/session_rules/session_files.py b/session_rules/session_files.py
+index ec07049da..5b1fc0611 100644
+--- a/session_rules/session_files.py
++++ b/session_rules/session_files.py
+@@ -1,6 +1,6 @@
+ """File names derived from a session id.
+ 
+-A session id is an opaque key: an imported export or an older release may hold one shaped like a path (``../x``, ``/x``, ``a/b``). Request dumps, rescued transcripts and the Markdown, QMD and trace exports take their names from here, so they stay directly in the folder the caller chose.
++A session id is an opaque key: an imported export or an older release may hold one shaped like a path (``../x``, ``/x``, ``a/b``). Artifacts named here stay inside the folder the caller chose.
+ 
+ An id that cannot be used as it is gets a generated name ending in ``~`` and a hash. An id that holds ``~`` and a hash anywhere is never used as it is, so a generated name cannot be another session's id.
+ """
+@@ -30,9 +30,23 @@ def safe_session_filename_component(session_id: str) -> str:
+     return raw if re.fullmatch(r"[\w-]{1,96}", raw) else _generated_name(raw)
+ 
+ 
++def is_session_filename_component(name: str) -> bool:
++    """Whether a filename is a single usable component, not a path or a Windows stream."""
++    return "\0" not in name and Path(name).name == name and not (os.name == "nt" and ":" in name)
++
++
++def _use_raw_stem(session_id: str) -> bool:
++    return is_session_filename_component(f"{session_id}.json") and not _GENERATED.search(session_id)
++
++
+ def session_file_stem(session_id: str) -> str:
+-    """*session_id* itself while it is a single path component on this host (existing file names stay as they
+-    are), else a generated name. On Windows ``a:b`` names a stream of a file ``a``."""
+-    name = f"{session_id}.json"
+-    plain = Path(name).name == name and not (os.name == "nt" and ":" in name) and not _GENERATED.search(session_id)
+-    return session_id if plain else _generated_name(session_id)
++    """Use the literal ID when possible, else a generated name."""
++    return session_id if _use_raw_stem(session_id) else _generated_name(session_id)
++
++
++def rescue_transcript_path(sessions_dir: Path, session_id: str) -> Path:
++    """Keep generated rescues separate from historical literal and generated JSONL names."""
++    if _use_raw_stem(session_id):
++        return sessions_dir / f"{session_id}.jsonl"
++    digest = hashlib.sha256(session_id.encode("utf-8", errors="surrogatepass")).hexdigest()
++    return sessions_dir / ".rescued-v2" / f"{digest}.ndjson"
 diff --git a/tools/results.py b/tools/results.py
 index 6963e7d..8947dc3 100644
 --- a/tools/results.py

@@ -254,6 +254,19 @@ pkgs.runCommand "check-hermes-agent"
     assert files("persistence.core").joinpath("io_guard_allowlist.txt").is_file(), \
         "The installed wheel lost the storage I/O guard allowlist"
     PY
+    ${configuration.config.services.hermes-agent.package.hermesVenv}/bin/python -I -B - <<'PY'
+    from speech.transcription.languages import language_code
+
+    for tag, expected in {
+        "zh-Hans-HK": "zh-Hans",
+        "zh-HK": "zh-Hant",
+        "uz_Cyrl_UZ.UTF-8": "uz-Cyrl",
+        "ja-Kana-JP": "ja-Kana",
+        "uz-Latin-Russian": "uz-Latin-Russian",
+    }.items():
+        actual = language_code(tag)
+        assert actual == expected, (tag, actual, expected)
+    PY
     # Run selected upstream regressions, one fresh installed process per selector.
     # Copy fixtures and the contract renderer, never the source Python package.
     # Upstream child probes add their test root to PYTHONPATH.
@@ -372,6 +385,7 @@ pkgs.runCommand "check-hermes-agent"
         ],
         "speech/test_tinyasr.py": [
             "test_an_update_moves_only_the_old_default",
+            "test_language_tags_map_to_a_model",
             "test_using_only_what_is_installed_never_installs_ffmpeg",
         ],
         "hermes_cli/test_sessions_removed_cost_filters.py": [
@@ -415,10 +429,16 @@ pkgs.runCommand "check-hermes-agent"
             "test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name",
             "test_an_encode_v1_1_1_left_beside_a_clip_goes_with_it_and_blocks_no_attachment",
         ],
+        "neutral/test_neutral_helpers.py": [
+            "test_a_rescued_transcript_appends_under_the_callers_directory",
+            "test_a_rescued_transcript_of_a_path_shaped_id_stays_in_the_directory",
+        ],
         "test_session_retention.py": [
             "test_removal_finds_the_request_dump_of_an_id_with_other_characters",
             "test_removing_a_session_keeps_the_files_of_one_with_a_similar_id",
             "test_removing_a_padded_id_keeps_the_files_of_the_bare_id",
+            "test_prune_preserves_ambiguous_rescue_from_older_writer",
+            "test_prune_retries_generated_rescue_after_unlink_failure",
             "test_removing_many_sessions_lists_the_transcript_directory_once",
             "test_retry_acknowledges_impossible_legacy_snapshot",
             "test_retry_keeps_receipt_when_name_error_does_not_prove_an_impossible_leaf",
