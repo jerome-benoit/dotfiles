@@ -432,6 +432,7 @@ pkgs.runCommand "check-hermes-agent"
         "neutral/test_neutral_helpers.py": [
             "test_a_rescued_transcript_appends_under_the_callers_directory",
             "test_a_rescued_transcript_of_a_path_shaped_id_stays_in_the_directory",
+            "test_rescue_keeps_private_transcript_when_identity_write_fails",
             "test_an_existing_rescue_without_identity_is_not_attributed_retroactively",
         ],
         "agent/test_flush_diverts_on_corrupt_state_db.py": [
@@ -448,6 +449,14 @@ pkgs.runCommand "check-hermes-agent"
         ],
         "hermes_cli/test_library_items_cache.py": [
             "test_a_library_put_across_prune_cannot_leave_a_retired_entry",
+            "test_a_library_put_across_delete_is_cleaned_up_without_blocking",
+        ],
+        "hermes_cli/test_sessions_delete.py": [
+            "test_sessions_delete_accepts_unique_id_prefix",
+        ],
+        "hermes_cli/test_sessions_prune_via_owner.py": [
+            "test_prune_cli_distinguishes_manual_review_and_selection_from_cleanup_only",
+            "test_prune_cli_rejects_cleanup_only_with_selection",
         ],
         "hermes_cli/test_web_server.py": [
             "test_prune_http_keeps_manual_status_and_cleanup_never_reselects",
@@ -547,6 +556,7 @@ pkgs.runCommand "check-hermes-agent"
             "agent/test_image_replay.py",
             "agent/test_session_reset_fix.py",
             "contracts/_scopes.py",
+            "contracts/_reference/conversation/sessions_delete.py",
             "contracts/_reference/housekeeping/maintenance.py",
             "contracts/housekeeping/test_session_retention.py",
             "contracts/test_seam_verbs.py",

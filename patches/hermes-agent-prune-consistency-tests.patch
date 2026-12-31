@@ -242,8 +242,21 @@ index 71503aee..86f1d3e3 100644
 +            assert f"Rescued pending session transcript to {jsonl}" in caplog.text
      finally:
          db.close()
+diff --git c/tests/contracts/_reference/conversation/sessions_delete.py w/tests/contracts/_reference/conversation/sessions_delete.py
+index 175df12..4e031c2 100644
+--- c/tests/contracts/_reference/conversation/sessions_delete.py
++++ w/tests/contracts/_reference/conversation/sessions_delete.py
+@@ -104,6 +104,8 @@ class SessionDeleteMixin:
+ 
+         sessions: dict[str, dict[str, Any]] = staged_scope.get("sessions", {})
+         doomed_set = set(doomed)
++        if doomed:
++            staged_scope.setdefault("prune_transcripts", {}).update((SessionId(sid), None) for sid in doomed)
+         admissions = staged_authority["admissions"]
+         meta = staged_authority["meta"]
+         _retire_spillover(meta, staged_scope, doomed)
 diff --git c/tests/contracts/_reference/housekeeping/maintenance.py w/tests/contracts/_reference/housekeeping/maintenance.py
-index 33e55414..4e5e457e 100644
+index 33e5541..9b40964 100644
 --- c/tests/contracts/_reference/housekeeping/maintenance.py
 +++ w/tests/contracts/_reference/housekeeping/maintenance.py
 @@ -12,7 +12,9 @@ import hashlib
@@ -291,7 +304,7 @@ index 33e55414..4e5e457e 100644
              messages = staged.scope.get("messages", {})
              for sid in doomed:
                  messages.get("transcripts", {}).pop(sid, None)
-@@ -386,6 +393,33 @@ class InMemoryMaintenance:
+@@ -386,6 +393,34 @@ class InMemoryMaintenance:
                      row["parent_session_id"] = None
          return PruneResult(count=len(doomed), deleted_ids=tuple(SessionId(sid) for sid in doomed))
  
@@ -306,14 +319,15 @@ index 33e55414..4e5e457e 100644
 +
 +    def drain_prune_transcripts(
 +        self, remove: Callable[[Optional[Path], tuple[SessionId, ...]], PruneCleanupBatch],
-+        *, resume_pending: bool = False,
++        *, resume_pending: bool = False, library_ids: Optional[Sequence[str]] = None,
 +    ) -> PruneCleanupState:
 +        # The reference has no deferred prompt store or expiring fences to reclaim.
 +        with authority_state(self._backend, self._scope).transaction() as staged:
 +            pending = staged.scope.get("prune_transcripts", {})
 +            by_directory: dict[Optional[Path], list[SessionId]] = {}
 +            for sid, directory in pending.items():
-+                by_directory.setdefault(directory, []).append(sid)
++                if library_ids is None or (directory is None and sid in library_ids):
++                    by_directory.setdefault(directory, []).append(sid)
 +            state = PruneCleanupState.COMPLETE
 +            for directory, ids in by_directory.items():
 +                batch = remove(directory, tuple(ids))
@@ -325,7 +339,7 @@ index 33e55414..4e5e457e 100644
      def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
          cutoff = datetime.now(UTC) - GHOST_SESSION_MIN_AGE
          sessions = self._backend.sessions
-@@ -402,7 +436,8 @@ class InMemoryMaintenance:
+@@ -402,7 +437,8 @@ class InMemoryMaintenance:
              sessions._retire_staged(staged.scope, staged.authority, ghosts, media_root)
          return tuple(SessionId(sid) for sid in ghosts)
  
@@ -335,7 +349,7 @@ index 33e55414..4e5e457e 100644
          cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
          sessions = self._backend.sessions
          transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
-@@ -425,6 +460,9 @@ class InMemoryMaintenance:
+@@ -425,6 +461,9 @@ class InMemoryMaintenance:
                  and all(sessions._ledger_idle(staged.authority, x) for x in whole)
              ]
              sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
@@ -1479,7 +1493,7 @@ index 95bf47c7..2a817bea 100644
      def test_no_file_cleanup_when_kept(self, store, tmp_path):
          sessions_dir = tmp_path / "sessions"
 diff --git c/tests/hermes_cli/test_library_items_cache.py w/tests/hermes_cli/test_library_items_cache.py
-index f8784bb2..5b345376 100644
+index f8784bb..3e7a83a 100644
 --- c/tests/hermes_cli/test_library_items_cache.py
 +++ w/tests/hermes_cli/test_library_items_cache.py
 @@ -64,6 +64,70 @@ def test_items_answer_until_the_transcript_changes(library):
@@ -1553,6 +1567,125 @@ index f8784bb2..5b345376 100644
  def test_unknown_chats_and_oversized_lists_leave_nothing_on_disk(library):
      _, client, home = library
      revision = _get(client).json()["revision"]
+@@ -78,11 +142,113 @@ def test_deleting_a_chat_removes_its_items(library):
+     from session_retention import after_sessions_removed
+ 
+     db, client, home = library
+-    assert _put(client, _get(client).json()["revision"]).status_code == 200
+-    kept = home / "cache" / "library_items"
+-    assert len(list(kept.iterdir())) == 1
+-    after_sessions_removed(db, home, ["chat"], reason="delete")
+-    assert list(kept.iterdir()) == []
++    revision = _get(client).json()["revision"]
++    assert _put(client, revision).json() == {"stored": True}
++    removed = db.sessions.delete("chat", media_root=str(home / "media"))
++    after_sessions_removed(db, home, removed, reason="delete")
++    assert library_items_cache.read_entry(home, "chat", version=3, revision=revision) is None
++
++
++@pytest.mark.parametrize("surface", ["cli", "dashboard-offline", "dashboard-owner"])
++def test_a_library_put_across_delete_is_cleaned_up_without_blocking(library, monkeypatch, capsys, surface):
++    import sys
++    from concurrent.futures import ThreadPoolExecutor
++    from threading import Event
++    from types import SimpleNamespace
++
++    from gateway.session_authority import LiveSession, SessionAuthority
++    from hermes_cli import lifecycle, main, sessions_owner, web_server
++    from hermes_cli.web_routers.sessions import manage_router
++    from persistence.sqlite.housekeeping._retirement import PRUNE_TRANSCRIPT_PREFIX
++
++    db, client, home = library
++    assert db.maintenance.import_sessions([
++        {"id": "leave-alone", "source": "cli", "started_at": 1, "ended_at": 2, "messages": []},
++    ]).ok
++    revision = _get(client).json()["revision"]
++    receipt = PRUNE_TRANSCRIPT_PREFIX + "chat"
++    sessions_dir = home / "sessions"
++    sessions_dir.mkdir(exist_ok=True)
++    snapshot = sessions_dir / "session_chat.json"
++    snapshot.write_text('{"messages":[{"content":"private chat"}]}', encoding="utf-8")
++    observed_deletions = []
++
++    def observe_hook(hook, **payload):
++        if hook == "on_session_delete":
++            observed_deletions.append((payload["session_id"], db.state_meta.get(receipt), snapshot.exists()))
++
++    monkeypatch.setattr(lifecycle, "invoke_hook", observe_hook)
++    if surface.startswith("dashboard"):
++        client.app.include_router(manage_router)
++        client.app.state.auth_required = False
++        monkeypatch.setattr(web_server, "_SESSION_TOKEN", "fixture-token")
++    if surface == "dashboard-owner":
++        authority = SessionAuthority(
++            SimpleNamespace(_draining=False), profile_id=str(home), instance_id="owner",
++            epoch=db.runtime.begin_epoch(instance_id="owner"), persistence=db)
++        authority.sessions["chat"] = LiveSession(None, "route")
++        client.app.state.session_authority = authority
++
++    def cli(*args):
++        monkeypatch.setattr(sys, "argv", ["hermes", "sessions", *args])
++        try:
++            main.main()
++        except SystemExit as exc:
++            return exc.code
++        return 0
++
++    def delete():
++        if surface == "cli":
++            assert cli("delete", "chat", "--yes") == 0
++            assert "--cleanup-only" in capsys.readouterr().out
++        else:
++            response = client.delete(
++                "/api/sessions/chat",
++                params={"request_id": "delete", "expected_revision": 0, "expected_generation": 0},
++                headers={"Authorization": "Bearer fixture-token"},
++            )
++            assert response.status_code == 200, response.text
++            assert response.json()["deleted_ids"] == ["chat"]
++
++    entered, release = Event(), Event()
++    publish = library_items_cache.atomic_json_write
++
++    def pause_publication(*args, **kwargs):
++        entered.set()
++        assert release.wait(8), "Library PUT outlived delete and the first retry"
++        return publish(*args, **kwargs)
++
++    monkeypatch.setattr(library_items_cache, "atomic_json_write", pause_publication)
++    monkeypatch.setattr(sessions_owner, "live_owner", lambda: None)
++    with ThreadPoolExecutor(max_workers=2) as jobs:
++        put = jobs.submit(_put, client, revision)
++        try:
++            assert entered.wait(5), "the legitimate Library PUT did not start publishing"
++            jobs.submit(delete).result(timeout=5)
++            assert db.sessions.get("chat") is None
++            assert db.state_meta.get(receipt) == ""
++            assert observed_deletions == [("chat", "", True)]
++            assert not snapshot.exists()
++            assert cli("prune", "--cleanup-only", "--force") == 1
++            status = capsys.readouterr().out
++            assert "retry without selecting sessions" in status
++            assert "manual review" not in status
++        finally:
++            release.set()
++        assert put.result(timeout=5).json() == {"stored": True}
++
++    assert library_items_cache.read_entry(home, "chat", version=3, revision=revision)["items"] == [ITEM]
++    if surface == "dashboard-offline":
++        # The exact mutation retry must finish pending eviction without refiring the delete hook.
++        delete()
++        assert library_items_cache.read_entry(home, "chat", version=3, revision=revision) is None
++        assert db.state_meta.get(receipt) is None
++    assert cli("prune", "--cleanup-only", "--force") == 0
++    assert "Session cleanup finished" in capsys.readouterr().out
++    assert library_items_cache.read_entry(home, "chat", version=3, revision=revision) is None
++    assert db.sessions.get("leave-alone") is not None
++    assert db.state_meta.get(receipt) is None
++    assert observed_deletions == [("chat", "", True)]
+ 
+ 
+ def test_the_oldest_entries_go_past_the_cap(tmp_path, monkeypatch):
 diff --git c/tests/hermes_cli/test_profile_export_credentials.py w/tests/hermes_cli/test_profile_export_credentials.py
 index 012bfc33..aabd73b2 100644
 --- c/tests/hermes_cli/test_profile_export_credentials.py
@@ -1597,6 +1730,174 @@ index 012bfc33..aabd73b2 100644
      @pytest.mark.require_symlinks
      def test_export_redacts_through_symlink_without_touching_source(
          self, tmp_path, monkeypatch
+diff --git c/tests/hermes_cli/test_sessions_delete.py w/tests/hermes_cli/test_sessions_delete.py
+index b619e5c..0120a84 100644
+--- c/tests/hermes_cli/test_sessions_delete.py
++++ w/tests/hermes_cli/test_sessions_delete.py
+@@ -37,41 +37,23 @@ def _use_store(monkeypatch, store):
+     monkeypatch.setattr(persistence_assembly, "open_persistence_reader", lambda target: contextlib.nullcontext(store))
+ 
+ 
+-def test_sessions_delete_accepts_unique_id_prefix(monkeypatch, capsys):
++def test_sessions_delete_accepts_unique_id_prefix(tmp_path, monkeypatch, capsys):
+     import hermes_cli.main as main_mod
++    from persistence_assembly import open_persistence, profile_scope
++    from tests.fixtures.storage_seed import seed_session
+ 
+-    captured = {}
+-
+-    class FakeSessions:
+-        def resolve_id(self, session_id):
+-            captured["resolved_from"] = session_id
+-            return "20260315_092437_c9a6ff"
+-
+-        def get(self, session_id):
+-            return SimpleNamespace(session_id=session_id, pinned=False)
+-
+-        def delete(self, session_id, **kwargs):
+-            captured["deleted"] = session_id
+-            return (session_id,)
+-
+-    store = _FakeStore(sessions=FakeSessions())
+-    store.close = lambda: captured.__setitem__("closed", True)
+-    _use_store(monkeypatch, store)
+-    monkeypatch.setattr(
+-        sys,
+-        "argv",
+-        ["hermes", "sessions", "delete", "20260315_092437_c9a6", "--yes"],
+-    )
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    sid = "20260315_092437_c9a6ff"
++    scope = profile_scope(home=tmp_path)
++    with open_persistence(scope) as store:
++        seed_session(store, sid, "cli")
++    monkeypatch.setattr(sys, "argv", ["hermes", "sessions", "delete", sid[:-2], "--yes"])
+ 
+     main_mod.main()
+ 
+-    output = capsys.readouterr().out
+-    assert captured == {
+-        "resolved_from": "20260315_092437_c9a6",
+-        "deleted": "20260315_092437_c9a6ff",
+-        "closed": True,
+-    }
+-    assert "Deleted session '20260315_092437_c9a6ff'." in output
++    assert f"Deleted session '{sid}'." in capsys.readouterr().out
++    with open_persistence(scope) as store:
++        assert store.sessions.get(sid) is None
+ 
+ @pytest.mark.parametrize('status', ['queued', 'unknown'])
+ def test_sessions_delete_with_unfinished_turn_points_to_discard(tmp_path, monkeypatch, capsys, status):
+diff --git c/tests/hermes_cli/test_sessions_prune_via_owner.py w/tests/hermes_cli/test_sessions_prune_via_owner.py
+index 27ff27d..0360f27 100644
+--- c/tests/hermes_cli/test_sessions_prune_via_owner.py
++++ w/tests/hermes_cli/test_sessions_prune_via_owner.py
+@@ -160,6 +160,105 @@ def test_prune_under_the_live_owner_is_applied_by_the_owner_not_refused(owned_st
+     assert 'old-cli' not in store.authority.sessions and set(store.retired) == {'old-cli', 'old-cron'}
+ 
+ 
++@pytest.mark.parametrize("via_owner", [False, True], ids=["offline", "gateway-owner"])
++def test_prune_cli_distinguishes_manual_review_and_selection_from_cleanup_only(
++    tmp_path, monkeypatch, capsys, via_owner,
++):
++    from hermes_cli import gateway_client, main, sessions_owner
++
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    sessions_dir = tmp_path / "sessions"
++    sessions_dir.mkdir()
++    ambiguous = sessions_dir / "old.jsonl"
++    ambiguous.write_text('{"content":"legacy transcript"}\n', encoding="utf-8")
++    scope = profile_scope(home=tmp_path)
++    endpoint = object() if via_owner else None
++    monkeypatch.setattr(sessions_owner, "live_owner", lambda: endpoint)
++
++    def cli(*args):
++        monkeypatch.setattr(sys, "argv", ["hermes", "sessions", "prune", *args])
++        try:
++            main.main()
++        except SystemExit as exc:
++            return exc.code, capsys.readouterr().out
++        return 0, capsys.readouterr().out
++
++    def old(sid):
++        return {"id": sid, "source": "cli", "started_at": 1, "ended_at": 2, "messages": []}
++
++    with open_persistence(scope) as store:
++        assert store.maintenance.import_sessions([old("old")]).ok
++
++        if via_owner:
++            authority = SessionAuthority(
++                SimpleNamespace(_draining=False), profile_id=str(tmp_path), instance_id="owner",
++                epoch=store.runtime.begin_epoch(instance_id="owner"), persistence=store)
++
++            @asynccontextmanager
++            async def owner_socket(_endpoint):
++                assert _endpoint is endpoint
++                connection = _connection(authority, operator=True)
++
++                async def rpc(method, _timeout=None, **params):
++                    frame = await connection.dispatch({"id": 1, "method": method, "params": params})
++                    if "error" in frame:
++                        raise gateway_client.rpc_error(frame["error"])
++                    return frame["result"]
++
++                try:
++                    yield SimpleNamespace(rpc=rpc)
++                finally:
++                    await connection.close()
++
++            monkeypatch.setattr(gateway_client, "connect_gateway", owner_socket)
++
++        code, output = cli("--yes", "--force")
++        assert code == 1
++        assert "Pruned 1 session(s)" in output
++        assert "manual review required" in output and "unverified ownership" in output
++        assert "--cleanup-only" in output and "same filters" not in output
++        assert store.sessions.get("old") is None
++        assert ambiguous.is_file()
++
++        code, output = cli("--yes", "--force")
++        assert code == 1
++        assert "No sessions match" in output and "manual review required" in output
++
++        assert store.maintenance.import_sessions([old("still-eligible")]).ok
++        with store.maintenance.guard_prune_transcripts() as acquired:
++            assert acquired
++            code, output = cli("--yes", "--force")
++            assert code == 1
++            assert "selection was interrupted" in output and "same filters" in output
++            assert "manual review" not in output
++
++        code, output = cli("--cleanup-only", "--force")
++        assert code == 1
++        assert "manual review required" in output and "No sessions were selected" in output
++        ambiguous.rename(tmp_path / "reviewed.jsonl")
++
++        code, output = cli("--cleanup-only", "--force")
++        assert code == 0
++        assert "Session cleanup finished" in output and "No sessions were selected" in output
++        assert store.sessions.get("still-eligible") is not None
++
++
++@pytest.mark.parametrize("selection", [
++    ("--dry-run",), ("--older-than", "0"), ("--min-messages", "0"), ("--source", "cli"),
++    ("--never-active",), ("--include-archived",), ("--include-pinned",),
++])
++def test_prune_cli_rejects_cleanup_only_with_selection(tmp_path, monkeypatch, capsys, selection):
++    from hermes_cli import main
++
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    monkeypatch.setattr(sys, "argv", ["hermes", "sessions", "prune", "--cleanup-only", *selection])
++    with pytest.raises(SystemExit) as exited:
++        main.main()
++    assert exited.value.code == 1
++    assert "--cleanup-only cannot be combined" in capsys.readouterr().out
++    assert not (tmp_path / "state.db").exists()
++
++
+ @pytest.mark.asyncio
+ @pytest.mark.parametrize('grant', ['viewer', 'remote_operator'])
+ async def test_owner_prune_is_local_operator_only(owned_store, grant):
 diff --git c/tests/hermes_cli/test_web_server.py w/tests/hermes_cli/test_web_server.py
 index eb01cbb5..480b09f2 100644
 --- c/tests/hermes_cli/test_web_server.py
@@ -1690,7 +1991,7 @@ index eb01cbb5..480b09f2 100644
          assert (sessions_dir / "session_disk-scrub-neighbour.json").exists()
  
 diff --git c/tests/neutral/test_neutral_helpers.py w/tests/neutral/test_neutral_helpers.py
-index fc2a5594..f11113a0 100644
+index fc2a559..04bcdbb 100644
 --- c/tests/neutral/test_neutral_helpers.py
 +++ w/tests/neutral/test_neutral_helpers.py
 @@ -31,6 +31,7 @@ from persistence.core.keys import session_key_profile
@@ -1701,7 +2002,7 @@ index fc2a5594..f11113a0 100644
  from storage_errors import classify_persistence_error, is_disk_full_error, is_lock_contention, is_malformed_db_error
  
  
-@@ -190,16 +191,37 @@ def test_an_operand_taking_option_is_read_past_to_the_program(options):
+@@ -190,16 +191,62 @@ def test_an_operand_taking_option_is_read_past_to_the_program(options):
  
  def test_a_rescued_transcript_appends_under_the_callers_directory(tmp_path):
      sessions_dir = tmp_path / "rescue"
@@ -1728,6 +2029,31 @@ index fc2a5594..f11113a0 100644
          {"role": "user", "content": "é"}, {"content": "plain"}, {"role": "assistant"}]
  
  
++def test_rescue_keeps_private_transcript_when_identity_write_fails(tmp_path, caplog):
++    root = tmp_path / "sessions"
++    sid, other_id = "  exact-id  ", "exact-id"
++    path = rescue_transcript_path(root, sid)
++    identity = rescue_identity_path(path)
++    identity.mkdir(parents=True)
++    record = {"role": "user", "content": "private rescued text"}
++    assert divert_session_transcript_jsonl(sid, [record], sessions_dir=root) == path
++    assert [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] == [record]
++    assert "saving messages without identity" in caplog.text
++    assert record["content"] not in caplog.text and sid not in caplog.text
++    if os.name == "posix":
++        assert "IsADirectoryError" in caplog.text
++        assert path.stat().st_mode & 0o077 == 0
++
++    identity.rmdir()
++    record = {"role": "assistant", "content": "later in the same chat"}
++    assert divert_session_transcript_jsonl(sid, [record], sessions_dir=root) == path
++    assert json.loads(path.read_text(encoding="utf-8").splitlines()[1]) == record
++    assert not identity.exists()
++    other = divert_session_transcript_jsonl(other_id, [record], sessions_dir=root)
++    assert other != path
++    assert json.loads(rescue_identity_path(other).read_bytes()) == {"session_id": other_id}
++
++
 +def test_an_existing_rescue_without_identity_is_not_attributed_retroactively(tmp_path):
 +    sid = "old-chat"
 +    path = rescue_transcript_path(tmp_path, sid)
@@ -1743,7 +2069,7 @@ index fc2a5594..f11113a0 100644
  def _tree(root):
      return {path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_file()}
  
-@@ -210,19 +232,23 @@ def test_a_rescued_transcript_of_a_path_shaped_id_stays_in_the_directory(tmp_pat
+@@ -210,19 +257,23 @@ def test_a_rescued_transcript_of_a_path_shaped_id_stays_in_the_directory(tmp_pat
      root = tmp_path / "root"  # the harness keeps its HERMES_HOME in tmp_path itself
      sid = sid.replace("/{root}", root.as_posix())
      sessions_dir = root / "sessions"
