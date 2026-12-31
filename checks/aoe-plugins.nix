@@ -230,6 +230,7 @@ let
             native_wake_push_uses_the_first_live_signal_and_respects_a_newer_clear \
             concurrent_initial_submissions_are_ordered_per_tag_and_phone \
             queued_initial_submission_rechecks_the_login \
+            queued_initial_expo_submission_respects_a_new_mute \
             an_older_message_does_not_follow_a_newer_one_about_the_same_thing \
             a_second_try_goes_only_to_a_signed_in_phone_while_it_may \
             a_wakeup_outlives_the_clear_of_the_status_notification_it_replaces \

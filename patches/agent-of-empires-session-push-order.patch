@@ -249,7 +249,7 @@ index f88da0d06926462eea3180ac2b6ba8e1a998f769..348b7b6f48acc2fe30fc54ce0b51c172
          Self::send_frame(self.permit, self.projection, data);
      }
 diff --git a/src/acp/event_store/wakeups.rs b/src/acp/event_store/wakeups.rs
-index 23e7de736bb5be677b570ec689a8e77add9f9399..90292ab49853d8b28272d8da6f58d37de3b9dde5 100644
+index 23e7de736bb5be677b570ec689a8e77add9f9399..1a48184fb7c10f75f868b9cd35ec59d42e4d096b 100644
 --- a/src/acp/event_store/wakeups.rs
 +++ b/src/acp/event_store/wakeups.rs
 @@ -3,7 +3,7 @@
@@ -318,7 +318,7 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..90292ab49853d8b28272d8da6f58d37d
                  |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
              )
              .optional()
-@@ -165,60 +150,62 @@ impl EventStore {
+@@ -165,60 +150,67 @@ impl EventStore {
              trace!(
                  target: "acp.event_store",
                  session = %session_id,
@@ -394,14 +394,19 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..90292ab49853d8b28272d8da6f58d37d
 +                "SELECT seq FROM acp_events
 +                 WHERE session_id = ?1 AND seq > ?2 AND seq <= ?3 AND created_at >= ?4
 +                   AND (
-+                     (discriminant IN ('UserPromptSent', 'ThinkingStarted')
++                     (discriminant = 'ThinkingStarted'
 +                       AND json_extract(qualification_json, '$.native_wake') = 1)
 +                     OR (discriminant = 'UserPromptSent'
-+                       AND json_extract(event_json, '$.UserPromptSent.origin') IS NOT 'history'
 +                       AND (
-+                         scope IN (?5, ?6)
-+                         OR json_extract(qualification_json, '$.host_action') = 1
-+                         OR (seq < ?3 AND scope = ?7 AND qualification_json IS NULL)
++                         (seq < ?3 AND scope = ?7 AND qualification_json IS NULL)
++                         OR (
++                           json_extract(event_json, '$.UserPromptSent.origin') IS NOT 'history'
++                           AND (
++                             scope IN (?5, ?6)
++                             OR json_extract(qualification_json, '$.host_action') = 1
++                             OR json_extract(qualification_json, '$.native_wake') = 1
++                           )
++                         )
 +                       ))
 +                   )
 +                 ORDER BY seq LIMIT 1",
@@ -423,7 +428,7 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..90292ab49853d8b28272d8da6f58d37d
      }
  }
  
-@@ -491,41 +478,96 @@ mod tests {
+@@ -491,41 +483,112 @@ mod tests {
              .unwrap();
          assert!(store.latest_pending_wakeup("s-2").is_none());
  
@@ -509,7 +514,15 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..90292ab49853d8b28272d8da6f58d37d
 +            tool_call_id: None,
 +        };
 +        let wake_json = serde_json::to_string(&wake).unwrap();
-+        for (session, legacy_at, fires) in [("before", 999, true), ("due", 1000, false)] {
++        let prompt_json = r#"{"UserPromptSent":{"text":"legacy"}}"#;
++        let history_json = r#"{"UserPromptSent":{"text":"replay","origin":"history"}}"#;
++        let replay = serde_json::from_str(history_json).unwrap();
++        for (session, legacy_at, legacy_json, fires) in [
++            ("prompt-before", 999, prompt_json, true),
++            ("prompt-due", 1000, prompt_json, false),
++            ("history-before", 999, history_json, true),
++            ("history-due", 1000, history_json, false),
++        ] {
 +            // v092 preserves the original rows and timestamps without adding qualification.
 +            store
 +                .test_conn()
@@ -517,16 +530,24 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..90292ab49853d8b28272d8da6f58d37d
 +                    "INSERT INTO acp_events
 +                         (session_id, seq, created_at, discriminant, event_json, scope)
 +                     VALUES (?1, 1, 1, 'WakeupScheduled', ?2, ?4),
-+                            (?1, 2, ?3, 'UserPromptSent', ?5, ?4),
-+                            (?1, 3, 1000, 'UserPromptSent', ?6, ?4)",
++                            (?1, 2, ?3, 'UserPromptSent', ?5, ?4)",
 +                    params![
 +                        session,
 +                        wake_json,
 +                        legacy_at,
 +                        EventScope::LegacyUnqualified as i64,
-+                        r#"{"UserPromptSent":{"text":"legacy"}}"#,
-+                        r#"{"UserPromptSent":{"text":"replay","origin":"history"}}"#,
++                        legacy_json,
 +                    ],
++                )
++                .unwrap();
++            store
++                .record_json(
++                    session,
++                    3,
++                    &replay,
++                    &EventMetadata::host(&replay),
++                    1000,
++                    history_json.into(),
 +                )
 +                .unwrap();
 +            let live = user_prompt("first live prompt after upgrade");
@@ -1034,6 +1055,81 @@ index 3310e4b69e827bc728d296474017e947f31e7cfb..8eff05071d78ec32c974fa1a4d7d5018
              restores_prior: false,
              boot_seed,
          };
+diff --git a/src/server/plugin_push.rs b/src/server/plugin_push.rs
+index 9daa7124d1e67ba7f60c3ba7ff838104666efbbc..69390b6456830b4eb66a7726c39b3a1bfa53fc56 100644
+--- a/src/server/plugin_push.rs
++++ b/src/server/plugin_push.rs
+@@ -173,11 +173,6 @@ async fn send(
+     let Ok(_permit) = limit.acquire().await else {
+         return;
+     };
+-    // Only now: what holds it back may have come up while this waited.
+-    if let Some(reason) = held_back(state, request).await {
+-        tracing::debug!(target: "push.plugin", plugin = %request.plugin_id, "not sent: {reason}");
+-        return;
+-    }
+     let body = body(sub, message);
+     let outcome = deliver_while(
+         push,
+@@ -186,7 +181,13 @@ async fn send(
+         sub,
+         &body,
+         PUSH_TTL_SECS,
+-        async { held_back(state, request).await.is_none() },
++        || async {
++            let reason = held_back(state, request).await;
++            if let Some(reason) = reason {
++                tracing::debug!(target: "push.plugin", plugin = %request.plugin_id, "not sent: {reason}");
++            }
++            reason.is_none()
++        },
+     )
+     .await;
+     if request.clear && outcome == crate::server::push_send::SendOutcome::Delivered {
+@@ -639,6 +640,43 @@ mod tests {
+         }
+     }
+ 
++    #[tokio::test]
++    #[serial_test::serial]
++    async fn queued_initial_expo_submission_respects_a_new_mute() {
++        use crate::server::push_expo::tests::signed_in_phone;
++
++        let _reload = crate::plugin::ReloadRegistryOnDrop;
++        let _guard = isolate_app_dir();
++        install(r#"["notifications"]"#);
++        let (_dir, push, logins, _, mut expo) = signed_in_phone().await;
++        let state = build_test_app_state_configured(Vec::new(), |state| {
++            state.login_manager = Arc::new(logins);
++        });
++        let request = PhonePush {
++            toast: false,
++            ..page()
++        };
++        let first = messages(&state, &push, &request, 1).await.remove(0);
++        let second = messages(&state, &push, &request, 2).await.remove(0);
++        let (client, limit) = (build_client().unwrap(), Semaphore::new(2));
++        let send_message = |message| send(&state, &push, &client, &limit, &request, message);
++        tokio::join!(send_message(&first), async {
++            let (path, _, reply) = expo.next().await;
++            assert_eq!(path, "/send");
++            let mut next = std::pin::pin!(send_message(&second));
++            assert!(futures_util::poll!(next.as_mut()).is_pending());
++            crate::session::update_config(|c| c.web.notify_muted_plugins = vec!["acme.desks".into()])
++                .unwrap();
++            reply
++                .send((200, serde_json::json!({"data": {"status": "ok"}})))
++                .unwrap();
++            tokio::select! {
++                () = next => {}
++                _ = expo.next() => panic!("sent after the user silenced the plugin"),
++            }
++        });
++    }
++
+     #[tokio::test]
+     #[serial_test::serial]
+     async fn nothing_is_sent_while_aoe_is_in_use() {
 diff --git a/src/server/plugin_status.rs b/src/server/plugin_status.rs
 index 727be7a1282063a3e948e65995f2a7429c555de7..9e5751a9d1c6f5af711e4c9eff42382ccee0f87b 100644
 --- a/src/server/plugin_status.rs
@@ -1047,7 +1143,7 @@ index 727be7a1282063a3e948e65995f2a7429c555de7..9e5751a9d1c6f5af711e4c9eff42382c
              boot_seed: false,
          }
 diff --git a/src/server/push.rs b/src/server/push.rs
-index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c09b5da45 100644
+index 515886f22f205b278bbfb76bf320571aaf7ae8a8..a562f3ca72cf9b8658de786c4275d8d725f6c682 100644
 --- a/src/server/push.rs
 +++ b/src/server/push.rs
 @@ -10,17 +10,43 @@
@@ -1826,12 +1922,31 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
  }
  
  /// Send a clear (retract) push for `tag` to the devices that got a notification of it up to `seq`,
-@@ -2379,24 +2633,48 @@ pub async fn deliver_while<T: Serialize>(
+@@ -2366,37 +2620,60 @@ pub async fn deliver<T: Serialize>(
+     payload: &T,
+     ttl_secs: u32,
+ ) -> super::push_send::SendOutcome {
+-    let may = std::future::ready(true);
+-    deliver_while(push, login, client, sub, payload, ttl_secs, may).await
++    deliver_while(push, login, client, sub, payload, ttl_secs, || {
++        std::future::ready(true)
++    })
++    .await
+ }
+ 
+-/// Like `deliver`, for a message that something else can hold back too: `still_may` is asked
+-/// before the second try.
+-pub async fn deliver_while<T: Serialize>(
++/// Like `deliver`, but checks `may_send` before each attempt, after any Expo queue wait.
++pub async fn deliver_while<T: Serialize, F: Future<Output = bool>>(
+     push: &PushState,
+     login: &super::login::LoginManager,
+     client: &reqwest::Client,
      sub: &Subscription,
      payload: &T,
      ttl_secs: u32,
 -    still_may: impl std::future::Future<Output = bool>,
-+    still_may: impl Future<Output = bool>,
++    may_send: impl Fn() -> F,
  ) -> super::push_send::SendOutcome {
 +    use super::push_send::SendOutcome;
 +
@@ -1846,7 +1961,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
 +    let app_order = message
 +        .as_ref()
 +        .and_then(|message| Some((message["tag"].as_str()?, message["seq"].as_i64()?)));
-+    let submit = |may: Option<_>| async move {
++    let submit = || async {
 +        // The app shows what arrives last. Wait for the previous submission before rechecking
 +        // this attempt, but release the lane during retry backoff.
 +        let _lane = match app_order {
@@ -1857,10 +1972,8 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
 +            ),
 +            None => None,
 +        };
-+        if let Some(may) = may {
-+            if !may.await {
-+                return None;
-+            }
++        if !may_send().await {
++            return None;
 +        }
 +        if !subscription_is_current(push, login, sub).await {
 +            return Some(SendOutcome::Gone);
@@ -1872,7 +1985,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
 +        }
 +        Some(deliver_once(push, client, sub, payload, ttl_secs).await)
 +    };
-+    let Some(outcome) = submit(None).await else {
++    let Some(outcome) = submit().await else {
 +        return SendOutcome::Failed;
 +    };
 +    if outcome != SendOutcome::Failed || !to_app || !push.expo.may_retry().await {
@@ -1885,11 +1998,11 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
 -        return outcome;
 -    }
 -    deliver_once(push, login, client, sub, payload, ttl_secs).await
-+    submit(Some(still_may)).await.unwrap_or(outcome)
++    submit().await.unwrap_or(outcome)
  }
  
  /// Send each device its message, side by side: one whose push service is slow holds up no other.
-@@ -2421,19 +2699,14 @@ pub async fn deliver_all<T: Serialize>(
+@@ -2421,19 +2698,14 @@ pub async fn deliver_all<T: Serialize>(
  }
  
  /// Send one push, record its outcome, and drop the subscription when the push service
@@ -1910,7 +2023,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
      let outcome = super::push_send::send_one(client, push, sub, payload, ttl_secs).await;
      tracing::debug!(target: "push", status = outcome.as_str(), "push delivered");
      if outcome.is_dead() {
-@@ -2466,7 +2739,6 @@ pub fn sha256_token(token: &str) -> [u8; 32] {
+@@ -2466,7 +2738,6 @@ pub fn sha256_token(token: &str) -> [u8; 32] {
  use axum::extract::{Extension, State};
  use axum::http::{HeaderMap, StatusCode};
  use axum::Json;
@@ -1918,7 +2031,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
  
  use super::auth::AuthenticatedTokenHash;
  use super::AppState;
-@@ -3038,9 +3310,9 @@ pub(crate) fn errors_pushed(changes: impl IntoIterator<Item = StatusChange>) ->
+@@ -3038,9 +3309,9 @@ pub(crate) fn errors_pushed(changes: impl IntoIterator<Item = StatusChange>) ->
      for (tick, change) in (1u32..).zip(changes) {
          handle_status_change(&mut dwell, change);
          let now = start + std::time::Duration::from_secs(3600) * tick;
@@ -1930,7 +2043,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
              .count();
      }
      pushed
-@@ -4045,6 +4317,192 @@ mod tests {
+@@ -4045,6 +4316,192 @@ mod tests {
      }
  
      use super::*;
@@ -2123,7 +2236,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
  
      #[cfg(unix)]
      #[test]
-@@ -4593,11 +5051,12 @@ mod tests {
+@@ -4593,11 +5050,12 @@ mod tests {
                  old: Status::Running,
                  new: Status::Waiting,
                  at: Timestamp::now(),
@@ -2137,7 +2250,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
          assert_eq!(dwell.get(&id).unwrap().title, "my session");
  
          // Leave Waiting: dwell clears (but entry still exists so
-@@ -4611,11 +5070,12 @@ mod tests {
+@@ -4611,11 +5069,12 @@ mod tests {
                  old: Status::Waiting,
                  new: Status::Running,
                  at: Timestamp::now(),
@@ -2151,7 +2264,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
      }
  
      #[test]
-@@ -4628,6 +5088,7 @@ mod tests {
+@@ -4628,6 +5087,7 @@ mod tests {
              old,
              new,
              at: Timestamp::now(),
@@ -2159,7 +2272,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
              restores_prior: false,
              boot_seed: false,
          };
-@@ -4659,12 +5120,10 @@ mod tests {
+@@ -4659,12 +5119,10 @@ mod tests {
          }
      }
  
@@ -2175,7 +2288,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
          tokio::sync::mpsc::UnboundedReceiver<String>,
          Arc<AtomicBool>,
      ) {
-@@ -4685,7 +5144,6 @@ mod tests {
+@@ -4685,7 +5143,6 @@ mod tests {
          let addr = listener.local_addr().unwrap();
          tokio::spawn(async move { axum::serve(listener, service).await });
  
@@ -2183,7 +2296,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
          let key = p256::SecretKey::from_slice(&[7; 32]).unwrap().public_key();
          for (device, client) in [("phone", [1; 32]), ("laptop", [2; 32])] {
              let mut sub = subscription(&format!("http://{addr}/{device}"), None);
-@@ -4694,15 +5152,31 @@ mod tests {
+@@ -4694,15 +5151,31 @@ mod tests {
              sub.client = Some(client);
              push.store.upsert(sub).await.unwrap();
          }
@@ -2219,7 +2332,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
          (state, sent, down)
      }
  
-@@ -4715,6 +5189,140 @@ mod tests {
+@@ -4715,6 +5188,140 @@ mod tests {
          std::iter::from_fn(|| sent.try_recv().ok()).collect()
      }
  
@@ -2360,7 +2473,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
      #[tokio::test]
      #[serial_test::serial]
      async fn a_status_notification_is_remembered_and_withdrawn_only_where_it_was_sent() {
-@@ -4728,9 +5336,12 @@ mod tests {
+@@ -4728,9 +5335,12 @@ mod tests {
          trashed.trash();
          let gone = [archived.id.clone(), trashed.id.clone()];
          let (state, mut sent, down) = state_with_two_devices(vec![row, archived, trashed]).await;
@@ -2375,7 +2488,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
              ..DwellState::default()
          };
          let mut dwell = HashMap::from([(id.clone(), waiting)]);
-@@ -4847,11 +5458,12 @@ mod tests {
+@@ -4847,11 +5457,12 @@ mod tests {
          row.source_profile = "default".into();
          row.status = Status::Stopped;
          let id = row.id.clone();
@@ -2390,7 +2503,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
          assert!(devices_sent(&state, &mut sent).await.is_empty());
          let blocked = crate::session::SandboxLoginRequired {
              tool: "claude".into(),
-@@ -4862,28 +5474,65 @@ mod tests {
+@@ -4862,28 +5473,65 @@ mod tests {
          let origin = crate::server::sandbox_login::LaunchOrigin::Unattended;
          let login = &state.session_service.sandbox_login;
          login.hold(&id, origin, &blocked);
@@ -2467,7 +2580,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
          assert_eq!(payload["tag"], tag);
          assert_eq!(payload["seq"], wake);
  
-@@ -4912,6 +5561,7 @@ mod tests {
+@@ -4912,6 +5560,7 @@ mod tests {
              old,
              new,
              at: Timestamp::now(),
@@ -2475,7 +2588,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
              restores_prior,
              boot_seed: false,
          };
-@@ -4932,11 +5582,15 @@ mod tests {
+@@ -4932,11 +5581,15 @@ mod tests {
                  handle_status_change(&mut dwell, change(pair[0], pair[1], false));
              }
              if notified {
@@ -2493,7 +2606,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
                  assert_eq!(due.len(), 1, "{before:?}");
                  due.into_iter().for_each(|due| put_back(&mut dwell, due));
              }
-@@ -4946,7 +5600,7 @@ mod tests {
+@@ -4946,7 +5599,7 @@ mod tests {
                  &mut dwell,
                  change(Status::Starting, Status::Error, rollback),
              );
@@ -2502,7 +2615,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
              assert_eq!(
                  due.len(),
                  want,
-@@ -4970,21 +5624,82 @@ mod tests {
+@@ -4970,21 +5623,82 @@ mod tests {
                      old: Status::Running,
                      new,
                      at: Timestamp::now(),
@@ -2587,7 +2700,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
              title: title.to_string(),
              ..DwellState::default()
          };
-@@ -5001,25 +5716,25 @@ mod tests {
+@@ -5001,25 +5715,25 @@ mod tests {
          let focus_window =
              WebWatch::Sessions(std::collections::HashSet::from(["focused".to_string()]));
          assert_eq!(
@@ -2619,10 +2732,68 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c
  
      #[test]
 diff --git a/src/server/push_expo.rs b/src/server/push_expo.rs
-index e801040dd4afd2374188d23029f8e9e50520d696..26d494140e6efb890a8ce8c99c41a9815e5467be 100644
+index e801040dd4afd2374188d23029f8e9e50520d696..ffdd5ff2a3e77d3a893294f81649c1322651b15c 100644
 --- a/src/server/push_expo.rs
 +++ b/src/server/push_expo.rs
-@@ -572,9 +572,11 @@ mod tests {
+@@ -327,7 +327,7 @@ fn error_code(ticket: &Value) -> &'static str {
+ }
+ 
+ #[cfg(test)]
+-mod tests {
++pub(super) mod tests {
+     use super::super::login::LoginManager;
+     use super::super::push::{
+         base64_url_decode, deliver, deliver_all, deliver_while, login_binding, PushState,
+@@ -339,10 +339,10 @@ mod tests {
+     const PHONE: &str = "expo:ExponentPushToken[example]";
+ 
+     /// A request to the pretend service: its path, its body, and where the answer goes.
+-    type Request = (String, Value, oneshot::Sender<(u16, Value)>);
++    pub(in crate::server) type Request = (String, Value, oneshot::Sender<(u16, Value)>);
+ 
+     /// Stands in for Expo; the test answers each request itself.
+-    struct FakeExpo(mpsc::UnboundedReceiver<Request>);
++    pub(in crate::server) struct FakeExpo(mpsc::UnboundedReceiver<Request>);
+ 
+     impl FakeExpo {
+         async fn start(push: &mut PushState) -> Self {
+@@ -366,7 +366,7 @@ mod tests {
+             Self(received)
+         }
+ 
+-        async fn next(&mut self) -> Request {
++        pub(in crate::server) async fn next(&mut self) -> Request {
+             let wait = std::time::Duration::from_secs(10);
+             let next = tokio::time::timeout(wait, self.0.recv()).await;
+             next.expect("a request to Expo").unwrap()
+@@ -381,7 +381,8 @@ mod tests {
+     }
+ 
+     /// A signed-in phone, and the pretend service its notifications go to.
+-    async fn signed_in_phone() -> (tempfile::TempDir, PushState, LoginManager, String, FakeExpo) {
++    pub(in crate::server) async fn signed_in_phone(
++    ) -> (tempfile::TempDir, PushState, LoginManager, String, FakeExpo) {
+         use p256::elliptic_curve::sec1::ToSec1Point;
+         let dir = tempfile::tempdir().unwrap();
+         let mut push = PushState::init(dir.path()).unwrap();
+@@ -552,11 +553,14 @@ mod tests {
+             let phone = push.store.get(PHONE).await.unwrap();
+             let client = super::super::push_send::build_client().unwrap();
+             let payload = json!({"tag": "session-s-1", "seq": 7});
+-            let may = std::future::ready(may);
++            let allowed = std::cell::Cell::new(true);
+             let (outcome, ()) = tokio::join!(
+-                deliver_while(&push, &logins, &client, &phone, &payload, 60, may),
++                deliver_while(&push, &logins, &client, &phone, &payload, 60, || {
++                    std::future::ready(allowed.get())
++                }),
+                 async {
+                     let (.., answer) = expo.next().await;
++                    allowed.set(may);
+                     if signs_out {
+                         logins.invalidate_session(&login).await;
+                     }
+@@ -572,9 +576,11 @@ mod tests {
                  }
              );
              assert_eq!(outcome, want);
@@ -2637,7 +2808,7 @@ index e801040dd4afd2374188d23029f8e9e50520d696..26d494140e6efb890a8ce8c99c41a981
              assert!(expo.0.try_recv().is_err(), "one more try too many");
          }
      }
-@@ -588,9 +590,11 @@ mod tests {
+@@ -588,9 +594,11 @@ mod tests {
          let send = |message| deliver(&push, &logins, &client, &phone, message, 60);
          let (first, second) = tokio::join!(send(&older), async {
              let (.., fault) = expo.next().await;
@@ -2651,7 +2822,7 @@ index e801040dd4afd2374188d23029f8e9e50520d696..26d494140e6efb890a8ce8c99c41a981
              sent
          });
          assert_eq!(
-@@ -601,6 +605,76 @@ mod tests {
+@@ -601,6 +609,76 @@ mod tests {
          assert!(expo.0.try_recv().is_err(), "the older one went out again");
      }
  
