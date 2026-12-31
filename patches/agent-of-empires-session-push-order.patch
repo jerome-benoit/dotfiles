@@ -1,10 +1,32 @@
-# base: agent-of-empires/agent-of-empires 5d5a36cbfd13a266eb7b26954a3db2cdba5c3a9d
-# prerequisites: apply agent-of-empires-nix-plugin-catalog.patch first.
-# intent: order session alerts and lifecycle clears at their source, qualify live native wakes by receipt time independently of transcript delivery, and retry failed sequence reservations. Recheck queued wakes before Web Push or Expo sends and serialize Expo submissions per recipient and tag.
-# compatibility: without a saved sequence ceiling on first upgrade after clock rollback, a browser service worker may still reject alerts older than a retained legacy timestamp.
-# upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7970#pullrequestreview-6501485443 reports the ordering defect. https://github.com/agent-of-empires/agent-of-empires/pull/8114 tracks original recipients in the pin, but sequencing still uses wall time.
-# removal: remove when the pinned daemon orders status, wake and sandbox-login alerts against lifecycle clears, qualifies live wakes by receipt time even with transcript lag, suppresses cleared wakes before both transports, orders Expo submissions, and retries sequence reservations without reordering alerts across restarts.
-# wake delivery: pending sends are in memory; journal replay does not resume a wake push.
+diff --git a/src/acp/acp_client/control.rs b/src/acp/acp_client/control.rs
+index f0c67a93d3ee284dec8e5d40f605699d56b60143..a0f11094fa6c2e1172de0c2324626414f17325fe 100644
+--- a/src/acp/acp_client/control.rs
++++ b/src/acp/acp_client/control.rs
+@@ -2905,9 +2905,14 @@ mod tests {
+ 
+     #[tokio::test]
+     #[serial_test::serial]
+-    async fn a_legacy_runner_refusal_retains_its_owner_without_admitting_attach() {
++    async fn an_incompatible_runner_refusal_retains_its_owner_without_admitting_attach() {
++        for version in [5, 9] {
++            assert_incompatible_hello_refused(version).await;
++        }
++    }
++
++    async fn assert_incompatible_hello_refused(version: u32) {
+         use crate::process::worker_registry::ControlRefusalReason;
+-        let version = 5;
+         let tmp = tempfile::Builder::new()
+             .prefix("aoe-protocol-refusal-")
+             .tempdir_in("/tmp")
+@@ -2930,6 +2935,7 @@ mod tests {
+         };
+         assert_eq!(refusal.reason, ControlRefusalReason::ProtocolIncompatible);
+         assert_eq!(refusal.owner, Some(fixture_owner()));
++        assert_eq!(refusal.observed_protocol, Some(version));
+         assert!(!terminal.claimed());
+         peer.await.unwrap();
+     }
 diff --git a/src/acp/acp_client/connection/notifications.rs b/src/acp/acp_client/connection/notifications.rs
 index 6ff447caf217508e0aae5aa6dd304e19cdbd53ef..d6d9b575a089ef20807ded30c492ea797d7eadbe 100644
 --- a/src/acp/acp_client/connection/notifications.rs
@@ -98,9 +120,22 @@ index 6ae265aac1d7724f84911aafd8cc604674de6b5b..cad58c223177c51c532567477e33de66
              wire_bytes,
          })
 diff --git a/src/acp/control_protocol.rs b/src/acp/control_protocol.rs
-index 0faf295c206cbf109ef2be4861c10503c5baf4de..5a727b689975e1479eedddbec1e83de94565a711 100644
+index 0faf295c206cbf109ef2be4861c10503c5baf4de..84b740420e2f616be6abf3e225fda8075aaf0bcf 100644
 --- a/src/acp/control_protocol.rs
 +++ b/src/acp/control_protocol.rs
+@@ -6,9 +6,9 @@ use anyhow::{bail, Result};
+ use serde::{Deserialize, Serialize};
+ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+ 
+-/// Current wire generation. Older peers do not carry both Native custody and
+-/// proxy adapter frame accounting.
+-pub const CONTROL_PROTOCOL_VERSION: u32 = 9;
++/// Reserve the high bit for downstream v9 with Native wake receipt evidence,
++/// so a future upstream wire generation cannot collide with this one.
++pub const CONTROL_PROTOCOL_VERSION: u32 = 9 | (1 << 31);
+ 
+ /// Maximum NDJSON frame accepted from the ACP agent.
+ pub const MAX_AGENT_FRAME_BYTES: usize = 64 * 1024 * 1024;
 @@ -251,6 +251,9 @@ pub struct NativeNotifyEvidence {
      pub child_prompt_window_id: Option<crate::acp::protocol::AcpPromptWindowId>,
      #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1263,7 +1298,7 @@ index 1866416af62a6a07bf0a6da9436f6fcdd9f0fda5..2cea00b3793604d34f971583457bf665
              boot_seed: false,
          }
 diff --git a/src/process/runner/shared.rs b/src/process/runner/shared.rs
-index 565049bc7c8fa1d6a4805512a978e47f75c88f96..7ab87ce51f3258df3956e4d4df96deaa2fbeb4e1 100644
+index 565049bc7c8fa1d6a4805512a978e47f75c88f96..3658d41bd83044495f5575ac947e9e4716780dd6 100644
 --- a/src/process/runner/shared.rs
 +++ b/src/process/runner/shared.rs
 @@ -357,7 +357,7 @@ impl NativeChannelState {
@@ -1409,6 +1444,59 @@ index 565049bc7c8fa1d6a4805512a978e47f75c88f96..7ab87ce51f3258df3956e4d4df96deaa
              .evidence
              .child_prompt_window_id
              .is_none());
+@@ -5515,6 +5527,52 @@ mod tests {
+         assert_eq!(times, [1000, 3000]);
+     }
+ 
++    #[tokio::test]
++    #[serial_test::serial]
++    async fn upstream_v9_attach_cannot_use_the_patched_runner() {
++        use super::super::connection::handle_control_connection;
++        use super::super::test_support::OwnedNativeFixture;
++        use control_protocol::{read_frame, write_frame};
++
++        let fixture = OwnedNativeFixture::load("s");
++        let (socket, mut daemon) = tokio::net::UnixStream::pair().unwrap();
++        let runner = handle_control_connection(
++            socket,
++            Arc::clone(&fixture.shared),
++            Arc::clone(&fixture.stdin),
++            "s".into(),
++        );
++        let upstream_daemon = async {
++            assert!(matches!(
++                read_frame(&mut daemon).await.unwrap(),
++                Some(ControlBody::Hello {
++                    control_protocol_version,
++                    session_id,
++                    ..
++                }) if control_protocol_version == control_protocol::CONTROL_PROTOCOL_VERSION
++                    && control_protocol_version != 9
++                    && session_id == "s"
++            ));
++            // Even a v9 daemon that ignores the mismatched Hello cannot attach.
++            write_frame(
++                &mut daemon,
++                &ControlBody::Attach {
++                    control_protocol_version: 9,
++                },
++            )
++            .await
++            .unwrap();
++            assert_eq!(read_frame(&mut daemon).await.unwrap(), None);
++        };
++        let (attached, ()) = tokio::time::timeout(Duration::from_secs(5), async {
++            tokio::join!(runner, upstream_daemon)
++        })
++        .await
++        .expect("an incompatible attachment must close the socket");
++        assert!(!attached);
++        assert!(fixture.shared.control.lock().await.active_attachment.is_none());
++    }
++
+     #[tokio::test]
+     #[serial_test::serial]
+     async fn full_detached_backlog_preserves_reattach_with_kept_turn_signals() {
 diff --git a/src/server/acp_events.rs b/src/server/acp_events.rs
 index 653d8b11f0f56cadc0807247a30d78aaad93e777..dea3729504e87ba6caf36a4f3e98c9e7c6d3dbbf 100644
 --- a/src/server/acp_events.rs

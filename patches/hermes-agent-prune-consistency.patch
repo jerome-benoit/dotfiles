@@ -118,7 +118,7 @@ index 4ca51795..2489c689 100644
              logger.warning("JSONL divert failed after state.db %s for %s",
                             agent._last_persistence_error_cause, getattr(agent, "session_id", None), exc_info=True)
 diff --git c/gateway/session_ingress_media.py w/gateway/session_ingress_media.py
-index 45d261e..a7a72d8 100644
+index 45d261e..3e38d5c 100644
 --- c/gateway/session_ingress_media.py
 +++ w/gateway/session_ingress_media.py
 @@ -6,7 +6,7 @@ native bytes are released by ``release_admission_media`` once their row is
@@ -290,7 +290,7 @@ index 45d261e..a7a72d8 100644
  
  
  def validate_media_batch_size(sizes):
-@@ -638,15 +697,15 @@ def _file_identity(path):
+@@ -638,15 +697,19 @@ def _file_identity(path):
      return saved.st_dev, saved.st_ino
  
  
@@ -303,13 +303,18 @@ index 45d261e..a7a72d8 100644
 -            if path.parent.parent != root or path.parent.resolve() != path.parent:
 +            if path.parent.parent not in roots or path.parent.resolve() != path.parent:
                  return None
-             identities.add(_file_identity(path))
+-            identities.add(_file_identity(path))
++            try:
++                identities.add(_file_identity(path))
++            except FileNotFoundError:
++                # The local path still belongs to its owner, but has no inode to protect.
++                continue
 -    except (OSError, ValueError):
 +    except (OSError, ValueError, RuntimeError):
          return None
      return identities
  
-@@ -741,22 +800,21 @@ def _sweep_unadmitted_media(store, cutoff, *, settled):
+@@ -741,22 +804,21 @@ def _sweep_unadmitted_media(store, cutoff, *, settled):
          # Compare before enumeration: resolving first would silently adopt another profile's tree.
          if root.resolve() != root:
              return 0
@@ -344,7 +349,7 @@ index 45d261e..a7a72d8 100644
  
  
  def collect_unheld_api_images(store):
-@@ -787,9 +845,109 @@ def collect_unheld_api_images(store):
+@@ -787,9 +849,109 @@ def collect_unheld_api_images(store):
          return 0
  
  
@@ -457,7 +462,7 @@ index 45d261e..a7a72d8 100644
  
  
  _KEPT_ENCODE_SUFFIX = '.sent.mp4'
-@@ -799,13 +957,47 @@ def _encode_beside(folder):
+@@ -799,13 +961,47 @@ def _encode_beside(folder):
      return folder.with_name(folder.name + _KEPT_ENCODE_SUFFIX)
  
  
@@ -512,7 +517,7 @@ index 45d261e..a7a72d8 100644
  
  
  def kept_encode_path(path):
-@@ -813,37 +1005,149 @@ def kept_encode_path(path):
+@@ -813,37 +1009,149 @@ def kept_encode_path(path):
      any name can be an attachment's. Every retained name of these bytes shares it, and ``_unlink_unheld`` removes
      it with the last one. *path* may be the short name; ``None`` for a file this store does not hold."""
      folder = native_inputs_root() / _sha256(path.resolve())
@@ -672,7 +677,7 @@ index 45d261e..a7a72d8 100644
      """Delete unowned references, preserving accepted admission and retained transcript owners.
  
      The history owner check is one read-snapshot pass over messages, outside the write lock; under
-@@ -852,9 +1156,12 @@ def release_unheld_media(store, references, *, retain_history=True):
+@@ -852,9 +1160,12 @@ def release_unheld_media(store, references, *, retain_history=True):
      lock) or from a copied row (branch/compress insert, caught by the range). *store* is a storage
      interface handle: the held set is computed under its writer and the unlinks follow its commit,
      skipping every path a capture published, reused or ended a lease on since the release began: an
@@ -688,7 +693,7 @@ index 45d261e..a7a72d8 100644
      if not references:
          return 0
      touched = set()
-@@ -868,9 +1175,13 @@ def release_unheld_media(store, references, *, retain_history=True):
+@@ -868,9 +1179,13 @@ def release_unheld_media(store, references, *, retain_history=True):
              if not references:
                  return 0
          found = store.admissions.unheld_media(references, after_id=last_id, retain_history=retain_history,

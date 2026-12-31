@@ -227,6 +227,8 @@ let
             delivery_rechecks_login_and_generation_after_the_recipient_snapshot \
             a_new_pid_is_not_published_if_the_old_address_cannot_be_removed \
             queued_session_wakes_keep_their_order_across_a_status_clear \
+            an_incompatible_runner_refusal_retains_its_owner_without_admitting_attach \
+            upstream_v9_attach_cannot_use_the_patched_runner \
             pending_and_fired_wakeups_follow_the_latest_schedule \
             migrated_prompts_only_block_wakes_they_could_already_have_consumed \
             unreadable_prompts_do_not_mask_a_valid_wake_signal \

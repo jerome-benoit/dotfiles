@@ -2833,7 +2833,7 @@ index 7f825f73..0a162f8d 100644
          {"role": "user", "content": "kept"}, {"content": "plain"}]
      assert hermes_state.divert_session_transcript_jsonl("s9", []) is None
 diff --git c/tests/test_session_retention.py w/tests/test_session_retention.py
-index 3c08aae..379bfa1 100644
+index 3c08aae..5876691 100644
 --- c/tests/test_session_retention.py
 +++ w/tests/test_session_retention.py
 @@ -6,30 +6,48 @@ a PATTERN: its own dumps were left behind and another session's could be matched
@@ -3005,7 +3005,7 @@ index 3c08aae..379bfa1 100644
      scans = []
      watching = [True]
  
-@@ -116,5 +167,688 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
+@@ -116,5 +167,720 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
          watching[0] = False
  
      assert len(scans) == 1
@@ -3554,7 +3554,8 @@ index 3c08aae..379bfa1 100644
 +    assert not source.exists() and not encode.exists()
 +
 +
-+def test_cleanup_retires_both_media_layouts_without_releasing_held_aliases(tmp_path):
++@pytest.mark.parametrize("held_path", ["missing-file", "missing-digest", "redirected-digest", "stat-denied"])
++def test_cleanup_retires_both_media_layouts_without_releasing_held_aliases(tmp_path, monkeypatch, held_path):
 +    from persistence.core.artifacts import PruneCleanupState
 +    from session_rules.media import native_media_roots
 +
@@ -3577,6 +3578,20 @@ index 3c08aae..379bfa1 100644
 +    owned = media(legacy, "owned.pdf")
 +    shared = media(current, "alias.pdf", alias=owned)
 +    historical = [media(root, "transcript.pdf") for root in (current, legacy)]
++    unavailable = legacy / ("e" * 64) / "unavailable.pdf"
++    if held_path == "redirected-digest":
++        unavailable.parent.symlink_to(tmp_path / "absent", target_is_directory=True)
++    elif held_path != "missing-digest":
++        unavailable.parent.mkdir()
++        if held_path == "stat-denied":
++            unavailable.write_bytes(b"held document")
++
++    path_stat = Path.stat
++
++    def deny_held_stat(path, *args, **kwargs):
++        if path == unavailable and kwargs.get("follow_symlinks") is False:
++            raise PermissionError(errno.EACCES, "blocked held document", path)
++        return path_stat(path, *args, **kwargs)
 +
 +    with open_persistence(profile_scope(home=tmp_path)) as store:
 +        epoch = store.runtime.begin_epoch(instance_id="owner")
@@ -3588,23 +3603,40 @@ index 3c08aae..379bfa1 100644
 +        )
 +        store.admissions.cancel(epoch=epoch, admission_id=admission.admission_id)
 +        holder, _ = store.admissions.admit(
-+            epoch=epoch, principal_id="p", session_id="retained", request_id="hosted:room:2", payload=prompt(owned),
++            epoch=epoch, principal_id="p", session_id="retained", request_id="hosted:room:2",
++            payload=prompt(owned, unavailable),
 +        )
 +        store.messages.append("retained", NewMessage(role="user", content=f"See {historical[0]}"))
 +        removed = store.sessions.delete("retired", media_root=str(legacy))
 +        assert removed == ("retired",)
-+        assert session_retention.after_sessions_removed(store, tmp_path, removed, reason="delete") is PruneCleanupState.COMPLETE
++        with monkeypatch.context() as blocked:
++            if held_path == "stat-denied":
++                blocked.setattr(Path, "stat", deny_held_stat)
++            state = session_retention.after_sessions_removed(store, tmp_path, removed, reason="delete")
++        if held_path in ("redirected-digest", "stat-denied"):
++            assert state is PruneCleanupState.RETRY
++            assert dead_current.read_bytes() == dead_legacy.read_bytes() == b"document"
++            if held_path == "redirected-digest":
++                assert unavailable.parent.is_symlink()
++                unavailable.parent.unlink()
++                unavailable.parent.mkdir()
++                unavailable.write_bytes(b"held document")
++            assert retry_prune_cleanup(store, tmp_path) is PruneCleanupState.COMPLETE
++        else:
++            assert state is PruneCleanupState.COMPLETE
 +        assert not dead_current.exists() and not dead_legacy.exists()
 +        assert shared.read_bytes() == owned.read_bytes() == b"document"
 +        assert all(path.read_bytes() == b"document" for path in historical)
 +        assert {ref["path"] for _, ref in store.admissions.retired_candidates("media")} == {
 +            str(shared), *(str(path) for path in historical),
 +        }
++        if held_path in ("redirected-digest", "stat-denied"):
++            assert unavailable.read_bytes() == b"held document"
 +        store.admissions.cancel(epoch=epoch, admission_id=holder.admission_id)
 +        removed = store.sessions.delete("retained", media_root=str(current))
 +        assert session_retention.after_sessions_removed(store, tmp_path, removed, reason="delete") is PruneCleanupState.COMPLETE
 +        assert not store.admissions.retired_candidates("media")
-+    assert not shared.exists() and not owned.exists()
++    assert not shared.exists() and not owned.exists() and not unavailable.exists()
 +    assert not any(path.exists() for path in historical)
 +
 +
