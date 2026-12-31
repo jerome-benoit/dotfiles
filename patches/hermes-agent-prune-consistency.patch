@@ -923,7 +923,7 @@ index 84d40b30..01434418 100644
  })
  # ``Path(".cursorrules").suffix`` is "" — name-match; ``*.env.example`` uses endswith; a hand-named
 diff --git c/hermes_cli/sessions_cmd.py w/hermes_cli/sessions_cmd.py
-index 246d6c3..537964e 100644
+index 246d6c3..0166347 100644
 --- c/hermes_cli/sessions_cmd.py
 +++ w/hermes_cli/sessions_cmd.py
 @@ -18,7 +18,7 @@ from hermes_cli.cli_output import print_truncated
@@ -947,7 +947,7 @@ index 246d6c3..537964e 100644
      return bool(removed)
  
  
-@@ -797,18 +798,53 @@ def _prune_never_active_keyed(store, args):
+@@ -797,18 +798,59 @@ def _prune_never_active_keyed(store, args):
              return report_owner_failure(exc)
          deleted, routing_deleted, skipped = result["deleted"], result["routing_deleted"], result["skipped"]
      else:
@@ -962,8 +962,14 @@ index 246d6c3..537964e 100644
 +        from session_retention import prune_never_active_with_cleanup
 +
 +        home = store.scope.profile_dir
-+        outcome, result = prune_never_active_with_cleanup(
-+            store, older_than_days=days, media_root=str(native_inputs_root(home=home)))
++        try:
++            outcome, result = prune_never_active_with_cleanup(
++                store, older_than_days=days, media_root=str(native_inputs_root(home=home)))
++        except KeyboardInterrupt as exc:
++            if committed := getattr(exc, "committed_ids", ()):
++                print(f"Pruned {len(committed)} session(s) before interruption. "
++                      "Run `hermes sessions prune --cleanup-only` to retry cleanup without selecting sessions.")
++            raise
          deleted, routing_deleted, skipped = (
              outcome.sessions_deleted, outcome.routing_entries_deleted, outcome.sessions_skipped)
      print(f"Deleted {deleted} never-active session(s) and {routing_deleted} stale routing entr(ies).")
@@ -1008,7 +1014,7 @@ index 246d6c3..537964e 100644
  
  
  def _note_pinned_skipped(store, filters, action):
-@@ -832,6 +868,8 @@ def _note_pinned_skipped(store, filters, action):
+@@ -832,6 +874,8 @@ def _note_pinned_skipped(store, filters, action):
  
  def _cmd_prune_or_archive(args, action, *, persistence=None):
      prune = action == "prune"
@@ -1017,7 +1023,7 @@ index 246d6c3..537964e 100644
      if prune and getattr(args, "never_active", False):
          return _prune_never_active_keyed(persistence, args)
      from hermes_cli.session_filters import build_prune_filters, describe_filters, format_epoch
-@@ -880,6 +918,8 @@ def _cmd_prune_or_archive(args, action, *, persistence=None):
+@@ -880,6 +924,8 @@ def _cmd_prune_or_archive(args, action, *, persistence=None):
                "them too.")
      if not candidates:
          print(f"No sessions match ({describe_filters(filters)}).")
@@ -1026,7 +1032,7 @@ index 246d6c3..537964e 100644
          return
      # Candidates are oldest-activity-first; show the span so a long-lived but recently used
      # conversation cannot look old merely by creation date.
-@@ -908,14 +948,25 @@ def _cmd_prune_or_archive(args, action, *, persistence=None):
+@@ -908,14 +954,25 @@ def _cmd_prune_or_archive(args, action, *, persistence=None):
          from hermes_cli.gateway_client import GatewayClientError
          from hermes_cli.sessions_owner import owner_prune, report_owner_failure
          try:
@@ -1056,7 +1062,7 @@ index 246d6c3..537964e 100644
      else:
          from session_retention import archive_sessions
          archived = archive_sessions(persistence, persistence.scope.profile_dir, **bounds, criteria=criteria)
-@@ -1504,10 +1555,18 @@ def cmd_sessions(args, sessions_parser=None):
+@@ -1504,10 +1561,18 @@ def cmd_sessions(args, sessions_parser=None):
      )
      observational = action in _OBSERVATIONAL_DB_ACTIONS or (action == "export" and not deleting_export)
      if action == "prune":
@@ -1993,7 +1999,7 @@ index 5769bab..b0d3ccd 100644
  
  
 diff --git c/persistence/sqlite/conversation/_store/sessions.py w/persistence/sqlite/conversation/_store/sessions.py
-index e7bec60..7f08791 100644
+index e7bec60..0e4b676 100644
 --- c/persistence/sqlite/conversation/_store/sessions.py
 +++ w/persistence/sqlite/conversation/_store/sessions.py
 @@ -254,10 +254,10 @@ def _collect_delegate_child_ids(conn, parent_ids: list[str]) -> list[str]:
@@ -2009,17 +2015,38 @@ index e7bec60..7f08791 100644
      for chunk in _id_chunks(ids):
          ph = _session_ids_placeholders(chunk)
          conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
-@@ -1857,7 +1857,7 @@ def delete_session_if_empty(holder: StoreHolder, session_id: str, sessions_dir:
+@@ -1857,7 +1857,8 @@ def delete_session_if_empty(holder: StoreHolder, session_id: str, sessions_dir:
  def delete_sessions(
      holder: StoreHolder, session_ids: list[str], sessions_dir: Optional[Path] = None,
      exclude_active_write_guards: bool = False, skipped_ids: Optional[list[str]] = None,
 -    include_compression_chain: bool = False, *, media_root: str,
 +    include_compression_chain: bool = False, *, media_root: str, transcript_root: str = "",
++    on_commit: Callable[[tuple[int, tuple[str, ...]]], None] | None = None,
  ) -> tuple[int, tuple[str, ...]]:
      """Bulk delete with :meth:`delete_session` semantics per row, in ONE transaction. Unknown ids
      are skipped (UI selection can race another tab's delete). With ``exclude_active_write_guards``, rows
-@@ -1924,8 +1924,8 @@ def delete_sessions(
-                 return 0
+@@ -1874,13 +1875,13 @@ def delete_sessions(
+     unique_ids = list({sid for sid in session_ids or () if isinstance(sid, str) and sid})
+     if not unique_ids:
+         return 0, ()
+-    removed_ids: list[str] = []
++
+     def _do(conn):
+         existing = [row["id"] for chunk in _id_chunks(unique_ids) for row in conn.execute(
+             f"SELECT id FROM sessions WHERE id IN ({_session_ids_placeholders(chunk)})", chunk,
+         ).fetchall()]
+         if not existing:
+-            return 0
++            return 0, ()
+         from persistence.sqlite.conversation._store.local import owned_lineage_ids
+ 
+         def expand(ids):
+@@ -1921,11 +1922,11 @@ def delete_sessions(
+             if skipped_ids is not None:
+                 skipped_ids.extend(sorted(active_ids))
+             if not existing:
+-                return 0
++                return 0, ()
              expanded = expand(existing)
          from persistence.sqlite.conversation._store.retirement import retire_sessions
 -        retire_sessions(conn, expanded, media_root=media_root)
@@ -2029,19 +2056,44 @@ index e7bec60..7f08791 100644
          for chunk in _id_chunks(expanded):
              ph = _session_ids_placeholders(chunk)
              conn.execute(  # orphan children whose parent is in the kill list (FK)
+@@ -1934,13 +1935,11 @@ def delete_sessions(
+             conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
+             conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
+         _delete_unreferenced_system_prompts(conn)
+-        removed_ids.extend([*expanded, *delegate_ids])
+         # Count the ids the CALLER asked for, not the expanded chain links —
+         # the dashboard toast should say "3 deleted" when the user selected
+         # 3 rows, however many physical links those rows had.
+-        return len(existing)
+-    count = holder._execute_write(_do)
+-    return count, tuple(removed_ids)
++        return len(existing), (*expanded, *delegate_ids)
++    return holder._execute_write(_do, on_commit=on_commit)
+ 
+ 
+ # An abandoned empty chat (the delete-empty sweep's rows; a name it holds is free): never a voice-only chat.
 diff --git c/persistence/sqlite/conversation/sessions.py w/persistence/sqlite/conversation/sessions.py
-index ae334b5..13eb822 100644
+index ae334b5..1548d12 100644
 --- c/persistence/sqlite/conversation/sessions.py
 +++ w/persistence/sqlite/conversation/sessions.py
+@@ -6,7 +6,7 @@ from __future__ import annotations
+ import json
+ import re
+ import time
+-from contextlib import contextmanager
++from contextlib import contextmanager, nullcontext
+ from dataclasses import dataclass
+ from pathlib import Path
+ from typing import Any, Generator, Mapping, Optional, Sequence
 @@ -31,6 +31,7 @@ from .._holder import StoreHolder
  from .._schema import TITLE_SOURCE_USER
  from .._schema_ddl import _RESET_CHILD_SQL, _sql_json_extract
  from .._state.common import _shape_preview
-+from ..housekeeping._retirement import prune_transcript_root
++from ..housekeeping._retirement import _prune_progress, prune_transcript_root
  from ._store import stored_reads
  from ._store.compression import _compression_tip_on, reopen_if_explicitly_closed
  from ._store.core import is_kanban_owned_session, retag_kanban_worker_sessions
-@@ -451,6 +452,7 @@ class SQLiteSessionRepository:
+@@ -451,13 +452,22 @@ class SQLiteSessionRepository:
          skip_guarded: bool = False,
          include_compression_chain: bool = False,
          media_root: str,
@@ -2049,11 +2101,19 @@ index ae334b5..13eb822 100644
      ) -> DeleteManyOutcome:
          holder = self._store.holder()
          skipped: list[str] = []
-@@ -458,6 +460,7 @@ class SQLiteSessionRepository:
+-        with refusals(holder):
++        committed: list[str] = []
++
++        def record_prune_commit(result):
++            committed.extend(result[1])
++
++        tracking = _prune_progress(committed) if transcript_dir is not None else nullcontext()
++        with tracking, refusals(holder):
              deleted, removed = delete_sessions(holder,
                  list(session_ids), exclude_active_write_guards=skip_guarded, skipped_ids=skipped,
                  include_compression_chain=include_compression_chain, media_root=media_root,
 +                transcript_root=prune_transcript_root(self._store.scope.profile_dir, transcript_dir),
++                on_commit=record_prune_commit if transcript_dir is not None else None,
              )
          return DeleteManyOutcome(deleted=deleted, skipped_guarded=_ids(skipped), removed_ids=_removed(removed))
  
@@ -2088,15 +2148,36 @@ index be265e8..d795c1f 100644
              artifacts.remove_for(outcome.removed_ids)
          kept = {str(sid) for sid in outcome.skipped_guarded}
 diff --git c/persistence/sqlite/housekeeping/_retirement.py w/persistence/sqlite/housekeeping/_retirement.py
-index edfe22e..c7d3d30 100644
+index edfe22e..dac1f86 100644
 --- c/persistence/sqlite/housekeeping/_retirement.py
 +++ w/persistence/sqlite/housekeeping/_retirement.py
-@@ -12,6 +12,31 @@ from ..gateway._routes import _EXPIRED, RETRY_HORIZON_S, ROUTE_FENCE_PREFIX, _re
+@@ -5,6 +5,9 @@ from __future__ import annotations
+ 
+ import json
+ import time
++from contextlib import contextmanager
++
++from persistence.core.identity import SessionId
+ 
+ from ..conversation._store.retirement import RETIRED_PREFIX
+ from ..conversation._store.terminal import ADMISSION_PREFIX, RESULT_PREFIX, WORKER_PREFIX, identity_key, steer_evidence_key
+@@ -12,6 +15,42 @@ from ..gateway._routes import _EXPIRED, RETRY_HORIZON_S, ROUTE_FENCE_PREFIX, _re
  
  __all__ = ["prune_retired_tombstones"]
  
 +PRUNE_TRANSCRIPT_PREFIX = "prune.transcript.v1."
 +_EXPIRED_SESSION_FENCE = f"{_EXPIRED} AND json_extract(value, '$.expires')"
++
++
++@contextmanager
++def _prune_progress(removed_ids: list[str]):
++    """Record progress on the translated exception, not its SQLite cause."""
++    try:
++        yield
++    except BaseException as exc:
++        if removed_ids:
++            exc.__dict__["committed_ids"] = tuple(SessionId(sid) for sid in removed_ids)
++        raise
 +
 +
 +def prune_transcript_root(profile_root, transcript_dir):
@@ -2123,7 +2204,7 @@ index edfe22e..c7d3d30 100644
  
  def prune_retired_tombstones(conn, older_than=RETRY_HORIZON_S):
      """Reclaim deletion tombstones retired more than *older_than* seconds ago: the terminal admission
-@@ -33,5 +58,11 @@ def prune_retired_tombstones(conn, older_than=RETRY_HORIZON_S):
+@@ -33,5 +72,11 @@ def prune_retired_tombstones(conn, older_than=RETRY_HORIZON_S):
                       identity_key(row['principal_id'], row['target_session_id'], row['request_id']),
                       steer_evidence_key(row['admission_id'])))
      conn.execute(f'DELETE FROM state_meta WHERE key GLOB ? AND {_EXPIRED}', (WORKER_PREFIX + '*', cutoff))
@@ -2138,7 +2219,7 @@ index edfe22e..c7d3d30 100644
 +    )
 +    _reclaim_expired(conn, ROUTE_FENCE_PREFIX, cutoff)
 diff --git c/persistence/sqlite/housekeeping/maintenance.py w/persistence/sqlite/housekeeping/maintenance.py
-index 5d6696c..f980c9c 100644
+index 5d6696c..d81e17d 100644
 --- c/persistence/sqlite/housekeeping/maintenance.py
 +++ w/persistence/sqlite/housekeeping/maintenance.py
 @@ -18,10 +18,11 @@ import time
@@ -2169,7 +2250,7 @@ index 5d6696c..f980c9c 100644
  from ._portability import SessionPortability
 -from ._retirement import prune_retired_tombstones
 +from ._retirement import (
-+    PRUNE_TRANSCRIPT_PREFIX, acknowledge_prune_transcripts, prune_retired_tombstones, prune_transcript_root,
++    PRUNE_TRANSCRIPT_PREFIX, _prune_progress, acknowledge_prune_transcripts, prune_retired_tombstones, prune_transcript_root,
 +)
  from ._settled_results import compact_settled_results, settled_results_due
  
@@ -2205,7 +2286,25 @@ index 5d6696c..f980c9c 100644
  
  
  def _group_lineage_batches(
-@@ -378,7 +407,8 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -170,17 +199,6 @@ def _select_matching_ids(conn, batch: list[str], sql_template: str, extra_params
+     return matched
+ 
+ 
+-@contextmanager
+-def _prune_progress(removed_ids: list[str]):
+-    """Record progress on the translated exception, not its SQLite cause."""
+-    try:
+-        yield
+-    except BaseException as exc:
+-        if removed_ids:
+-            exc.__dict__["committed_ids"] = tuple(SessionId(sid) for sid in removed_ids)
+-        raise
+-
+-
+ _GHOST_PREDICATE = (
+     "source = 'tui' AND title IS NULL AND ended_at IS NOT NULL AND started_at < ? "
+     f"AND {_not_pinned_sql('sessions')} "
+@@ -378,7 +396,8 @@ class SQLiteSessionMaintenance(SessionPortability):
  
      def prune_sessions(self, older_than_days: Optional[float] = 90, source: Optional[str] = None, *,
                         criteria: PruneCriteria = PruneCriteria(), exclude_active_write_guards: bool = False,
@@ -2215,7 +2314,7 @@ index 5d6696c..f980c9c 100644
          filters = asdict(criteria)
          if filters.get("include_open"):
              # Deletion is not reversible, so the ended-session guard is structural here: the
-@@ -387,17 +417,14 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -387,17 +406,14 @@ class SQLiteSessionMaintenance(SessionPortability):
          where, where_params = _prune_where(older_than_days, source, filters, whole_lineages=True,
                                             keep_linked_subagents=keep_linked_subagents)
          removed_ids: list[str] = []
@@ -2238,7 +2337,7 @@ index 5d6696c..f980c9c 100644
                  # Phase 2: commit each batch in its own short write transaction so concurrent writers
                  # (turn-lease refreshes, heartbeats, active turns) interleave between batches.
                  try:
-@@ -416,7 +443,7 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -416,7 +432,7 @@ class SQLiteSessionMaintenance(SessionPortability):
                                  return []
                              retired = retire_prunable(
                                  conn, sorted(ids), media_root=media_root,
@@ -2247,7 +2346,7 @@ index 5d6696c..f980c9c 100644
                              )
                              if not retired:
                                  return []
-@@ -425,41 +452,109 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -425,41 +441,109 @@ class SQLiteSessionMaintenance(SessionPortability):
                                  conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({ph})", chunk)
                                  conn.execute(f"DELETE FROM messages WHERE session_id IN ({ph})", chunk)
                                  conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
@@ -2373,7 +2472,7 @@ index 5d6696c..f980c9c 100644
                      def _do_batch(conn, _batch=batch):
                          still_empty = _select_matching_ids(
                              conn, _batch,
-@@ -478,22 +573,25 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -478,22 +562,25 @@ class SQLiteSessionMaintenance(SessionPortability):
                              cph = _placeholders(chunk)
                              conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id IN ({cph})", chunk)
                              conn.execute(f"DELETE FROM sessions WHERE id IN ({cph})", chunk)
@@ -2402,7 +2501,7 @@ index 5d6696c..f980c9c 100644
          cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
          srcs = STALE_OPEN_EMPTY_SOURCES
          removed_ids: list[str] = []
-@@ -506,46 +604,32 @@ class SQLiteSessionMaintenance(SessionPortability):
+@@ -506,46 +593,32 @@ class SQLiteSessionMaintenance(SessionPortability):
                  "AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
              )
              stale_params = (*srcs, cutoff, cutoff)

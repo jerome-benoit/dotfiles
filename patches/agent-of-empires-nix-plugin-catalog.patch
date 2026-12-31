@@ -9006,18 +9006,20 @@ index f9523996d..20310cd41 100644
              let calls = fake.calls.lock().unwrap();
              let (.., params, timeout) = &calls[0];
 diff --git a/src/plugin/page_terminal.rs b/src/plugin/page_terminal.rs
-index 530daf3683f7c320121e2487d7296d532cc9137b..c2b6795cc572df8fbd986c00e5ead857c9eea741 100644
+index 530daf3683f7c320121e2487d7296d532cc9137b..b59b582332d7630fb3e4549e8e9255508a79d84f 100644
 --- a/src/plugin/page_terminal.rs
 +++ b/src/plugin/page_terminal.rs
-@@ -2,6 +2,8 @@
+@@ -2,7 +2,9 @@
  //! kept until the plugin no longer provides it.
  
  use std::collections::HashSet;
+-use std::sync::{Mutex, MutexGuard};
 +use std::ffi::OsString;
 +use std::path::Path;
- use std::sync::{Mutex, MutexGuard};
++use std::sync::{Arc, Mutex, MutexGuard};
  
  use anyhow::{bail, Context, Result};
+ use aoe_plugin_api::UiSlot;
 @@ -10,6 +12,7 @@ use aoe_plugin_api::UiSlot;
  use super::launch::{LaunchResolver, OsLaunchResolver};
  use super::registry::{LoadedPlugin, PluginRegistry};
@@ -9026,7 +9028,44 @@ index 530daf3683f7c320121e2487d7296d532cc9137b..c2b6795cc572df8fbd986c00e5ead857
  use crate::session::environment::shell_escape;
  use crate::session::Config;
  pub use crate::tmux::utils::input_pane;
-@@ -47,10 +50,43 @@ fn plugins_on_disk() -> Result<(Config, PluginRegistry)> {
+@@ -21,6 +24,36 @@ use crate::tmux::{
+     append_session_kind_args, run_tmux_command_with_timeout, SessionKind, PAGE_PREFIX,
+ };
+ 
++/// Per-page lanes for opens that must settle before another open can use that terminal.
++#[derive(Default)]
++pub struct PageOpenLanes(Vec<PageOpenLane>);
++
++struct PageOpenLane {
++    plugin_id: String,
++    page_id: String,
++    lock: Arc<tokio::sync::Mutex<()>>,
++}
++
++impl PageOpenLanes {
++    pub fn lane(&mut self, plugin_id: &str, page_id: &str) -> Arc<tokio::sync::Mutex<()>> {
++        if let Some(lane) = self
++            .0
++            .iter()
++            .find(|lane| lane.plugin_id == plugin_id && lane.page_id == page_id)
++        {
++            return lane.lock.clone();
++        }
++        self.0.retain(|lane| Arc::strong_count(&lane.lock) > 1);
++        let lock = Arc::new(tokio::sync::Mutex::new(()));
++        self.0.push(PageOpenLane {
++            plugin_id: plugin_id.to_owned(),
++            page_id: page_id.to_owned(),
++            lock: lock.clone(),
++        });
++        lock
++    }
++}
++
+ /// Keeps a start from landing between a cleanup's read of the plugins and its kills. Holds whether
+ /// a view may be running, at first from an earlier Daemon, so that cleanup asks tmux only then.
+ static PANES: Mutex<bool> = Mutex::new(true);
+@@ -47,10 +80,43 @@ fn plugins_on_disk() -> Result<(Config, PluginRegistry)> {
      let config = Config::load()?;
      #[cfg(any(test, debug_assertions))]
      super::fetch::test_gate::reach(&super::plugins_dir()?, "terminal-config-read");
@@ -9070,7 +9109,7 @@ index 530daf3683f7c320121e2487d7296d532cc9137b..c2b6795cc572df8fbd986c00e5ead857
  /// The start of every page pane's name here. It names the app dir, because Daemons of two app dirs
  /// can share one tmux server and must not stop each other's panes.
  pub(crate) fn name_prefix() -> Result<String> {
-@@ -70,9 +106,12 @@ fn plugin_prefix(prefix: &str, plugin_id: &str) -> String {
+@@ -70,9 +136,12 @@ fn plugin_prefix(prefix: &str, plugin_id: &str) -> String {
      )
  }
  
@@ -9085,7 +9124,7 @@ index 530daf3683f7c320121e2487d7296d532cc9137b..c2b6795cc572df8fbd986c00e5ead857
          plugin_prefix(prefix, plugin_id),
          name_digest(&[page_id], 12)
      )
-@@ -114,9 +153,9 @@ pub fn open(
+@@ -114,9 +183,9 @@ pub fn open(
          tmux_session,
          created,
          input_pane,
@@ -9097,7 +9136,7 @@ index 530daf3683f7c320121e2487d7296d532cc9137b..c2b6795cc572df8fbd986c00e5ead857
      let pane = probe_pane(&name);
      match pane {
          PaneProbe::Alive if !restart => {
-@@ -152,33 +191,105 @@ pub fn open(
+@@ -152,33 +221,105 @@ pub fn open(
          .chain(&command[1..])
          .map(|word| shell_escape(word))
          .collect();
@@ -9212,7 +9251,7 @@ index 530daf3683f7c320121e2487d7296d532cc9137b..c2b6795cc572df8fbd986c00e5ead857
      if !output.status.success() {
          bail!(
              "tmux could not start the terminal view: {}",
-@@ -201,13 +312,13 @@ pub struct Opened {
+@@ -201,13 +342,13 @@ pub struct Opened {
      pub created: bool,
      /// The pane to type into, missing when the program ended.
      pub input_pane: Option<crate::session::LegacyToolObservation>,
@@ -9229,7 +9268,7 @@ index 530daf3683f7c320121e2487d7296d532cc9137b..c2b6795cc572df8fbd986c00e5ead857
      if !*lock() {
          return;
      }
-@@ -216,7 +327,10 @@ pub fn mark_views(pages: &mut [TerminalPage]) {
+@@ -216,7 +357,10 @@ pub fn mark_views(pages: &mut [TerminalPage]) {
          return;
      };
      for page in pages {
@@ -9241,7 +9280,7 @@ index 530daf3683f7c320121e2487d7296d532cc9137b..c2b6795cc572df8fbd986c00e5ead857
          match views.get(&name) {
              Some(false) => page.tmux_session = Some(name),
              Some(true) if page.state == TerminalPageState::Ready => {
-@@ -284,9 +398,9 @@ fn undeclared<'a>(prefix: &str, running: &[&'a str]) -> Result<Vec<&'a str>> {
+@@ -284,9 +428,9 @@ fn undeclared<'a>(prefix: &str, running: &[&'a str]) -> Result<Vec<&'a str>> {
          .collect();
      let declared: HashSet<String> = registry
          .active()
@@ -9253,7 +9292,7 @@ index 530daf3683f7c320121e2487d7296d532cc9137b..c2b6795cc572df8fbd986c00e5ead857
          .collect();
      Ok(running
          .iter()
-@@ -407,7 +521,7 @@ mod tests {
+@@ -407,7 +551,7 @@ mod tests {
  
          // Another app dir's view on the same tmux server.
          let foreign = TmuxTestSession::from_name(format!("{PAGE_PREFIX}00000000_x"));
@@ -9262,7 +9301,7 @@ index 530daf3683f7c320121e2487d7296d532cc9137b..c2b6795cc572df8fbd986c00e5ead857
          // Both hold `PANES`, so a tmux that hangs must not hang them.
          let bounded = crate::tmux::TMUX_COMMAND_EXECUTIONS.get();
          let _ = fork_probe::take();
-@@ -458,7 +572,8 @@ mod tests {
+@@ -458,7 +602,8 @@ mod tests {
          };
          let state = || {
              let mut pages = [page.clone()];
@@ -9272,7 +9311,7 @@ index 530daf3683f7c320121e2487d7296d532cc9137b..c2b6795cc572df8fbd986c00e5ead857
              let [page] = pages;
              (page.state, page.tmux_session)
          };
-@@ -513,8 +628,8 @@ mod tests {
+@@ -513,8 +658,8 @@ mod tests {
          install_as(ID, &["v"], true, false);
          install_as(&format!("{ID}.bak"), &["v"], true, true);
          let view = |id: &str| {
@@ -10495,7 +10534,7 @@ index b84995cfafc849029758f52512194370eb5503b5..5e368c8a51118e8da5590d536db92a43
          ),
          (
 diff --git a/src/server/api/plugins.rs b/src/server/api/plugins.rs
-index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf03c688460 100644
+index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..dbb974d5fb8c7a95a3beec1c8a2076dd9cc3496f 100644
 --- a/src/server/api/plugins.rs
 +++ b/src/server/api/plugins.rs
 @@ -87,12 +87,14 @@ fn source_gate(source: &str, dev: bool, principal: Option<&Principal>) -> Result
@@ -10906,10 +10945,51 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
              }
              list_plugins(State(state)).await
          }
-@@ -1672,10 +1756,10 @@ pub async fn open_plugin_page_terminal(
+@@ -1659,7 +1743,6 @@ pub async fn open_plugin_page_terminal(
+     Json(body): Json<PluginPageTerminalBody>,
+ ) -> Response {
+     use crate::daemon::ApiErrorCode;
+-    use plugin::page_terminal::{find, open};
+     if state.read_only {
+         return super::read_only_response();
+     }
+@@ -1672,10 +1755,43 @@ pub async fn open_plugin_page_terminal(
              "Only the Daemon's owner on its own machine can open a plugin's terminal view",
          );
      }
++    use plugin::page_terminal::PageOpenLanes;
++    static OPEN_LANES: std::sync::LazyLock<Mutex<PageOpenLanes>> =
++        std::sync::LazyLock::new(Mutex::default);
++    let lane = OPEN_LANES
++        .lock()
++        .unwrap_or_else(|error| error.into_inner())
++        .lane(&id, &page_id);
++    let guard = lane.lock_owned().await;
++    // Keep the lane through the tmux open and worker handoff, even if the HTTP caller disconnects.
++    match tokio::spawn(async move {
++        let _guard = guard;
++        open_plugin_terminal_and_deliver_link(&state, id, page_id, body).await
++    })
++    .await
++    {
++        Ok(response) => response,
++        Err(error) => api_error(
++            StatusCode::INTERNAL_SERVER_ERROR,
++            "internal",
++            error.to_string(),
++        ),
++    }
++}
++
++async fn open_plugin_terminal_and_deliver_link(
++    state: &AppState,
++    id: String,
++    page_id: String,
++    body: PluginPageTerminalBody,
++) -> Response {
++    use crate::daemon::ApiErrorCode;
++    use plugin::page_terminal::{find, open};
++
 +    let registry = body.link.as_ref().map(|_| plugin::registry());
      let mut link = None;
 -    if let Some(wanted) = &body.link {
@@ -10920,7 +11000,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
              Ok((plugin, _)) => plugin,
              Err(error) => return page_terminal_error(&id, error),
          };
-@@ -1687,8 +1771,22 @@ pub async fn open_plugin_page_terminal(
+@@ -1687,8 +1803,22 @@ pub async fn open_plugin_page_terminal(
                  "This page can't open that link",
              );
          }
@@ -10944,7 +11024,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
      }
      let size = body.size.map(|s| (s.cols.get(), s.rows.get()));
      let plugin = id.clone();
-@@ -1702,11 +1800,11 @@ pub async fn open_plugin_page_terminal(
+@@ -1702,11 +1832,11 @@ pub async fn open_plugin_page_terminal(
      };
      // Only now, and only for a program that runs: the plugin keeps the link for its view, and the next
      // open, which can be without a link, would show it. An update in between can have opened the view
@@ -10955,11 +11035,11 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
 -            opened.manifest_hash != checked
 -                || !hand_over_link(&state, &plugin, &checked, params).await
 +            opened.worker_identity != checked.identity()
-+                || !hand_over_link(&state, checked, params).await
++                || !hand_over_link(state, checked, params).await
          }
          _ => false,
      };
-@@ -1723,21 +1821,12 @@ pub async fn open_plugin_page_terminal(
+@@ -1723,21 +1853,12 @@ pub async fn open_plugin_page_terminal(
      .into_response()
  }
  
@@ -10984,7 +11064,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
      let method = "plugin.page.terminal_link";
      match host
          .request_worker(worker, method, params, LINK_TIMEOUT)
-@@ -1766,28 +1855,92 @@ fn page_terminal_error(plugin: &str, error: plugin::page_terminal::OpenError) ->
+@@ -1766,28 +1887,92 @@ fn page_terminal_error(plugin: &str, error: plugin::page_terminal::OpenError) ->
      super::api_error_with_code_header(code, format!("{error:#}"))
  }
  
@@ -11085,7 +11165,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
  // Plugin lifecycle jobs: install, update, and uninstall.
  
  use std::sync::atomic::{AtomicBool, Ordering};
-@@ -1808,6 +1961,7 @@ const FINISHED_JOB_TTL_SECS: i64 = 3600;
+@@ -1808,6 +1993,7 @@ const FINISHED_JOB_TTL_SECS: i64 = 3600;
  /// Jobs and status live only for this Daemon epoch; their log files survive restart.
  pub struct PluginJobRegistry {
      jobs: Mutex<HashMap<String, TrackedPluginJob>>,
@@ -11093,7 +11173,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
      /// At most one lifecycle mutation runs at a time. Config + lockfile writes
      /// and in-place tree mutations are not concurrency-safe, so a second start
      /// is rejected with 409 rather than queued (a queued mutation can go stale
-@@ -1825,6 +1979,7 @@ impl PluginJobRegistry {
+@@ -1825,6 +2011,7 @@ impl PluginJobRegistry {
      pub fn new() -> Self {
          Self {
              jobs: Mutex::new(HashMap::new()),
@@ -11101,7 +11181,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
              active: AtomicBool::new(false),
          }
      }
-@@ -1959,10 +2114,7 @@ where
+@@ -1959,10 +2146,7 @@ where
  {
      match spawn_tracked_job(state, kind, target, run) {
          Some(job_id) => (StatusCode::ACCEPTED, Json(PluginJobAccepted { job_id })).into_response(),
@@ -11113,7 +11193,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
      }
  }
  
-@@ -2018,7 +2170,7 @@ fn spawn_bundle_job(
+@@ -2018,7 +2202,7 @@ fn spawn_bundle_job(
              crate::session::cityhall_bundle::apply_plugins(&plugins, approval, &mut report, &log)
                  .await;
              if let Some(host) = task_state.plugin_host.clone() {
@@ -11122,7 +11202,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
              }
              let failures = report.failures.clone();
              if let Some(finished) = finished {
-@@ -2104,6 +2256,9 @@ pub async fn preview_plugin_install(
+@@ -2104,6 +2288,9 @@ pub async fn preview_plugin_install(
  
  fn preview_failure(error: anyhow::Error) -> Response {
      use plugin::install::ReservedNamespaceRefusal as Refusal;
@@ -11132,7 +11212,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
      let already_installed = error.is::<plugin::install::PluginAlreadyInstalled>();
      let code = if already_installed {
          crate::daemon::ApiErrorCode::PluginAlreadyInstalled
-@@ -2152,19 +2307,95 @@ pub async fn start_plugin_install(
+@@ -2152,19 +2339,95 @@ pub async fn start_plugin_install(
          PluginJobKind::Install,
          source.clone(),
          move |log| async move {
@@ -11235,7 +11315,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
  pub async fn start_plugin_uninstall(
      State(state): State<std::sync::Arc<AppState>>,
      session: Option<axum::Extension<AuthenticatedBrowserSession>>,
-@@ -2174,20 +2405,58 @@ pub async fn start_plugin_uninstall(
+@@ -2174,20 +2437,58 @@ pub async fn start_plugin_uninstall(
      if let Err(resp) = mutation_gate(&state, session.as_deref(), loopback.as_deref()).await {
          return resp;
      }
@@ -11300,7 +11380,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
  #[derive(Deserialize)]
  pub struct JobLogQuery {
      /// Trailing lines to return; clamped to [1, 2000], default 200.
-@@ -2511,9 +2780,10 @@ mod tests {
+@@ -2511,9 +2812,10 @@ mod tests {
              PluginJobKind::Install,
              "acme.failure".into(),
              |log| async move {
@@ -11312,7 +11392,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
                  writeln!(file, "early diagnostic sentinel")?;
                  writeln!(file, "cloning https://user:hunter2@example.com/acme failed")?;
                  for line in 0..250 {
-@@ -2572,6 +2842,7 @@ mod tests {
+@@ -2572,6 +2874,7 @@ mod tests {
              invoke_plugin_provider_call(
                  State(state.clone()),
                  Path((id.to_string(), "status".to_string())),
@@ -11320,7 +11400,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
                  Ok(Json(json!({}))),
              )
          };
-@@ -2613,7 +2884,7 @@ mod tests {
+@@ -2613,7 +2916,7 @@ mod tests {
      fn install_notes(sent: &std::path::Path, terminal: &str) {
          let script = r##"while IFS= read -r line; do
              printf '%s\n' "$line" >> "$1"
@@ -11329,7 +11409,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
              case "$line" in
                  *notes.find*) answer='"result":{"total":7,"results":[{"title":"Cache","link":"n.1"},{}]}';;
                  *n.refused*) answer='"error":{"code":1,"message":"no"}';;
-@@ -2667,10 +2938,7 @@ mod tests {
+@@ -2667,10 +2970,7 @@ mod tests {
          let host = state.plugin_host.clone().unwrap();
          host.start(&registry).await;
          // The time a slow machine takes to start it must not count in the tests.
@@ -11341,7 +11421,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
          let limit = std::time::Duration::from_secs(30);
          let ready = host.request_worker(worker, "ready", json!({}), limit).await;
          ready.unwrap();
-@@ -2711,9 +2979,13 @@ mod tests {
+@@ -2711,9 +3011,13 @@ mod tests {
              let hidden: serde_json::Value = decode(search(&state, "off").await).await;
              assert_eq!(hidden, json!({ "total": 0, "results": [] }));
          }
@@ -11358,7 +11438,68 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
          // One line: the hidden page's search never reached the plugin.
          let received = std::fs::read_to_string(sent.path()).unwrap();
          host.shutdown().await;
-@@ -2802,9 +3074,9 @@ mod tests {
+@@ -2769,6 +3073,60 @@ mod tests {
+         assert!(opened.link_refused);
+     }
+ 
++    #[tokio::test]
++    #[serial_test::serial]
++    async fn terminal_links_stay_ordered_when_the_first_caller_disconnects() {
++        crate::tmux::test_helpers::require_tmux!();
++        let _reload = plugin::ReloadRegistryOnDrop;
++        let _home = crate::session::test_support::isolate_app_dir();
++        let sent = tempfile::NamedTempFile::new().unwrap();
++        let (state, host) = notes_plugin(sent.path()).await;
++        let plugins = plugin::plugins_dir().unwrap();
++        let mut gate = plugin::fetch::test_gate::install(&plugins, "terminal-config-read");
++        let open = |link: &str| {
++            let owner = Some(axum::Extension(Principal::LocalPeer { uid: 1000 }));
++            let page = Path(("acme.notes".to_owned(), "view".to_owned()));
++            let body = Json(serde_json::from_value(json!({ "link": link })).unwrap());
++            open_plugin_page_terminal(State(state.clone()), owner, page, body)
++        };
++
++        let mut first = Box::pin(open("n.1"));
++        assert!(futures_util::poll!(first.as_mut()).is_pending());
++        tokio::time::timeout(std::time::Duration::from_secs(10), &mut gate.entered)
++            .await
++            .unwrap()
++            .unwrap();
++        drop(first);
++
++        // A bad link returns immediately once it owns the lane, without touching tmux.
++        let mut bad = std::pin::pin!(open("a/b"));
++        assert!(futures_util::poll!(bad.as_mut()).is_pending());
++        let mut latest = std::pin::pin!(open("n.2"));
++        assert!(futures_util::poll!(latest.as_mut()).is_pending());
++        gate.release();
++
++        let bad = bad.await;
++        assert_eq!(
++            crate::daemon::ApiErrorCode::from_headers(bad.status(), bad.headers(), true),
++            Some(crate::daemon::ApiErrorCode::PluginLinkInvalid)
++        );
++        let opened: PluginPageTerminal = decode(latest.await).await;
++        let _view = crate::tmux::test_helpers::TmuxTestSession::from_name(&opened.tmux_session);
++        assert!(!opened.link_refused);
++        let received = std::fs::read_to_string(sent.path()).unwrap();
++        let links: Vec<_> = received
++            .lines()
++            .map(|line| {
++                serde_json::from_str::<serde_json::Value>(line).unwrap()["params"]["link"]
++                    .as_str()
++                    .unwrap()
++                    .to_owned()
++            })
++            .collect();
++        host.shutdown().await;
++        assert_eq!(links, ["n.1", "n.2"]);
++    }
++
+     #[tokio::test]
+     #[serial_test::serial]
+     async fn an_updated_plugin_gets_no_link_of_before_and_its_new_worker_another_name() {
+@@ -2802,9 +3160,9 @@ mod tests {
          assert_eq!(std::fs::read_to_string(sent.path()).unwrap(), "");
  
          // Until the old worker is replaced, nobody can answer for the new version.
@@ -11370,7 +11511,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
          let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
          let new = loop {
              let name = named().await;
-@@ -2818,6 +3090,217 @@ mod tests {
+@@ -2818,6 +3176,217 @@ mod tests {
          assert_ne!(new, old);
      }
  
@@ -11588,7 +11729,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
      #[cfg(unix)]
      async fn decode<T: serde::de::DeserializeOwned>(response: Response) -> T {
          let status = response.status();
-@@ -2855,6 +3338,128 @@ mod tests {
+@@ -2855,6 +3424,128 @@ mod tests {
          assert!(matches!(status, PluginJobStatus::Succeeded), "{status:?}");
      }
  
@@ -11717,7 +11858,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
      #[cfg(unix)]
      #[tokio::test]
      #[serial_test::serial]
-@@ -3008,6 +3613,9 @@ mod tests {
+@@ -3008,6 +3699,9 @@ mod tests {
              .map(|p| p["revision"].as_str())
              .collect();
          assert_eq!(revisions, [Some(locked.tree_hash.as_str())]);
@@ -11727,7 +11868,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
          let response = start_plugin_uninstall(
              State(state.clone()),
              None,
-@@ -3021,6 +3629,94 @@ mod tests {
+@@ -3021,6 +3715,94 @@ mod tests {
              .unwrap()
              .plugins
              .contains_key("aoe.dev-fixture"));
@@ -11822,7 +11963,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
          state.runtime.work.drain().await;
      }
  
-@@ -3445,6 +4141,7 @@ mod tests {
+@@ -3445,6 +4227,7 @@ mod tests {
                      restart: false,
                      only_if_running: false,
                      link: None,
@@ -11830,7 +11971,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
                  }),
              )
              .await;
-@@ -3459,6 +4156,231 @@ mod tests {
+@@ -3459,6 +4242,231 @@ mod tests {
          }
      }
  
@@ -12062,7 +12203,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
      #[test]
      fn resolve_plugin_file_confines_to_the_install_dir() {
          use aoe_plugin_api::{page_entry_path_ok, screenshot_path_ok};
-@@ -3945,6 +4867,10 @@ id = "voice"
+@@ -3945,6 +4953,10 @@ id = "voice"
          assert_eq!(head.status, StatusCode::UNAUTHORIZED, "second use");
          assert_eq!(head.headers["x-frame-options"], "SAMEORIGIN");
          assert!(body.contains("signInFailed"), "{body}");
@@ -12073,7 +12214,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
          for other in ["acme.board/pages/notes", "ui-state"] {
              let path = &format!("/api/plugins/{other}");
              let (head, _) = send("GET", &with_ticket(path).await, "").await;
-@@ -4103,13 +5029,14 @@ id = "voice"
+@@ -4103,13 +5115,14 @@ id = "voice"
                  .remove(0),
          );
          let scoped = cli_plugin("acme.cli.repo", "status", "cli = \"session\"");
@@ -12091,7 +12232,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
          let app = crate::server::test_support::build_router_for_test(state.clone());
  
          for (plugin_id, command_id, session, target) in [
-@@ -4184,16 +5111,17 @@ id = "voice"
+@@ -4184,16 +5197,17 @@ id = "voice"
          disabled.enabled = false;
          let state = cli_state(false, false);
          let host = state.plugin_host.as_ref().unwrap();
@@ -12113,7 +12254,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
          let route = crate::server::test_support::build_router_for_test;
          let app = route(state.clone());
          let payload = |plugin: &str| json!({"cli":{"version":1,"plugin_id":plugin,"command_id":"status","argv":[]}});
-@@ -4302,7 +5230,7 @@ id = "voice"
+@@ -4302,7 +5316,7 @@ id = "voice"
          let _app_dir = AppDirEnvGuard::new();
          let id = "acme.lazy";
          install_lazy_plugin(id);
@@ -12122,7 +12263,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
  
          let inst = crate::session::Instance::new("alpha", "/tmp/alpha");
          let session_id = inst.id.clone();
-@@ -4324,7 +5252,7 @@ id = "voice"
+@@ -4324,7 +5338,7 @@ id = "voice"
              },
          );
          let host = state.plugin_host.clone().unwrap();
@@ -12131,7 +12272,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
          let app = crate::server::test_support::build_router_for_test(state);
          let path = format!("/api/plugins/{id}/panes/lazy?session_id={session_id}");
          let rendered = json!({ "blocks": [{ "kind": "heading", "text": "PR Watch" }] });
-@@ -4390,6 +5318,65 @@ id = "voice"
+@@ -4390,6 +5404,65 @@ id = "voice"
          }
      }
  
@@ -12197,7 +12338,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
      #[tokio::test]
      #[serial_test::serial]
      async fn a_lazy_pane_is_marked_in_the_snapshot_and_served_only_for_known_panes() {
-@@ -4545,10 +5532,17 @@ id = "voice"
+@@ -4545,10 +5618,17 @@ id = "voice"
          use axum::http::{header, HeaderMap};
          let _app_dir = AppDirEnvGuard::new();
          install_page_plugins(&[("acme.board", true)], &["board"]);
@@ -12216,7 +12357,7 @@ index a83be8d17b8e7d0c21bbc6bf246231d36c833bc2..e10eedc4a3a24d8d748cc10f5da5ddf0
              let (parts, body) = resp.into_parts();
              let body = axum::body::to_bytes(body, 1024).await.unwrap();
              (parts.status, parts.headers, body)
-@@ -5226,4 +6220,101 @@ id = "voice"
+@@ -5226,4 +6306,101 @@ id = "voice"
              .unwrap();
          assert_eq!(statuses, (StatusCode::OK, StatusCode::NOT_FOUND));
      }
@@ -16325,9 +16466,18 @@ index d3b7da957314191a4fd7fbc3d078fa8b8fd8af4f..d90acad7d96df520c4bbcf799af1f00a
          session_id: String,
          agent: crate::plugin::agent_integration::DeclaredAgent,
 diff --git a/src/tui/home/plugin_pages.rs b/src/tui/home/plugin_pages.rs
-index dcc74deb580d042d4ee2b3731caa41e8a697a9c5..9634852664326d53b826427b6e04042da025ec43 100644
+index dcc74deb580d042d4ee2b3731caa41e8a697a9c5..4805b7813ad9b8dccdd4bbd36b92dfbeeed1f918 100644
 --- a/src/tui/home/plugin_pages.rs
 +++ b/src/tui/home/plugin_pages.rs
+@@ -48,7 +48,7 @@ pub(super) enum PageIntent {
+ 
+ pub(super) struct PendingPluginPage {
+     pub(super) key: PageKey,
+-    pub(super) title: String,
++    pub(super) page: TerminalPage,
+     pub(super) intent: PageIntent,
+     /// What `preparation` asked for. An intent that differs waits for it to settle and asks again.
+     pub(super) only_if_running: bool,
 @@ -174,7 +174,12 @@ impl HomeView {
  
      /// Open a page of a plugin where `link` points: in its terminal view, or in the browser when
@@ -16372,16 +16522,66 @@ index dcc74deb580d042d4ee2b3731caa41e8a697a9c5..9634852664326d53b826427b6e04042d
                  pending.intent = intent;
                  return;
              }
-@@ -216,7 +221,7 @@ impl HomeView {
+@@ -216,12 +221,12 @@ impl HomeView {
          let only_if_running = intent == PageIntent::Focus;
          let opening =
              self.session_feed
 -                .open_plugin_page(page.clone(), size, restart, only_if_running, link);
-+                .open_plugin_page(page.clone(), size, restart, only_if_running, search_link);
++                .open_plugin_page(page, size, restart, only_if_running, search_link);
          match opening {
              Ok(preparation) => {
                  self.pending_plugin_page = Some(PendingPluginPage {
-@@ -392,7 +397,7 @@ impl HomeView {
+                     key,
+-                    title: page.title.clone(),
++                    page: page.clone(),
+                     intent,
+                     only_if_running,
+                     preparation,
+@@ -293,9 +298,8 @@ impl HomeView {
+         let refused = opened.as_ref().is_ok_and(|view| view.link_refused);
+         let settled = pending.only_if_running || (opened.is_ok() && !refused);
+         if settled && pending.only_if_running != (pending.intent == PageIntent::Focus) {
+-            let page = self.plugin_page_at_cursor()?.clone();
+             let held = self.held_input.take();
+-            self.open_plugin_view(&page, pending.intent, false, None);
++            self.open_plugin_view(&pending.page, pending.intent, false, None);
+             self.held_input = held;
+             return Some(PageOpened::Redraw);
+         }
+@@ -311,7 +315,7 @@ impl HomeView {
+                 if let Some(hint) = &outdated {
+                     error = format!("{error}\n\n{hint}");
+                 }
+-                self.refuse_plugin_view(&pending.title, &error);
++                self.refuse_plugin_view(&pending.page.title, &error);
+                 return Some(PageOpened::Redraw);
+             }
+         };
+@@ -325,7 +329,7 @@ impl HomeView {
+                 "Result not confirmed",
+                 &format!(
+                     "{0} is open, but its plugin didn't confirm the result. If {0} doesn't show it, choose it again.",
+-                    pending.title
++                    pending.page.title
+                 ),
+             ));
+             return Some(PageOpened::Redraw);
+@@ -340,12 +344,12 @@ impl HomeView {
+         let Some(input_pane) = input_pane else {
+             let ended = pending.key.ended();
+             let ended = outdated.map_or(ended.to_owned(), |hint| format!("{ended}\n\n{hint}"));
+-            self.refuse_plugin_view(&pending.title, &ended);
++            self.refuse_plugin_view(&pending.page.title, &ended);
+             return Some(PageOpened::Redraw);
+         };
+         self.preview_scroll_offset = 0;
+         let target = live_send::LiveSendTarget::Page(pending.key);
+-        let state = self.live_state(None, pending.title, &tmux_name, target);
++        let state = self.live_state(None, pending.page.title, &tmux_name, target);
+         self.go_live(state, lease, None, input_pane);
+         Some(PageOpened::Redraw)
+     }
+@@ -392,7 +396,7 @@ impl HomeView {
          self.open_dashboard_path(&path, None, &page.title);
      }
  
@@ -16390,7 +16590,7 @@ index dcc74deb580d042d4ee2b3731caa41e8a697a9c5..9634852664326d53b826427b6e04042d
          // The dashboard's own link, so it keeps its token.
          let dashboard = self.web_dashboard_link();
          let Some(mut url) = dashboard.and_then(|url| reqwest::Url::parse(url).ok()) else {
-@@ -400,8 +405,10 @@ impl HomeView {
+@@ -400,8 +404,10 @@ impl HomeView {
              return;
          };
          url.set_path(path);
@@ -16520,7 +16720,7 @@ index ef27f55004136208013b181902b9cbaabb930ac6..29fa11637f5a13f8f912f13f86ce64b4
          }
      }
 diff --git a/src/tui/home/tests/plugin_pages.rs b/src/tui/home/tests/plugin_pages.rs
-index 0ffacb526e759a3bb9521ee337480973d09401a5..5d013c0830331beaf090395b9a331b476f07d642 100644
+index 0ffacb526e759a3bb9521ee337480973d09401a5..2ab5d41ad4226b3eb5be82a7774236f7e119f7e6 100644
 --- a/src/tui/home/tests/plugin_pages.rs
 +++ b/src/tui/home/tests/plugin_pages.rs
 @@ -90,8 +90,8 @@ fn a_row_opens_in_the_browser_or_leads_to_the_approval() {
@@ -16534,7 +16734,20 @@ index 0ffacb526e759a3bb9521ee337480973d09401a5..5d013c0830331beaf090395b9a331b47
      assert_eq!(opened, [url]);
      select_row(&mut env, "Board");
      env.view.handle_key(key(KeyCode::Enter), None);
-@@ -465,7 +465,7 @@ async fn restart_and_a_click_ask_for_no_more_than_they_may() {
+@@ -219,9 +219,10 @@ fn open_row_with(env: &mut TestEnv, title: &str, intent: PageIntent, view: Prepa
+     select_row(env, title);
+     let (answer, result) = tokio::sync::oneshot::channel();
+     assert!(answer.send(Ok(view)).is_ok());
++    let page = env.view.plugin_page_at_cursor().unwrap().clone();
+     env.view.pending_plugin_page = Some(PendingPluginPage {
+-        key: PageKey::of(env.view.plugin_page_at_cursor().unwrap()),
+-        title: title.into(),
++        key: PageKey::of(&page),
++        page,
+         intent,
+         only_if_running: false,
+         preparation: NativePreparation {
+@@ -465,7 +466,7 @@ async fn restart_and_a_click_ask_for_no_more_than_they_may() {
      let (sent, mut requests) = tokio::sync::mpsc::unbounded_channel();
      let open = axum::routing::post(
          |axum::Json(body): axum::Json<PluginPageTerminalBody>| async move {
@@ -16543,7 +16756,7 @@ index 0ffacb526e759a3bb9521ee337480973d09401a5..5d013c0830331beaf090395b9a331b47
              sent.send(request).unwrap();
          },
      );
-@@ -483,12 +483,12 @@ async fn restart_and_a_click_ask_for_no_more_than_they_may() {
+@@ -483,12 +484,12 @@ async fn restart_and_a_click_ask_for_no_more_than_they_may() {
      assert!(env.view.confirm_dialog.is_none());
      let wait = std::time::Duration::from_secs(10);
      let restart = tokio::time::timeout(wait, requests.recv()).await;
@@ -16558,7 +16771,7 @@ index 0ffacb526e759a3bb9521ee337480973d09401a5..5d013c0830331beaf090395b9a331b47
  
      // Opening the row while the click's answer is out waits for it, then may start the program.
      assert!(env.view.activate_plugin_page(PageIntent::Live));
-@@ -501,7 +501,7 @@ async fn restart_and_a_click_ask_for_no_more_than_they_may() {
+@@ -501,7 +502,7 @@ async fn restart_and_a_click_ask_for_no_more_than_they_may() {
              tokio::time::sleep(std::time::Duration::from_millis(5)).await;
          }
      });
@@ -16567,7 +16780,7 @@ index 0ffacb526e759a3bb9521ee337480973d09401a5..5d013c0830331beaf090395b9a331b47
  
      // A search result of the same page asks again, with where to go.
      let page = crate::tui::dialogs::SearchPage {
-@@ -510,9 +510,12 @@ async fn restart_and_a_click_ask_for_no_more_than_they_may() {
+@@ -510,9 +511,12 @@ async fn restart_and_a_click_ask_for_no_more_than_they_may() {
          title: "Desks".into(),
          worker: None,
      };
@@ -16583,10 +16796,73 @@ index 0ffacb526e759a3bb9521ee337480973d09401a5..5d013c0830331beaf090395b9a331b47
  }
  
 diff --git a/src/tui/session_feed.rs b/src/tui/session_feed.rs
-index aff2f29d3e0cad5fce8f4080dc7ed75fa4e2d34b..d10a92da6fd210f18190434416812ecdd10414e4 100644
+index aff2f29d3e0cad5fce8f4080dc7ed75fa4e2d34b..b235975ba0e7a16abbdbae0e52b268fd2da7f1e9 100644
 --- a/src/tui/session_feed.rs
 +++ b/src/tui/session_feed.rs
-@@ -2234,7 +2234,7 @@ impl SessionFeed {
+@@ -2,6 +2,7 @@
+ 
+ use std::{
+     collections::{HashMap, HashSet, VecDeque},
++    future::Future,
+     sync::{
+         atomic::{AtomicBool, AtomicU64, Ordering},
+         mpsc::TryRecvError,
+@@ -14,6 +15,7 @@ use crate::daemon::{
+     StartSessionBody, TerminalSize, TerminalTarget,
+ };
+ use crate::daemon::{RuntimeConnection, RuntimeCursor, RuntimeSnapshot, SessionMutation};
++use crate::plugin::page_terminal::PageOpenLanes;
+ use crate::plugin::ui_state::TerminalPage;
+ use crate::session::AuxiliaryTarget;
+ 
+@@ -409,6 +411,23 @@ pub(crate) struct PreparedTerminal {
+     pub link_refused: bool,
+ }
+ 
++/// An opening superseded before dispatch can be skipped. Once sent, it must
++/// settle before the next request can change the same terminal.
++async fn dispatch_plugin_page(
++    lane: Arc<tokio::sync::Mutex<()>>,
++    lease: NativeLease,
++    mut ready: tokio::sync::oneshot::Sender<Result<PreparedTerminal, String>>,
++    open: impl Future<Output = Result<PreparedTerminal, String>>,
++) {
++    let _guard = tokio::select! {
++        guard = lane.lock() => guard,
++        () = ready.closed() => return,
++    };
++    if lease.is_valid() && !ready.is_closed() {
++        let _ = ready.send(open.await);
++    }
++}
++
+ pub(crate) struct RecoveryPane {
+     pub generation: u64,
+     pub identity: crate::daemon::AgentPaneIdentity,
+@@ -1104,6 +1123,7 @@ pub struct SessionFeed {
+     task: Option<tokio::task::JoinHandle<()>>,
+     grant: Arc<AtomicU64>,
+     native_grant: Arc<AtomicU64>,
++    plugin_page_opens: PageOpenLanes,
+     /// CityHall client mode is a handshake property rather than a per-revision
+     /// grant, so it is recorded once per connection and read by the local-write
+     /// gate on the home view.
+@@ -1151,6 +1171,7 @@ impl SessionFeed {
+             sandbox_progress_receiver,
+             grant: Arc::new(AtomicU64::new(0)),
+             native_grant: Arc::new(AtomicU64::new(0)),
++            plugin_page_opens: PageOpenLanes::default(),
+             cityhall: Arc::new(AtomicBool::new(false)),
+             read_only: Arc::new(AtomicBool::new(false)),
+             version_mismatch: Arc::default(),
+@@ -2229,12 +2250,12 @@ impl SessionFeed {
+     /// Start the program of a plugin page or the home terminal, or find the running one. It
+     /// belongs to no session, so it doesn't wait in a session's queue.
+     pub(crate) fn open_plugin_page(
+-        &self,
+-        page: TerminalPage,
++        &mut self,
++        page: &TerminalPage,
          size: Option<(u16, u16)>,
          restart: bool,
          only_if_running: bool,
@@ -16595,24 +16871,131 @@ index aff2f29d3e0cad5fce8f4080dc7ed75fa4e2d34b..d10a92da6fd210f18190434416812ecd
      ) -> anyhow::Result<NativePreparation> {
          let generation = self.native_grant.load(Ordering::SeqCst);
          anyhow::ensure!(generation & 1 == 1, "Native interaction is unavailable");
-@@ -2256,6 +2256,9 @@ impl SessionFeed {
+@@ -2256,39 +2277,43 @@ impl SessionFeed {
              })
          });
          let (ready, result) = tokio::sync::oneshot::channel();
 +        let (link, search_worker) = search_link
 +            .map(|(link, worker)| (Some(link.to_owned()), Some(worker.to_owned())))
 +            .unwrap_or_default();
++        let lane = self.plugin_page_opens.lane(&page.plugin_id, &page.id);
++        let plugin_page =
++            (!page.is_home_terminal()).then(|| (page.plugin_id.clone(), page.id.clone()));
          tokio::spawn(crate::task_util::supervise(
              "tui.plugin_page",
              crate::task_util::PanicPolicy::Log,
-@@ -2273,6 +2276,7 @@ impl SessionFeed {
-                         restart,
-                         only_if_running,
-                         link,
+-            async move {
+-                let opened = if page.is_home_terminal() {
++            dispatch_plugin_page(lane, lease.clone(), ready, async move {
++                let opened = if let Some((plugin, page)) = plugin_page {
++                    let body = crate::daemon::PluginPageTerminalBody {
++                        size,
++                        restart,
++                        only_if_running,
++                        link,
 +                        search_worker,
++                    };
++                    let view = client.open_plugin_page_terminal(&plugin, &page, &body).await;
++                    view.map(|view| (view.tmux_session, view.input_pane, view.link_refused))
++                } else {
+                     let body = crate::daemon::HomeTerminalBody {
+                         size,
+                         only_if_running,
                      };
-                     let view = client
-                         .open_plugin_page_terminal(&page.plugin_id, &page.id, &body)
+                     let shell = client.open_home_terminal(&body).await;
+                     shell.map(|shell| (shell.tmux_session, shell.input_pane, false))
+-                } else {
+-                    let body = crate::daemon::PluginPageTerminalBody {
+-                        size,
+-                        restart,
+-                        only_if_running,
+-                        link,
+-                    };
+-                    let view = client
+-                        .open_plugin_page_terminal(&page.plugin_id, &page.id, &body)
+-                        .await;
+-                    view.map(|view| (view.tmux_session, view.input_pane, view.link_refused))
+                 };
+-                let opened = opened
++                opened
+                     .map(|(tmux_name, input_pane, link_refused)| PreparedTerminal {
+                         tmux_name,
+                         recovery: None,
+                         input_pane,
+                         link_refused,
+                     })
+-                    .map_err(|error| error.to_string());
+-                let _ = ready.send(opened);
+-            },
++                    .map_err(|error| error.to_string())
++            }),
+         ));
+         Ok(NativePreparation { lease, result })
+     }
+@@ -3154,6 +3179,63 @@ impl Drop for SessionFeed {
+ mod tests {
+     use super::*;
+ 
++    #[tokio::test]
++    async fn a_blocked_terminal_open_settles_before_the_latest_selected_link_dispatches() {
++        let mut lanes = PageOpenLanes::default();
++        let (finish_first, hold_first) = tokio::sync::oneshot::channel();
++        let (dispatched, mut links) = tokio::sync::mpsc::unbounded_channel();
++        let prepare = |lanes: &mut PageOpenLanes, page: &str, link, worker, hold, refused| {
++            let (ready, result) = tokio::sync::oneshot::channel();
++            let dispatched = dispatched.clone();
++            let open = dispatch_plugin_page(
++                lanes.lane("acme.notes", page),
++                NativeLease::valid_for_test(),
++                ready,
++                async move {
++                    dispatched.send((link, worker)).unwrap();
++                    if let Some(hold) = hold {
++                        let hold: tokio::sync::oneshot::Receiver<()> = hold;
++                        hold.await.unwrap();
++                    }
++                    Ok(PreparedTerminal {
++                        tmux_name: "notes".into(),
++                        recovery: None,
++                        input_pane: None,
++                        link_refused: refused,
++                    })
++                },
++            );
++            (open, result)
++        };
++        let (first, first_result) =
++            prepare(&mut lanes, "notes", "a", "worker-a", Some(hold_first), false);
++        let (superseded, superseded_result) =
++            prepare(&mut lanes, "notes", "skip", "worker-a", None, false);
++        let (latest, latest_result) = prepare(&mut lanes, "notes", "b", "worker-b", None, true);
++        let (other, _other_result) = prepare(&mut lanes, "other", "x", "worker-a", None, false);
++        tokio::pin!(first, superseded, latest, other);
++
++        assert!(futures_util::poll!(&mut first).is_pending());
++        assert_eq!(links.try_recv().unwrap(), ("a", "worker-a"));
++        drop(first_result);
++        assert!(futures_util::poll!(&mut superseded).is_pending());
++        drop(superseded_result);
++        assert!(futures_util::poll!(&mut latest).is_pending());
++
++        // Another terminal may dispatch while the first is still blocked.
++        assert!(futures_util::poll!(&mut other).is_ready());
++        assert_eq!(links.try_recv().unwrap(), ("x", "worker-a"));
++        assert!(links.try_recv().is_err());
++
++        finish_first.send(()).unwrap();
++        first.await;
++        superseded.await;
++        latest.await;
++        assert_eq!(links.try_recv().unwrap(), ("b", "worker-b"));
++        assert!(links.try_recv().is_err());
++        assert!(latest_result.await.unwrap().unwrap().link_refused);
++    }
++
+     #[test]
+     fn native_input_effect_drops_a_result_revoked_while_running() {
+         let lease = NativeInputLease::valid_for_test();
 diff --git a/src/tui/settings/fields.rs b/src/tui/settings/fields.rs
 index 802c44c39fac1ba0b6d9325b12a13cc31d77de44..842f2eb9204512907c85efdb71a98aafa7b9ad0b 100644
 --- a/src/tui/settings/fields.rs

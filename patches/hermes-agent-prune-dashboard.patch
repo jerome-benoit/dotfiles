@@ -4,8 +4,41 @@
 # upstream: https://github.com/NousResearch/hermes-agent/pull/167936 proposes reporting incomplete pruning.
 # issues: https://github.com/NousResearch/hermes-agent/issues/167631
 # removal: remove when the dashboard distinguishes interrupted selection, cleanup retry, and manual review, and can retry cleanup without selecting new sessions after closing or reloading.
+diff --git c/web/src/contexts/SystemActions.tsx w/web/src/contexts/SystemActions.tsx
+index bac8607..2c57daa 100644
+--- c/web/src/contexts/SystemActions.tsx
++++ w/web/src/contexts/SystemActions.tsx
+@@ -146,6 +146,10 @@ export function SystemActionsProvider({
+     setActionStatus(null);
+   }, []);
+ 
++  const showActionToast = useCallback((message: string, type: ToastState["type"]) => {
++    setToast({ message, type });
++  }, []);
++
+   const isRunning = activeAction !== null && actionStatus?.running !== false;
+   const isBusy = pendingAction !== null || isRunning;
+ 
+@@ -159,6 +163,7 @@ export function SystemActionsProvider({
+         isRunning,
+         pendingAction,
+         runAction,
++        showActionToast,
+       }}
+     >
+       {children}
+diff --git c/web/src/contexts/system-actions-context.ts w/web/src/contexts/system-actions-context.ts
+index 401128d..8e8f8e4 100644
+--- c/web/src/contexts/system-actions-context.ts
++++ w/web/src/contexts/system-actions-context.ts
+@@ -15,4 +15,5 @@ export interface SystemActionsState {
+   isRunning: boolean;
+   pendingAction: SystemAction | null;
+   runAction: (action: SystemAction) => Promise<void>;
++  showActionToast: (message: string, type: "success" | "error") => void;
+ }
 diff --git c/web/src/lib/api.ts w/web/src/lib/api.ts
-index 9051ce7a..051c16a6 100644
+index 9051ce7..051c16a 100644
 --- c/web/src/lib/api.ts
 +++ w/web/src/lib/api.ts
 @@ -5,6 +5,7 @@ import {
@@ -38,10 +71,10 @@ index 9051ce7a..051c16a6 100644
      const query = path ? `?path=${encodeURIComponent(path)}` : "";
      return fetchJSON<ManagedFilesResponse>(`/api/files${query}`);
 diff --git c/web/src/lib/session-prune.ts w/web/src/lib/session-prune.ts
-index 5d45139..31d1e91 100644
+index 5d45139..145e99c 100644
 --- c/web/src/lib/session-prune.ts
 +++ w/web/src/lib/session-prune.ts
-@@ -1,11 +1,27 @@
+@@ -1,11 +1,32 @@
 -interface SessionPruneResult {
 +export interface SessionPruneResult {
 +  ok: boolean
@@ -55,12 +88,16 @@ index 5d45139..31d1e91 100644
 -export function formatSessionPruneResult(result: SessionPruneResult): string {
 -  const removed = `Pruned ${result.removed} session${result.removed === 1 ? '' : 's'}`
 -  if (!result.skipped_open) return removed
--
++export function pruneProfileLabel(profile: string): string {
++  return profile ? `Profile “${profile}”` : 'Dashboard profile'
++}
+ 
 -  return `${removed}. Skipped ${result.skipped_open} open session${result.skipped_open === 1 ? '' : 's'}; prune only removes ended sessions.`
-+export function formatSessionPruneResult(result: SessionPruneResult, cleanupOnly = false): string {
-+  const summary = cleanupOnly
++export function formatSessionPruneResult(result: SessionPruneResult, profile: string, cleanupOnly = false): string {
++  const scope = `${pruneProfileLabel(profile)}: `
++  const summary = scope + (cleanupOnly
 +    ? 'No sessions were selected.'
-+    : `Pruned ${result.removed} session${result.removed === 1 ? '' : 's'}.`
++    : `Pruned ${result.removed} session${result.removed === 1 ? '' : 's'}.`)
 +  const skipped = result.skipped_open
 +    ? ` Skipped ${result.skipped_open} open session${result.skipped_open === 1 ? '' : 's'}; prune only removes ended sessions.`
 +    : ''
@@ -68,135 +105,15 @@ index 5d45139..31d1e91 100644
 +    return `${summary}${skipped} Prune incomplete: selection was interrupted. Resume pruning to run the same selection again.`
 +  }
 +  if (result.manual_cleanup_only) {
-+    return `${summary}${skipped} Prune incomplete: manual cleanup required. In this profile's sessions directory, review legacy transcripts and request dumps with unverified ownership. Only move or remove files whose ownership you can verify, then use Retry cleanup.`
++    return `${summary}${skipped} Prune incomplete: manual cleanup required. Review legacy transcripts and request dumps with unverified ownership in the target profile's sessions directory. Only move or remove files whose ownership you can verify, then use Retry cleanup in that profile.`
 +  }
 +  if (result.incomplete) {
 +    return `${summary}${skipped} Prune incomplete: retry cleanup without selecting more sessions.`
 +  }
-+  return cleanupOnly ? 'Prune cleanup finished. No sessions were selected.' : summary + skipped
++  return cleanupOnly ? `${scope}Prune cleanup finished. No sessions were selected.` : summary + skipped
  }
-diff --git c/web/src/pages/SessionsPage.test.tsx w/web/src/pages/SessionsPage.test.tsx
-index ba95c66..72e9ef7 100644
---- c/web/src/pages/SessionsPage.test.tsx
-+++ w/web/src/pages/SessionsPage.test.tsx
-@@ -8,6 +8,7 @@ import { PageHeaderProvider } from "@/contexts/PageHeaderProvider";
- import { ProfileProvider } from "@/contexts/ProfileProvider";
- import { SystemActionsProvider } from "@/contexts/SystemActions";
- import { usePageHeader } from "@/contexts/usePageHeader";
-+import { getManagementProfile } from "@/lib/api";
- import { I18nProvider } from "@/i18n";
- 
- // Static on purpose: a dynamic import inside a test charges the page's cold
-@@ -25,6 +26,7 @@ const apiMocks = vi.hoisted(() => ({
-   exportSessionUrl: vi.fn(),
-   renameSession: vi.fn(),
-   pruneSessions: vi.fn(),
-+  retryPruneCleanup: vi.fn(),
-   deleteSession: vi.fn(),
-   deleteEmptySessions: vi.fn(),
-   bulkDeleteSessions: vi.fn(),
-@@ -99,6 +101,7 @@ async function renderSessionsPage(rows: Record<string, unknown>[]) {
- 
- beforeEach(() => {
-   for (const fn of Object.values(apiMocks)) fn.mockReset();
-+  vi.mocked(getManagementProfile).mockReturnValue("");
-   apiMocks.getStatus.mockResolvedValue({});
-   apiMocks.getEmptySessionsCount.mockResolvedValue({ count: 0 });
-   apiMocks.getProfiles.mockResolvedValue({ profiles: [] });
-@@ -193,6 +196,91 @@ describe("SessionsPage per-row profile routing (#99387)", () => {
-   });
- });
- 
-+describe("SessionsPage prune recovery", () => {
-+  const pruneButton = (label: string, scope: ParentNode = document) =>
-+    Array.from(scope.querySelectorAll("button")).find((b) => b.textContent?.trim() === label) ?? null;
-+
-+  it.each([
-+    { mode: "manual", flags: { manual_cleanup_only: true }, action: "Close", detail: "unverified ownership" },
-+    { mode: "cleanup", flags: {}, action: "Retry cleanup", detail: "without selecting more sessions" },
-+    { mode: "selection", flags: { selection_interrupted: true }, action: "Resume pruning", detail: "selection was interrupted" },
-+  ])("separates $mode after incomplete prune", async ({ mode, flags, action, detail }) => {
-+    apiMocks.pruneSessions
-+      .mockResolvedValueOnce({ ok: true, removed: 1, skipped_open: 0, incomplete: true, ...flags })
-+      .mockResolvedValueOnce({ ok: true, removed: 2, skipped_open: 0 });
-+    apiMocks.retryPruneCleanup.mockResolvedValueOnce({ ok: true, removed: 0, skipped_open: 0 });
-+    await renderSessionsPage([
-+      { id: "kept", source: "cli", model: null, title: "Kept", started_at: 1, ended_at: null,
-+        last_active: 1, is_active: false, message_count: 2, tool_call_count: 0, input_tokens: 1, output_tokens: 1, preview: "hi" },
-+    ]);
-+
-+    await act(async () => click(pruneButton("Prune old sessions")));
-+    const dialog = () => document.querySelector('[role="dialog"]')!;
-+    await act(async () => click(pruneButton("Prune", dialog())));
-+
-+    expect(dialog().textContent).toContain("Prune incomplete");
-+    expect(dialog().textContent).toContain(detail);
-+    expect(dialog().querySelector("input")).toBeNull();
-+    expect(pruneButton("Prune", dialog())).toBeNull();
-+    if (mode === "manual") {
-+      expect(pruneButton("Retry cleanup", dialog())).toBeNull();
-+      expect(pruneButton("Resume pruning", dialog())).toBeNull();
-+    }
-+    await act(async () => click(pruneButton(action, dialog())));
-+
-+    if (mode === "selection") {
-+      expect(apiMocks.pruneSessions.mock.calls).toEqual([[90, undefined, ""], [90, undefined, ""]]);
-+    } else {
-+      expect(apiMocks.pruneSessions).toHaveBeenCalledTimes(1);
-+    }
-+    if (mode === "cleanup") {
-+      expect(apiMocks.retryPruneCleanup.mock.calls).toEqual([[""]]);
-+      expect(document.body.textContent).toContain("Prune cleanup finished. No sessions were selected.");
-+    } else {
-+      expect(apiMocks.retryPruneCleanup).not.toHaveBeenCalled();
-+    }
-+    expect(dialog()).toBeNull();
-+  });
-+
-+  it.each([false, true])("retries manual cleanup without selecting after closing (reload=%s)", async (reload) => {
-+    vi.mocked(getManagementProfile).mockReturnValue("worker");
-+    apiMocks.pruneSessions.mockResolvedValue({
-+      ok: true, removed: 1, skipped_open: 0, incomplete: true, manual_cleanup_only: true,
-+    });
-+    apiMocks.retryPruneCleanup
-+      .mockResolvedValueOnce({ ok: true, removed: 0, skipped_open: 0, incomplete: true, manual_cleanup_only: true })
-+      .mockResolvedValueOnce({ ok: true, removed: 0, skipped_open: 0 });
-+    const rows = [
-+      { id: "kept", profile: "worker", source: "cli", model: null, title: "Kept", started_at: 1, ended_at: null,
-+        last_active: 1, is_active: false, message_count: 2, tool_call_count: 0, input_tokens: 1, output_tokens: 1, preview: "hi" },
-+    ];
-+    await renderSessionsPage(rows);
-+
-+    await act(async () => click(pruneButton("Prune old sessions")));
-+    const dialog = () => document.querySelector('[role="dialog"]')!;
-+    await act(async () => click(pruneButton("Prune", dialog())));
-+    expect(dialog().textContent).toContain("manual cleanup required");
-+    await act(async () => click(pruneButton("Close", dialog())));
-+    expect(dialog()).toBeNull();
-+
-+    if (reload) {
-+      await act(async () => root.unmount());
-+      container.remove();
-+      await renderSessionsPage(rows);
-+    }
-+    await act(async () => click(pruneButton("Retry cleanup")));
-+    expect(dialog().textContent).toContain("manual cleanup required");
-+    expect(dialog().textContent).toContain("No sessions were selected.");
-+    await act(async () => click(pruneButton("Close", dialog())));
-+
-+    await act(async () => click(pruneButton("Retry cleanup")));
-+    expect(dialog()).toBeNull();
-+    expect(document.body.textContent).toContain("Prune cleanup finished. No sessions were selected.");
-+    expect(apiMocks.pruneSessions.mock.calls).toEqual([[90, undefined, "worker"]]);
-+    expect(apiMocks.retryPruneCleanup.mock.calls).toEqual([["worker"], ["worker"]]);
-+  });
-+});
-+
- describe("structured reasoning rendering (#59957)", () => {
-   const reasoningSession = () => {
-     apiMocks.getSessionMessages.mockResolvedValue({
 diff --git c/web/src/pages/SessionsPage.tsx w/web/src/pages/SessionsPage.tsx
-index df6d293..fa9c252 100644
+index df6d293..7191fd8 100644
 --- c/web/src/pages/SessionsPage.tsx
 +++ w/web/src/pages/SessionsPage.tsx
 @@ -29,8 +29,8 @@ import {
@@ -206,11 +123,11 @@ index df6d293..fa9c252 100644
 -import { api } from "@/lib/api";
 -import { formatSessionPruneResult } from "@/lib/session-prune";
 +import { api, getManagementProfile } from "@/lib/api";
-+import { formatSessionPruneResult, type SessionPruneResult } from "@/lib/session-prune";
++import { formatSessionPruneResult, pruneProfileLabel, type SessionPruneResult } from "@/lib/session-prune";
  import { shouldRefreshSessions } from "@/lib/session-refresh";
  import {
    importSummary,
-@@ -793,6 +793,11 @@ export default function SessionsPage() {
+@@ -793,11 +793,16 @@ export default function SessionsPage() {
    const [pruneOpen, setPruneOpen] = useState(false);
    const [pruneDays, setPruneDays] = useState("90");
    const [pruning, setPruning] = useState(false);
@@ -222,6 +139,12 @@ index df6d293..fa9c252 100644
    const [importingSessions, setImportingSessions] = useState(false);
    const { toast, showToast } = useToast();
    const { t } = useI18n();
+   const { setAfterTitle, setEnd } = usePageHeader();
+-  const { activeAction, actionStatus, dismissLog } = useSystemActions();
++  const { activeAction, actionStatus, dismissLog, showActionToast } = useSystemActions();
+   const resumeInChatEnabled = isDashboardEmbeddedChatEnabled();
+   const selectedSources = sourceSelectionsByCategory[sessionCategory];
+ 
 @@ -932,22 +937,6 @@ export default function SessionsPage() {
      };
    }, [loading, setAfterTitle, total]);
@@ -245,7 +168,7 @@ index df6d293..fa9c252 100644
    useEffect(() => {
      if (!sourceMenuOpen) return;
  
-@@ -1451,26 +1440,63 @@ export default function SessionsPage() {
+@@ -1451,26 +1440,69 @@ export default function SessionsPage() {
      [rowProfile, showToast],
    );
  
@@ -270,23 +193,32 @@ index df6d293..fa9c252 100644
 -      const resp = await api.pruneSessions(days);
 -      showToast(formatSessionPruneResult(resp), "success");
 -      setPruneOpen(false);
+-      loadSessions(0);
+-      setPage(0);
+-      loadStats();
 +      const result = cleanupOnly
 +        ? await api.retryPruneCleanup(profile)
 +        : await api.pruneSessions(days, undefined, profile);
-+      showToast(formatSessionPruneResult(result, cleanupOnly), result.incomplete ? "error" : "success");
-+      setPendingPrune(result.incomplete ? { profile, result, cleanupOnly } : null);
-+      setPruneOpen(Boolean(result.incomplete));
-       loadSessions(0);
-       setPage(0);
-       loadStats();
++      // The routed page remounts on profile switches; the action toast survives it.
++      showActionToast(formatSessionPruneResult(result, profile, cleanupOnly), result.incomplete ? "error" : "success");
++      const sameProfile = profile === getManagementProfile();
++      const showRecovery = sameProfile && Boolean(result.incomplete);
++      setPendingPrune(showRecovery ? { profile, result, cleanupOnly } : null);
++      setPruneOpen(showRecovery);
++      if (sameProfile && !cleanupOnly) {
++        loadSessions(0);
++        setPage(0);
++        loadStats();
++      }
      } catch {
 -      showToast("Failed to prune sessions", "error");
-+      showToast(cleanupOnly ? "Failed to retry prune cleanup" : "Failed to prune sessions", "error");
++      const action = cleanupOnly ? "Failed to retry prune cleanup" : "Failed to prune sessions";
++      showActionToast(`${pruneProfileLabel(profile)}: ${action}`, "error");
      } finally {
        setPruning(false);
      }
 -  }, [pruneDays, showToast, loadSessions, loadStats]);
-+  }, [pruneDays, pendingPrune, showToast, loadSessions, loadStats]);
++  }, [pruneDays, pendingPrune, showToast, showActionToast, loadSessions, loadStats]);
 +
 +  useLayoutEffect(() => {
 +    setEnd(
@@ -316,7 +248,7 @@ index df6d293..fa9c252 100644
  
    const pendingSession = sessionDelete.pendingId
      ? sessions.find((s) => s.id === sessionDelete.pendingId)
-@@ -1583,56 +1609,58 @@ export default function SessionsPage() {
+@@ -1583,56 +1615,58 @@ export default function SessionsPage() {
          loading={deletingSelected}
        />
  
@@ -334,7 +266,7 @@ index df6d293..fa9c252 100644
 -              Permanently remove archived sessions whose last activity is older
 -              than the given number of days. Active sessions are never pruned.
 +              {pendingPrune
-+                ? formatSessionPruneResult(pendingPrune.result, pendingPrune.cleanupOnly)
++                ? formatSessionPruneResult(pendingPrune.result, pendingPrune.profile, pendingPrune.cleanupOnly)
 +                : "Permanently remove archived sessions whose last activity is older than the given number of days. Active sessions are never pruned."}
              </DialogDescription>
            </DialogHeader>

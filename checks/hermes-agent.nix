@@ -42,6 +42,23 @@ let
       ];
     };
   configuration = mkConfiguration pkgs;
+  dashboard =
+    configuration.config.services.hermes-agent.package.hermesWeb.overrideAttrs
+      (previousAttrs: {
+        pname = "${previousAttrs.pname}-test";
+        patches = (previousAttrs.patches or [ ]) ++ [ ../patches/hermes-agent-prune-dashboard-tests.patch ];
+        # The dashboard's production source filters test files and omits the Vitest runner helper.
+        prePatch = (previousAttrs.prePatch or "") + ''
+          install -Dm644 ${inputs.hermes-agent}/web/src/pages/SessionsPage.test.tsx web/src/pages/SessionsPage.test.tsx
+          install -Dm644 ${inputs.hermes-agent}/scripts/vitest-worker-slots.mjs scripts/vitest-worker-slots.mjs
+        '';
+        buildPhase = ''
+          runHook preBuild
+          pnpm --dir web test src/pages/SessionsPage.test.tsx --maxWorkers=1
+          runHook postBuild
+        '';
+        installPhase = ''touch "$out"'';
+      });
   evaluate = settings: configuration.extendModules { modules = [ settings ]; };
   accepts = settings: (builtins.tryEval (evaluate settings).activationPackage.drvPath).success;
   externalHomes = [
@@ -238,6 +255,7 @@ pkgs.runCommand "check-hermes-agent"
     ];
     # The warmer race regressions bind a loopback HTTP server.
     __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
+    passthru.tests = { inherit dashboard; };
     setup = smokeActivation.hermesAgentSetup.data;
     environment = smokeActivation.hermesAgentEnvironment.data;
     passAsFile = [
@@ -246,6 +264,7 @@ pkgs.runCommand "check-hermes-agent"
     ];
   }
   ''
+    test -f ${dashboard}
     ${configuration.config.services.hermes-agent.package.hermesVenv}/bin/python -I -B \
       ${./hermes-provider.py} ${plugin}
     ${configuration.config.services.hermes-agent.package.hermesVenv}/bin/python -I -B - <<'PY'
@@ -461,6 +480,7 @@ pkgs.runCommand "check-hermes-agent"
         "hermes_cli/test_sessions_prune_via_owner.py": [
             "test_prune_cli_distinguishes_manual_review_and_selection_from_cleanup_only",
             "test_never_active_prune_cli_can_retry_failed_rescue_unlink_without_selecting",
+            "test_never_active_prune_cli_reports_commits_when_checkpoint_is_interrupted",
             "test_prune_cli_rejects_cleanup_only_with_selection",
         ],
         "hermes_cli/test_web_server.py": [

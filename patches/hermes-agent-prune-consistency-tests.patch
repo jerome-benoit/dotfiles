@@ -2013,10 +2013,10 @@ index b619e5c..0120a84 100644
  @pytest.mark.parametrize('status', ['queued', 'unknown'])
  def test_sessions_delete_with_unfinished_turn_points_to_discard(tmp_path, monkeypatch, capsys, status):
 diff --git c/tests/hermes_cli/test_sessions_prune_via_owner.py w/tests/hermes_cli/test_sessions_prune_via_owner.py
-index 27ff27d..f093c31 100644
+index 27ff27d..978509f 100644
 --- c/tests/hermes_cli/test_sessions_prune_via_owner.py
 +++ w/tests/hermes_cli/test_sessions_prune_via_owner.py
-@@ -160,6 +160,152 @@ def test_prune_under_the_live_owner_is_applied_by_the_owner_not_refused(owned_st
+@@ -160,6 +160,221 @@ def test_prune_under_the_live_owner_is_applied_by_the_owner_not_refused(owned_st
      assert 'old-cli' not in store.authority.sessions and set(store.retired) == {'old-cli', 'old-cron'}
  
  
@@ -2147,6 +2147,75 @@ index 27ff27d..f093c31 100644
 +    assert "No sessions were selected." in capsys.readouterr().out
 +    assert not rescue.exists() and not rescue_identity_path(rescue).exists()
 +    with open_persistence(scope) as store:
++        assert store.sessions.get("next") is not None
++
++
++def test_never_active_prune_cli_reports_commits_when_checkpoint_is_interrupted(tmp_path, monkeypatch, capsys):
++    import sqlite3
++    from contextlib import closing
++
++    import session_retention
++    from hermes_cli import main, sessions_owner
++    from session_rescue import divert_session_transcript_jsonl
++
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    monkeypatch.setattr(sessions_owner, "live_owner", lambda: None)
++    scope = profile_scope(home=tmp_path)
++    sessions_dir = tmp_path / "sessions"
++    rescue = divert_session_transcript_jsonl("empty", [{"content": "rescued"}], sessions_dir=sessions_dir)
++    ambiguous = sessions_dir / "empty.jsonl"
++    ambiguous.write_text('{"content":"unverified transcript"}\n', encoding="utf-8")
++    receipt = "prune.transcript.v1.empty"
++
++    def seed_never_active(store, sid):
++        seed_session(store, sid, "telegram", session_key=f"telegram:{sid}")
++        # A never-active chat has no last_activity_at, even when it started long ago.
++        raw_holder(store)._execute_write(
++            lambda conn: conn.execute("UPDATE sessions SET started_at = 1 WHERE id = ?", (sid,)),
++        )
++
++    with open_persistence(scope) as store:
++        seed_never_active(store, "empty")
++        holder_type = type(raw_holder(store))
++
++    observed = []
++
++    def interrupted_checkpoint(holder):
++        with closing(sqlite3.connect(holder.db_path)) as connection:
++            assert connection.execute("SELECT id FROM sessions WHERE id = 'empty'").fetchone() is None
++            assert connection.execute("SELECT value FROM state_meta WHERE key = ?", (receipt,)).fetchone() == ("./sessions",)
++        raise KeyboardInterrupt("checkpoint interrupted after commit")
++
++    def hook(home, ids, *, reason, **_kwargs):
++        assert home == tmp_path
++        assert rescue.is_file()  # Plugins still see the committed session's transcript.
++        observed.append((tuple(ids), reason))
++
++    monkeypatch.setattr(session_retention, "emit_session_deleted", hook)
++    with monkeypatch.context() as interrupted:
++        interrupted.setattr(holder_type, "_CHECKPOINT_EVERY_N_WRITES", 1)
++        interrupted.setattr(holder_type, "_try_wal_checkpoint", interrupted_checkpoint)
++        interrupted.setattr(sys, "argv", ["hermes", "sessions", "prune", "--force", "--never-active", "--yes"])
++        with pytest.raises(KeyboardInterrupt, match="checkpoint interrupted after commit") as raised:
++            main.main()
++    assert raised.value.committed_ids == ("empty",)
++    assert observed == [(("empty",), "delete")]
++    assert "Pruned 1 session(s) before interruption." in capsys.readouterr().out
++    assert ambiguous.is_file()
++
++    with open_persistence(scope) as store:
++        assert store.state_meta.get(receipt) == "./sessions"
++        seed_never_active(store, "next")
++        assert [row.session_id for row in store.routing.never_active_keyed_sessions(older_than_days=30)] == ["next"]
++
++    ambiguous.rename(tmp_path / "reviewed.jsonl")
++    monkeypatch.setattr(sys, "argv", ["hermes", "sessions", "prune", "--force", "--cleanup-only"])
++    main.main()
++    assert "No sessions were selected." in capsys.readouterr().out
++    assert not rescue.exists()
++    assert observed == [(("empty",), "delete")]
++    with open_persistence(scope) as store:
++        assert store.state_meta.get(receipt) is None
 +        assert store.sessions.get("next") is not None
 +
 +

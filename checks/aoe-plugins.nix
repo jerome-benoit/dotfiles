@@ -197,6 +197,8 @@ let
             same_manifest_update_is_reconciled_once \
             plugin::page_terminal::tests::a_view_runs_only_for_an_approved_plugin_and_ends_with_it \
             a_plugin_gets_a_link_only_once_its_view_is_open \
+            a_blocked_terminal_open_settles_before_the_latest_selected_link_dispatches \
+            terminal_links_stay_ordered_when_the_first_caller_disconnects \
             an_updated_plugin_gets_no_link_of_before_and_its_new_worker_another_name \
             only_the_search_producer_can_receive_its_result_after_worker_replacement \
             search_frame_calls_do_not_retarget_after_a_worker_restart \
@@ -228,7 +230,8 @@ let
             pending_and_fired_wakeups_follow_the_latest_schedule \
             migrated_prompts_only_block_wakes_they_could_already_have_consumed \
             native_wake_without_push_order_consumes_the_schedule \
-            intermediate_native_wake_payload_is_normalized_without_losing_proof \
+            intermediate_native_wake_migration_preserves_malformed_qualifications \
+            an_unreserved_clear_blocks_a_queued_expo_wake_and_its_retry \
             native_wake_push_uses_the_first_live_signal_and_respects_a_newer_clear \
             concurrent_initial_submissions_are_ordered_per_tag_and_phone \
             queued_initial_submission_rechecks_the_login \

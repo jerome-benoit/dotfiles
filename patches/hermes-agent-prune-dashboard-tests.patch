@@ -1,0 +1,194 @@
+# base: NousResearch/hermes-agent 882443639a2fe75fae28b8794b49f4c6c23ba086
+# prerequisites: hermes-agent-prune-dashboard.patch (applied to the check source only)
+# intent: verify dashboard prune recovery actions and profile-scoped cleanup results.
+# removal: keep until equivalent tests run for the packaged dashboard.
+diff --git c/web/src/pages/SessionsPage.test.tsx w/web/src/pages/SessionsPage.test.tsx
+index ba95c66..4a08e4a 100644
+--- c/web/src/pages/SessionsPage.test.tsx
++++ w/web/src/pages/SessionsPage.test.tsx
+@@ -1,5 +1,5 @@
+ // @vitest-environment jsdom
+-import { act, useLayoutEffect } from "react";
++import { act, useLayoutEffect, type ReactNode } from "react";
+ import { createRoot, type Root } from "react-dom/client";
+ import { MemoryRouter, Route, Routes, useNavigate } from "react-router";
+ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+@@ -8,6 +8,8 @@ import { PageHeaderProvider } from "@/contexts/PageHeaderProvider";
+ import { ProfileProvider } from "@/contexts/ProfileProvider";
+ import { SystemActionsProvider } from "@/contexts/SystemActions";
+ import { usePageHeader } from "@/contexts/usePageHeader";
++import { useProfileScope } from "@/contexts/useProfileScope";
++import { getManagementProfile, setManagementProfile } from "@/lib/api";
+ import { I18nProvider } from "@/i18n";
+ 
+ // Static on purpose: a dynamic import inside a test charges the page's cold
+@@ -25,6 +27,7 @@ const apiMocks = vi.hoisted(() => ({
+   exportSessionUrl: vi.fn(),
+   renameSession: vi.fn(),
+   pruneSessions: vi.fn(),
++  retryPruneCleanup: vi.fn(),
+   deleteSession: vi.fn(),
+   deleteEmptySessions: vi.fn(),
+   bulkDeleteSessions: vi.fn(),
+@@ -67,7 +70,17 @@ function click(el: Element | null) {
+ 
+ const button = (label: string) => document.querySelector(`button[aria-label="${label}"]`);
+ 
+-async function renderSessionsPage(rows: Record<string, unknown>[]) {
++function ProfileSwitch({ children }: { children: ReactNode }) {
++  const { profile, setProfile } = useProfileScope();
++  return (
++    <>
++      <button onClick={() => setProfile("other")}>Switch to other profile</button>
++      <div key={profile}>{children}</div>
++    </>
++  );
++}
++
++async function renderSessionsPage(rows: Record<string, unknown>[], initialProfile?: string) {
+   // Page list uses limit 20; the overview tab's recent-cards fetch uses 50 —
+   // keep the overview empty so the list view (with row actions) renders.
+   apiMocks.getSessions.mockImplementation(async (limit: number) => ({
+@@ -82,11 +95,11 @@ async function renderSessionsPage(rows: Record<string, unknown>[]) {
+   await act(async () =>
+     root.render(
+       <I18nProvider>
+-        <MemoryRouter>
++        <MemoryRouter initialEntries={[initialProfile ? `/?profile=${initialProfile}` : "/"]}>
+           <SystemActionsProvider>
+             <ProfileProvider>
+               <PageHeaderProvider pluginTabs={[]}>
+-                <SessionsPage />
++                {initialProfile ? <ProfileSwitch><SessionsPage /></ProfileSwitch> : <SessionsPage />}
+               </PageHeaderProvider>
+             </ProfileProvider>
+           </SystemActionsProvider>
+@@ -99,6 +112,8 @@ async function renderSessionsPage(rows: Record<string, unknown>[]) {
+ 
+ beforeEach(() => {
+   for (const fn of Object.values(apiMocks)) fn.mockReset();
++  vi.mocked(getManagementProfile).mockReturnValue("");
++  vi.mocked(setManagementProfile).mockReset();
+   apiMocks.getStatus.mockResolvedValue({});
+   apiMocks.getEmptySessionsCount.mockResolvedValue({ count: 0 });
+   apiMocks.getProfiles.mockResolvedValue({ profiles: [] });
+@@ -193,6 +208,119 @@ describe("SessionsPage per-row profile routing (#99387)", () => {
+   });
+ });
+ 
++describe("SessionsPage prune recovery", () => {
++  const pruneButton = (label: string, scope: ParentNode = document) =>
++    Array.from(scope.querySelectorAll("button")).find((b) => b.textContent?.trim() === label) ?? null;
++
++  it.each([
++    { mode: "manual", flags: { manual_cleanup_only: true }, action: "Close", detail: "unverified ownership" },
++    { mode: "cleanup", flags: {}, action: "Retry cleanup", detail: "without selecting more sessions" },
++    { mode: "selection", flags: { selection_interrupted: true }, action: "Resume pruning", detail: "selection was interrupted" },
++  ])("separates $mode after incomplete prune", async ({ mode, flags, action, detail }) => {
++    apiMocks.pruneSessions
++      .mockResolvedValueOnce({ ok: true, removed: 1, skipped_open: 0, incomplete: true, ...flags })
++      .mockResolvedValueOnce({ ok: true, removed: 2, skipped_open: 0 });
++    apiMocks.retryPruneCleanup.mockResolvedValueOnce({ ok: true, removed: 0, skipped_open: 0 });
++    await renderSessionsPage([
++      { id: "kept", source: "cli", model: null, title: "Kept", started_at: 1, ended_at: null,
++        last_active: 1, is_active: false, message_count: 2, tool_call_count: 0, input_tokens: 1, output_tokens: 1, preview: "hi" },
++    ]);
++
++    await act(async () => click(pruneButton("Prune old sessions")));
++    const dialog = () => document.querySelector('[role="dialog"]')!;
++    await act(async () => click(pruneButton("Prune", dialog())));
++
++    expect(dialog().textContent).toContain("Prune incomplete");
++    expect(dialog().textContent).toContain(detail);
++    expect(dialog().querySelector("input")).toBeNull();
++    expect(pruneButton("Prune", dialog())).toBeNull();
++    if (mode === "manual") {
++      expect(pruneButton("Retry cleanup", dialog())).toBeNull();
++      expect(pruneButton("Resume pruning", dialog())).toBeNull();
++    }
++    await act(async () => click(pruneButton(action, dialog())));
++
++    if (mode === "selection") {
++      expect(apiMocks.pruneSessions.mock.calls).toEqual([[90, undefined, ""], [90, undefined, ""]]);
++    } else {
++      expect(apiMocks.pruneSessions).toHaveBeenCalledTimes(1);
++    }
++    if (mode === "cleanup") {
++      expect(apiMocks.retryPruneCleanup.mock.calls).toEqual([[""]]);
++      expect(document.body.textContent).toContain("Prune cleanup finished. No sessions were selected.");
++    } else {
++      expect(apiMocks.retryPruneCleanup).not.toHaveBeenCalled();
++    }
++    expect(dialog()).toBeNull();
++  });
++
++  it("reports late cleanup for its original profile without reopening or fetching in the new profile", async () => {
++    let profile = "";
++    vi.mocked(setManagementProfile).mockImplementation((name) => { profile = name; });
++    vi.mocked(getManagementProfile).mockImplementation(() => profile);
++    const result = { ok: true, removed: 0, skipped_open: 0, incomplete: true, manual_cleanup_only: true };
++    const { promise, resolve: finishCleanup } = Promise.withResolvers<typeof result>();
++    apiMocks.retryPruneCleanup.mockReturnValue(promise);
++    await renderSessionsPage([
++      { id: "kept", profile: "worker", source: "cli", model: null, title: "Kept", started_at: 1, ended_at: null,
++        last_active: 1, is_active: false, message_count: 2, tool_call_count: 0, input_tokens: 1, output_tokens: 1, preview: "hi" },
++    ], "worker");
++
++    await act(async () => click(pruneButton("Retry cleanup")));
++    expect(apiMocks.retryPruneCleanup.mock.calls).toEqual([["worker"]]);
++    await act(async () => click(pruneButton("Switch to other profile")));
++    expect(profile).toBe("other");
++    apiMocks.getSessions.mockClear();
++    apiMocks.getSessionStats.mockClear();
++    await act(async () => finishCleanup(result));
++
++    expect(document.body.textContent).toContain("Profile “worker”: No sessions were selected.");
++    expect(document.body.textContent).toContain("manual cleanup required");
++    expect(document.querySelector('[role="dialog"]')).toBeNull();
++    expect(apiMocks.getSessions).not.toHaveBeenCalled();
++    expect(apiMocks.getSessionStats).not.toHaveBeenCalled();
++    expect(apiMocks.pruneSessions).not.toHaveBeenCalled();
++  });
++
++  it.each([false, true])("retries manual cleanup without selecting after closing (reload=%s)", async (reload) => {
++    vi.mocked(getManagementProfile).mockReturnValue("worker");
++    apiMocks.pruneSessions.mockResolvedValue({
++      ok: true, removed: 1, skipped_open: 0, incomplete: true, manual_cleanup_only: true,
++    });
++    apiMocks.retryPruneCleanup
++      .mockResolvedValueOnce({ ok: true, removed: 0, skipped_open: 0, incomplete: true, manual_cleanup_only: true })
++      .mockResolvedValueOnce({ ok: true, removed: 0, skipped_open: 0 });
++    const rows = [
++      { id: "kept", profile: "worker", source: "cli", model: null, title: "Kept", started_at: 1, ended_at: null,
++        last_active: 1, is_active: false, message_count: 2, tool_call_count: 0, input_tokens: 1, output_tokens: 1, preview: "hi" },
++    ];
++    await renderSessionsPage(rows);
++
++    await act(async () => click(pruneButton("Prune old sessions")));
++    const dialog = () => document.querySelector('[role="dialog"]')!;
++    await act(async () => click(pruneButton("Prune", dialog())));
++    expect(dialog().textContent).toContain("manual cleanup required");
++    await act(async () => click(pruneButton("Close", dialog())));
++    expect(dialog()).toBeNull();
++
++    if (reload) {
++      await act(async () => root.unmount());
++      container.remove();
++      await renderSessionsPage(rows);
++    }
++    await act(async () => click(pruneButton("Retry cleanup")));
++    expect(dialog().textContent).toContain("manual cleanup required");
++    expect(dialog().textContent).toContain("No sessions were selected.");
++    await act(async () => click(pruneButton("Close", dialog())));
++
++    await act(async () => click(pruneButton("Retry cleanup")));
++    expect(dialog()).toBeNull();
++    expect(document.body.textContent).toContain("Prune cleanup finished. No sessions were selected.");
++    expect(apiMocks.pruneSessions.mock.calls).toEqual([[90, undefined, "worker"]]);
++    expect(apiMocks.retryPruneCleanup.mock.calls).toEqual([["worker"], ["worker"]]);
++  });
++});
++
+ describe("structured reasoning rendering (#59957)", () => {
+   const reasoningSession = () => {
+     apiMocks.getSessionMessages.mockResolvedValue({
