@@ -70,7 +70,7 @@
       };
     };
     hermes-labs-plugins = {
-      url = "github:NousResearch/hermes-labs-plugins/c68a011fe44a6dc172ab24b88a473719659fde8e";
+      url = "github:NousResearch/hermes-labs-plugins/e75b009e65847416ea631251eceb900690ebce9b";
       flake = false;
     };
     pyproject-nix = {
