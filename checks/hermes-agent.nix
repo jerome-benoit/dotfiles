@@ -282,6 +282,7 @@ pkgs.runCommand "check-hermes-agent"
     interpreter, pytest_path, source = sys.argv[1:]
     source = Path(source)
     warmer_test = "agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py"
+    routing_contract = "contracts/gateway/test_routing.py"
     cases = {
         "agent/test_prompt_cache_clock.py": [
             "test_nous_ceiling_is_data_on_the_wire_and_in_the_clock",
@@ -409,6 +410,9 @@ pkgs.runCommand "check-hermes-agent"
         "tools/test_hermes_subprocess_env.py": [
             "TestInternalDynamicSecrets::test_osc7577_token_scrubbed_from_subprocesses",
         ],
+        routing_contract: [
+            "test_prune_never_active_removes_the_artifacts_of_every_id_it_deleted",
+        ],
         "contracts/housekeeping/test_session_retention.py": [
             "test_unlink_unheld_keeps_file_when_alias_lookup_fails",
             "test_unlink_unheld_removes_file_when_alias_parent_is_not_a_directory",
@@ -456,10 +460,12 @@ pkgs.runCommand "check-hermes-agent"
         ],
         "hermes_cli/test_sessions_prune_via_owner.py": [
             "test_prune_cli_distinguishes_manual_review_and_selection_from_cleanup_only",
+            "test_never_active_prune_cli_can_retry_failed_rescue_unlink_without_selecting",
             "test_prune_cli_rejects_cleanup_only_with_selection",
         ],
         "hermes_cli/test_web_server.py": [
             "test_prune_http_keeps_manual_status_and_cleanup_never_reselects",
+            "test_prune_http_cleanup_drains_only_named_profile_media_receipts",
         ],
         "test_session_retention.py": [
             "test_removal_finds_the_request_dump_of_an_id_with_other_characters",
@@ -491,6 +497,8 @@ pkgs.runCommand "check-hermes-agent"
             "test_cleanup_error_after_a_clean_prune_still_retires_the_deleted_ids",
             "test_cleanup_error_after_a_partial_prune_still_retires_the_committed_ids",
             "test_a_prune_that_deleted_nothing_still_collects_retired_media",
+            "test_never_active_prune_retries_parent_and_delegate_rescues_without_selecting",
+            "test_never_active_cleanup_does_not_follow_a_redirected_sessions_directory",
             "test_video_scratch_survives_live_prune_then_cleans_up",
             "test_native_video_sweep_keeps_live_publish_and_removes_abandoned_stages",
             "test_video_sweep_lists_cache_directories_without_the_lease_lock",
@@ -555,9 +563,13 @@ pkgs.runCommand "check-hermes-agent"
             "agent/prompt_cache_lifecycle/__init__.py",
             "agent/test_image_replay.py",
             "agent/test_session_reset_fix.py",
+            "contracts/__init__.py",
+            "contracts/_concurrency.py",
             "contracts/_scopes.py",
-            "contracts/_reference/conversation/sessions_delete.py",
-            "contracts/_reference/housekeeping/maintenance.py",
+            "contracts/_sqlite_backend.py",
+            "contracts/_sqlite_seams.py",
+            "contracts/_waiting.py",
+            "contracts/conftest.py",
             "contracts/housekeeping/test_session_retention.py",
             "contracts/test_seam_verbs.py",
             "fixtures/__init__.py",
@@ -576,6 +588,7 @@ pkgs.runCommand "check-hermes-agent"
             "test_hermes_state_standin.py",
             "tui_gateway/test_onboarding_fresh_launch.py",
             "tui_gateway/test_onboarding_session.py",
+            "waiting.py",
         )
 
         def copy_source(relative):
@@ -616,6 +629,8 @@ pkgs.runCommand "check-hermes-agent"
         # The wheel source excludes tests. Patch only this isolated test copy.
         for relative in (*cases, *helpers):
             copy_source(Path("tests") / relative)
+        for fixture in (source / "tests/contracts/_reference").rglob("*.py"):
+            copy_source(fixture.relative_to(source))
         for test_patch in (
             "${../patches/hermes-agent-cache-warm-admission-tests.patch}",
             "${../patches/hermes-agent-prune-consistency-tests.patch}",
@@ -623,12 +638,14 @@ pkgs.runCommand "check-hermes-agent"
             apply_pinned_patch(test_patch)
         for relative, selectors in cases.items():
             test = root / "tests" / relative
+            # Load only the contract backend fixtures, not the global upstream conftest.
+            plugins = ["-p", "tests.contracts.conftest"] if relative == routing_contract else []
             # Upstream conftest resets process-global state; isolate each selector instead.
             for selector in selectors:
                 subprocess.run(
                     [interpreter, "-I", "-B", "-c", runner, pytest_path, str(root),
                      "-c", os.devnull, "--noconftest", "--import-mode=importlib", "-p", "no:cacheprovider",
-                     "-p", "pytest_asyncio.plugin",
+                     "-p", "pytest_asyncio.plugin", *plugins,
                      "-o", "markers=platforms(*ids): supported platforms\nrequire_symlinks: requires POSIX symlinks",
                      "-q", str(test) + "::" + selector],
                     cwd=root, env=environment, check=True, timeout=120,

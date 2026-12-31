@@ -227,10 +227,13 @@ let
             queued_session_wakes_keep_their_order_across_a_status_clear \
             pending_and_fired_wakeups_follow_the_latest_schedule \
             migrated_prompts_only_block_wakes_they_could_already_have_consumed \
+            native_wake_without_push_order_consumes_the_schedule \
+            intermediate_native_wake_payload_is_normalized_without_losing_proof \
             native_wake_push_uses_the_first_live_signal_and_respects_a_newer_clear \
             concurrent_initial_submissions_are_ordered_per_tag_and_phone \
             queued_initial_submission_rechecks_the_login \
             queued_initial_expo_submission_respects_a_new_mute \
+            queued_expo_plugin_submissions_do_not_exhaust_the_phone_budget \
             an_older_message_does_not_follow_a_newer_one_about_the_same_thing \
             a_second_try_goes_only_to_a_signed_in_phone_while_it_may \
             a_wakeup_outlives_the_clear_of_the_status_notification_it_replaces \
