@@ -231,8 +231,10 @@ let
             migrated_prompts_only_block_wakes_they_could_already_have_consumed \
             unreadable_prompts_do_not_mask_a_valid_wake_signal \
             native_wake_without_push_order_consumes_the_schedule \
+            a_native_prompt_received_before_its_deadline_does_not_consume_the_wake \
             intermediate_native_wake_migration_preserves_malformed_qualifications \
             an_unreserved_clear_blocks_a_queued_expo_wake_and_its_retry \
+            a_clear_blocks_a_web_wake_waiting_for_its_subscription \
             native_wake_push_uses_the_first_live_signal_and_respects_a_newer_clear \
             concurrent_initial_submissions_are_ordered_per_tag_and_phone \
             queued_initial_submission_rechecks_the_login \

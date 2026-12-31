@@ -3,7 +3,7 @@
 # intent: verify dashboard prune recovery actions and profile-scoped cleanup results.
 # removal: keep until equivalent tests run for the packaged dashboard.
 diff --git c/web/src/pages/SessionsPage.test.tsx w/web/src/pages/SessionsPage.test.tsx
-index ba95c66..4980f96 100644
+index ba95c66..b72be94 100644
 --- c/web/src/pages/SessionsPage.test.tsx
 +++ w/web/src/pages/SessionsPage.test.tsx
 @@ -1,5 +1,5 @@
@@ -72,10 +72,31 @@ index ba95c66..4980f96 100644
    apiMocks.getStatus.mockResolvedValue({});
    apiMocks.getEmptySessionsCount.mockResolvedValue({ count: 0 });
    apiMocks.getProfiles.mockResolvedValue({ profiles: [] });
-@@ -193,6 +208,119 @@ describe("SessionsPage per-row profile routing (#99387)", () => {
+@@ -193,6 +208,140 @@ describe("SessionsPage per-row profile routing (#99387)", () => {
    });
  });
  
++it("reports manual cleanup after a committed delete in the row's profile", async () => {
++  apiMocks.deleteSession.mockResolvedValue({ ok: true, incomplete: true, manual_cleanup_only: true });
++  await renderSessionsPage([
++    { id: "removed", profile: "worker", source: "cli", model: null, title: "Removed row", started_at: 1,
++      ended_at: null, last_active: 1, is_active: false, message_count: 2, tool_call_count: 0,
++      input_tokens: 1, output_tokens: 1, preview: "hi" },
++  ]);
++
++  await act(async () => click(button("Delete session")));
++  const confirm = Array.from(document.querySelectorAll('[role="alertdialog"] button')).find(
++    (b) => b.textContent?.trim() === "Delete",
++  );
++  await act(async () => click(confirm ?? null));
++
++  expect(document.body.textContent).toContain("Profile “worker”:");
++  expect(document.body.textContent).toContain("unverified ownership");
++  expect(document.body.textContent).not.toContain("Removed row");
++  expect(apiMocks.pruneSessions).not.toHaveBeenCalled();
++  expect(apiMocks.retryPruneCleanup).not.toHaveBeenCalled();
++});
++
 +describe("SessionsPage prune recovery", () => {
 +  const pruneButton = (label: string, scope: ParentNode = document) =>
 +    Array.from(scope.querySelectorAll("button")).find((b) => b.textContent?.trim() === label) ?? null;

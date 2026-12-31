@@ -301,6 +301,8 @@ pkgs.runCommand "check-hermes-agent"
     interpreter, pytest_path, source = sys.argv[1:]
     source = Path(source)
     warmer_test = "agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py"
+    artifact_contract = "contracts/core/test_literal_artifacts.py"
+    retention_contract = "contracts/housekeeping/test_session_retention.py"
     routing_contract = "contracts/gateway/test_routing.py"
     cases = {
         "agent/test_prompt_cache_clock.py": [
@@ -429,10 +431,15 @@ pkgs.runCommand "check-hermes-agent"
         "tools/test_hermes_subprocess_env.py": [
             "TestInternalDynamicSecrets::test_osc7577_token_scrubbed_from_subprocesses",
         ],
+        artifact_contract: [
+            "test_delete_removes_only_the_addressed_session_artifacts",
+        ],
         routing_contract: [
             "test_prune_never_active_removes_the_artifacts_of_every_id_it_deleted",
         ],
-        "contracts/housekeeping/test_session_retention.py": [
+        retention_contract: [
+            "test_delete_runs_hook_then_media_collection_then_transcript_removal",
+            "test_nothing_removed_still_collects_media",
             "test_unlink_unheld_keeps_file_when_alias_lookup_fails",
             "test_unlink_unheld_removes_file_when_alias_parent_is_not_a_directory",
             "test_unlink_unheld_removes_encodes_before_the_last_source",
@@ -476,6 +483,7 @@ pkgs.runCommand "check-hermes-agent"
         ],
         "hermes_cli/test_sessions_delete.py": [
             "test_sessions_delete_accepts_unique_id_prefix",
+            "test_delete_cli_reports_ambiguous_cleanup_and_replay_does_not_select",
         ],
         "hermes_cli/test_sessions_prune_via_owner.py": [
             "test_prune_cli_distinguishes_manual_review_and_selection_from_cleanup_only",
@@ -484,6 +492,7 @@ pkgs.runCommand "check-hermes-agent"
             "test_prune_cli_rejects_cleanup_only_with_selection",
         ],
         "hermes_cli/test_web_server.py": [
+            "test_direct_delete_http_reports_retry_and_manual_without_reselecting",
             "test_prune_http_keeps_manual_status_and_cleanup_never_reselects",
             "test_prune_http_cleanup_drains_only_named_profile_media_receipts",
         ],
@@ -506,6 +515,9 @@ pkgs.runCommand "check-hermes-agent"
             "test_prune_distinguishes_selection_contention_from_cleanup",
             "test_expired_prune_fence_survives_until_its_receipt_is_acknowledged",
             "test_prune_retries_linked_spillover_from_its_original",
+            "test_cleanup_retires_both_media_layouts_without_releasing_held_aliases",
+            "test_cleanup_does_not_follow_redirected_media_root_or_digest",
+            "test_direct_delete_receipt_never_authorizes_redirected_transcripts",
             "test_retired_video_candidate_survives_failed_encode_unlink",
             "test_retired_video_candidate_with_nondirectory_parent_needs_no_retry",
             "test_release_unheld_media_reports_failure_when_identities_are_unavailable",
@@ -590,7 +602,6 @@ pkgs.runCommand "check-hermes-agent"
             "contracts/_sqlite_seams.py",
             "contracts/_waiting.py",
             "contracts/conftest.py",
-            "contracts/housekeeping/test_session_retention.py",
             "contracts/test_seam_verbs.py",
             "fixtures/__init__.py",
             "fixtures/storage_holder.py",
@@ -659,7 +670,7 @@ pkgs.runCommand "check-hermes-agent"
         for relative, selectors in cases.items():
             test = root / "tests" / relative
             # Load only the contract backend fixtures, not the global upstream conftest.
-            plugins = ["-p", "tests.contracts.conftest"] if relative == routing_contract else []
+            plugins = ["-p", "tests.contracts.conftest"] if relative in (artifact_contract, retention_contract, routing_contract) else []
             # Upstream conftest resets process-global state; isolate each selector instead.
             for selector in selectors:
                 subprocess.run(

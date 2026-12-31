@@ -38,17 +38,41 @@ index 401128d..8e8f8e4 100644
 +  showActionToast: (message: string, type: "success" | "error") => void;
  }
 diff --git c/web/src/lib/api.ts w/web/src/lib/api.ts
-index 9051ce7..051c16a 100644
+index 9051ce7..e39ec11 100644
 --- c/web/src/lib/api.ts
 +++ w/web/src/lib/api.ts
 @@ -5,6 +5,7 @@ import {
  } from "@hermes/shared";
  import type { MemoryProviderInfo } from "./memory-provider-setup";
  import { createDashboardSessionMutations } from "./session-mutations";
-+import type { SessionPruneResult } from "./session-prune";
++import type { SessionCleanupStatus, SessionPruneResult } from "./session-prune";
  import { createConditionalGet, HTTP_NOT_MODIFIED } from "./api-conditional";
  import {
    appendProfileParam,
+@@ -467,20 +468,20 @@ export const api = {
+       ),
+     ),
+   deleteSession: (id: string, profile = getManagementProfile()) =>
+-    mutateSessionHttp<{ ok: boolean }>(id, "DELETE", {}, profile),
++    mutateSessionHttp<{ ok: boolean } & SessionCleanupStatus>(id, "DELETE", {}, profile),
+   getEmptySessionsCount: (profile = getManagementProfile()) =>
+     fetchJSON<{ count: number }>(
+       appendProfileParam("/api/sessions/empty/count", profile),
+     ),
+   deleteEmptySessions: (profile = getManagementProfile()) =>
+-    fetchJSON<{ ok: boolean; deleted: number }>(
++    fetchJSON<{ ok: boolean; deleted: number } & SessionCleanupStatus>(
+       appendProfileParam("/api/sessions/empty", profile),
+       {
+         method: "DELETE",
+       },
+     ),
+   bulkDeleteSessions: (ids: string[], profile = getManagementProfile()) =>
+-    fetchJSON<{ ok: boolean; deleted: number; skipped_active?: string[] }>("/api/sessions/bulk-delete", {
++    fetchJSON<{ ok: boolean; deleted: number; skipped_active?: string[] } & SessionCleanupStatus>("/api/sessions/bulk-delete", {
+       method: "POST",
+       headers: { "Content-Type": "application/json" },
+       body: JSON.stringify({ ids, profile: profile || undefined }),
 @@ -504,7 +505,7 @@ export const api = {
      source?: string,
      profile = getManagementProfile(),
@@ -71,17 +95,20 @@ index 9051ce7..051c16a 100644
      const query = path ? `?path=${encodeURIComponent(path)}` : "";
      return fetchJSON<ManagedFilesResponse>(`/api/files${query}`);
 diff --git c/web/src/lib/session-prune.ts w/web/src/lib/session-prune.ts
-index 5d45139..d29b482 100644
+index 5d45139..3d669c3 100644
 --- c/web/src/lib/session-prune.ts
 +++ w/web/src/lib/session-prune.ts
-@@ -1,11 +1,32 @@
+@@ -1,11 +1,42 @@
 -interface SessionPruneResult {
-+export interface SessionPruneResult {
++export interface SessionCleanupStatus {
++  incomplete?: boolean
++  manual_cleanup_only?: boolean
++}
++
++export interface SessionPruneResult extends SessionCleanupStatus {
 +  ok: boolean
    removed: number
    skipped_open: number
-+  incomplete?: boolean
-+  manual_cleanup_only?: boolean
 +  selection_interrupted?: boolean
  }
  
@@ -93,6 +120,13 @@ index 5d45139..d29b482 100644
 +}
  
 -  return `${removed}. Skipped ${result.skipped_open} open session${result.skipped_open === 1 ? '' : 's'}; prune only removes ended sessions.`
++export function formatSessionDeleteCleanup(result: SessionCleanupStatus, profile: string, summary: string): string {
++  const advice = result.manual_cleanup_only
++    ? 'Review legacy transcripts and request dumps with unverified ownership in the target profile’s sessions directory. Only move or remove files whose ownership you can verify, then use Retry cleanup.'
++    : 'Use Retry cleanup without selecting any more sessions.'
++  return `${pruneProfileLabel(profile)}: ${summary} Cleanup incomplete. ${advice}`
++}
++
 +export function formatSessionPruneResult(result: SessionPruneResult, profile: string, cleanupOnly = false): string {
 +  const scope = `${pruneProfileLabel(profile)}: `
 +  const summary = scope + (cleanupOnly
@@ -113,7 +147,7 @@ index 5d45139..d29b482 100644
 +  return cleanupOnly ? `${scope}Prune cleanup finished. No sessions were selected.` : summary + skipped
  }
 diff --git c/web/src/pages/SessionsPage.tsx w/web/src/pages/SessionsPage.tsx
-index df6d293..7191fd8 100644
+index df6d293..5da0ef8 100644
 --- c/web/src/pages/SessionsPage.tsx
 +++ w/web/src/pages/SessionsPage.tsx
 @@ -29,8 +29,8 @@ import {
@@ -123,7 +157,7 @@ index df6d293..7191fd8 100644
 -import { api } from "@/lib/api";
 -import { formatSessionPruneResult } from "@/lib/session-prune";
 +import { api, getManagementProfile } from "@/lib/api";
-+import { formatSessionPruneResult, pruneProfileLabel, type SessionPruneResult } from "@/lib/session-prune";
++import { formatSessionDeleteCleanup, formatSessionPruneResult, pruneProfileLabel, type SessionPruneResult } from "@/lib/session-prune";
  import { shouldRefreshSessions } from "@/lib/session-refresh";
  import {
    importSummary,
@@ -168,6 +202,119 @@ index df6d293..7191fd8 100644
    useEffect(() => {
      if (!sourceMenuOpen) return;
  
+@@ -1215,7 +1204,8 @@ export default function SessionsPage() {
+     onDelete: useCallback(
+       async (id: string) => {
+         try {
+-          await api.deleteSession(id, rowProfile(id));
++          const profile = rowProfile(id) ?? getManagementProfile();
++          const result = await api.deleteSession(id, profile);
+           setSessions((prev) => prev.filter((s) => s.id !== id));
+           setTotal((prev) => prev - 1);
+           if (expandedId === id) setExpandedId(null);
+@@ -1231,7 +1221,11 @@ export default function SessionsPage() {
+           // the global empty count so the button hides itself / its badge
+           // ticks down without waiting for the next page navigation.
+           refreshEmptyCount();
+-          showToast(t.sessions.sessionDeleted, "success");
++          if (result.incomplete) {
++            showActionToast(formatSessionDeleteCleanup(result, profile, t.sessions.sessionDeleted), "error");
++          } else {
++            showToast(t.sessions.sessionDeleted, "success");
++          }
+           loadStats();
+         } catch {
+           showToast(t.sessions.failedToDelete, "error");
+@@ -1242,6 +1236,7 @@ export default function SessionsPage() {
+         expandedId,
+         refreshEmptyCount,
+         rowProfile,
++        showActionToast,
+         showToast,
+         loadStats,
+         t.sessions.sessionDeleted,
+@@ -1314,26 +1309,17 @@ export default function SessionsPage() {
+       // The selection comes from one listed page, so its rows share one
+       // owning profile; a mixed selection falls back to the management profile.
+       const owners = new Set(ids.map(rowProfile));
+-      const resp = await api.bulkDeleteSessions(
+-        ids,
+-        owners.size === 1 ? [...owners][0] : undefined,
+-      );
++      const profile = (owners.size === 1 ? [...owners][0] : undefined) ?? getManagementProfile();
++      const resp = await api.bulkDeleteSessions(ids, profile);
+       const skippedCount = resp.skipped_active?.length ?? 0;
+-      if (skippedCount) {
+-        showToast(
+-          t.sessions.selectedSessionsSkippedActive
+-            .replace("{deleted}", String(resp.deleted))
+-            .replace("{count}", String(skippedCount)),
+-          "error",
+-        );
++      const summary = skippedCount
++        ? t.sessions.selectedSessionsSkippedActive.replace("{deleted}", String(resp.deleted))
++            .replace("{count}", String(skippedCount))
++        : t.sessions.selectedSessionsDeleted.replace("{count}", String(resp.deleted));
++      if (resp.incomplete) {
++        showActionToast(formatSessionDeleteCleanup(resp, profile, summary), "error");
+       } else {
+-        showToast(
+-          t.sessions.selectedSessionsDeleted.replace(
+-            "{count}",
+-            String(resp.deleted),
+-          ),
+-          "success",
+-        );
++        showToast(summary, skippedCount ? "error" : "success");
+       }
+       setDeleteSelectedOpen(false);
+       // Drop deleted rows out of the visible list immediately rather
+@@ -1362,27 +1348,29 @@ export default function SessionsPage() {
+     refreshEmptyCount,
+     rowProfile,
+     selectedIds,
++    showActionToast,
+     showToast,
+     t.sessions.failedToDeleteSelected,
+     t.sessions.selectedSessionsDeleted,
++    t.sessions.selectedSessionsSkippedActive,
+   ]);
+ 
+   const handleDeleteEmpty = useCallback(async () => {
+     setDeletingEmpty(true);
+     try {
+-      const resp = await api.deleteEmptySessions();
++      const profile = getManagementProfile();
++      const resp = await api.deleteEmptySessions(profile);
+       // Show count in the toast so users get confirmation of the actual
+       // number removed (which may differ slightly from `emptyCount` if a
+       // session entered/left the "empty" set between the count fetch and
+       // the delete — e.g. an active session just ended without sending
+       // any messages).
+-      showToast(
+-        t.sessions.emptySessionsDeleted.replace(
+-          "{count}",
+-          String(resp.deleted),
+-        ),
+-        "success",
+-      );
++      const summary = t.sessions.emptySessionsDeleted.replace("{count}", String(resp.deleted));
++      if (resp.incomplete) {
++        showActionToast(formatSessionDeleteCleanup(resp, profile, summary), "error");
++      } else {
++        showToast(summary, "success");
++      }
+       setDeleteEmptyOpen(false);
+       // Reload the current page so any newly-vanished empty sessions
+       // drop out of the visible list, and re-fetch the empty count so
+@@ -1398,6 +1386,7 @@ export default function SessionsPage() {
+     loadSessions,
+     page,
+     refreshEmptyCount,
++    showActionToast,
+     showToast,
+     t.sessions.emptySessionsDeleted,
+     t.sessions.failedToDeleteEmpty,
 @@ -1451,26 +1440,69 @@ export default function SessionsPage() {
      [rowProfile, showToast],
    );
