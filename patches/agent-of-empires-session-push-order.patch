@@ -1,19 +1,25 @@
 # base: agent-of-empires/agent-of-empires 5d5a36cbfd13a266eb7b26954a3db2cdba5c3a9d
 # prerequisites: apply agent-of-empires-nix-plugin-catalog.patch first.
-# intent: order session alerts and lifecycle clears at their source, admit wakes only from live prompts or qualified native continuations, and retry pending notifications after a failed sequence reservation.
+# intent: order session alerts and lifecycle clears at their source, queue committed live wake claims independently of transcript delivery, and retry failed sequence reservations.
 # compatibility: on first upgrade after clock rollback, there is no saved sequence ceiling. A browser service worker can still reject new alerts for a tag if it retained a higher legacy timestamp.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7970#pullrequestreview-6501485443 reports the ordering race. https://github.com/agent-of-empires/agent-of-empires/pull/8114 tracks original recipients and withdraws expired alerts, but still sequences with wall time.
-# removal: remove when the pinned daemon orders status, wake and sandbox-login alerts against stop, archive and delete clears, retries failed sequence reservations, and assigns higher sequence numbers after restarts even if the clock rolls back.
+# removal: remove when the pinned daemon orders status, wake and sandbox-login alerts against stop, archive and delete clears, delivers live wakes despite transcript subscriber lag, retries failed sequence reservations, and keeps sequences increasing across restarts even after clock rollback.
+# wake delivery: pending sends are in memory; journal replay does not resume a wake push.
 diff --git a/src/acp/acp_client/connection/notifications.rs b/src/acp/acp_client/connection/notifications.rs
-index 6ff447caf217508e0aae5aa6dd304e19cdbd53ef..c11c342d9ef1a124cef4837095e3ff2a5452ce7d 100644
+index 6ff447caf217508e0aae5aa6dd304e19cdbd53ef..e032e777a0587527d923ac2082ed01f4926aadd3 100644
 --- a/src/acp/acp_client/connection/notifications.rs
 +++ b/src/acp/acp_client/connection/notifications.rs
-@@ -775,11 +775,21 @@ impl Shared {
-                 self.settle_discarded().await;
+@@ -49,6 +49,7 @@ use crate::acp::state::{
+     TurnIdentity,
+ };
+ use crate::acp::task_transcript::{spawn_task_tailer, ActiveTasks};
++use crate::session::push_order::WakePushOrder;
+ use agent_client_protocol::schema::MaybeUndefined;
+ use agent_client_protocol::v1::schema::{
+     ContentBlock, PromptResponse, SessionId, SessionNotification, SessionUpdate, StopReason,
+@@ -776,10 +777,18 @@ impl Shared {
              }
              PendingIngress::Autonomous { first, second } => {
-+                use crate::session::push_order::WakePushOrder;
-+
                  for notification in [Some(first), second].into_iter().flatten() {
 +                    let order = notification
 +                        .metadata
@@ -31,7 +37,7 @@ index 6ff447caf217508e0aae5aa6dd304e19cdbd53ef..c11c342d9ef1a124cef4837095e3ff2a
                  }
              }
              PendingIngress::Update(notification) => {
-@@ -1275,8 +1285,24 @@ impl Shared {
+@@ -1275,8 +1284,24 @@ impl Shared {
                      self.event_tx
                          .with_scoped_metadata(metadata, Some(Arc::clone(context)))
                  });
@@ -57,23 +63,19 @@ index 6ff447caf217508e0aae5aa6dd304e19cdbd53ef..c11c342d9ef1a124cef4837095e3ff2a
          } else if let (true, Some(context)) = (session_metadata, current_scope.as_ref()) {
              metadata.scope = EventScope::SessionCurrent;
              metadata.native_origin = context.origin();
-@@ -1496,7 +1522,13 @@ impl Shared {
+@@ -1496,7 +1521,9 @@ impl Shared {
                      idle.text.observe(&event);
                  }
              }
 -            if sender.send(event).await.is_err() {
-+            let order = wake_prompt_scope.and_then(|_| {
-+                crate::acp::protocol::AcpBroadcastFrame::record_wake_push_order(
-+                    &self.session_label,
-+                    &event,
-+                )
-+            });
++            let order = wake_prompt_scope
++                .and_then(|_| WakePushOrder::record_prompt(&self.session_label, &event));
 +            if sender.send_with_wake_push_order(event, order).await.is_err() {
                  break;
              }
          }
 diff --git a/src/acp/event_sender.rs b/src/acp/event_sender.rs
-index f88da0d..348b7b6 100644
+index f88da0d06926462eea3180ac2b6ba8e1a998f769..348b7b6f48acc2fe30fc54ce0b51c172389f3382 100644
 --- a/src/acp/event_sender.rs
 +++ b/src/acp/event_sender.rs
 @@ -107,6 +107,15 @@ pub struct NativeAutonomousMetadata {
@@ -247,7 +249,7 @@ index f88da0d..348b7b6 100644
          Self::send_frame(self.permit, self.projection, data);
      }
 diff --git a/src/acp/event_store/wakeups.rs b/src/acp/event_store/wakeups.rs
-index 23e7de736bb5be677b570ec689a8e77add9f9399..c8c39cecddc9d9793d8144a1b45c2eeac5543d56 100644
+index 23e7de736bb5be677b570ec689a8e77add9f9399..90292ab49853d8b28272d8da6f58d37de3b9dde5 100644
 --- a/src/acp/event_store/wakeups.rs
 +++ b/src/acp/event_store/wakeups.rs
 @@ -3,7 +3,7 @@
@@ -259,7 +261,7 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..c8c39cecddc9d9793d8144a1b45c2eea
  
  use super::turns::BACKGROUND_AGENT_STALE_AFTER_MS;
  use super::{decode_logged, logged, EventStore};
-@@ -119,35 +119,15 @@ impl EventStore {
+@@ -119,43 +119,28 @@ impl EventStore {
          )
      }
  
@@ -274,8 +276,7 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..c8c39cecddc9d9793d8144a1b45c2eea
 -        prompt_seq: u64,
 +        event_seq: u64,
      ) -> Option<(Timestamp, Option<String>)> {
-+        use crate::acp::event_sender::EventScope;
-         let conn = self.conn();
+-        let conn = self.conn();
 -        let prompt_seq_i64 = prompt_seq as i64;
 -        let Some(prompt_created_ms) = conn
 -            .query_row(
@@ -296,11 +297,19 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..c8c39cecddc9d9793d8144a1b45c2eea
 -            );
 -            return None;
 -        };
+-        let Some((wake_seq, wake_json)) = conn
++        use crate::acp::event_sender::EventScope;
++        let conn = self.reader();
++        let snapshot = logged(
++            conn.unchecked_transaction(),
++            "scheduled wake snapshot",
++            session_id,
++        )?;
 +        let event_seq_i64 = event_seq as i64;
-         let Some((wake_seq, wake_json)) = conn
++        let Some((wake_seq, wake_json)) = snapshot
              .query_row(
                  "SELECT seq, event_json FROM acp_events
-@@ -155,7 +135,7 @@ impl EventStore {
+                  WHERE session_id = ?1
                     AND seq < ?2
                     AND discriminant = 'WakeupScheduled'
                   ORDER BY seq DESC LIMIT 1",
@@ -309,7 +318,7 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..c8c39cecddc9d9793d8144a1b45c2eea
                  |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
              )
              .optional()
-@@ -165,60 +145,49 @@ impl EventStore {
+@@ -165,60 +150,62 @@ impl EventStore {
              trace!(
                  target: "acp.event_store",
                  session = %session_id,
@@ -339,9 +348,8 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..c8c39cecddc9d9793d8144a1b45c2eea
 -            return None;
 -        }
 -        let claimed: i64 = conn
-+        // Live inputs compete in journal order. A migrated prompt can have consumed a wake
-+        // before upgrade, but it can only block a later candidate, never fire one itself.
-+        let first = conn
++        // A primary-key lookup rules out pre-deadline input without scanning intervening events.
++        let candidate_at: i64 = snapshot
              .query_row(
 -                "SELECT COUNT(*) FROM acp_events
 -                 WHERE session_id = ?1
@@ -350,7 +358,39 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..c8c39cecddc9d9793d8144a1b45c2eea
 -                   AND discriminant = 'UserPromptSent'
 -                   AND created_at >= ?4",
 -                params![session_id, wake_seq, prompt_seq_i64, at_ms],
--                |row| row.get(0),
++                "SELECT created_at FROM acp_events WHERE session_id = ?1 AND seq = ?2",
++                params![session_id, event_seq_i64],
+                 |row| row.get(0),
+             )
+-            .unwrap_or(0);
+-        if claimed > 0 {
+-            debug!(
+-                target: "acp.event_store",
+-                session = %session_id,
+-                prompt_seq,
+-                wake_seq,
+-                claimed,
+-                "fired_wakeup_for_prompt: another prompt already claimed this wake"
+-            );
++            .optional()
++            .ok()
++            .flatten()?;
++        if candidate_at < at.as_millis() {
+             return None;
+         }
+-        debug!(
+-            target: "acp.event_store",
+-            session = %session_id,
+-            prompt_seq,
+-            wake_seq,
+-            wake_at = %at,
+-            "fired_wakeup_for_prompt: detected wake-fire"
+-        );
+-        Some((at, reason))
++        // Live inputs compete in journal order. A migrated prompt can have consumed a wake
++        // before upgrade, but it can only block a later candidate, never fire one itself.
++        let first = snapshot
++            .query_row(
 +                "SELECT seq FROM acp_events
 +                 WHERE session_id = ?1 AND seq > ?2 AND seq <= ?3 AND created_at >= ?4
 +                   AND (
@@ -375,28 +415,7 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..c8c39cecddc9d9793d8144a1b45c2eea
 +                    EventScope::LegacyUnqualified as i64,
 +                ],
 +                |row| row.get::<_, i64>(0),
-             )
--            .unwrap_or(0);
--        if claimed > 0 {
--            debug!(
--                target: "acp.event_store",
--                session = %session_id,
--                prompt_seq,
--                wake_seq,
--                claimed,
--                "fired_wakeup_for_prompt: another prompt already claimed this wake"
--            );
--            return None;
--        }
--        debug!(
--            target: "acp.event_store",
--            session = %session_id,
--            prompt_seq,
--            wake_seq,
--            wake_at = %at,
--            "fired_wakeup_for_prompt: detected wake-fire"
--        );
--        Some((at, reason))
++            )
 +            .optional()
 +            .ok()
 +            .flatten()?;
@@ -404,7 +423,7 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..c8c39cecddc9d9793d8144a1b45c2eea
      }
  }
  
-@@ -491,41 +460,79 @@ mod tests {
+@@ -491,41 +478,96 @@ mod tests {
              .unwrap();
          assert!(store.latest_pending_wakeup("s-2").is_none());
  
@@ -421,17 +440,36 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..c8c39cecddc9d9793d8144a1b45c2eea
 -                user_prompt("ping me when you wake"),
 -            ],
 -        );
+-        assert!(
+-            store.fired_wakeup_for_prompt("future", 3).is_none(),
+-            "a mid-wait follow-up is not a wake-fire"
 +        let host = |id, seq, event| {
 +            let metadata = crate::acp::event_sender::EventMetadata::host(&event);
 +            store.record(id, seq, &event, &metadata).unwrap();
 +        };
-+        host("future", 1, user_prompt("schedule a wake"));
-+        host("future", 2, wakeup(300, Some("test wake")));
-+        host("future", 3, user_prompt("ping me when you wake"));
-         assert!(
--            store.fired_wakeup_for_prompt("future", 3).is_none(),
-+            store.fired_wakeup_for_event("future", 3).is_none(),
-             "a mid-wait follow-up is not a wake-fire"
++        let at = Timestamp::from_millis(1000).unwrap();
++        let wake = Event::WakeupScheduled {
++            at,
++            reason: Some("test wake".into()),
++            tool_call_id: None,
++        };
++        let prompt = user_prompt("ping me when you wake");
++        for (seq, created_at, event) in [(1, 0, &wake), (2, 999, &prompt), (3, 1000, &prompt)] {
++            store
++                .record_json(
++                    "deadline",
++                    seq,
++                    event,
++                    &crate::acp::event_sender::EventMetadata::host(event),
++                    created_at,
++                    serde_json::to_string(event).unwrap(),
++                )
++                .unwrap();
++        }
++        assert!(store.fired_wakeup_for_event("deadline", 2).is_none());
++        assert_eq!(
++            store.fired_wakeup_for_event("deadline", 3),
++            Some((at, Some("test wake".into()))),
          );
  
 -        record_from(
@@ -508,54 +546,8 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..c8c39cecddc9d9793d8144a1b45c2eea
      #[test]
      fn active_monitor_clears_on_takeover_or_after_fired_work_ends() {
          let (_tmp, store) = open_store(1000);
-diff --git a/src/acp/protocol.rs b/src/acp/protocol.rs
-index 2580a28d87ee94ca0d9d5d922594628a31f835a2..b672eaff772811620eff9a0f2bea84953d3558c8 100644
---- a/src/acp/protocol.rs
-+++ b/src/acp/protocol.rs
-@@ -165,6 +165,25 @@ pub struct AcpBroadcastFrame {
-     /// When the event was recorded in the log, so a live fold stamps rows with
-     /// the time a later replay reads. Never serialized.
-     pub recorded_at: Option<crate::time::Timestamp>,
-+    /// Carries a potential wake alert's source order across the queue; never serialized.
-+    #[doc(hidden)]
-+    pub wake_push_order: Option<crate::session::push_order::WakePushOrder>,
-+}
-+
-+impl AcpBroadcastFrame {
-+    #[doc(hidden)]
-+    pub fn record_wake_push_order(
-+        session_id: &str,
-+        event: &Event,
-+    ) -> Option<crate::session::push_order::WakePushOrder> {
-+        if matches!(event, Event::UserPromptSent { origin, .. }
-+            if *origin != crate::daemon::PromptOrigin::History)
-+        {
-+            crate::session::push_order::WakePushOrder::record(session_id)
-+        } else {
-+            None
-+        }
-+    }
- }
- 
- impl AcpBroadcastFrame {
-@@ -231,6 +250,7 @@ impl AcpBroadcastFrame {
-             worker_generation,
-             sidebar_status,
-             recorded_at: None,
-+            wake_push_order: None,
-         }
-     }
- }
-@@ -310,6 +330,7 @@ impl<'de> Deserialize<'de> for AcpBroadcastFrame {
-             worker_generation: None,
-             sidebar_status: None,
-             recorded_at: None,
-+            wake_push_order: None,
-         })
-     }
- }
 diff --git a/src/acp/supervisor/drain.rs b/src/acp/supervisor/drain.rs
-index 6c937fc02ec1bcdf9819555575d7da811e7e9217..32c75db6638fb04e8878394b6bd4d30e47a35c76 100644
+index 6c937fc02ec1bcdf9819555575d7da811e7e9217..1dbd131a95d9c9d2c579c65fe5eccc528d78da98 100644
 --- a/src/acp/supervisor/drain.rs
 +++ b/src/acp/supervisor/drain.rs
 @@ -578,6 +578,14 @@ impl<S: BroadcastSink> Drain<S> {
@@ -565,7 +557,7 @@ index 6c937fc02ec1bcdf9819555575d7da811e7e9217..32c75db6638fb04e8878394b6bd4d30e
 +        if data.wake_push_order.is_none()
 +            && (data.metadata.scope != EventScope::HistoryOnly || data.metadata.host_action)
 +        {
-+            data.wake_push_order = crate::acp::protocol::AcpBroadcastFrame::record_wake_push_order(
++            data.wake_push_order = crate::session::push_order::WakePushOrder::record_prompt(
 +                &self.session_id,
 +                &data.event,
 +            );
@@ -647,19 +639,92 @@ index 6c937fc02ec1bcdf9819555575d7da811e7e9217..32c75db6638fb04e8878394b6bd4d30e
          let (slot, seq) =
              super::with_session_sequence(&self.next_seqs, &self.session_id, |slot, current| {
                  *current = current.saturating_add(1);
+diff --git a/src/acp/supervisor/mod.rs b/src/acp/supervisor/mod.rs
+index c9c51472f98544ccb5f026f4b01a374d659d4590..e20c91c277ccc1c095e19d5db75b6ea2f4629fb7 100644
+--- a/src/acp/supervisor/mod.rs
++++ b/src/acp/supervisor/mod.rs
+@@ -46,7 +46,7 @@ pub use launch::enabled_container;
+ pub use launch::{
+     apply_declared_config_dir, declared_config_key, host_spawn_environment, with_durable_launch,
+ };
+-pub use sink::{BroadcastSink, ChannelSink, Persisted, WorkerPublication};
++pub use sink::{BroadcastSink, ChannelSink, FiredWake, Persisted, WorkerPublication};
+ 
+ #[cfg(any(test, debug_assertions))]
+ thread_local! {
 diff --git a/src/acp/supervisor/sink.rs b/src/acp/supervisor/sink.rs
-index d8f8fe8d61f73b82378222637810acaf6c47c1ee..1cca3b0bf20553a74198f82c8fafa7c46bcc031b 100644
+index d8f8fe8d61f73b82378222637810acaf6c47c1ee..d2246081107f2f8f0875e23c6b3b577c52714310 100644
 --- a/src/acp/supervisor/sink.rs
 +++ b/src/acp/supervisor/sink.rs
-@@ -12,6 +12,7 @@ use crate::acp::event_store::{
+@@ -1,9 +1,9 @@
+ //! Where supervisor events go: the durable event store and the live broadcast.
+ 
+ use std::future::Future;
+-use std::sync::Arc;
++use std::sync::{Arc, OnceLock};
+ 
+-use tokio::sync::broadcast;
++use tokio::sync::{broadcast, mpsc};
+ 
+ use crate::acp::acp_client::FIVE_HOUR_WINDOW_SECS;
+ use crate::acp::approvals::Nonce;
+@@ -12,7 +12,10 @@ use crate::acp::event_store::{
      AttachmentBlob, CheckpointWrite, EventStore, RecordDisposition, ResetProvenance,
      UnresolvedBackgroundAgentLaunch,
  };
 +use crate::acp::protocol::AcpBroadcastFrame;
  use crate::acp::state::{BackgroundTaskLaunch, Event, RateLimitInfo, SubagentRecord};
++use crate::session::push_order::WakePushOrder;
++use crate::time::Timestamp;
  
  /// Destination for published events; test sinks override only what they observe.
-@@ -723,9 +724,10 @@ impl BroadcastSink for ChannelSink {
+ pub trait BroadcastSink: Send + Sync + 'static {
+@@ -301,8 +304,18 @@ pub struct ChannelSink {
+     submission_probe: std::sync::Mutex<Option<TestSubmissionProbe>>,
+ }
+ 
++/// A newly appended event claimed a scheduled wake during this daemon's lifetime.
++pub struct FiredWake {
++    pub session_id: String,
++    pub event_seq: u64,
++    pub at: Timestamp,
++    pub reason: Option<String>,
++    pub order: WakePushOrder,
++}
++
+ struct Persister {
+-    tx: broadcast::Sender<crate::acp::protocol::AcpBroadcastFrame>,
++    tx: broadcast::Sender<AcpBroadcastFrame>,
++    wakes: OnceLock<mpsc::UnboundedSender<FiredWake>>,
+     event_store: Arc<EventStore>,
+     /// The highest counter life each purged session retired. Also the fence: a publication from a
+     /// counter life holds it from its check through its store, and a topic delete from the delete
+@@ -359,6 +372,7 @@ impl ChannelSink {
+     ) -> Self {
+         let persister = Arc::new(Persister {
+             tx,
++            wakes: OnceLock::new(),
+             event_store,
+             retired_lives: Default::default(),
+             launch_accounts: Default::default(),
+@@ -478,6 +492,16 @@ impl ChannelSink {
+ }
+ 
+ impl super::Supervisor<ChannelSink> {
++    /// Register the single live wake consumer before session publications begin.
++    pub fn register_wake_delivery(&self) -> mpsc::UnboundedReceiver<FiredWake> {
++        let (tx, rx) = mpsc::unbounded_channel();
++        assert!(
++            self.sink.persister.wakes.set(tx).is_ok(),
++            "one wake delivery consumer per supervisor"
++        );
++        rx
++    }
++
+     /// Probe after both the writer barrier and this session's earlier SDK work.
+     pub async fn has_in_flight_turn(
+         &self,
+@@ -723,9 +747,10 @@ impl BroadcastSink for ChannelSink {
          &self,
          session_id: &str,
          next_seqs: Arc<super::SeqMap>,
@@ -667,32 +732,72 @@ index d8f8fe8d61f73b82378222637810acaf6c47c1ee..1cca3b0bf20553a74198f82c8fafa7c4
 +        mut data: AcpEventData,
          expected_seq: Option<u64>,
      ) -> Persisted {
-+        data.wake_push_order = AcpBroadcastFrame::record_wake_push_order(session_id, &data.event);
++        data.wake_push_order = WakePushOrder::record_prompt(session_id, &data.event);
          let (done, wait) = std::sync::mpsc::sync_channel(1);
          self.submit(Job::Publish(Box::new(Publication {
              session_id: session_id.to_owned(),
-@@ -743,8 +745,9 @@ impl BroadcastSink for ChannelSink {
+@@ -743,8 +768,9 @@ impl BroadcastSink for ChannelSink {
          session_id: &str,
          next_seqs: Arc<super::SeqMap>,
          attachments: &[AttachmentBlob],
 -        data: AcpEventData,
 +        mut data: AcpEventData,
      ) -> Persisted {
-+        data.wake_push_order = AcpBroadcastFrame::record_wake_push_order(session_id, &data.event);
++        data.wake_push_order = WakePushOrder::record_prompt(session_id, &data.event);
          let (done, wait) = std::sync::mpsc::sync_channel(1);
          self.submit(Job::Publish(Box::new(Publication {
              session_id: session_id.to_owned(),
-@@ -1186,6 +1189,9 @@ impl Persister {
+@@ -1040,6 +1066,24 @@ impl Persister {
+         }));
+     }
+ 
++    fn queue_fired_wake(&self, session_id: &str, seq: u64, order: &WakePushOrder) {
++        let Some(wakes) = self.wakes.get() else {
++            return;
++        };
++        let Some((at, reason)) =
++            blocking_io(|| self.event_store.fired_wakeup_for_event(session_id, seq))
++        else {
++            return;
++        };
++        let _ = wakes.send(FiredWake {
++            session_id: session_id.to_owned(),
++            event_seq: seq,
++            at,
++            reason,
++            order: order.clone(),
++        });
++    }
++
+     fn publish_tagged(
+         &self,
+         session_id: &str,
+@@ -1049,10 +1093,11 @@ impl Persister {
+         native_subject: Option<crate::acp::state::NativeEventSubject>,
+         replay: Option<(u64, &mut crate::acp::event_store::ReplayCommit)>,
+     ) -> (u64, bool) {
++        let live = replay.is_none();
+         let inherited = match data.event.as_ref() {
+             Event::RateLimit { info }
+                 if info.resets_at.is_none()
+-                    && replay.is_none()
++                    && live
+                     && matches!(
+                         data.metadata.scope,
+                         EventScope::SessionCurrent | EventScope::OperationCurrent
+@@ -1186,6 +1231,11 @@ impl Persister {
              sidebar_status,
          );
          frame.recorded_at = recorded_at;
-+        if persisted {
-+            frame.wake_push_order = data.wake_push_order.clone();
++        // Resolve a live claim before later publications can evict its evidence.
++        // Queue only confirmed wakes, independently of transcript subscriber lag.
++        if let Some(order) = data.wake_push_order.as_ref().filter(|_| persisted && live) {
++            self.queue_fired_wake(session_id, seq, order);
 +        }
          let _ = self.tx.send(frame);
          if persisted {
              self.checkpoint(session_id, seq);
-@@ -2011,6 +2017,7 @@ mod tests {
+@@ -2011,6 +2061,7 @@ mod tests {
                      constructor_scope: None,
                      journal_publication: None,
                      pending_request: None,
@@ -701,10 +806,10 @@ index d8f8fe8d61f73b82378222637810acaf6c47c1ee..1cca3b0bf20553a74198f82c8fafa7c4
              ));
          };
 diff --git a/src/plugin/host.rs b/src/plugin/host.rs
-index b9c0d0caf..99117b070 100644
+index 1866416af62a6a07bf0a6da9436f6fcdd9f0fda5..2cea00b3793604d34f971583457bf665b530162e 100644
 --- a/src/plugin/host.rs
 +++ b/src/plugin/host.rs
-@@ -2283,6 +2283,7 @@ mod tests {
+@@ -2341,6 +2341,7 @@ mod tests {
              old,
              new,
              at: crate::time::Timestamp::parse_rfc3339("2026-10-03T12:00:00Z").unwrap(),
@@ -737,7 +842,7 @@ index 565049bc7c8fa1d6a4805512a978e47f75c88f96..11b9cfd67b3c5ef4f75b4aa6fe785ef7
                      call.window.is_some() && call.write == NativeWriteProgress::Complete
                  })
 diff --git a/src/server/acp_events.rs b/src/server/acp_events.rs
-index 653d8b11f0f56cadc0807247a30d78aaad93e777..87d77fcefda09b3ff20272b1989058af7e4f4369 100644
+index 653d8b11f0f56cadc0807247a30d78aaad93e777..dea3729504e87ba6caf36a4f3e98c9e7c6d3dbbf 100644
 --- a/src/server/acp_events.rs
 +++ b/src/server/acp_events.rs
 @@ -54,7 +54,7 @@ fn assignment_listener_gate_for_test(session_id: &str, seq: Option<u64>) -> Assi
@@ -749,67 +854,15 @@ index 653d8b11f0f56cadc0807247a30d78aaad93e777..87d77fcefda09b3ff20272b1989058af
      session_id: &str,
      seq: Option<u64>,
      matches: fn(&Event) -> bool,
-@@ -407,7 +407,7 @@ async fn listen_to_acp_events(
-             _ = state.shutdown.cancelled() => return,
-             frame = rx.recv() => frame,
-         };
--        let frame = match received {
-+        let mut frame = match received {
-             Ok(f) => f,
-             // Unread is edge-triggered; replay missed durable turn ends.
-             Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-@@ -462,6 +462,50 @@ async fn listen_to_acp_events(
+@@ -462,6 +462,7 @@ async fn listen_to_acp_events(
          } else {
              false
          };
-+        // Only a live producer can attach an order; a transcript frame can carry
-+        // that wake without granting any of the current status effects below.
-+        if let Some(order) = frame.wake_push_order.take() {
-+            match state
-+                .acp_event_store
-+                .fired_wakeup_for_event(&frame.session_id, frame.seq)
-+            {
-+                Some((at, reason)) => {
-+                    let session_id = frame.session_id.clone();
-+                    let session_title = state
-+                        .instances
-+                        .read()
-+                        .await
-+                        .iter()
-+                        .find(|i| i.id == session_id)
-+                        .map(|i| i.title.clone())
-+                        .unwrap_or_default();
-+                    tracing::info!(
-+                        target: "acp.wakeup",
-+                        session = %session_id,
-+                        event_seq = frame.seq,
-+                        wake_at = %at,
-+                        reason = ?reason,
-+                        "wake-fire detected; dispatching push notification"
-+                    );
-+                    crate::server::push::schedule_session_wake(
-+                        &state,
-+                        session_id,
-+                        session_title,
-+                        reason,
-+                        order,
-+                    );
-+                }
-+                None => {
-+                    tracing::trace!(
-+                        target: "acp.wakeup",
-+                        session = %frame.session_id,
-+                        event_seq = frame.seq,
-+                        "no scheduled wake claimed by this event"
-+                    );
-+                }
-+            }
-+        }
 +
          if frame
              .native_autonomous
              .as_ref()
-@@ -498,58 +542,6 @@ async fn listen_to_acp_events(
+@@ -498,58 +499,6 @@ async fn listen_to_acp_events(
              continue;
          }
  
@@ -914,7 +967,7 @@ index 3ec58020c8f547632d0ada7d11b0644dfb60328f..0dd894b2ae8a7e8749ef4d7917cd8051
              Ok(snapshot) => snapshot,
              Err(error) => {
 diff --git a/src/server/api/sessions/lifecycle.rs b/src/server/api/sessions/lifecycle.rs
-index b08bf75f5..bba9f60a2 100644
+index b08bf75f530a90940f6d1f5f7d0734a756086843..bba9f60a209fba67554c586bc7d9d30b044106bf 100644
 --- a/src/server/api/sessions/lifecycle.rs
 +++ b/src/server/api/sessions/lifecycle.rs
 @@ -906,7 +906,6 @@ pub(super) async fn set_archived(
@@ -994,13 +1047,14 @@ index 727be7a1282063a3e948e65995f2a7429c555de7..9e5751a9d1c6f5af711e4c9eff42382c
              boot_seed: false,
          }
 diff --git a/src/server/push.rs b/src/server/push.rs
-index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0cee9e9708 100644
+index 515886f22f205b278bbfb76bf320571aaf7ae8a8..088cd857ffa3e2f162d7984a89a63e9c09b5da45 100644
 --- a/src/server/push.rs
 +++ b/src/server/push.rs
-@@ -10,17 +10,42 @@
+@@ -10,17 +10,43 @@
  //! Who a subscription belongs to is decided in `Subscription::belongs_to`.
  
  use crate::acp::protocol::ApprovalDecisionWire;
++use crate::acp::supervisor::FiredWake;
 +use crate::session::push_order::{
 +    record_session_push_order, reserve_session_push_order, PushOrder, PushReservation, WakePushOrder,
 +};
@@ -1041,7 +1095,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
  /// Publish once after the authoritative status commit; unchanged rows emit nothing.
  pub fn publish_status_change(
      status_tx: &tokio::sync::broadcast::Sender<StatusChange>,
-@@ -67,6 +92,7 @@ fn publish_committed(
+@@ -67,6 +93,7 @@ fn publish_committed(
              old,
              new: inst.status,
              at: Timestamp::now(),
@@ -1049,7 +1103,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
              restores_prior,
              boot_seed,
          },
-@@ -90,6 +116,7 @@ pub fn publish_new_failure(
+@@ -90,6 +117,7 @@ pub fn publish_new_failure(
              old: Status::Error,
              new: Status::Error,
              at: Timestamp::now(),
@@ -1057,7 +1111,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
              restores_prior: false,
              boot_seed: false,
          },
-@@ -953,6 +980,8 @@ impl SubscriptionStore {
+@@ -953,6 +981,8 @@ impl SubscriptionStore {
  
  // ── Module-level state ──────────────────────────────────────────────────────
  
@@ -1066,7 +1120,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
  /// The push feature's mutable state, owned by `AppState.push`.
  pub struct PushState {
      pub vapid: VapidKeypair,
-@@ -976,12 +1005,15 @@ pub struct PushState {
+@@ -976,12 +1006,15 @@ pub struct PushState {
      /// The same for the phone app, whose second try waits a few seconds: that must not hold up
      /// the browsers.
      phone_semaphore: std::sync::Arc<tokio::sync::Semaphore>,
@@ -1082,7 +1136,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
  }
  
  #[derive(Default)]
-@@ -1198,9 +1230,11 @@ impl PushState {
+@@ -1198,9 +1231,11 @@ impl PushState {
              subject: VAPID_SUBJECT.to_string(),
              send_semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(SEND_CONCURRENCY)),
              phone_semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(SEND_CONCURRENCY)),
@@ -1094,7 +1148,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
          })
      }
  
-@@ -1226,7 +1260,20 @@ impl PushState {
+@@ -1226,7 +1261,20 @@ impl PushState {
      /// Notes that `subs` are about to get a notification. False when a clear that covers its
      /// `seq` came first, so it must not be sent.
      pub(super) fn note_shown(&self, tag: &str, seq: i64, subs: &[Subscription]) -> bool {
@@ -1115,7 +1169,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
          let tag = shown.entry(tag.to_string()).or_default();
          if tag.cleared.is_some_and(|cleared| seq <= cleared) {
              return false;
-@@ -1242,6 +1289,9 @@ impl PushState {
+@@ -1242,6 +1290,9 @@ impl PushState {
      pub(super) fn take_shown(&self, tag: &str, seq: i64) -> HashMap<String, i64> {
          let now = Timestamp::now().as_millis();
          let mut shown = self.shown.lock().unwrap_or_else(|e| e.into_inner());
@@ -1125,7 +1179,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
          shown
              .retain(|_, tag| !tag.devices.is_empty() || tag.cleared_at > now - CLEAR_REMEMBERED_MS);
          let tag = shown.entry(tag.to_string()).or_default();
-@@ -1251,13 +1301,26 @@ impl PushState {
+@@ -1251,13 +1302,26 @@ impl PushState {
          withdrawn.collect()
      }
  
@@ -1159,7 +1213,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
          let mut shown = self.shown.lock().unwrap_or_else(|e| e.into_inner());
          let tag = shown.entry(tag.to_string()).or_default();
          if tag.cleared.is_some_and(|cleared| seq <= cleared)
-@@ -1368,23 +1431,21 @@ impl NotificationEvent {
+@@ -1368,23 +1432,21 @@ impl NotificationEvent {
      }
  }
  
@@ -1196,7 +1250,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
      /// Last time a push fired for this session (any event type). Used
      /// for a shared per-session cooldown: rapid-fire events like
      /// Error → brief Running → Error don't double-buzz.
-@@ -1466,13 +1527,17 @@ pub async fn spawn_consumer(state: std::sync::Arc<super::AppState>) {
+@@ -1466,13 +1528,17 @@ pub async fn spawn_consumer(state: std::sync::Arc<super::AppState>) {
                  recv = rx.recv() => {
                      match recv {
                          Ok(change) => {
@@ -1219,7 +1273,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
                                      let state = state.clone();
                                      let work = state.runtime.work.clone();
                                      work.spawn("server.push_clear_status", async move {
-@@ -1493,6 +1558,8 @@ pub async fn spawn_consumer(state: std::sync::Arc<super::AppState>) {
+@@ -1493,6 +1559,8 @@ pub async fn spawn_consumer(state: std::sync::Arc<super::AppState>) {
                      }
                  }
                  _ = tick.tick() => {
@@ -1228,7 +1282,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
                      fire_due_pushes(state.clone(), &client, &mut dwell, &mut last_suppress_reason).await;
                  }
              }
-@@ -1508,7 +1575,8 @@ pub(crate) fn pushes_for_test(changes: Vec<StatusChange>) -> usize {
+@@ -1508,7 +1576,8 @@ pub(crate) fn pushes_for_test(changes: Vec<StatusChange>) -> usize {
      let mut pushes = 0;
      for change in changes {
          handle_status_change(&mut dwell, change);
@@ -1238,7 +1292,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
          dwell
              .values_mut()
              .for_each(|state| state.last_notified = None);
-@@ -1578,12 +1646,12 @@ fn handle_status_change(dwell: &mut HashMap<String, DwellState>, change: StatusC
+@@ -1578,12 +1647,12 @@ fn handle_status_change(dwell: &mut HashMap<String, DwellState>, change: StatusC
      let resumes_a_stop = change.resumes_a_stop();
      let entry = dwell.entry(change.instance_id.clone()).or_default();
      entry.title = change.instance_title;
@@ -1255,7 +1309,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
              None
          }
          // Only a rollback resumes the earlier error's dwell; any other launch failure is new.
-@@ -1596,15 +1664,18 @@ fn handle_status_change(dwell: &mut HashMap<String, DwellState>, change: StatusC
+@@ -1596,15 +1665,18 @@ fn handle_status_change(dwell: &mut HashMap<String, DwellState>, change: StatusC
              None
          }
      };
@@ -1283,7 +1337,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
      // Drop entries for transitions into Stopped/Deleting so the map doesn't grow forever in
      // long-running servers that create and destroy many sessions. An idle stop keeps the entry
      // of the notification it leaves up.
-@@ -1669,8 +1740,8 @@ fn notification_matches_live_instance(
+@@ -1669,8 +1741,8 @@ fn notification_matches_live_instance(
  struct Due {
      id: String,
      title: String,
@@ -1294,7 +1348,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
      last_notified: Option<std::time::Instant>,
  }
  
-@@ -1681,26 +1752,23 @@ fn put_back(dwell: &mut HashMap<String, DwellState>, due: Due) {
+@@ -1681,26 +1753,23 @@ fn put_back(dwell: &mut HashMap<String, DwellState>, due: Due) {
          return;
      };
      state.last_notified = due.last_notified;
@@ -1328,7 +1382,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
          if web_watch.covers(id) {
              continue;
          }
-@@ -1710,34 +1778,33 @@ fn due_events(
+@@ -1710,34 +1779,33 @@ fn due_events(
                  continue;
              }
          }
@@ -1385,7 +1439,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
  async fn fire_due_pushes(
      app_state: std::sync::Arc<super::AppState>,
      client: &reqwest::Client,
-@@ -1779,16 +1846,16 @@ async fn fire_due_pushes(
+@@ -1779,16 +1847,16 @@ async fn fire_due_pushes(
          return;
      }
  
@@ -1408,7 +1462,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
      // Snapshot instances once; fire_due_pushes holds no locks across
      // the tokio::spawn boundary below.
      let instances = app_state.instances.read().await.clone();
-@@ -1804,11 +1871,11 @@ async fn fire_due_pushes(
+@@ -1804,11 +1872,11 @@ async fn fire_due_pushes(
      dwell.retain(|id, _| listed.contains(id.as_str()));
  
      for due in to_fire {
@@ -1422,7 +1476,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
          else {
              continue;
          };
-@@ -1826,6 +1893,13 @@ async fn fire_due_pushes(
+@@ -1826,6 +1894,13 @@ async fn fire_due_pushes(
              continue;
          }
  
@@ -1436,7 +1490,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
          // Acp approval and question pushes are dispatched from
          // `acp_event_listener` with their own tags after the configured response
          // window, and bypass the TUI/web active-session suppression.
-@@ -1877,14 +1951,14 @@ async fn fire_due_pushes(
+@@ -1877,14 +1952,14 @@ async fn fire_due_pushes(
                  let permit_sem = push.send_slots(&sub);
                  let client = client.clone();
                  let push = push.clone();
@@ -1459,7 +1513,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
                  let login = app_state.login_manager.clone();
                  inner_work.spawn("server.push_send", async move {
                      let Ok(_permit) = permit_sem.acquire_owned().await else {
-@@ -1908,11 +1982,11 @@ async fn fire_due_pushes(
+@@ -1908,11 +1983,11 @@ async fn fire_due_pushes(
  /// open within the last 30s OR a web window showing this session active
  /// within 30s),
  /// and the server-wide `web.notify_on_wake_fire` opt-out. See #1091.
@@ -1474,7 +1528,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
  ) {
      let Some(push) = state.push.as_ref().cloned() else {
          return;
-@@ -1944,8 +2018,6 @@ pub async fn fire_wake_fired_push(
+@@ -1944,8 +2019,6 @@ pub async fn fire_wake_fired_push(
          return;
      }
  
@@ -1483,7 +1537,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
      let subs = subscriptions_for_session(&state, &push).await;
      if subs.is_empty() {
          return;
-@@ -1961,7 +2033,7 @@ pub async fn fire_wake_fired_push(
+@@ -1961,7 +2034,7 @@ pub async fn fire_wake_fired_push(
          }
      };
  
@@ -1492,7 +1546,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
          return;
      }
      let path = format!("/session/{}", session_id);
-@@ -1973,7 +2045,7 @@ pub async fn fire_wake_fired_push(
+@@ -1973,7 +2046,7 @@ pub async fn fire_wake_fired_push(
          let client = client.clone();
          let push = push.clone();
          let permit_sem = push.send_slots(&sub);
@@ -1501,7 +1555,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
          let login = state.login_manager.clone();
          state.runtime.work.spawn("server.wake_push", async move {
              let Ok(_permit) = permit_sem.acquire_owned().await else {
-@@ -1984,12 +2056,6 @@ pub async fn fire_wake_fired_push(
+@@ -1984,12 +2057,6 @@ pub async fn fire_wake_fired_push(
      }
  }
  
@@ -1514,7 +1568,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
  fn wake_fired_payload(
      session_id: &str,
      session_title: &str,
-@@ -2030,7 +2096,9 @@ pub(crate) async fn spawn_login_required_consumer(
+@@ -2030,7 +2097,9 @@ pub(crate) async fn spawn_login_required_consumer(
          let shutdown = state.shutdown.clone();
          super::sandbox_login::forward_notices(notices, &shutdown, |notice| {
              let state = state.clone();
@@ -1525,7 +1579,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
          })
          .await;
      });
-@@ -2074,12 +2142,12 @@ impl SandboxLoginPush {
+@@ -2074,12 +2143,12 @@ impl SandboxLoginPush {
  }
  
  /// Fire the one push of a login-needed episode for the unattended session `session_id`.
@@ -1540,7 +1594,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
      let Some(push) = state.push.as_ref().cloned() else {
          return;
      };
-@@ -2249,29 +2317,182 @@ pub fn build_push_url(sub: &Subscription, path: &str) -> Option<String> {
+@@ -2249,29 +2318,214 @@ pub fn build_push_url(sub: &Subscription, path: &str) -> Option<String> {
      Some(format!("{origin}{path}"))
  }
  
@@ -1647,14 +1701,45 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
 +    None
 +}
 +
-+pub(super) fn schedule_session_wake(
-     state: &std::sync::Arc<super::AppState>,
--    session_id: &str,
-+    session_id: String,
-+    title: String,
-+    reason: Option<String>,
-+    order: WakePushOrder,
++pub(super) async fn session_wake_pushes(
++    state: Arc<AppState>,
++    mut wakes: tokio::sync::mpsc::UnboundedReceiver<FiredWake>,
 +) {
++    loop {
++        let wake = tokio::select! {
++            biased;
++            _ = state.shutdown.cancelled() => return,
++            wake = wakes.recv() => wake,
++        };
++        let Some(wake) = wake else { return };
++        dispatch_session_wake(&state, wake).await;
++    }
++}
++
++async fn dispatch_session_wake(state: &Arc<AppState>, wake: FiredWake) {
++    let FiredWake {
++        session_id,
++        event_seq,
++        at,
++        reason,
++        order,
++    } = wake;
++    let title = state
++        .instances
++        .read()
++        .await
++        .iter()
++        .find(|i| i.id == session_id)
++        .map(|i| i.title.clone())
++        .unwrap_or_default();
++    tracing::info!(
++        target: "acp.wakeup",
++        session = %session_id,
++        event_seq,
++        wake_at = %at,
++        reason = ?reason,
++        "wake-fire detected; dispatching push notification"
++    );
 +    schedule_session_push(
 +        state,
 +        session_id,
@@ -1668,7 +1753,8 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
 +}
 +
 +fn schedule_session_push(
-+    state: &std::sync::Arc<super::AppState>,
+     state: &std::sync::Arc<super::AppState>,
+-    session_id: &str,
 +    session_id: String,
 +    order: PushOrder,
 +    event: SessionPush,
@@ -1740,7 +1826,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
  }
  
  /// Send a clear (retract) push for `tag` to the devices that got a notification of it up to `seq`,
-@@ -2379,24 +2600,48 @@ pub async fn deliver_while<T: Serialize>(
+@@ -2379,24 +2633,48 @@ pub async fn deliver_while<T: Serialize>(
      sub: &Subscription,
      payload: &T,
      ttl_secs: u32,
@@ -1803,7 +1889,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
  }
  
  /// Send each device its message, side by side: one whose push service is slow holds up no other.
-@@ -2421,19 +2666,14 @@ pub async fn deliver_all<T: Serialize>(
+@@ -2421,19 +2699,14 @@ pub async fn deliver_all<T: Serialize>(
  }
  
  /// Send one push, record its outcome, and drop the subscription when the push service
@@ -1824,7 +1910,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
      let outcome = super::push_send::send_one(client, push, sub, payload, ttl_secs).await;
      tracing::debug!(target: "push", status = outcome.as_str(), "push delivered");
      if outcome.is_dead() {
-@@ -2466,7 +2706,6 @@ pub fn sha256_token(token: &str) -> [u8; 32] {
+@@ -2466,7 +2739,6 @@ pub fn sha256_token(token: &str) -> [u8; 32] {
  use axum::extract::{Extension, State};
  use axum::http::{HeaderMap, StatusCode};
  use axum::Json;
@@ -1832,7 +1918,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
  
  use super::auth::AuthenticatedTokenHash;
  use super::AppState;
-@@ -3038,9 +3277,9 @@ pub(crate) fn errors_pushed(changes: impl IntoIterator<Item = StatusChange>) ->
+@@ -3038,9 +3310,9 @@ pub(crate) fn errors_pushed(changes: impl IntoIterator<Item = StatusChange>) ->
      for (tick, change) in (1u32..).zip(changes) {
          handle_status_change(&mut dwell, change);
          let now = start + std::time::Duration::from_secs(3600) * tick;
@@ -1844,7 +1930,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
              .count();
      }
      pushed
-@@ -4045,6 +4284,173 @@ mod tests {
+@@ -4045,6 +4317,192 @@ mod tests {
      }
  
      use super::*;
@@ -1860,9 +1946,11 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
 +        use std::sync::{mpsc, Arc};
 +
 +        let store = Arc::new(EventStore::temporary_for_test(100).unwrap());
-+        let (events, mut frames) = tokio::sync::broadcast::channel(8);
-+        let sink = Arc::new(ChannelSink::new(events, store.clone()));
++        let capacity = crate::server::state::ACP_CHANNEL_CAPACITY;
++        let (events, mut frames) = tokio::sync::broadcast::channel(capacity);
++        let sink = Arc::new(ChannelSink::new(events, store));
 +        let supervisor = Supervisor::new(sink.clone());
++        let mut fired = supervisor.register_wake_delivery();
 +        let seqs = Arc::new(SeqMap::default());
 +        let wake = Event::WakeupScheduled {
 +            at: Timestamp::parse_rfc3339("2000-01-01T00:00:00Z").unwrap(),
@@ -1920,30 +2008,48 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
 +        assert_eq!(rearmed.wait(), Some((3, true)));
 +        assert_eq!(newer.wait(), Some((4, true)));
 +
-+        let mut wakes = std::iter::from_fn(|| frames.try_recv().ok()).filter_map(|frame| {
-+            let order = frame.wake_push_order?;
-+            let (_, reason) = store
-+                .fired_wakeup_for_event(&frame.session_id, frame.seq)
-+                .expect("queued prompt fired its scheduled wakeup");
-+            let seq = reserve_session_push_order(order.order)
-+                .unwrap()
-+                .sequence(order.order);
-+            Some((
-+                seq,
-+                WakePush {
-+                    title: inst.title.clone(),
-+                    reason,
-+                    order,
-+                },
-+            ))
-+        });
-+        let (old_seq, old) = wakes.next().unwrap();
-+        let (new_seq, new) = wakes.next().unwrap();
-+        assert!(wakes.next().is_none());
-+        assert!(old_seq < clear && clear < new_seq);
-+        fire_wake_fired_push(state.clone(), &inst.id, old, old_seq).await;
++        // Ordinary traffic evicts both winning frames, but not the next prompt.
++        for _ in 1..capacity {
++            let event = Event::SessionNotice {
++                key: None,
++                severity: "info".into(),
++                title: "Transcript maintenance".into(),
++                description: None,
++            };
++            assert!(sink
++                .queue_persisted(
++                    "maintenance",
++                    seqs.clone(),
++                    AcpEventData::from_host(event),
++                    None,
++                )
++                .wait()
++                .is_some_and(|(_, stored)| stored));
++        }
++        assert_eq!(queue_prompt().wait(), Some((5, true)));
++        assert!(matches!(
++            frames.try_recv(),
++            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
++        ));
++        let last = std::iter::from_fn(|| frames.try_recv().ok()).last().unwrap();
++        assert_eq!((last.session_id.as_str(), last.seq), (inst.id.as_str(), 5));
++
++        let old = fired.try_recv().unwrap();
++        let new = fired.try_recv().unwrap();
++        assert_eq!(old.event_seq, 2);
++        assert_eq!(new.event_seq, 4);
++        assert!(matches!(
++            fired.try_recv(),
++            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
++        ));
++        let sequence = |wake: &FiredWake| {
++            let order = wake.order.order;
++            reserve_session_push_order(order).unwrap().sequence(order)
++        };
++        assert!(sequence(&old) < clear && clear < sequence(&new));
++        dispatch_session_wake(&state, old).await;
 +        assert!(devices_sent(&state, &mut sent).await.is_empty());
-+        fire_wake_fired_push(state.clone(), &inst.id, new, new_seq).await;
++        dispatch_session_wake(&state, new).await;
 +        assert_eq!(devices_sent(&state, &mut sent).await, ["phone"]);
 +    }
 +
@@ -1979,8 +2085,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
 +        assert!(
 +            reserve_or_defer(&pending, id.into(), clear, SessionPush::Clear, |_| None).is_none()
 +        );
-+        let wake =
-+            crate::acp::protocol::AcpBroadcastFrame::record_wake_push_order(id, &prompt).unwrap();
++        let wake = WakePushOrder::record(id).unwrap();
 +        let order = wake.order;
 +        let metadata = EventMetadata::host(&prompt);
 +        store.record(id, 2, &prompt, &metadata).unwrap();
@@ -2018,7 +2123,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
  
      #[cfg(unix)]
      #[test]
-@@ -4593,11 +4999,12 @@ mod tests {
+@@ -4593,11 +5051,12 @@ mod tests {
                  old: Status::Running,
                  new: Status::Waiting,
                  at: Timestamp::now(),
@@ -2032,7 +2137,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
          assert_eq!(dwell.get(&id).unwrap().title, "my session");
  
          // Leave Waiting: dwell clears (but entry still exists so
-@@ -4611,11 +5018,12 @@ mod tests {
+@@ -4611,11 +5070,12 @@ mod tests {
                  old: Status::Waiting,
                  new: Status::Running,
                  at: Timestamp::now(),
@@ -2046,7 +2151,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
      }
  
      #[test]
-@@ -4628,6 +5036,7 @@ mod tests {
+@@ -4628,6 +5088,7 @@ mod tests {
              old,
              new,
              at: Timestamp::now(),
@@ -2054,7 +2159,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
              restores_prior: false,
              boot_seed: false,
          };
-@@ -4659,12 +5068,10 @@ mod tests {
+@@ -4659,12 +5120,10 @@ mod tests {
          }
      }
  
@@ -2070,7 +2175,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
          tokio::sync::mpsc::UnboundedReceiver<String>,
          Arc<AtomicBool>,
      ) {
-@@ -4685,7 +5092,6 @@ mod tests {
+@@ -4685,7 +5144,6 @@ mod tests {
          let addr = listener.local_addr().unwrap();
          tokio::spawn(async move { axum::serve(listener, service).await });
  
@@ -2078,7 +2183,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
          let key = p256::SecretKey::from_slice(&[7; 32]).unwrap().public_key();
          for (device, client) in [("phone", [1; 32]), ("laptop", [2; 32])] {
              let mut sub = subscription(&format!("http://{addr}/{device}"), None);
-@@ -4694,15 +5100,31 @@ mod tests {
+@@ -4694,15 +5152,31 @@ mod tests {
              sub.client = Some(client);
              push.store.upsert(sub).await.unwrap();
          }
@@ -2114,7 +2219,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
          (state, sent, down)
      }
  
-@@ -4715,6 +5137,130 @@ mod tests {
+@@ -4715,6 +5189,140 @@ mod tests {
          std::iter::from_fn(|| sent.try_recv().ok()).collect()
      }
  
@@ -2146,6 +2251,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
 +                    let live = test_support::managed_control_session(scope, "native-wake", "claude", None).await;
 +                    let state = &live.state;
 +                    let id = live.id();
++                    let mut wakes = state.acp_supervisor.register_wake_delivery();
 +                    let (mut sent, _) = capture_device_pushes(state.push.as_ref().unwrap()).await;
 +                    show_phone_dashboard(state);
 +                    let listener = scope.spawn_helper(acp_event_listener(state.clone()));
@@ -2201,6 +2307,13 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
 +                            }
 +                            gate.release.send(()).unwrap();
 +                            tokio::time::timeout(wait, gate.applied).await.unwrap().unwrap();
++                            if index == 0 {
++                                dispatch_session_wake(state, wakes.try_recv().unwrap()).await;
++                            }
++                            assert!(matches!(
++                                wakes.try_recv(),
++                                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
++                            ));
 +                            let expected: &[&str] = if index == 0 && !clear { &["phone"] } else { &[] };
 +                            assert_eq!(devices_sent(state, &mut sent).await, expected,
 +                                "case {case}, signal {signal:?}");
@@ -2217,8 +2330,10 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
 +                                tokio::time::timeout(wait, gate.arrived).await.unwrap().unwrap();
 +                                gate.release.send(()).unwrap();
 +                                tokio::time::timeout(wait, gate.applied).await.unwrap().unwrap();
-+                                assert!(devices_sent(state, &mut sent).await.is_empty(),
-+                                    "replaying a previously winning native prompt sends nothing");
++                                assert!(matches!(
++                                    wakes.try_recv(),
++                                    Err(tokio::sync::mpsc::error::TryRecvError::Empty)
++                                ), "replaying a previously winning native prompt queues nothing");
 +                            }
 +                            if signal == Signal::Continuation {
 +                                let gate = listener_gate_for_test(id, None, |event| {
@@ -2245,7 +2360,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
      #[tokio::test]
      #[serial_test::serial]
      async fn a_status_notification_is_remembered_and_withdrawn_only_where_it_was_sent() {
-@@ -4728,9 +5274,12 @@ mod tests {
+@@ -4728,9 +5336,12 @@ mod tests {
          trashed.trash();
          let gone = [archived.id.clone(), trashed.id.clone()];
          let (state, mut sent, down) = state_with_two_devices(vec![row, archived, trashed]).await;
@@ -2260,7 +2375,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
              ..DwellState::default()
          };
          let mut dwell = HashMap::from([(id.clone(), waiting)]);
-@@ -4847,11 +5396,12 @@ mod tests {
+@@ -4847,11 +5458,12 @@ mod tests {
          row.source_profile = "default".into();
          row.status = Status::Stopped;
          let id = row.id.clone();
@@ -2275,7 +2390,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
          assert!(devices_sent(&state, &mut sent).await.is_empty());
          let blocked = crate::session::SandboxLoginRequired {
              tool: "claude".into(),
-@@ -4862,28 +5412,76 @@ mod tests {
+@@ -4862,28 +5474,65 @@ mod tests {
          let origin = crate::server::sandbox_login::LaunchOrigin::Unattended;
          let login = &state.session_service.sandbox_login;
          login.hold(&id, origin, &blocked);
@@ -2315,7 +2430,6 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
      /// The worker closes a notification without a `seq` on every clear of its tag.
      #[test]
      fn a_wakeup_outlives_the_clear_of_the_status_notification_it_replaces() {
-+        use crate::acp::{protocol::AcpBroadcastFrame, Event};
          let (_dir, push) = push_state();
 -        let (tag, phone) = (session_tag("s"), [subscription("https://p/a", None)]);
 -        let status = Timestamp::now().as_millis();
@@ -2324,18 +2438,8 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
 +        let (status_tx, mut changes) = tokio::sync::broadcast::channel(4);
 +        row.status = Status::Idle;
 +        publish_status_change(&status_tx, &row, Status::Running);
-+        // The prompt enters the ACP queue before the consumer even sees the older Idle.
-+        let wake = AcpBroadcastFrame::record_wake_push_order(&row.id, &Event::UserPromptSent {
-+            text: "continue".into(),
-+            attachments: Vec::new(),
-+            prompt_id: None,
-+            merged_prompt_ids: Vec::new(),
-+            synthesized: false,
-+            origin_plugin: None,
-+            origin_session: None,
-+            origin: crate::daemon::PromptOrigin::Unknown,
-+        })
-+        .unwrap();
++        // The wake is ordered before the consumer handles the older Idle.
++        let wake = WakePushOrder::record(&row.id).unwrap();
 +        let mut dwell = HashMap::new();
 +        handle_status_change(&mut dwell, changes.try_recv().unwrap());
 +        let later = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -2363,7 +2467,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
          assert_eq!(payload["tag"], tag);
          assert_eq!(payload["seq"], wake);
  
-@@ -4912,6 +5510,7 @@ mod tests {
+@@ -4912,6 +5561,7 @@ mod tests {
              old,
              new,
              at: Timestamp::now(),
@@ -2371,7 +2475,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
              restores_prior,
              boot_seed: false,
          };
-@@ -4932,11 +5531,15 @@ mod tests {
+@@ -4932,11 +5582,15 @@ mod tests {
                  handle_status_change(&mut dwell, change(pair[0], pair[1], false));
              }
              if notified {
@@ -2389,7 +2493,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
                  assert_eq!(due.len(), 1, "{before:?}");
                  due.into_iter().for_each(|due| put_back(&mut dwell, due));
              }
-@@ -4946,7 +5549,7 @@ mod tests {
+@@ -4946,7 +5600,7 @@ mod tests {
                  &mut dwell,
                  change(Status::Starting, Status::Error, rollback),
              );
@@ -2398,7 +2502,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
              assert_eq!(
                  due.len(),
                  want,
-@@ -4970,21 +5573,82 @@ mod tests {
+@@ -4970,21 +5624,82 @@ mod tests {
                      old: Status::Running,
                      new,
                      at: Timestamp::now(),
@@ -2483,7 +2587,7 @@ index 515886f22f205b278bbfb76bf320571aaf7ae8a8..25d0001aa2b0cc80e4d25fe8f7464b0c
              title: title.to_string(),
              ..DwellState::default()
          };
-@@ -5001,25 +5665,25 @@ mod tests {
+@@ -5001,25 +5716,25 @@ mod tests {
          let focus_window =
              WebWatch::Sessions(std::collections::HashSet::from(["focused".to_string()]));
          assert_eq!(
@@ -3047,7 +3151,7 @@ index 67e5ca108bcdc7932b72b9af27ea7058ecb8f0d2..10df0315d94df64fab2a26c47c064111
              boot_seed: false,
          }
 diff --git a/src/server/startup.rs b/src/server/startup.rs
-index 7fd316caddbeb4f5931950d0ec92c175068f574a..89c01227e0064eb7e9e6f4a85cff00604df1f81b 100644
+index 7fd316caddbeb4f5931950d0ec92c175068f574a..c6ddb2175eb19599fee3a1e2ca41dc1529bad054 100644
 --- a/src/server/startup.rs
 +++ b/src/server/startup.rs
 @@ -745,6 +745,7 @@ pub(crate) async fn start_server(
@@ -3058,6 +3162,39 @@ index 7fd316caddbeb4f5931950d0ec92c175068f574a..89c01227e0064eb7e9e6f4a85cff0060
                      s.expo.shutdown = shutdown.clone();
                      Some(Arc::new(s))
                  }
+@@ -791,9 +792,6 @@ pub(crate) async fn start_server(
+     };
+     let acp_control_cache = Arc::clone(acp_event_store.control_cache());
+     let acp_supervisor = {
+-        // Approval pushes are dispatched from `acp_event_listener`, which subscribes to the
+-        // broadcast that ChannelSink::publish feeds and has `Arc<AppState>` in scope
+-        // without a closure dance through the supervisor.
+         let sink = std::sync::Arc::new(crate::acp::supervisor::ChannelSink::new(
+             acp_events_tx.clone(),
+             acp_event_store.clone(),
+@@ -808,6 +806,9 @@ pub(crate) async fn start_server(
+         supervisor.hydrate_seqs(acp_event_store.all_session_seqs()?);
+         supervisor
+     };
++    let wakes = push_state
++        .as_ref()
++        .map(|_| acp_supervisor.register_wake_delivery());
+     let cityhall_mode = std::env::var_os("AOE_CITYHALL_MODE").is_some();
+     let status_tx = broadcast::channel(STATUS_CHANNEL_CAPACITY).0;
+     // The Tier 1 plugin worker host.
+@@ -1305,6 +1306,12 @@ pub(crate) async fn start_server(
+         disk_watch_handles: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+     });
+     state.session_service.bind_native_state(&state);
++    if let Some(wakes) = wakes {
++        state.runtime.work.spawn(
++            "server.session_wake_pushes",
++            push::session_wake_pushes(state.clone(), wakes),
++        );
++    }
+     if let Some(host) = &plugin_host {
+         host.set_suggestions_rpc(Arc::new(api::SuggestionRpc::new(Arc::downgrade(&state))));
+     }
 diff --git a/src/session/mod.rs b/src/session/mod.rs
 index d692b3f4bc8bd5ee30d2fa32bf4cba2d24245749..de2063b82e25a74eae29b47801b5986cf010465c 100644
 --- a/src/session/mod.rs
@@ -3072,10 +3209,10 @@ index d692b3f4bc8bd5ee30d2fa32bf4cba2d24245749..de2063b82e25a74eae29b47801b5986c
  pub mod restart;
 diff --git a/src/session/push_order.rs b/src/session/push_order.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..9bfa7168ba9efd86e3ee43c33fe8184e51a1a86e
+index 0000000000000000000000000000000000000000..76c29f4ee9a860c55eb4ab1d1ca6ca435999a4b9
 --- /dev/null
 +++ b/src/session/push_order.rs
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,282 @@
 +//! Producer-side order for alerts and clears that share a session tag.
 +
 +use std::collections::HashMap;
@@ -3129,6 +3266,16 @@ index 0000000000000000000000000000000000000000..9bfa7168ba9efd86e3ee43c33fe8184e
 +}
 +
 +impl WakePushOrder {
++    pub(crate) fn record_prompt(session_id: &str, event: &crate::acp::Event) -> Option<Self> {
++        if matches!(event, crate::acp::Event::UserPromptSent { origin, .. }
++            if *origin != crate::daemon::PromptOrigin::History)
++        {
++            Self::record(session_id)
++        } else {
++            None
++        }
++    }
++
 +    pub fn is_cleared(&self, seq: i64) -> bool {
 +        seq <= self.fence.cleared.load(Ordering::Relaxed)
 +    }

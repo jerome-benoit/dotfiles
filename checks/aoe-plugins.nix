@@ -199,6 +199,7 @@ let
             a_plugin_gets_a_link_only_once_its_view_is_open \
             an_updated_plugin_gets_no_link_of_before_and_its_new_worker_another_name \
             only_the_search_producer_can_receive_its_result_after_worker_replacement \
+            search_frame_calls_do_not_retarget_after_a_worker_restart \
             a_frame_without_the_token_cookie_loads_its_page_once_through_a_ticket \
             installed_selection_follows_nix_fallback_then_clamps_when_id_disappears \
             committed_disable_recovers_crashed_worker_during_another_restart \
@@ -214,6 +215,7 @@ let
             stale_cli_selection_does_not_queue_to_a_matching_live_worker \
             writer_refuses_a_cli_request_disabled_after_enqueue \
             writer_refuses_a_waiting_request_replaced_after_enqueue \
+            writer_refuses_search_calls_after_worker_respawn \
             writer_skips_an_expired_request_still_registered_by_its_caller \
             bundle_plugin_job_holds_admission_and_settles_after_disconnect \
             cityhall_preserves_only_an_active_nix_plugin_for_an_unpinned_source \

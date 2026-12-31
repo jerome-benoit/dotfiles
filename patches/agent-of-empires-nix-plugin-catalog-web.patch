@@ -78,7 +78,7 @@ index a219d1eba16cbce044f71f8a0b9c058bdbca64d0..b3c6920a3dbafb377ffcfdac3564b041
  
      it("puts only the settings whose title has the typed word above a plugin's results", () => {
 diff --git a/src/components/plugin/PluginPageView.tsx b/src/components/plugin/PluginPageView.tsx
-index fa17e4c13d29fc79e8450f66a6504783eccb4fb1..256d7581973093cab06cc90c1999daddbd1e7acf 100644
+index fa17e4c13d29fc79e8450f66a6504783eccb4fb1..4663e3f28fecc17f6dff1dcf996fa16e96e2f709 100644
 --- a/src/components/plugin/PluginPageView.tsx
 +++ b/src/components/plugin/PluginPageView.tsx
 @@ -50,6 +50,8 @@ interface Props {
@@ -98,7 +98,16 @@ index fa17e4c13d29fc79e8450f66a6504783eccb4fb1..256d7581973093cab06cc90c1999dadd
    selectedSessionId,
    onSelectSession,
    renderSession,
-@@ -271,6 +274,10 @@ export function PluginPageView({
+@@ -259,6 +262,8 @@ export function PluginPageView({
+   const loads = useRef(0);
+   // Transferred by the page with `ready`; a later document can never reach it, so nothing crosses a navigation.
+   const port = useRef<MessagePort | null>(null);
++  // The search producer belongs to the ready document, not a later poll's worker.
++  const portWorker = useRef<string | null>(null);
+   // The modes the page last heard in `context`, so a re-render with the same ones sends nothing.
+   const pushedModes = useRef<string | null>(null);
+   // Rides the frame URL's fragment, which never reaches the server; `ready` must echo it, so a document the page navigates to cannot take its identity unless the page hands it the nonce.
+@@ -271,6 +276,10 @@ export function PluginPageView({
    const [besidePref, toggleBeside] = usePersistedFlag(`aoe-plugin-page-split-beside:${pluginId}/${pageId}`, false);
    const side: SplitSide = roomForBeside && besidePref ? "beside" : "below";
    const ticket = page && minted?.url === page.url && minted.attempt === attempt ? minted : null;
@@ -109,7 +118,7 @@ index fa17e4c13d29fc79e8450f66a6504783eccb4fb1..256d7581973093cab06cc90c1999dadd
    const webLinks = ticket?.webLinks ?? false;
    const loadsImages = page?.web_images ?? false;
    const webImages = ticket?.webImages ?? false;
-@@ -373,13 +380,17 @@ export function PluginPageView({
+@@ -373,13 +382,17 @@ export function PluginPageView({
        const { path } = (event as CustomEvent<{ path: string }>).detail;
        const target = new URL(path, window.location.origin);
        const here = target.pathname === pluginPagePath({ plugin_id: pluginId, id: pageId });
@@ -130,7 +139,63 @@ index fa17e4c13d29fc79e8450f66a6504783eccb4fb1..256d7581973093cab06cc90c1999dadd
  
    // The tabs the open channel asked for; closing it drops them.
    const [tabs, setTabs] = useState<PageTabList | null>(null);
-@@ -669,7 +680,7 @@ export function PluginPageView({
+@@ -497,7 +510,7 @@ export function PluginPageView({
+   useEffect(() => {
+     if (!page) return;
+     const grants = { capabilities: page.capabilities, readOnly, cityhall, origin: window.location.origin };
+-    const serve = (channel: MessagePort) => (e: MessageEvent) => {
++    const serve = (channel: MessagePort, worker: string | null) => (e: MessageEvent) => {
+       const call = parseRequest(e.data);
+       if (!call) return;
+       const reply = (message: (id: BridgeId) => unknown) => {
+@@ -518,6 +531,7 @@ export function PluginPageView({
+       }
+       // A call that outlives its frame must not open a menu over the next one.
+       const live: PageHost = {
++        searchWorker: worker,
+         workerRequests: host.workerRequests,
+         readUiState,
+         openSession: host.openSession,
+@@ -541,7 +555,7 @@ export function PluginPageView({
+       );
+     };
+     // An open channel resolves against the current modes, not those at its handshake.
+-    if (port.current) port.current.onmessage = serve(port.current);
++    if (port.current) port.current.onmessage = serve(port.current, portWorker.current);
+     const onMessage = (event: MessageEvent) => {
+       // `event.origin` is "null" for the sandboxed frame; only the window identifies it.
+       const frame = frameRef.current?.contentWindow;
+@@ -549,7 +563,9 @@ export function PluginPageView({
+       const req = parseRequest(event.data);
+       if (port.current) {
+         // The page script's way for a tap to reach getUserMedia, which must run before anything is awaited.
+-        if (req?.method.startsWith("speech.") && event.data.tapNonce === tapNonce.current) serve(port.current)(event);
++        if (req?.method.startsWith("speech.") && event.data.tapNonce === tapNonce.current) {
++          serve(port.current, portWorker.current)(event);
++        }
+         return;
+       }
+       // Sent by the Daemon's 401 page, whose status the dashboard cannot read.
+@@ -567,8 +583,9 @@ export function PluginPageView({
+       )
+         return;
+       port.current = channel;
++      portWorker.current = searchWorker;
+       tapNonce.current = newNonce();
+-      channel.onmessage = serve(channel);
++      channel.onmessage = serve(channel, portWorker.current);
+       channel.postMessage({ ...bridgeReply(req.id, null), tapNonce: tapNonce.current });
+       pushedModes.current = null;
+       pushChangedModes(port, pushedModes, {
+@@ -601,6 +618,7 @@ export function PluginPageView({
+     speech,
+     speechCalls,
+     readUiState,
++    searchWorker,
+   ]);
+ 
+   useEffect(
+@@ -669,7 +687,7 @@ export function PluginPageView({
              key={ticket.nonce}
              ref={attachFrame}
              title={page.title}
@@ -140,7 +205,7 @@ index fa17e4c13d29fc79e8450f66a6504783eccb4fb1..256d7581973093cab06cc90c1999dadd
              // For a video's full-screen button. Not `allow="fullscreen"`: WebKit ignores it on this sandboxed frame.
              allowFullScreen
 diff --git a/src/components/plugin/__tests__/PluginPageView.test.tsx b/src/components/plugin/__tests__/PluginPageView.test.tsx
-index 0d884a9eb940b829af94539ee368955f68f1aede..a7fc760b79340168d4cdafbd68c03eebc30fad17 100644
+index 0d884a9eb940b829af94539ee368955f68f1aede..a85a9d6ae6f51e359ff3d5e61a1c4ba7d3bdd55d 100644
 --- a/src/components/plugin/__tests__/PluginPageView.test.tsx
 +++ b/src/components/plugin/__tests__/PluginPageView.test.tsx
 @@ -72,11 +72,13 @@ const board: PluginPage = {
@@ -165,7 +230,43 @@ index 0d884a9eb940b829af94539ee368955f68f1aede..a7fc760b79340168d4cdafbd68c03eeb
        selectedSessionId={selected}
        onSelectSession={setSelected}
        renderSession={() => h.renderSession(selected!)}
-@@ -380,6 +383,24 @@ describe("PluginPageView", () => {
+@@ -304,7 +307,7 @@ describe("PluginPageView", () => {
+     h.worker.mockResolvedValueOnce({ ok: true, result: { data: "AA==" } });
+     await request(workerRequest(1, { name: "picture", params: { id: 7 }, pluginId: "other.kit" }));
+     await waitFor(() => expect(replyTo(port, 1)).toEqual({ aoeBridge: 1, id: 1, result: { data: "AA==" } }));
+-    expect(h.worker.mock.calls).toEqual([["acme.kit", "picture", { id: 7 }]]);
++    expect(h.worker.mock.calls).toEqual([["acme.kit", "picture", { id: 7 }, null]]);
+ 
+     h.worker.mockResolvedValueOnce({ ok: false, message: "timed out" });
+     await request(workerRequest(2, { name: "picture" }));
+@@ -317,6 +320,26 @@ describe("PluginPageView", () => {
+     );
+   });
+ 
++  it("keeps a search frame's requests and actions bound to its producer after a worker poll", async () => {
++    h.pages = [{ ...board, deep_link: true, search_worker: "producer.1" }];
++    const opening = <Host link="n.1" searchWorker="producer.1" />;
++    const { port, request, rerender } = await readyFrame(opening);
++    h.pages = [{ ...board, deep_link: true, search_worker: "producer.2" }];
++    rerender(<Host link="n.1" searchWorker="producer.1" />);
++
++    h.worker.mockResolvedValue({ ok: false, message: "worker no longer matches the requested plugin" });
++    h.action.mockResolvedValue(null);
++    const params = { link: "n.1" };
++    await request(workerRequest(1, { name: "notes.read", params }));
++    await request({ aoeBridge: 1, id: 2, method: "action", params: { method: "notes.open", params } });
++    await waitFor(() => {
++      expect(replyTo(port, 1)).toMatchObject({ error: { code: "failed" } });
++      expect(replyTo(port, 2)).toMatchObject({ error: { code: "failed" } });
++    });
++    expect(h.worker).toHaveBeenCalledExactlyOnceWith("acme.kit", "notes.read", params, "producer.1");
++    expect(h.action).toHaveBeenCalledExactlyOnceWith("acme.kit", "notes.open", undefined, params, "producer.1");
++  });
++
+   it("runs at most four worker requests at a time, also across a poll, and frees a place however one ends", async () => {
+     const { port, request, rerender } = await readyFrame();
+     const settle: ((reply: object) => void)[] = [];
+@@ -380,6 +403,24 @@ describe("PluginPageView", () => {
      }
    });
  
@@ -3596,7 +3697,7 @@ index f9fb07d293a1917c9134f3e37bf1e8daa8227c69..d6aae8376c3c497645e8e861d9805a38
      approveInstall,
      closeConsent: () => setConsent(null),
 diff --git a/src/lib/api.test.ts b/src/lib/api.test.ts
-index feda0e7d7e09c58d7155e5791aa5f85656d39042..431303cfc66e8fb21c9116034a5f9d07250e0e7a 100644
+index feda0e7d7e09c58d7155e5791aa5f85656d39042..d793d7709a0218ee65276dcf6eb315beb8c891c8 100644
 --- a/src/lib/api.test.ts
 +++ b/src/lib/api.test.ts
 @@ -61,6 +61,7 @@ const skill = {
@@ -3607,7 +3708,28 @@ index feda0e7d7e09c58d7155e5791aa5f85656d39042..431303cfc66e8fb21c9116034a5f9d07
  
  describe("project container override serialization", () => {
    it.each([true, false, undefined])("serializes %s without turning inherit into false", async (override) => {
-@@ -806,7 +807,11 @@ const requestCases: RequestCase[] = [
+@@ -744,6 +745,20 @@ const requestCases: RequestCase[] = [
+     () => api.callPluginWorker("p", "picture.get", {}),
+     { body: {}, respond: json(null), result: { ok: true, result: null } },
+   ],
++  [
++    "POST /api/plugins/p/action?search_worker=host.1",
++    () => api.invokePluginAction("p", "notes.open", undefined, { link: "n.1" }, "host.1"),
++    { body: { method: "notes.open", params: { link: "n.1" }, session_id: null }, respond: empty(409), result: null },
++  ],
++  [
++    "POST /api/plugins/p/provider-calls/notes.read?search_worker=host.1",
++    () => api.callPluginWorker("p", "notes.read", { link: "n.1" }, "host.1"),
++    {
++      body: { link: "n.1" },
++      respond: json({ message: "worker no longer matches the requested plugin" }, 409),
++      result: { ok: false, message: "worker no longer matches the requested plugin" },
++    },
++  ],
+   [
+     "POST /api/plugins/acme.cron/settings/options/resolve",
+     () => api.resolvePluginOptions("acme.cron", "acp_agents", ["x"]),
+@@ -806,7 +821,11 @@ const requestCases: RequestCase[] = [
        result: { kind: "ok", jobId: "j" },
      },
    ],
@@ -3620,7 +3742,7 @@ index feda0e7d7e09c58d7155e5791aa5f85656d39042..431303cfc66e8fb21c9116034a5f9d07
    [
      "GET /api/plugins/jobs/j%2F1?tail=200",
      () => api.fetchPluginJob("j/1"),
-@@ -874,6 +879,34 @@ describe("request shapes", () => {
+@@ -874,6 +893,34 @@ describe("request shapes", () => {
    });
  });
  
@@ -3656,7 +3778,7 @@ index feda0e7d7e09c58d7155e5791aa5f85656d39042..431303cfc66e8fb21c9116034a5f9d07
    const rows = (mcpAccess?: string) => runtimeJson({ sessions: [{ id: "s1", mcp_access: mcpAccess }] });
  
 diff --git a/src/lib/api.ts b/src/lib/api.ts
-index 7ec62a50bccb9d6c43c7eaa8996511e4c4e29cc7..48d805acd4d92d9c4643ab01d63a0ac5a37d6f1f 100644
+index 7ec62a50bccb9d6c43c7eaa8996511e4c4e29cc7..1637625ba016300edae78eb0eb9e768dbdc5b501 100644
 --- a/src/lib/api.ts
 +++ b/src/lib/api.ts
 @@ -910,9 +910,16 @@ export interface PluginView {
@@ -3802,6 +3924,51 @@ index 7ec62a50bccb9d6c43c7eaa8996511e4c4e29cc7..48d805acd4d92d9c4643ab01d63a0ac5
    results: {
      title: string;
      /** The page's `?link=` value. */
+@@ -1611,6 +1655,10 @@ export async function setPluginEnabled(id: string, enabled: boolean): Promise<Pl
+   }
+ }
+ 
++function searchWorkerQuery(worker: string | null): string {
++  return worker === null ? "" : `?${new URLSearchParams({ search_worker: worker })}`;
++}
++
+ /** A worker accepted an action. `baselineRevision` is the scope's UI mutation
+  *  counter the host read before forwarding; the UI action can hold its spinner
+  *  until the polled counter moves off this value. `null` means the daemon did
+@@ -1633,10 +1681,11 @@ export async function invokePluginAction(
+   method: string,
+   sessionId?: string,
+   params: Record<string, unknown> = {},
++  searchWorker: string | null = null,
+ ): Promise<PluginActionAccepted | null> {
+   try {
+     // The Daemon answers without waiting for the worker, so a slow action never runs into this.
+-    const res = await fetch(`/api/plugins/${encodeURIComponent(pluginId)}/action`, {
++    const res = await fetch(`/api/plugins/${encodeURIComponent(pluginId)}/action${searchWorkerQuery(searchWorker)}`, {
+       ...jsonInit("POST", { method, params, session_id: sessionId ?? null }),
+       signal: AbortSignal.timeout(WRITE_RECEIPT_DEADLINE_MS),
+     });
+@@ -1659,12 +1708,16 @@ export async function callPluginWorker(
+   pluginId: string,
+   name: string,
+   params: Record<string, unknown>,
++  searchWorker: string | null = null,
+ ): Promise<{ ok: true; result: unknown } | { ok: false; message?: string }> {
+   try {
+-    const res = await fetch(`/api/plugins/${encodeURIComponent(pluginId)}/provider-calls/${encodeURIComponent(name)}`, {
+-      ...jsonInit("POST", params),
+-      signal: AbortSignal.timeout(PLUGIN_WORKER_CALL_TIMEOUT_MS),
+-    });
++    const res = await fetch(
++      `/api/plugins/${encodeURIComponent(pluginId)}/provider-calls/${encodeURIComponent(name)}${searchWorkerQuery(searchWorker)}`,
++      {
++        ...jsonInit("POST", params),
++        signal: AbortSignal.timeout(PLUGIN_WORKER_CALL_TIMEOUT_MS),
++      },
++    );
+     if (res.ok) return { ok: true, result: await res.json() };
+     return { ok: false, message: stringField((await res.json()) as Payload | null, "message") };
+   } catch {
 diff --git a/src/lib/pluginPages.tsx b/src/lib/pluginPages.tsx
 index 5271c67ec62fd8d3f120532b8781b76192c2d021..baa76a6006ee43ee32a1b5322a24b52c70b81b1e 100644
 --- a/src/lib/pluginPages.tsx
@@ -4582,3 +4749,155 @@ index 23a4801820f9bbb5dfc0b641e971f8f5a5f4e679..c30b2b3b74e28217b212c214162d0d41
 +  await expect(dialog.getByText(/Nix-managed copy takes over/)).toBeHidden();
 +  expect(await publishedRequests(page, UNINSTALL_PATH, "PUT")).toHaveLength(1);
 +});
+diff --git a/src/components/plugin/pageBridgeCalls.ts b/src/components/plugin/pageBridgeCalls.ts
+index 4c3a0c326d5b84b6529646d2912df61bb6f3723e..744c8ec2aad169d60d803ce5cdcfe788cd5c1298 100644
+--- a/src/components/plugin/pageBridgeCalls.ts
++++ b/src/components/plugin/pageBridgeCalls.ts
+@@ -20,6 +20,8 @@ export type MenuArgs = Omit<SessionMenuRequest, "key" | "onClose">;
+ const MAX_WORKER_REQUESTS = 4;
+ 
+ export interface PageHost {
++  /** The search producer bound to this document, or null for a direct link. */
++  searchWorker: string | null;
+   /** The page's running `request` calls. One object per open page, so a poll does not reset the count. */
+   workerRequests: { running: number };
+   readUiState: () => Promise<PluginUiState | null>;
+@@ -55,7 +57,7 @@ export async function runCall(call: BridgeCall, pluginId: string, host: PageHost
+     }
+     case "action": {
+       // Always the frame's own plugin: a page can never reach another plugin's worker.
+-      const reply = await invokePluginAction(pluginId, call.action, call.sessionId, call.params);
++      const reply = await invokePluginAction(pluginId, call.action, call.sessionId, call.params, host.searchWorker);
+       if (!reply) throw new Error("action refused");
+       return reply;
+     }
+@@ -67,7 +69,7 @@ export async function runCall(call: BridgeCall, pluginId: string, host: PageHost
+       workerRequests.running += 1;
+       try {
+         // As with `action`, always the frame's own plugin.
+-        const reply = await callPluginWorker(pluginId, call.name, call.params);
++        const reply = await callPluginWorker(pluginId, call.name, call.params, host.searchWorker);
+         if (!reply.ok) throw new BridgeRefusal("failed", reply.message ?? "request failed.");
+         return reply.result;
+       } finally {
+diff --git a/tests/plugin-pages.spec.ts b/tests/plugin-pages.spec.ts
+index 13891ac2f139c406c6d0a48d6616e9e704aa0578..d6f40e9d01ea7525beb6849c3456485fdc013dd3 100644
+--- a/tests/plugin-pages.spec.ts
++++ b/tests/plugin-pages.spec.ts
+@@ -1310,12 +1310,15 @@ parent.postMessage({ kind: "referrer", value: document.referrer }, "*");
+   test("a search result and a tapped notification each open their card once in the page that is open", async ({
+     page,
+   }) => {
+-    await mockApis(page, [{ ...PAGE, deep_link: true, search: true }]);
+-    await page.route(`**${PAGE.url}`, (r) =>
++    const producer = "host.1";
++    await mockApis(page, [{ ...PAGE, deep_link: true, search: true, search_worker: producer }]);
++    let tickets = 0;
++    await page.route(`**${PAGE.url}/ticket`, (r) => r.fulfill({ json: { ticket: `frame-${++tickets}` } }));
++    await page.route(`**${PAGE.url}?ticket=*`, (r) =>
+       r.fulfill({ contentType: "text/html", headers: { "content-security-policy": PAGE_CSP }, body: LINK_FIXTURE }),
+     );
+     await page.route(`**${PAGE.url}/search?*`, (r) =>
+-      r.fulfill({ json: { results: [{ title: "Card one", link: "one" }], total: 1 } }),
++      r.fulfill({ json: { results: [{ title: "Card one", link: "one" }], total: 1, search_worker: producer } }),
+     );
+     const found = page.getByRole("option", { name: /Card one/ });
+     const search = async () => {
+@@ -1330,27 +1333,66 @@ parent.postMessage({ kind: "referrer", value: document.referrer }, "*");
+       );
+     };
+ 
+-    await page.goto("/plugins/acme.kit/board");
+-    const seen = ["context:null"];
+-    const entries = () => page.evaluate(() => window.history.length);
+-    const before = await entries();
+-    await expect.poll(() => linkReports(page)).toEqual(seen);
++    const address = "/plugins/acme.kit/board";
++    await page.goto(address);
++    const frame = page.getByTestId("plugin-page-frame");
+     const shown = page.frameLocator('[data-testid="plugin-page-frame"]').locator("p");
+-    for (const open of ["search", "tap", "tap", "search"]) {
+-      // The page moved on inside, which the address does not show.
+-      await shown.evaluate((card) => (card.textContent = "another card"));
+-      if (open === "tap") await page.evaluate(`(${tap})("one")`);
+-      else {
+-        await search();
+-        await found.click();
+-      }
+-      seen.push("link:one");
+-      await expect(shown).toHaveText("card one");
++    const entries = () => page.evaluate(() => window.history.length);
++    const seen: string[] = [];
++    const opened = async (event: "context" | "link", link: string | null) => {
++      seen.push(`${event}:${link}`);
++      await expect(shown).toHaveText(`card ${link}`);
+       await expect.poll(() => linkReports(page)).toEqual(seen);
++    };
++    const away = () => shown.evaluate((card) => (card.textContent = "another card"));
++    const frameSrc = async () => {
++      const src = await frame.getAttribute("src");
++      return new URL(src!, page.url());
++    };
++
++    await opened("context", null);
++    let activeFrame = await frameSrc();
++    expect(activeFrame.searchParams.has("search_worker")).toBe(false);
++    const before = await entries();
++
++    for (let open = 0; open < 2; open++) {
++      await away();
++      await search();
++      await found.click();
++      await expect(page).toHaveURL(`${address}?link=one&search_worker=${producer}`);
++      await opened("context", "one");
++      const replacement = await frameSrc();
++      expect(replacement.searchParams.get("search_worker")).toBe(producer);
++      expect(replacement.searchParams.get("ticket")).not.toBe(activeFrame.searchParams.get("ticket"));
++      activeFrame = replacement;
++      expect(await entries(), "reopening the same search result adds no history entry").toBe(before + 1);
+     }
+-    expect(await entries(), "the same address again adds nothing for Back").toBe(before + 1);
+-    await page.evaluate(`(${tap})("two")`);
+-    await expect.poll(() => linkReports(page)).toEqual([...seen, "link:two"]);
++
++    // Leaving the search result mounts an ordinary frame. Its later links stay on its open channel.
++    await away();
++    await page.evaluate(tap, "one");
++    await expect(page).toHaveURL(`${address}?link=one`);
++    await opened("context", "one");
++    const direct = await frameSrc();
++    expect(direct.searchParams.has("search_worker")).toBe(false);
++    expect(direct.searchParams.get("ticket")).not.toBe(activeFrame.searchParams.get("ticket"));
++    expect(await entries()).toBe(before + 2);
++
++    await away();
++    await page.evaluate(tap, "one");
++    await expect(page).toHaveURL(`${address}?link=one`);
++    await opened("link", "one");
++    expect((await frameSrc()).href).toBe(direct.href);
++    expect(await entries(), "tapping the same notification adds no history entry").toBe(before + 2);
++
++    await page.evaluate(tap, "two");
++    await expect(page).toHaveURL(`${address}?link=two`);
++    await opened("link", "two");
++    expect((await frameSrc()).href).toBe(direct.href);
++    await page.goBack();
++    await expect(page).toHaveURL(`${address}?link=one`);
++    await opened("link", "one");
++    expect((await frameSrc()).href).toBe(direct.href);
+ 
+     // Right after one another: the later one opens, and the search does not stay over it.
+     await search();
+@@ -1358,9 +1400,10 @@ parent.postMessage({ kind: "referrer", value: document.referrer }, "*");
+       (option as HTMLElement).click();
+       window.eval(`(${tap})("three")`);
+     }, tap.toString());
+-    await expect.poll(() => linkReports(page)).toEqual([...seen, "link:two", "link:three"]);
+-    await expect(page).toHaveURL(/link=three/);
++    await expect(page).toHaveURL(`${address}?link=three`);
++    await opened("link", "three");
++    expect((await frameSrc()).href).toBe(direct.href);
+     await expect(page.getByRole("dialog")).toHaveCount(0);
+   });
+ 
+   test("a danger notification with a link goes to the error bar and opens the page on that item", async ({ page }) => {
