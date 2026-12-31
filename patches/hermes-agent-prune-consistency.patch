@@ -1630,7 +1630,7 @@ index 5d6696c..eeec0ec 100644
  
      def sweep_orphaned_sessions(
 diff --git a/session_rescue.py b/session_rescue.py
-index 45e926e33..6d20a06ce 100644
+index 45e926e33..46f32ebf6 100644
 --- a/session_rescue.py
 +++ b/session_rescue.py
 @@ -4,18 +4,19 @@ import json
@@ -1646,8 +1646,9 @@ index 45e926e33..6d20a06ce 100644
  def divert_session_transcript_jsonl(session_id: str, messages, *, sessions_dir: Path) -> Optional[Path]:
 -    """Append pending messages to ``<sessions_dir>/<id>.jsonl`` (``session_file_stem``; state.db was replaced under a
 -    live process). Returns the path, or None if nothing to write."""
-+    """Append pending messages when state.db was replaced; return the JSONL file written."""
-     sid = str(session_id or "").strip()
+-    sid = str(session_id or "").strip()
++    """Append pending messages under the exact ID after state.db was replaced; return the JSONL file written."""
++    sid = str(session_id or "")
      if not sid or not messages:
          return None
 -    make_user_dir(sessions_dir, parents=True, exist_ok=True)

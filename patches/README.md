@@ -80,7 +80,7 @@ See the [refresh procedure](../.serena/memories/processes/patch_refresh.md).
 ### [`flake.nix`](../flake.nix)
 
 - **Debian Sources returns 404 for UnZip 6.0-31 patches.** Tracked — [nixpkgs PR #596146](https://github.com/NixOS/nixpkgs/pull/596146) (open). Fetch the patches from Debian Snapshot without changing their normalized hashes or store paths. Remove the overlay and adapters when the pinned Nixpkgs recipe can fetch and apply its patches.
-- **OpenCode's pinned `node_modules` hashes do not match the Bun output.** Tracked — [OpenCode PR #77582](https://github.com/anomalyco/opencode/pull/77582) supplies the corrected table outside the pin. Remove the revision-scoped override when the pinned hashes match the frozen Bun install on the supported targets.
+- **OpenCode's pinned `node_modules` hashes do not match the Bun output.** Tracked — [OpenCode PR #77582](https://github.com/anomalyco/opencode/pull/77582) records the same values for a different source revision. Remove the revision-scoped override when the pinned hashes match the frozen Bun install on the supported targets.
 - **Crush tests hard-code /tmp instead of using the build's temporary directory.** Tracked — [crush #4242](https://github.com/charmbracelet/crush/issues/4242) (open), [crush PR #4267](https://github.com/charmbracelet/crush/pull/4267) (open), [crush PR #4268](https://github.com/charmbracelet/crush/pull/4268) (open). Remove when upstream isolates each test workspace under the configured temporary directory.
 - **Darwin Nheko resolves to insecure olm-3.2.16.** Local — [nheko #1786](https://github.com/Nheko-Reborn/nheko/issues/1786) (open). Remove when that dependency leaves Nheko's closure or is no longer insecure.
 

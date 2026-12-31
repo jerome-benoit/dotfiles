@@ -208,6 +208,7 @@ let
             cli_command_refusals_do_not_queue_worker_frames \
             stale_cli_selection_does_not_queue_to_a_matching_live_worker \
             writer_refuses_a_cli_request_disabled_after_enqueue \
+            writer_refuses_a_waiting_request_replaced_after_enqueue \
             writer_skips_an_expired_request_still_registered_by_its_caller \
             bundle_plugin_job_holds_admission_and_settles_after_disconnect \
             cityhall_preserves_only_an_active_nix_plugin_for_an_unpinned_source \

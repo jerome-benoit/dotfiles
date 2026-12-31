@@ -2135,7 +2135,7 @@ index 1dd48368d9fd2863f3ffb0a0c01239e786bf65fa..166c2a692b905bb5738955ffe6247a67
          assert!(!entry.suggestions, "suggestions defaults to off");
          assert!(
 diff --git a/src/plugin/host.rs b/src/plugin/host.rs
-index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c1bb91fce 100644
+index 7f96167452619241744d3e25c203f2541ef35136..e7c8c587ac673ba3bb8056f6d0abbaf8ef24678b 100644
 --- a/src/plugin/host.rs
 +++ b/src/plugin/host.rs
 @@ -3,7 +3,7 @@
@@ -2147,7 +2147,7 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
  use std::future::Future;
  use std::path::PathBuf;
  use std::pin::Pin;
-@@ -16,18 +16,19 @@ use aoe_plugin_api::UiSlot;
+@@ -16,18 +16,20 @@ use aoe_plugin_api::UiSlot;
  use futures_util::stream::{FuturesUnordered, StreamExt};
  use serde_json::Value;
  use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -2166,11 +2166,12 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
  use crate::plugin::worker_logs;
  use crate::plugin::worker_requests::{
 -    ActiveRequest, CallTicket, PendingRequests, WorkerInput, WorkerRef, WorkerRequestError,
-+    ActiveRequest, CallTicket, PendingRequests, WorkerIdentity, WorkerInput, WorkerRef, WorkerRequestError,
++    CallTicket, PendingRequests, QueuedWorker, WorkerIdentity, WorkerInput, WorkerRef,
++    WorkerRequestError,
  };
  use crate::process::worker;
  use crate::session::lifecycle::LifecycleChange;
-@@ -36,6 +37,8 @@ use crate::session::status_change::StatusChange;
+@@ -36,6 +38,8 @@ use crate::session::status_change::StatusChange;
  const EVENT_RETENTION_PER_TOPIC: usize = 10_000;
  const MAX_WORKERS: usize = 32;
  const MAX_RESPAWNS: usize = 3;
@@ -2179,7 +2180,7 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
  /// A worker request that stays pending until [`TEST_HOLD`] gets permits, standing in for a
  /// session RPC that waits on a worker launch.
  #[cfg(test)]
-@@ -78,10 +81,11 @@ fn active_worker_registry(
+@@ -78,10 +82,11 @@ fn active_worker_registry(
      let registry = super::REGISTRY
          .read()
          .unwrap_or_else(|error| error.into_inner());
@@ -2195,7 +2196,7 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
      active.then_some(registry)
  }
  type WorkerCall<'a> = Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>>;
-@@ -108,19 +112,32 @@ fn new_request_permits() -> Arc<Semaphore> {
+@@ -108,19 +113,32 @@ fn new_request_permits() -> Arc<Semaphore> {
      Arc::new(Semaphore::new(MAX_QUEUED_HOST_REQUESTS))
  }
  
@@ -2232,7 +2233,7 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
      /// Lets teardown retire UI state from this worker generation only.
      ui_generation: Option<u64>,
      /// Hash of the `[suggestions]` spec this worker launched with.
-@@ -135,11 +152,27 @@ struct RunningWorker {
+@@ -135,11 +153,27 @@ struct RunningWorker {
      dropped_events: u64,
  }
  
@@ -2262,7 +2263,7 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
      next_supervisor_id: u64,
  }
  
-@@ -156,6 +189,49 @@ fn inactive_launch_diagnostic(enabled: bool, granted: bool) -> (tracing::Level,
+@@ -156,6 +190,49 @@ fn inactive_launch_diagnostic(enabled: bool, granted: bool) -> (tracing::Level,
      }
  }
  
@@ -2312,7 +2313,7 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
  fn wants_session_status(api_version: u32, granted: &[String]) -> bool {
      api_version >= SESSION_STATUS_API_VERSION && granted.iter().any(|c| c == CAP_SESSION_READ)
  }
-@@ -201,6 +277,10 @@ pub struct PluginHost {
+@@ -201,6 +278,10 @@ pub struct PluginHost {
      sandbox: Arc<dyn SandboxBackend>,
      workers_dir: PathBuf,
      state: Mutex<WorkerTable>,
@@ -2323,7 +2324,7 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
      /// Worker concurrency cap: [`MAX_WORKERS`] outside tests.
      max_workers: usize,
      /// Missing when the automation ledger could not open or in reduced tests.
-@@ -236,9 +316,15 @@ impl PluginHost {
+@@ -236,9 +317,15 @@ impl PluginHost {
              workers_dir,
              state: Mutex::new(WorkerTable {
                  running: HashMap::new(),
@@ -2340,7 +2341,7 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
              max_workers: MAX_WORKERS,
              session_rpc,
              work,
-@@ -419,7 +505,7 @@ impl PluginHost {
+@@ -419,7 +506,7 @@ impl PluginHost {
  
      /// Plugins whose worker used up its restarts.
      pub async fn crashed_workers(&self) -> HashSet<String> {
@@ -2349,7 +2350,7 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
      }
  
      /// The worker of each active plugin of `registry` that can be asked now, by plugin id. Every start
-@@ -429,7 +515,7 @@ impl PluginHost {
+@@ -429,7 +516,7 @@ impl PluginHost {
          let name = |plugin: &super::registry::LoadedPlugin| {
              let worker = table.running.get(plugin.id())?;
              let generation = worker.ui_generation?;
@@ -2358,7 +2359,7 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
                  .then(|| (plugin.id().to_owned(), format!("{}.{generation}", self.id)))
          };
          registry.active().filter_map(name).collect()
-@@ -458,7 +544,7 @@ impl PluginHost {
+@@ -458,7 +545,7 @@ impl PluginHost {
      /// Push a fire-and-forget JSON-RPC notification (no id, so the worker sends
      /// no reply) to a running worker's stdin. Used to forward a dashboard UI
      /// action (e.g. a pane's "Refresh" button) to the worker method the plugin
@@ -2367,7 +2368,7 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
      /// worker is the trust boundary: it acts only on methods it implements and
      /// ignores the rest (the honest-plugin model, D8).
      pub async fn notify_worker(&self, plugin_id: &str, method: &str, params: Value) -> bool {
-@@ -466,20 +552,22 @@ impl PluginHost {
+@@ -466,20 +553,22 @@ impl PluginHost {
              .to_string()
              + "\n";
          let table = self.state.lock().await;
@@ -2399,7 +2400,19 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
      pub async fn request_worker(
          &self,
          worker: WorkerRef<'_>,
-@@ -566,7 +654,11 @@ impl PluginHost {
+@@ -558,7 +647,10 @@ impl PluginHost {
+     ) -> Result<Value, WorkerRequestError> {
+         let id = ticket.id();
+         let plugin_id = worker.plugin_id;
+-        let require_active = matches!(admission, RequestAdmission::Active(_));
++        let enqueue_timeout = match &admission {
++            RequestAdmission::WaitUntil(_) => WorkerRequestError::Timeout,
++            RequestAdmission::Active(_) => WorkerRequestError::AdmissionTimeout,
++        };
+         let (generation, inbound, permits) = loop {
+             let wait_until = {
+                 let table = self.state.lock().await;
+@@ -566,7 +658,11 @@ impl PluginHost {
                  if let Some((w, tx)) =
                      slot.and_then(|worker| worker.inbound.as_ref().map(|tx| (worker, tx)))
                  {
@@ -2412,16 +2425,22 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
                          return Err(WorkerRequestError::Superseded);
                      }
                      break (w.supervisor_id, tx.clone(), w.request_permits.clone());
-@@ -608,7 +700,7 @@ impl PluginHost {
+@@ -606,11 +702,11 @@ impl PluginHost {
+             line,
+             permit,
              deadline,
-             active: require_active.then(|| ActiveRequest {
+-            active: require_active.then(|| ActiveRequest {
++            target: QueuedWorker {
                  plugin_id: plugin_id.to_owned(),
 -                manifest_hash: worker.manifest_hash.to_owned(),
 +                identity: worker.identity(),
                  generation,
-             }),
+-            }),
++            },
          };
-@@ -618,26 +710,28 @@ impl PluginHost {
+         let queued = {
+             let _context = match admission {
+@@ -618,26 +714,24 @@ impl PluginHost {
                  RequestAdmission::WaitUntil(_) => None,
              };
              let table = self.state.lock().await;
@@ -2456,11 +2475,7 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
 +                    return Err(WorkerRequestError::Superseded);
 +                }
 +                if RequestInstant::now() >= deadline {
-+                    return Err(if require_active {
-+                        WorkerRequestError::AdmissionTimeout
-+                    } else {
-+                        WorkerRequestError::Timeout
-+                    });
++                    return Err(enqueue_timeout);
 +                }
 +                Ok(self
 +                    .pending
@@ -3469,15 +3484,51 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
          .cloned()
          .collect();
      candidates.sort();
-@@ -1458,7 +1744,7 @@ async fn write_stdin(
+@@ -1438,8 +1724,8 @@ fn plan_reconcile(
+     (to_launch, to_teardown, truncated)
+ }
+ 
+-/// Writes every queued frame to the worker's stdin. Dequeuing is the commit point: a request
+-/// whose caller already gave up is skipped, but one being written cannot be retracted.
++/// Writes queued frames to the worker's stdin. Dequeuing is the commit point: expired, cancelled
++/// and superseded requests are skipped, but a frame being written cannot be retracted.
+ async fn write_stdin(
+     mut stdin: impl AsyncWrite + Unpin,
+     mut inbound_rx: mpsc::UnboundedReceiver<WorkerInput>,
+@@ -1452,22 +1738,22 @@ async fn write_stdin(
+             biased;
+             Some(input) = inbound_rx.recv() => match input {
+                 WorkerInput::Reliable(line) => line,
+-                WorkerInput::Request { id, line, permit, deadline, active } => {
++                WorkerInput::Request { id, line, permit, deadline, target } => {
+                     drop(permit);
+                     if RequestInstant::now() >= deadline || !pending.is_registered(&id) {
                          continue;
                      }
-                     if let Some(active) = active {
+-                    if let Some(active) = active {
 -                        let worker = WorkerRef { plugin_id: &active.plugin_id, manifest_hash: &active.manifest_hash };
-+                        let worker = active.identity.for_plugin(&active.plugin_id);
-                         let Some(_registry) = active_worker_registry(worker) else {
-                             pending.resolve(worker.plugin_id, active.generation, protocol::WorkerReply {
-                                 id, outcome: Err(WorkerRequestError::Superseded),
+-                        let Some(_registry) = active_worker_registry(worker) else {
+-                            pending.resolve(worker.plugin_id, active.generation, protocol::WorkerReply {
+-                                id, outcome: Err(WorkerRequestError::Superseded),
+-                            });
+-                            continue;
++                    let worker = target.identity.for_plugin(&target.plugin_id);
++                    let Some(_registry) = active_worker_registry(worker) else {
++                        let reply = protocol::WorkerReply {
++                            id,
++                            outcome: Err(WorkerRequestError::Superseded),
+                         };
+-                        if RequestInstant::now() >= deadline || !pending.is_registered(&id) {
+-                            continue;
+-                        }
++                        pending.resolve(worker.plugin_id, target.generation, reply);
++                        continue;
++                    };
++                    if RequestInstant::now() >= deadline || !pending.is_registered(&id) {
++                        continue;
+                     }
+                     line
+                 }
 @@ -1749,8 +2035,33 @@ async fn serve_connection(
      }
  }
@@ -5154,28 +5205,108 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
              "plugin.command.run",
              json!({"command_id":"status","argv":[]}),
              RequestInstant::now() + Duration::from_secs(30),
-@@ -4280,14 +5530,12 @@ variables = []
-     async fn writer_refuses_a_cli_request_disabled_after_enqueue() {
-         let (_tmp, host) = queue_test_host();
-         let plugin = test_cli_worker();
+@@ -4275,30 +5525,19 @@ variables = []
+         ));
+     }
+ 
+-    #[tokio::test(start_paused = true)]
+-    #[serial_test::serial]
+-    async fn writer_refuses_a_cli_request_disabled_after_enqueue() {
+-        let (_tmp, host) = queue_test_host();
+-        let plugin = test_cli_worker();
 -        let stdin = host
 -            .register_test_inbound(plugin.id(), &plugin.manifest_hash)
 -            .await;
-         let _restore = crate::plugin::install_test_registry(vec![plugin.clone()]);
-         let snapshot = crate::plugin::registry();
+-        let _restore = crate::plugin::install_test_registry(vec![plugin.clone()]);
+-        let snapshot = crate::plugin::registry();
 -        let selected = snapshot.active().find(|p| p.id() == plugin.id()).unwrap();
-+        let selected = snapshot.get(plugin.id()).unwrap();
-+        let stdin = host.register_test_inbound(selected).await;
-         let call = host.request_active_worker(
+-        let call = host.request_active_worker(
 -            worker_ref(selected.id(), &selected.manifest_hash),
-+            WorkerRef::new(&snapshot, selected),
-             "plugin.command.run",
-             json!({"command_id":"status","argv":[]}),
-             RequestInstant::now() + Duration::from_secs(30),
-@@ -4315,15 +5563,19 @@ variables = []
+-            "plugin.command.run",
+-            json!({"command_id":"status","argv":[]}),
+-            RequestInstant::now() + Duration::from_secs(30),
+-            std::future::ready(Ok(())),
+-        );
++    async fn assert_writer_refuses_queued_request(
++        host: &PluginHost,
++        plugin_id: &str,
++        stdin: mpsc::UnboundedReceiver<WorkerInput>,
++        call: impl Future<Output = Result<Value, WorkerRequestError>>,
++        retire: impl FnOnce(),
++    ) {
+         tokio::pin!(call);
+         assert!(futures_util::poll!(call.as_mut()).is_pending());
+         assert_eq!(stdin.len(), 1);
+-        disable_test_cli_worker(plugin);
++        retire();
+ 
+-        let sender = host.state.lock().await.running[selected.id()]
++        let sender = host.state.lock().await.running[plugin_id]
+             .inbound
+             .clone()
+             .unwrap();
+@@ -4315,15 +5554,77 @@ variables = []
      }
  
      #[tokio::test(start_paused = true)]
++    #[serial_test::serial]
++    async fn writer_refuses_a_cli_request_disabled_after_enqueue() {
++        let (_tmp, host) = queue_test_host();
++        let plugin = test_cli_worker();
++        let _restore = crate::plugin::install_test_registry(vec![plugin.clone()]);
++        let snapshot = crate::plugin::registry();
++        let selected = snapshot.get(plugin.id()).unwrap();
++        let stdin = host.register_test_inbound(selected).await;
++        let call = host.request_active_worker(
++            WorkerRef::new(&snapshot, selected),
++            "plugin.command.run",
++            json!({"command_id":"status","argv":[]}),
++            RequestInstant::now() + Duration::from_secs(30),
++            std::future::ready(Ok(())),
++        );
++        assert_writer_refuses_queued_request(&host, selected.id(), stdin, call, || {
++            disable_test_cli_worker(plugin);
++        })
++        .await;
++    }
++
++    #[tokio::test(start_paused = true)]
++    #[serial_test::serial]
++    async fn writer_refuses_a_waiting_request_replaced_after_enqueue() {
++        let _reload = crate::plugin::ReloadRegistryOnDrop;
++        let _home = crate::session::test_support::isolate_app_dir();
++        let (_tmp, host) = queue_test_host();
++        let id = "acme.link";
++        install_sleeper(id);
++        let snapshot = crate::plugin::reload_registry();
++        let selected = snapshot.get(id).unwrap();
++        let stdin = host.register_test_inbound(selected).await;
++        let call = host.request_worker(
++            WorkerRef::new(&snapshot, selected),
++            "plugin.page.terminal_link",
++            json!({"link":"n.1"}),
++            Duration::from_secs(30),
++        );
++        assert_writer_refuses_queued_request(&host, id, stdin, call, || {
++            // Keep the retired directory allocated so the replacement has a new identity.
++            let dir = selected.dir.as_ref().unwrap();
++            let retired = crate::session::get_app_dir().unwrap().join("retired");
++            std::fs::rename(dir, retired).unwrap();
++            install_sleeper(id);
++            let current = crate::plugin::reload_registry();
++            let replacement = current.get(id).unwrap();
++            assert!(replacement.active());
++            assert_eq!(replacement.dir, selected.dir);
++            assert_eq!(replacement.manifest_hash, selected.manifest_hash);
++            assert_ne!(
++                current.worker_generation(replacement),
++                snapshot.worker_generation(selected)
++            );
++        })
++        .await;
++    }
++
++    #[tokio::test(start_paused = true)]
 +    #[serial_test::serial]
      async fn writer_skips_an_expired_request_still_registered_by_its_caller() {
          let (_tmp, host) = queue_test_host();
@@ -5194,7 +5325,7 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
                  "plugin.command.run",
                  json!({}),
                  Duration::ZERO,
-@@ -4357,14 +5609,20 @@ variables = []
+@@ -4357,14 +5658,20 @@ variables = []
      /// A request whose caller timed out while the worker was not reading never reaches stdin,
      /// but live requests queued around it do.
      #[tokio::test]
@@ -5217,7 +5348,7 @@ index 7f96167452619241744d3e25c203f2541ef35136..e4f67bb3211073a0d3f86e10e21a6e0c
                      method,
                      json!({}),
                      timeout,
-@@ -4402,12 +5660,17 @@ variables = []
+@@ -4402,12 +5709,17 @@ variables = []
      /// Timed-out requests keep their frame queued behind a stalled worker, so the count of
      /// queued requests is capped instead of growing with every abandoned call.
      #[tokio::test]
@@ -9784,7 +9915,7 @@ index b52632b8eb03376860efdaa7434887cef34a6f6a..e0889663d88ce832229b1a0aa553a04a
      }
  
 diff --git a/src/plugin/worker_requests.rs b/src/plugin/worker_requests.rs
-index cde88b8e7c4848560c35e51bd177ec44982d2ef9..91f340b7e72be1d0b3d735a48e0fe9b224ff4e60 100644
+index cde88b8e7c4848560c35e51bd177ec44982d2ef9..fd030823dc94c0a90dfdf90cc8f7fc5b59cde686 100644
 --- a/src/plugin/worker_requests.rs
 +++ b/src/plugin/worker_requests.rs
 @@ -1,6 +1,7 @@
@@ -9813,9 +9944,30 @@ index cde88b8e7c4848560c35e51bd177ec44982d2ef9..91f340b7e72be1d0b3d735a48e0fe9b2
      Superseded,
      /// The worker answered JSON-RPC "method not found".
      MethodNotFound,
-@@ -54,16 +55,97 @@ impl WorkerInput {
+@@ -32,13 +33,13 @@ pub enum WorkerInput {
+     /// Written whenever it is dequeued: a response or a notification.
+     Reliable(String),
+     /// A host request. The permit is released once the frame leaves the queue, and the frame
+-    /// is skipped if its caller gave up while it waited.
++    /// is skipped if its caller gave up or its target is no longer the active copy.
+     Request {
+         id: String,
+         line: String,
+         permit: tokio::sync::OwnedSemaphorePermit,
+         deadline: tokio::time::Instant,
+-        active: Option<ActiveRequest>,
++        target: QueuedWorker,
+     },
+ }
+ 
+@@ -51,19 +52,101 @@ impl WorkerInput {
+     }
+ }
+ 
++/// The selected installation and the supervisor registered to resolve its request.
  #[derive(Debug)]
- pub struct ActiveRequest {
+-pub struct ActiveRequest {
++pub struct QueuedWorker {
      pub(super) plugin_id: String,
 -    pub(super) manifest_hash: String,
 +    pub(super) identity: WorkerIdentity,
@@ -9915,7 +10067,7 @@ index cde88b8e7c4848560c35e51bd177ec44982d2ef9..91f340b7e72be1d0b3d735a48e0fe9b2
  }
  
  impl std::fmt::Display for WorkerRequestError {
-@@ -74,7 +156,7 @@ impl std::fmt::Display for WorkerRequestError {
+@@ -74,7 +157,7 @@ impl std::fmt::Display for WorkerRequestError {
              Self::AdmissionTimeout => f.write_str("timed out before dispatch"),
              Self::ContextGone => f.write_str("the command's Session no longer exists"),
              Self::WorkerGone => f.write_str("worker exited"),
