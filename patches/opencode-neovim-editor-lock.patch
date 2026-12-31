@@ -1,6 +1,7 @@
 # base: anomalyco/opencode 50c886a41f9b559290ed779ad8bf5e076d32f646
-# intent: pin the managed TUI to its Neovim editor lock and report the active server over that authenticated link.
-# removal: drop when OpenCode supports explicit editor pairing and endpoint handoff on reconnect.
+# prerequisites: none for application; managed launches use the Neovim launcher and opencode-nvim-managed-routing.patch.
+# intent: bind the managed TUI to its launching Neovim lock, report the active daemon on reconnect, and guard editor operations against stale session locations.
+# removal: remove when upstream pairs the TUI with the launching editor, reports endpoint changes, and rejects editor actions on moved sessions.
 --- i/packages/cli/src/commands/handlers/default.ts
 +++ w/packages/cli/src/commands/handlers/default.ts
 @@ -19,6 +19,19 @@
