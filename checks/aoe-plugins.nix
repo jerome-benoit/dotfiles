@@ -198,6 +198,8 @@ let
             plugin::page_terminal::tests::a_view_runs_only_for_an_approved_plugin_and_ends_with_it \
             a_plugin_gets_a_link_only_once_its_view_is_open \
             an_updated_plugin_gets_no_link_of_before_and_its_new_worker_another_name \
+            only_the_search_producer_can_receive_its_result_after_worker_replacement \
+            a_frame_without_the_token_cookie_loads_its_page_once_through_a_ticket \
             installed_selection_follows_nix_fallback_then_clamps_when_id_disappears \
             committed_disable_recovers_crashed_worker_during_another_restart \
             legacy_dev_install_unlinks_only_a_corroborated_entry \
@@ -222,7 +224,12 @@ let
             a_new_pid_is_not_published_if_the_old_address_cannot_be_removed \
             queued_session_wakes_keep_their_order_across_a_status_clear \
             pending_and_fired_wakeups_follow_the_latest_schedule \
+            migrated_prompts_only_block_wakes_they_could_already_have_consumed \
             native_wake_push_uses_the_first_live_signal_and_respects_a_newer_clear \
+            concurrent_initial_submissions_are_ordered_per_tag_and_phone \
+            queued_initial_submission_rechecks_the_login \
+            an_older_message_does_not_follow_a_newer_one_about_the_same_thing \
+            a_second_try_goes_only_to_a_signed_in_phone_while_it_may \
             a_wakeup_outlives_the_clear_of_the_status_notification_it_replaces \
             a_status_notification_is_remembered_and_withdrawn_only_where_it_was_sent \
             a_trashed_session_takes_its_notifications_along \
@@ -243,6 +250,7 @@ let
     buildPhase = ''
       runHook preBuild
       npm run test:unit -- \
+        src/components/command-palette/__tests__/CommandPalette.test.tsx \
         src/components/settings/__tests__/PluginsSettings.test.tsx \
         src/components/settings/installedPlugins.test.ts \
         src/components/plugin/__tests__/PluginPageView.test.tsx \

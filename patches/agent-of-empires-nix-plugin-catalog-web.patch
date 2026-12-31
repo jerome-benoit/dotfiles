@@ -2,6 +2,32 @@
 # prerequisites: no prior web patches; the daemon needs agent-of-empires-nix-plugin-catalog.patch and agent-of-empires-plugin-update-identity.patch.
 # intent: show Nix-managed plugin ownership and capability approval in the dashboard, and keep Marketplace discovery independent of the installed list.
 # removal: retire the catalog UI when the pinned dashboard shows package ownership and capability approval, protects package-managed installs from update or removal, and keeps Marketplace discovery independent of the installed list. Retire the update identity hunks with agent-of-empires-plugin-update-identity.patch.
+diff --git a/src/App.tsx b/src/App.tsx
+index 72508a57e3cbba6536480147fa5628dac4f5c0fc..8110c6be41fc979c8a1125e4c235e75ec6eabc41 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -3322,16 +3322,19 @@ function AppContent({
+ 
+   const renderContent = () => {
+     if (pluginPageMatch) {
++      const link = searchParams.get("link");
++      const searchWorker = searchParams.get("search_worker");
+       return (
+         <PluginPageView
+-          key={pluginPageMatch.pathname}
++          key={JSON.stringify([pluginPageMatch.pathname, searchWorker, searchWorker === null ? null : link])}
+           pluginId={pluginPageMatch.params.pluginId ?? ""}
+           pageId={pluginPageMatch.params.pageId ?? ""}
+           onBack={handleClosePluginPage}
+           readOnly={caps.readOnly}
+           cityhall={caps.cityhall}
+           theme={resolvedTheme}
+-          link={searchParams.get("link")}
++          link={link}
++          searchWorker={searchWorker}
+           selectedSessionId={searchParams.get("session")}
+           onSelectSession={selectPluginPageSession}
+           renderSession={() => {
 diff --git a/src/components/SettingsView.tsx b/src/components/SettingsView.tsx
 index e138d7196b4c23aefe93257f5585e128e470bc82..cd3543817338cdc9e30e2595f607fd83485aa3c7 100644
 --- a/src/components/SettingsView.tsx
@@ -25,6 +51,145 @@ index e138d7196b4c23aefe93257f5585e128e470bc82..cd3543817338cdc9e30e2595f607fd83
              readOnly={cityhall}
              initialMarketplaceFilter={
                new URLSearchParams(window.location.search).get("marketplace") === "suggestions"
+diff --git a/src/components/command-palette/__tests__/CommandPalette.test.tsx b/src/components/command-palette/__tests__/CommandPalette.test.tsx
+index a219d1eba16cbce044f71f8a0b9c058bdbca64d0..b3c6920a3dbafb377ffcfdac3564b04120c4edcf 100644
+--- a/src/components/command-palette/__tests__/CommandPalette.test.tsx
++++ b/src/components/command-palette/__tests__/CommandPalette.test.tsx
+@@ -146,10 +146,10 @@ describe("CommandPalette", () => {
+   });
+ 
+   describe("a plugin's results while the user types on", () => {
+-    const page = { plugin_id: "acme.notes", id: "notes", title: "Notes" } as PluginPage;
++    const page = { plugin_id: "acme.notes", id: "notes", title: "Notes", search_worker: "polled.1" } as PluginPage;
+     const answer = (links: string[], stale: boolean) => {
+       const results = links.map((link) => ({ title: "Zebra", link }));
+-      return { plugins: buildPluginSearchGroups([{ page, found: { total: 1, results }, stale }]) };
++      return { plugins: buildPluginSearchGroups([{ page, found: { total: 1, results, search_worker: "producer.2" }, stale }]) };
+     };
+     const selected = () => screen.queryByRole("option", { selected: true })?.textContent;
+     const press = (key: string, init = {}) =>
+@@ -177,7 +177,7 @@ describe("CommandPalette", () => {
+       expect(selected()).toBe("Zebra");
+       press("Enter");
+       await Promise.resolve();
+-      expect(JSON.stringify(went.mock.calls)).toContain("/plugins/acme.notes/notes?link=n.901");
++      expect(went).toHaveBeenCalledWith({ path: "/plugins/acme.notes/notes?link=n.901&search_worker=producer.2" });
+     });
+ 
+     it("puts only the settings whose title has the typed word above a plugin's results", () => {
+diff --git a/src/components/plugin/PluginPageView.tsx b/src/components/plugin/PluginPageView.tsx
+index fa17e4c13d29fc79e8450f66a6504783eccb4fb1..256d7581973093cab06cc90c1999daddbd1e7acf 100644
+--- a/src/components/plugin/PluginPageView.tsx
++++ b/src/components/plugin/PluginPageView.tsx
+@@ -50,6 +50,8 @@ interface Props {
+   theme: ResolvedTheme | null;
+   /** The `?link=` value of the dashboard URL; forwarded only to a page that declares `deep_link`. */
+   link: string | null;
++  /** Search result links must load the frame through their producing worker's check. */
++  searchWorker?: string | null;
+   /** The split pane's pending session, `?session=`; the pane may not show it, such as on a page without split view. */
+   selectedSessionId: string | null;
+   onSelectSession: (id: string | null) => void;
+@@ -219,6 +221,7 @@ export function PluginPageView({
+   cityhall,
+   theme,
+   link: rawLink,
++  searchWorker = null,
+   selectedSessionId,
+   onSelectSession,
+   renderSession,
+@@ -271,6 +274,10 @@ export function PluginPageView({
+   const [besidePref, toggleBeside] = usePersistedFlag(`aoe-plugin-page-split-beside:${pluginId}/${pageId}`, false);
+   const side: SplitSide = roomForBeside && besidePref ? "beside" : "below";
+   const ticket = page && minted?.url === page.url && minted.attempt === attempt ? minted : null;
++  let frameUrl = ticket?.src;
++  if (frameUrl && searchWorker !== null) {
++    frameUrl += `${frameUrl.includes("?") ? "&" : "?"}search_worker=${encodeURIComponent(searchWorker)}`;
++  }
+   const webLinks = ticket?.webLinks ?? false;
+   const loadsImages = page?.web_images ?? false;
+   const webImages = ticket?.webImages ?? false;
+@@ -373,13 +380,17 @@ export function PluginPageView({
+       const { path } = (event as CustomEvent<{ path: string }>).detail;
+       const target = new URL(path, window.location.origin);
+       const here = target.pathname === pluginPagePath({ plugin_id: pluginId, id: pageId });
+-      if (link && here && target.searchParams.get("link") === link) {
+-        port.current?.postMessage(bridgePush("link", { link }));
++      if (
++        link && here && target.searchParams.get("link") === link
++        && target.searchParams.get("search_worker") === searchWorker
++      ) {
++        if (searchWorker === null) port.current?.postMessage(bridgePush("link", { link }));
++        else setAttempt((a) => a + 1);
+       }
+     };
+     window.addEventListener(NAVIGATE_EVENT, openedAgain);
+     return () => window.removeEventListener(NAVIGATE_EVENT, openedAgain);
+-  }, [link, pluginId, pageId]);
++  }, [link, pluginId, pageId, searchWorker]);
+ 
+   // The tabs the open channel asked for; closing it drops them.
+   const [tabs, setTabs] = useState<PageTabList | null>(null);
+@@ -669,7 +680,7 @@ export function PluginPageView({
+             key={ticket.nonce}
+             ref={attachFrame}
+             title={page.title}
+-            src={`${ticket.src}#${ticket.nonce}`}
++            src={`${frameUrl}#${ticket.nonce}`}
+             sandbox={webLinks ? `${SANDBOX} ${LINK_TOKENS}` : SANDBOX}
+             // For a video's full-screen button. Not `allow="fullscreen"`: WebKit ignores it on this sandboxed frame.
+             allowFullScreen
+diff --git a/src/components/plugin/__tests__/PluginPageView.test.tsx b/src/components/plugin/__tests__/PluginPageView.test.tsx
+index 0d884a9eb940b829af94539ee368955f68f1aede..a7fc760b79340168d4cdafbd68c03eebc30fad17 100644
+--- a/src/components/plugin/__tests__/PluginPageView.test.tsx
++++ b/src/components/plugin/__tests__/PluginPageView.test.tsx
+@@ -72,11 +72,13 @@ const board: PluginPage = {
+ function Host({
+   readOnly = false,
+   link = null,
++  searchWorker = null,
+   onBack = () => {},
+   initial = null,
+ }: {
+   readOnly?: boolean;
+   link?: string | null;
++  searchWorker?: string | null;
+   onBack?: () => void;
+   initial?: string | null;
+ }) {
+@@ -90,6 +92,7 @@ function Host({
+       cityhall={false}
+       theme={null}
+       link={link}
++      searchWorker={searchWorker}
+       selectedSessionId={selected}
+       onSelectSession={setSelected}
+       renderSession={() => h.renderSession(selected!)}
+@@ -380,6 +383,24 @@ describe("PluginPageView", () => {
+     }
+   });
+ 
++  it("reopens a search link through a new producer-checked frame ticket", async () => {
++    h.pages = [{ ...board, deep_link: true, search_worker: "polled.2" }];
++    h.mint.mockResolvedValueOnce(`${board.url}?ticket=first`).mockResolvedValueOnce(`${board.url}?ticket=second`);
++    const { frame, port } = await readyFrame(<Host link="n.1" searchWorker="producer.1" />);
++    const initial = new URL(frame.src);
++    expect(initial.search).toBe("?ticket=first&search_worker=producer.1");
++    expect(pushes(port, "context")[0].link).toBe("n.1");
++
++    const path = "/plugins/acme.kit/board?link=n.1&search_worker=producer.1";
++    act(() => window.dispatchEvent(new CustomEvent("aoe-navigate", { detail: { path } })));
++    await waitFor(() => {
++      const replacement = screen.getByTestId("plugin-page-frame") as HTMLIFrameElement;
++      expect(replacement).not.toBe(frame);
++      expect(new URL(replacement.src).search).toBe("?ticket=second&search_worker=producer.1");
++    });
++    expect(pushes(port, "link")).not.toContainEqual({ link: "n.1" });
++  });
++
+   it("pushes a changed link to an open page without reloading it", async () => {
+     h.pages = [{ ...board, deep_link: true }];
+     h.mint.mockResolvedValue(board.url);
 diff --git a/src/components/settings/PluginBadges.tsx b/src/components/settings/PluginBadges.tsx
 index 0197f381a9cade40e1a052ddc00f62c1ec5c14c2..15322dba4099138ff852a1cb4050ce657f5cddc7 100644
 --- a/src/components/settings/PluginBadges.tsx
@@ -3491,7 +3656,7 @@ index feda0e7d7e09c58d7155e5791aa5f85656d39042..431303cfc66e8fb21c9116034a5f9d07
    const rows = (mcpAccess?: string) => runtimeJson({ sessions: [{ id: "s1", mcp_access: mcpAccess }] });
  
 diff --git a/src/lib/api.ts b/src/lib/api.ts
-index 7ec62a50bccb9d6c43c7eaa8996511e4c4e29cc7..e61d3936a9bc1a6005a5ce3f872e5cdd33a2e80f 100644
+index 7ec62a50bccb9d6c43c7eaa8996511e4c4e29cc7..48d805acd4d92d9c4643ab01d63a0ac5a37d6f1f 100644
 --- a/src/lib/api.ts
 +++ b/src/lib/api.ts
 @@ -910,9 +910,16 @@ export interface PluginView {
@@ -3628,6 +3793,51 @@ index 7ec62a50bccb9d6c43c7eaa8996511e4c4e29cc7..e61d3936a9bc1a6005a5ce3f872e5cdd
  }
  
  /** A lifecycle job's status, mirroring the Rust `PluginJobStatus` tag. */
+@@ -1527,6 +1569,8 @@ export interface PluginPage {
+ export interface PluginSearchResults {
+   /** How many the plugin has, which can be more than `results`. */
+   total: number;
++  /** The worker that produced these links, rather than the one last polled by the dashboard. */
++  search_worker?: string;
+   results: {
+     title: string;
+     /** The page's `?link=` value. */
+diff --git a/src/lib/pluginPages.tsx b/src/lib/pluginPages.tsx
+index 5271c67ec62fd8d3f120532b8781b76192c2d021..baa76a6006ee43ee32a1b5322a24b52c70b81b1e 100644
+--- a/src/lib/pluginPages.tsx
++++ b/src/lib/pluginPages.tsx
+@@ -73,15 +73,16 @@ const TONE_ICON: Record<PluginUiTone, string> = {
+ export function buildPluginSearchGroups(answers: PluginSearchAnswer[]): PluginSearchGroup[] {
+   return answers.map(({ page, found, stale }) => {
+     const id = `plugin:${page.plugin_id}/${page.id}` as const;
++    const worker = found?.search_worker;
+     const links = new Map<string, number>();
+     return {
+       id,
+       title: page.title,
+       pluginId: page.plugin_id,
+       total: found?.total ?? 0,
+-      failed: !found,
++      failed: !found || (found.results.length > 0 && !worker),
+       stale,
+-      actions: (found?.results ?? []).map(({ title, link, detail, meta, status, at }) => {
++      actions: worker && found ? found.results.map(({ title, link, detail, meta, status, at }) => {
+         // Two results may have the same link.
+         const nth = links.get(link) ?? 0;
+         links.set(link, nth + 1);
+@@ -95,9 +96,10 @@ export function buildPluginSearchGroups(answers: PluginSearchAnswer[]): PluginSe
+           state: status || at ? { text: status?.text ?? "", className: toneText(tone), at } : undefined,
+           group: id,
+           icon: Icon ? <Icon className={`size-4 ${toneText(tone) ?? ""}`} /> : <PluginIdentityIcon icon={page.icon} />,
+-          perform: () => requestNavigate(`${pluginPagePath(page)}?link=${encodeURIComponent(link)}`),
++          perform: () =>
++            requestNavigate(`${pluginPagePath(page)}?${new URLSearchParams({ link, search_worker: worker })}`),
+         };
+-      }),
++      }) : [],
+     };
+   });
+ }
 diff --git a/tests/coverage-matrix.json b/tests/coverage-matrix.json
 index f92145488e2d02570d63a015bd7bcc5fcba5646a..49f4cdb05b66720babc235f2f6994ef46ab39f51 100644
 --- a/tests/coverage-matrix.json
