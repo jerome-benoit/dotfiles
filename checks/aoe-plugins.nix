@@ -157,8 +157,11 @@ let
       (previousAttrs: {
         patches = package.aoeUnwrapped.patches;
         env = (previousAttrs.env or { }) // (package.aoeUnwrapped.env or { });
-        nativeBuildInputs = previousAttrs.nativeBuildInputs ++ [ pkgs.tmux ];
-        # The HTTP client error-header regression binds a loopback listener.
+        nativeBuildInputs = previousAttrs.nativeBuildInputs ++ [
+          pkgs.tmux
+          pkgs.nodejs-slim_22
+        ];
+        # The HTTP client and native wake push tests use loopback listeners.
         __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
         checkPhase = ''
           runHook preCheck
@@ -218,6 +221,8 @@ let
             delivery_rechecks_login_and_generation_after_the_recipient_snapshot \
             a_new_pid_is_not_published_if_the_old_address_cannot_be_removed \
             queued_session_wakes_keep_their_order_across_a_status_clear \
+            pending_and_fired_wakeups_follow_the_latest_schedule \
+            native_wake_push_uses_the_first_live_signal_and_respects_a_newer_clear \
             a_wakeup_outlives_the_clear_of_the_status_notification_it_replaces \
             a_status_notification_is_remembered_and_withdrawn_only_where_it_was_sent \
             a_trashed_session_takes_its_notifications_along \

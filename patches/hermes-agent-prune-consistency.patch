@@ -1,7 +1,7 @@
-# base: NousResearch/hermes-agent 1d9b2d23e73d62144fd0242435a1d01eabaa5c7e
+# base: NousResearch/hermes-agent 882443639a2fe75fae28b8794b49f4c6c23ba086
 # prerequisites: none
-# intent: preserve whole conversations and retained attachments and ambiguous historical transcripts, report committed batches across interruption, and retry incomplete cleanup.
-# upstream: https://github.com/NousResearch/hermes-agent/pull/167936 proposes reporting incomplete pruning; https://github.com/NousResearch/hermes-agent/commit/a52207f55327722bed3d8465ae25164494693035 separates shared encodes from attachments. https://github.com/NousResearch/hermes-agent/pull/178533 centralizes filesystem-safe transcript names; keep hashed request dumps, verified cleanup of readable dumps, and a separate namespace for generated rescues.
+# intent: preserve whole conversations, retained attachments, and ambiguous historical transcripts; report committed batches across interruption; retry incomplete cleanup.
+# upstream: https://github.com/NousResearch/hermes-agent/pull/167936 proposes reporting incomplete pruning; https://github.com/NousResearch/hermes-agent/commit/a52207f55327722bed3d8465ae25164494693035 separates shared encodes from attachments. https://github.com/NousResearch/hermes-agent/pull/178533 centralizes filesystem-safe transcript names; keep hashed request dumps, verified cleanup of readable dumps, and a separate namespace for exact-ID rescues.
 # issues: https://github.com/NousResearch/hermes-agent/issues/165053 (transcript cleanup); https://github.com/NousResearch/hermes-agent/issues/167631 (incomplete status); https://github.com/NousResearch/hermes-agent/issues/175989 (legacy encode collision).
 # removal: once upstream preserves whole conversations on all prune paths; retries incomplete deletion, ownership-safe transcript cleanup, and retired-media collection without unrelated maintenance; and safely migrates legacy encodes to separate storage while protecting active publication stages from sweeps.
 diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
@@ -684,6 +684,19 @@ index a7f7d83..f17398e 100644
 +            result['incomplete'] = True
      retire_live_sessions(authority, list(outcome.deleted_ids))
      return result
+diff --git a/hermes_cli/profiles_export_scrub.py b/hermes_cli/profiles_export_scrub.py
+index 84d40b3..0143441 100644
+--- a/hermes_cli/profiles_export_scrub.py
++++ b/hermes_cli/profiles_export_scrub.py
+@@ -23,7 +23,7 @@ GATEWAY_CONNECTION_STORE_RE = re.compile(r"gateway-connections?(?:-tokens)?\.jso
+ # Text/config suffixes secret-scrubbed on export whatever their size; any other file is scrubbed
+ # when it is small text (_is_small_text_file), so binary DBs, images etc. are left alone.
+ _EXPORT_REDACT_SUFFIXES = frozenset({
+-    ".md", ".txt", ".yaml", ".yml", ".json", ".jsonl", ".toml", ".ini", ".cfg", ".conf", ".py", ".sh",
++    ".md", ".txt", ".yaml", ".yml", ".json", ".jsonl", ".ndjson", ".toml", ".ini", ".cfg", ".conf", ".py", ".sh",
+     ".bash", ".zsh", ".js", ".ts", ".tsx", ".jsx", ".css", ".html", ".xml", ".csv",
+ })
+ # ``Path(".cursorrules").suffix`` is "" — name-match; ``*.env.example`` uses endswith; a hand-named
 diff --git a/hermes_cli/sessions_cmd.py b/hermes_cli/sessions_cmd.py
 index 246d6c3..539c989 100644
 --- a/hermes_cli/sessions_cmd.py
@@ -838,16 +851,30 @@ index b6190cb..0b53eb1 100644
              doomed.append(e)
          elif denied_dir is not None and stuck.tracking_supported():
              # A dir this user may not list (root-owned 0700) fails every idle scan: kept
+diff --git a/hermes_state.py b/hermes_state.py
+index 8765636..9392051 100644
+--- a/hermes_state.py
++++ b/hermes_state.py
+@@ -550,8 +550,7 @@ def _storage_corrupt_reason(db_path: "Any") -> "Optional[str]":
+ 
+ 
+ def _divert_session_transcript_jsonl(session_id: "str", messages: "Any") -> "Optional[Path]":
+-    """Append pending messages to ``<HERMES_HOME>/sessions/<id>.jsonl``; the path, or None when there is nothing to
+-    write."""
++    """Append pending messages under ``<HERMES_HOME>/sessions``; return the rescue path or None."""
+     from hermes_constants import get_hermes_home
+     from session_rescue import divert_session_transcript_jsonl
+ 
 diff --git a/persistence/core/artifacts.py b/persistence/core/artifacts.py
-index 76fa104f3..e065fac25 100644
+index 76fa104..224c010 100644
 --- a/persistence/core/artifacts.py
 +++ b/persistence/core/artifacts.py
-@@ -2,34 +2,73 @@
+@@ -2,34 +2,72 @@
  
  The transcript files of the sessions a destructive verb removes are unlinked after the deleting transaction commits. ``RoutingRepository.prune_never_active`` takes them as an explicit ``artifacts`` argument carrying the directory and the layout, never as a filesystem location the backend resolves on its own: profile scope (root AGENTS.md, never hardcode the home) is the caller's to bind. The other destructive verbs take no artifacts argument; they return the removed ids, and the caller removes the files after the commit (``session_retention.after_sessions_removed``).
  
 -Layout includes ``<id>.json`` and ``<id>.jsonl`` (the transcript pair), ``session_<id>.json`` (the snapshot), and every ``request_dump_<id>_*.json`` (gateway request dumps), with the id matched literally. Removal is best-effort by design: a missing file is nothing, an ``OSError`` is swallowed, and the store transition has already committed, so a filesystem hiccup never fails or rolls back a delete. Removal covers exactly the ids the transition removed (a cascaded delegate child's files go with it; a refused or unknown target's files stay).
-+The layout includes literal transcripts and snapshots, generated rescues under ``.rescued-v2``, and request dumps. Cleanup runs after the store commits and preserves historical files with unverified ownership.
++The layout includes literal JSON transcripts and snapshots, exact-ID rescues under ``.rescued-v2``, and request dumps. Cleanup runs after the store commits and preserves historical files with unverified ownership.
  """
  
  from __future__ import annotations
@@ -881,7 +908,6 @@ index 76fa104f3..e065fac25 100644
 +_DUMP_TIMESTAMP = re.compile(r"(.+)_[0-9]{8}_[0-9]{6}_[0-9]{6}")
 +_DUMP_SEQUENCE = re.compile(r"(.+)_[0-9]+")
 +_DUMP_ID_PREFIX = "v2."
-+_LEGACY_GENERATED_END = re.compile(r"~[0-9a-f]{12}\Z", re.IGNORECASE)
 +logger = logging.getLogger(__name__)
  
  
@@ -925,7 +951,7 @@ index 76fa104f3..e065fac25 100644
  
  
  @dataclass(frozen=True, slots=True)
-@@ -38,31 +77,129 @@ class SessionArtifacts:
+@@ -38,31 +76,128 @@ class SessionArtifacts:
  
      transcript_dir: Path
  
@@ -935,17 +961,16 @@ index 76fa104f3..e065fac25 100644
 +    def _transcript_paths(self, sid: str) -> Iterable[tuple[Path, bool]]:
 +        """Yield paths and whether the filename establishes ownership."""
 +        directory = self.transcript_dir
-+        rescue = rescue_transcript_path(directory, sid)
-+        yield rescue, True
-+        generated = rescue.parent != directory
-+        if not generated or is_session_filename_component(f"{sid}.jsonl"):
++        yield rescue_transcript_path(directory, sid), True
++        trimmed = sid.strip()
++        if is_session_filename_component(f"{sid}.jsonl"):
 +            yield directory / f"{sid}.json", True
 +            yield directory / f"session_{sid}.json", True
-+            if generated:
-+                yield directory / f"{sid}.jsonl", not _LEGACY_GENERATED_END.search(sid)
-+        if generated:
-+            stem = session_file_stem(sid)
-+            # The old rescue filename could also be another session's literal ID.
++            # A stripped name could belong to an alias missing from a replaced DB.
++            # Only the untrimmed literal name establishes ownership here.
++            yield directory / f"{sid}.jsonl", sid != trimmed
++        if trimmed and (stem := session_file_stem(trimmed)) != sid:
++            # The old writer stripped IDs before forming the literal or generated stem.
 +            yield directory / f"{stem}.jsonl", False
  
 -    def _request_dumps(self, ids: frozenset[str]) -> list[Path]:
@@ -1280,6 +1305,28 @@ index 7713678..febaff1 100644
                  return result
              except WriterMutexTimeout:
                  # No transaction began; preserve local contention attribution and never replay it.
+diff --git a/persistence/sqlite/_state/errors.py b/persistence/sqlite/_state/errors.py
+index acd151f..5f22e36 100644
+--- a/persistence/sqlite/_state/errors.py
++++ b/persistence/sqlite/_state/errors.py
+@@ -119,7 +119,7 @@ _STATE_DB_APPLICATION_ID_OFFSET = 68
+ _STATE_DB_GENERATION_KEY = "db_file_generation"
+ _STATE_DB_REPLACED_MSG = (
+     "FATAL: state.db was replaced underneath the gateway; refusing further "
+-    "writes to this file. Divert transcripts to sessions/<id>.jsonl (and the "
++    "writes to this file. Divert transcripts to sessions/.rescued-v2 (and the "
+     "gateway pending_messages spool) and restore or reopen after operator intervention."
+ )
+ STORAGE_RECOVERY_DOCS_URL = "https://hermes-agent.nousresearch.com/docs/user-guide/session-storage-recovery"
+@@ -164,7 +164,7 @@ _STATE_DB_CORRUPT_MSG = (
+     "writes, automatic reopen, and the close-time WAL checkpoint on this file. "
+     "Stop the gateway, then run `hermes sessions recover --source <state.db> "
+     "--inspect-only` or restore a snapshot. Unwritten transcripts are diverted to "
+-    "sessions/<id>.jsonl (and the gateway pending_messages spool)."
++    "sessions/.rescued-v2 (and the gateway pending_messages spool)."
+ )
+ 
+ 
 diff --git a/persistence/sqlite/housekeeping/_retirement.py b/persistence/sqlite/housekeeping/_retirement.py
 index edfe22e..7269d1b 100644
 --- a/persistence/sqlite/housekeeping/_retirement.py
@@ -1630,7 +1677,7 @@ index 5d6696c..eeec0ec 100644
  
      def sweep_orphaned_sessions(
 diff --git a/session_rescue.py b/session_rescue.py
-index 45e926e33..46f32ebf6 100644
+index 45e926e..3289d46 100644
 --- a/session_rescue.py
 +++ b/session_rescue.py
 @@ -4,18 +4,19 @@ import json
@@ -1655,8 +1702,8 @@ index 45e926e33..46f32ebf6 100644
 -    path = sessions_dir / f"{session_file_stem(sid)}.jsonl"
 +    path = rescue_transcript_path(sessions_dir, sid)
 +    make_user_dir(path.parent, parents=True, exist_ok=True)
-+    if path.parent != sessions_dir and is_reparse_point(path.parent):
-+        raise ReparsePointRefused("generated transcript directory is not a local directory")
++    if is_reparse_point(path.parent):
++        raise ReparsePointRefused("rescue transcript directory is not a local directory")
      with path.open("a", encoding="utf-8") as handle:
          for msg in messages:
              if msg is not None:
@@ -2000,7 +2047,7 @@ index bafc07f..38d6b64 100644
              logger.info("state.db auto-maintenance: closed %d stale open session(s), "
                          "pruned %d session(s) inactive for %d days%s",
 diff --git a/session_rules/session_files.py b/session_rules/session_files.py
-index ec07049da..5b1fc0611 100644
+index ec07049..f12f613 100644
 --- a/session_rules/session_files.py
 +++ b/session_rules/session_files.py
 @@ -1,6 +1,6 @@
@@ -2011,17 +2058,13 @@ index ec07049da..5b1fc0611 100644
  
  An id that cannot be used as it is gets a generated name ending in ``~`` and a hash. An id that holds ``~`` and a hash anywhere is never used as it is, so a generated name cannot be another session's id.
  """
-@@ -30,9 +30,23 @@ def safe_session_filename_component(session_id: str) -> str:
+@@ -30,9 +30,19 @@ def safe_session_filename_component(session_id: str) -> str:
      return raw if re.fullmatch(r"[\w-]{1,96}", raw) else _generated_name(raw)
  
  
 +def is_session_filename_component(name: str) -> bool:
 +    """Whether a filename is a single usable component, not a path or a Windows stream."""
 +    return "\0" not in name and Path(name).name == name and not (os.name == "nt" and ":" in name)
-+
-+
-+def _use_raw_stem(session_id: str) -> bool:
-+    return is_session_filename_component(f"{session_id}.json") and not _GENERATED.search(session_id)
 +
 +
  def session_file_stem(session_id: str) -> str:
@@ -2031,13 +2074,13 @@ index ec07049da..5b1fc0611 100644
 -    plain = Path(name).name == name and not (os.name == "nt" and ":" in name) and not _GENERATED.search(session_id)
 -    return session_id if plain else _generated_name(session_id)
 +    """Use the literal ID when possible, else a generated name."""
-+    return session_id if _use_raw_stem(session_id) else _generated_name(session_id)
++    if is_session_filename_component(f"{session_id}.json") and not _GENERATED.search(session_id):
++        return session_id
++    return _generated_name(session_id)
 +
 +
 +def rescue_transcript_path(sessions_dir: Path, session_id: str) -> Path:
-+    """Keep generated rescues separate from historical literal and generated JSONL names."""
-+    if _use_raw_stem(session_id):
-+        return sessions_dir / f"{session_id}.jsonl"
++    """Name rescues by exact ID without appending to a possibly shared historical JSONL file."""
 +    digest = hashlib.sha256(session_id.encode("utf-8", errors="surrogatepass")).hexdigest()
 +    return sessions_dir / ".rescued-v2" / f"{digest}.ndjson"
 diff --git a/tools/results.py b/tools/results.py

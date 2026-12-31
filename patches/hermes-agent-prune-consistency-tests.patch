@@ -1,6 +1,6 @@
-# base: NousResearch/hermes-agent 1d9b2d23e73d62144fd0242435a1d01eabaa5c7e
+# base: NousResearch/hermes-agent 882443639a2fe75fae28b8794b49f4c6c23ba086
 # prerequisites: none (applied to the check source, not the wheel)
-# intent: verify prune, transcript rescue migration, and request-dump cleanup against the patched Python package.
+# intent: verify prune, exact-ID rescues, preservation of ambiguous historical transcripts, and request-dump cleanup against the patched Python package.
 # removal: keep the regressions active until equivalent upstream tests run against the installed package.
 diff --git a/tests/agent/test_clip_replay.py b/tests/agent/test_clip_replay.py
 index 2aed919..769291a 100644
@@ -184,6 +184,36 @@ index 2aed919..769291a 100644
  
  
  def test_an_encode_v1_1_1_left_beside_a_clip_goes_with_it_and_blocks_no_attachment(chat, encoder, tmp_path):
+diff --git a/tests/agent/test_flush_diverts_on_corrupt_state_db.py b/tests/agent/test_flush_diverts_on_corrupt_state_db.py
+index 71503ae..d0267ab 100644
+--- a/tests/agent/test_flush_diverts_on_corrupt_state_db.py
++++ b/tests/agent/test_flush_diverts_on_corrupt_state_db.py
+@@ -1,7 +1,7 @@
+ """Agent flush path: a quarantined (structurally corrupt) store diverts to JSONL.
+ 
+ Mirrors the replaced-file contract: the batch that SQLite will never take
+-again is kept on disk under ``sessions/<id>.jsonl`` instead of only in RAM,
++again is kept on disk under the profile's ``sessions`` directory instead of only in RAM,
+ the flush fails closed (no retry loop), and the turn-end explanation gets the
+ ``corrupt`` cause.
+ """
+@@ -13,6 +13,7 @@ from types import SimpleNamespace
+ 
+ from persistence import StoreQuarantined
+ from run_agent import AIAgent
++from session_rules.session_files import rescue_transcript_path
+ from tests.fixtures.storage_seed import seed_session
+ from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+ 
+@@ -66,7 +67,7 @@ def test_flush_diverts_batch_to_jsonl_when_handle_is_quarantined(
+ 
+         assert result is False
+         assert agent._last_persistence_error_cause == "corrupt"
+-        jsonl = tmp_path / "sessions" / "live.jsonl"
++        jsonl = rescue_transcript_path(tmp_path / "sessions", "live")
+         assert jsonl.is_file()
+         assert "kept-on-disk-after-corruption" in jsonl.read_text(encoding="utf-8")
+     finally:
 diff --git a/tests/contracts/_reference/housekeeping/maintenance.py b/tests/contracts/_reference/housekeeping/maintenance.py
 index 33e5541..bf24512 100644
 --- a/tests/contracts/_reference/housekeeping/maintenance.py
@@ -275,10 +305,95 @@ index 33e5541..bf24512 100644
                  if row["parent_session_id"] in doomed:
                      row["parent_session_id"] = None
 diff --git a/tests/contracts/housekeeping/test_session_retention.py b/tests/contracts/housekeeping/test_session_retention.py
-index 3a21401..a19ca6e 100644
+index 3a21401..48c05c9 100644
 --- a/tests/contracts/housekeeping/test_session_retention.py
 +++ b/tests/contracts/housekeeping/test_session_retention.py
-@@ -380,15 +380,17 @@ def test_run_auto_prune_survives_a_failing_cleanup_after_the_reap(backend, scope
+@@ -40,14 +40,18 @@ def _cron_open(sid, started):
+             "model": "model-a", "messages": []}
+ 
+ 
+-def _transcript_files(sessions_dir: Path, sid: str) -> None:
+-    sessions_dir.mkdir(parents=True, exist_ok=True)
+-    for name in (f"{sid}.json", f"{sid}.jsonl", f"session_{sid}.json", f"request_dump_{sid}_1.json"):
++def _transcript_files(sessions_dir: Path, sid: str) -> list[str]:
++    from session_rescue import divert_session_transcript_jsonl
++
++    rescue = divert_session_transcript_jsonl(sid, [{}], sessions_dir=sessions_dir)
++    names = [f"{sid}.json", f"session_{sid}.json", f"request_dump_{sid}_1.json"]
++    for name in names:
+         (sessions_dir / name).write_text("{}")
++    return sorted([*names, rescue.relative_to(sessions_dir).as_posix()])
+ 
+ 
+ def _files(sessions_dir: Path) -> list[str]:
+-    return sorted(p.name for p in sessions_dir.iterdir()) if sessions_dir.is_dir() else []
++    return sorted(p.relative_to(sessions_dir).as_posix() for p in sessions_dir.rglob("*") if p.is_file())
+ 
+ 
+ @pytest.fixture
+@@ -107,12 +111,11 @@ def _messages(caplog, *, debug=False):
+ def test_delete_runs_hook_then_media_collection_then_transcript_removal(backend, scope_a, sessions_dir, events):
+     store = backend.open(scope_a)
+     _seed(store, _payload("s-del", NOW), _payload("s-other", NOW))
+-    _transcript_files(sessions_dir, "s-del")
+-    _transcript_files(sessions_dir, "s-other")
++    deleted_files = _transcript_files(sessions_dir, "s-del")
++    kept_files = _transcript_files(sessions_dir, "s-other")
+     removed = store.sessions.delete(SessionId("s-del"), media_root=MEDIA_ROOT)
+     session_retention.after_sessions_removed(store, scope_a.profile_dir, removed, reason="delete", primary="s-del", sessions_dir=sessions_dir)
+-    every_file = ["request_dump_s-del_1.json", "request_dump_s-other_1.json", "s-del.json", "s-del.jsonl", "s-other.json", "s-other.jsonl",
+-                  "session_s-del.json", "session_s-other.json"]
++    every_file = sorted(deleted_files + kept_files)
+     # CONTRACT: the hook names the requested session, runs under the store's own profile home, and both it and the media collection see the transcript files still present.
+     assert events == [
+         ["hook", "on_session_delete", {"session_id": "s-del", "reason": "delete", "profile": "profile-a", "sessions_dir": str(sessions_dir)},
+@@ -120,27 +123,26 @@ def test_delete_runs_hook_then_media_collection_then_transcript_removal(backend,
+         ["collect", every_file],
+     ]
+     # CONTRACT: every file of the removed session goes afterwards; other sessions' files stay.
+-    assert _files(sessions_dir) == ["request_dump_s-other_1.json", "s-other.json", "s-other.jsonl", "session_s-other.json"]
++    assert _files(sessions_dir) == kept_files
+ 
+ 
+ def test_nothing_removed_still_collects_media(backend, scope_a, sessions_dir, events):
+     store = backend.open(scope_a)
+-    _transcript_files(sessions_dir, "nope")
++    files = _transcript_files(sessions_dir, "nope")
+     removed = store.sessions.delete(SessionId("nope"), media_root=MEDIA_ROOT)
+     session_retention.after_sessions_removed(store, scope_a.profile_dir, removed, reason="delete", primary="nope", sessions_dir=sessions_dir)
+     # CONTRACT: no hook without a removed id, the collection runs anyway, no file is touched.
+     assert removed == ()
+-    assert events == [["collect", ["nope.json", "nope.jsonl", "request_dump_nope_1.json", "session_nope.json"]]]
+-    assert len(_files(sessions_dir)) == 4
++    assert events == [["collect", files]]
++    assert _files(sessions_dir) == files
+ 
+ 
+ def test_prune_payload_carries_every_removed_id(backend, scope_a, sessions_dir, events):
+     store = backend.open(scope_a)
+     _seed(store, _payload("s-p1", NOW - 100 * DAY, NOW - 100 * DAY, "done"), _payload("s-p2", NOW - 100 * DAY, NOW - 100 * DAY, "done"))
+-    _transcript_files(sessions_dir, "s-p1")
++    files = _transcript_files(sessions_dir, "s-p1")
+     outcome = store.maintenance.prune_sessions(older_than_days=30, media_root=MEDIA_ROOT)
+     session_retention.after_sessions_removed(store, scope_a.profile_dir, outcome.deleted_ids, reason="prune", sessions_dir=sessions_dir)
+-    files = ["request_dump_s-p1_1.json", "s-p1.json", "s-p1.jsonl", "session_s-p1.json"]
+     # CONTRACT: without a primary the first sorted id stands in, and ``deleted_ids`` lists them all.
+     assert outcome.count == 2
+     assert events == [
+@@ -270,11 +272,10 @@ def test_run_auto_prune_prunes_closes_and_vacuums(backend, scope_a, sessions_dir
+     store = backend.open(scope_a)
+     _seed(store, _payload("s-old1", NOW - 100 * DAY, NOW - 100 * DAY, "done"), _payload("s-old2", NOW - 100 * DAY, NOW - 100 * DAY, "done"),
+           _payload("s-open-cli", NOW - 100 * DAY), _payload("s-open-tui", NOW - 100 * DAY, source="tui"), _payload("s-recent", NOW, NOW, "done"))
+-    _transcript_files(sessions_dir, "s-old1")
++    files = _transcript_files(sessions_dir, "s-old1")
+     admin = _Admin(ratio=0.0)
+     result = _prune(store, scope_a, admin, retention_days=90, sessions_dir=sessions_dir, min_vacuum_freelist_ratio=-1.0)
+     assert result == {"skipped": False, "pruned": 2, "reaped_open_empty": 0, "closed": 1, "vacuumed": True, "freelist_ratio": 0.0}
+-    files = ["request_dump_s-old1_1.json", "s-old1.json", "s-old1.jsonl", "session_s-old1.json"]
+     # CONTRACT: the prune's post-commit work in order, the transcript files last.
+     assert events == [
+         ["hook", "on_session_delete", {"session_id": "s-old1", "reason": "prune", "profile": "profile-a", "deleted_ids": ["s-old1", "s-old2"],
+@@ -380,15 +381,17 @@ def test_run_auto_prune_survives_a_failing_cleanup_after_the_reap(backend, scope
      store = backend.open(scope_a)
      _seed(store, _cron_open("s-dead-cron", NOW - 3 * DAY), _payload("s-open-cli", NOW - 100 * DAY))
  
@@ -302,7 +417,7 @@ index 3a21401..a19ca6e 100644
  
  
  # ── collect_retired_media and collect_retired_spillover ──────────────────────
-@@ -416,6 +418,80 @@ def test_collect_retired_media_releases_unheld_media_and_drops_collected_candida
+@@ -416,6 +419,80 @@ def test_collect_retired_media_releases_unheld_media_and_drops_collected_candida
      assert [value["path"] for _key, value in store.admissions.retired_candidates("media")] == [refs["mentioned.png"]["path"]]
  
  
@@ -383,6 +498,182 @@ index 3a21401..a19ca6e 100644
  def test_collect_retired_spillover_unlinks_unreferenced_archives(backend, scope_a, tmp_path, monkeypatch):
      store = backend.open(scope_a)
      spill = tmp_path / "cache" / "spillover"
+diff --git a/tests/contracts/test_seam_verbs.py b/tests/contracts/test_seam_verbs.py
+index ad73953..eeedc40 100644
+--- a/tests/contracts/test_seam_verbs.py
++++ b/tests/contracts/test_seam_verbs.py
+@@ -483,16 +483,18 @@ def test_g6_closed_session_without_a_continuation_reports_itself_as_tip(backend,
+ # ── destructive verbs remove the caller's per-session artifacts ──────────
+ 
+ 
+-def seed_files(root: Path, *session_ids: str) -> None:
+-    """The legacy layout for each id (transcript pair + a gateway request dump) plus one decoy per id that no layout claims."""
+-    root.mkdir(parents=True, exist_ok=True)
+-    for sid in session_ids:
+-        for name in (f"{sid}.json", f"{sid}.jsonl", f"request_dump_{sid}_1.json", f"{sid}-decoy.json"):
+-            (root / name).write_text(sid)
++def seed_files(root: Path, sid: str) -> Path:
++    """An owned rescue, JSON transcript and dump, plus an unrelated decoy."""
++    from session_rescue import divert_session_transcript_jsonl
++
++    rescue = divert_session_transcript_jsonl(sid, [{"content": sid}], sessions_dir=root)
++    for name in (f"{sid}.json", f"request_dump_{sid}_1.json", f"{sid}-decoy.json"):
++        (root / name).write_text(sid)
++    return rescue
+ 
+ 
+-def remaining(root: Path) -> set:
+-    return {p.name for p in root.iterdir()}
++def remaining(root: Path) -> set[Path]:
++    return {p for p in root.rglob("*") if p.is_file()}
+ 
+ 
+ @pytest.fixture
+@@ -501,14 +503,19 @@ def transcript_dir(tmp_path: Path) -> Path:
+     return tmp_path / "sessions"
+ 
+ 
+-def test_g7_layout_is_the_legacy_transcript_pair_plus_request_dumps(transcript_dir):
++def test_g7_cleanup_lists_only_owned_artifacts(transcript_dir):
+     art = SessionArtifacts(transcript_dir=transcript_dir)
+-    seed_files(transcript_dir, "s1")
+-    assert [p.name for p in art.paths_for(SessionId("s1"))] == ["s1.json", "s1.jsonl", "session_s1.json", "request_dump_s1_1.json"]
+-    # Absent transcript paths are still named (so a caller can pre-compute them); absent dumps are not.
+-    assert [p.name for p in art.paths_for(SessionId("nothing"))] == ["nothing.json", "nothing.jsonl", "session_nothing.json"]
++    rescue = seed_files(transcript_dir, "s1")
++    legacy = transcript_dir / "s1.jsonl"
++    legacy.write_text('{"content": "owner unknown"}\n', encoding="utf-8")
++    assert set(art.paths_for(SessionId("s1"))) == {
++        rescue,
++        transcript_dir / "s1.json",
++        transcript_dir / "session_s1.json",
++        transcript_dir / "request_dump_s1_1.json",
++    }
+     art.remove_for([SessionId("s1"), SessionId("nothing")])
+-    assert remaining(transcript_dir) == {"s1-decoy.json"}
++    assert remaining(transcript_dir) == {legacy, transcript_dir / "s1-decoy.json"}
+     # A directory that does not exist is a no-op, never an error.
+     SessionArtifacts(transcript_dir=transcript_dir / "missing").remove_for([SessionId("s1")])
+ 
+@@ -520,8 +527,9 @@ def test_g7_delete_if_empty_refuses_a_transcript_bearing_session_and_keeps_its_f
+     sessions.create(NewSession(session_id=ROOT, source="cli"))
+     repo.append(ROOT, msg("kept"))
+     seed_files(transcript_dir, str(ROOT))
++    files = remaining(transcript_dir)
+     removed = sessions.delete_if_empty(ROOT, media_root=MEDIA_ROOT)
+     assert removed == ()
+     art.remove_for(removed)
+     assert sessions.get(ROOT) is not None
+-    assert remaining(transcript_dir) == {f"{ROOT}.json", f"{ROOT}.jsonl", f"request_dump_{ROOT}_1.json", f"{ROOT}-decoy.json"}
++    assert remaining(transcript_dir) == files
+diff --git a/tests/gateway/test_housekeeping_profile_scope.py b/tests/gateway/test_housekeeping_profile_scope.py
+index 8909276..f36b43b 100644
+--- a/tests/gateway/test_housekeeping_profile_scope.py
++++ b/tests/gateway/test_housekeeping_profile_scope.py
+@@ -237,13 +237,14 @@ def test_prune_unlinks_transcripts_under_the_configured_sessions_dir(two_homes,
+     """``gateway.sessions_dir`` governs the LAUNCH profile's transcripts; others use their own home.
+ 
+     Hardcoding ``<home>/sessions`` made the prune unlink under a directory nothing writes to, so an
+-    override left every pruned session's ``.json``/``.jsonl``/``request_dump_*`` orphaned forever.
++    override left the pruned sessions' artifacts orphaned.
+     """
+     from agent.secret_scope import set_multiplex_active
++    from session_rescue import divert_session_transcript_jsonl
+ 
+     a, b = two_homes
+     override = tmp_path / "custom-transcripts"
+-    override.mkdir()
++    rescues = []
+     for home, transcripts in ((a, override), (b, b / "sessions")):
+         (home / "config.yaml").write_text(
+             "model:\n  provider: nous\n"
+@@ -255,8 +256,7 @@ def test_prune_unlinks_transcripts_under_the_configured_sessions_dir(two_homes,
+             encoding="utf-8")
+         with open_persistence(profile_scope(home=home)) as store:
+             seed_session(store, "old", "cli", end_reason="done")
+-        transcripts.mkdir(parents=True, exist_ok=True)
+-        (transcripts / "old.jsonl").write_text("{}\n", encoding="utf-8")
++        rescues.append(divert_session_transcript_jsonl("old", [{}], sessions_dir=transcripts))
+ 
+     set_multiplex_active(True)
+     try:
+@@ -265,8 +265,8 @@ def test_prune_unlinks_transcripts_under_the_configured_sessions_dir(two_homes,
+     finally:
+         set_multiplex_active(False)
+ 
+-    assert not (override / "old.jsonl").exists(), "launch profile's configured transcript survived"
+-    assert not (b / "sessions" / "old.jsonl").exists(), "profile b's transcript survived"
++    assert not rescues[0].exists(), "launch profile's configured transcript survived"
++    assert not rescues[1].exists(), "profile b's transcript survived"
+ 
+ 
+ def test_single_profile_credential_chores_run_once_against_the_process_home(two_homes, monkeypatch):
+diff --git a/tests/gateway/test_multiplex_session_db_profile_scope.py b/tests/gateway/test_multiplex_session_db_profile_scope.py
+index be17937..374873c 100644
+--- a/tests/gateway/test_multiplex_session_db_profile_scope.py
++++ b/tests/gateway/test_multiplex_session_db_profile_scope.py
+@@ -923,6 +923,7 @@ def test_a_failing_store_neither_blocks_nor_borrows_a_siblings_transcript(
+ 
+ def test_a_replaced_store_diverts_only_its_own_profiles_rows(shared_id_store, multiplex_homes, monkeypatch):
+     from persistence.core.errors import StoreReplaced
++    from session_rules.session_files import rescue_transcript_path
+ 
+     store = shared_id_store
+     replaced, healthy = store._entries
+@@ -936,9 +937,9 @@ def test_a_replaced_store_diverts_only_its_own_profiles_rows(shared_id_store, mu
+     own, other = _home_of(replaced, multiplex_homes), _home_of(healthy, multiplex_homes)
+     assert _stored(store, healthy) == ["theirs"]
+     assert _spooled(own) == ["mine", "mine too"] and _spooled(other) == []
+-    diverted = "".join(p.read_text(encoding="utf-8") for p in (own / "sessions").glob("shared*.jsonl"))
++    diverted = rescue_transcript_path(own / "sessions", "shared").read_text(encoding="utf-8")
+     assert "mine too" in diverted and "theirs" not in diverted
+-    assert not list((other / "sessions").glob("shared*.jsonl"))
++    assert not rescue_transcript_path(other / "sessions", "shared").exists()
+ 
+ 
+ def test_an_unresolvable_profile_keeps_its_rows_out_of_every_other_home(
+diff --git a/tests/gateway/test_session_db_corrupt_fallback.py b/tests/gateway/test_session_db_corrupt_fallback.py
+index 70450a7..8198cd6 100644
+--- a/tests/gateway/test_session_db_corrupt_fallback.py
++++ b/tests/gateway/test_session_db_corrupt_fallback.py
+@@ -10,6 +10,7 @@ import sqlite3
+ 
+ from gateway.config import GatewayConfig
+ from gateway.session import SessionStore
++from session_rules.session_files import rescue_transcript_path
+ from tests.fixtures.storage_seed import seed_session
+ from tests.fixtures.storage_holder import raw_holder
+ 
+@@ -36,7 +37,7 @@ def _assert_diverted(tmp_path, sid, needle):
+             spooled = True
+             break
+     assert spooled, f"{needle!r} missing from pending spool"
+-    jsonl = tmp_path / "sessions" / f"{sid}.jsonl"
++    jsonl = rescue_transcript_path(tmp_path / "sessions", sid)
+     assert jsonl.is_file()
+     assert needle in jsonl.read_text(encoding="utf-8")
+ 
+diff --git a/tests/gateway/test_session_db_replaced_fallback.py b/tests/gateway/test_session_db_replaced_fallback.py
+index 2a93fbb..98abc0d 100644
+--- a/tests/gateway/test_session_db_replaced_fallback.py
++++ b/tests/gateway/test_session_db_replaced_fallback.py
+@@ -9,6 +9,7 @@ import pytest
+ from gateway.config import GatewayConfig
+ from gateway.session import SessionStore
+ from persistence_assembly import open_persistence, profile_scope
++from session_rules.session_files import rescue_transcript_path
+ from tests.fixtures.storage_seed import seed_session
+ from tests.fixtures.storage_holder import raw_holder
+ 
+@@ -24,7 +25,7 @@ def _assert_diverted(tmp_path, sid, needle):
+             spooled = True
+             break
+     assert spooled, f"{needle!r} missing from pending spool"
+-    jsonl = tmp_path / "sessions" / f"{sid}.jsonl"
++    jsonl = rescue_transcript_path(tmp_path / "sessions", sid)
+     assert jsonl.is_file()
+     assert needle in jsonl.read_text(encoding="utf-8")
+ 
 diff --git a/tests/gateway/test_session_prune_cleanup.py b/tests/gateway/test_session_prune_cleanup.py
 index 872f7dd..c3dd188 100644
 --- a/tests/gateway/test_session_prune_cleanup.py
@@ -1033,29 +1324,249 @@ index 454b456..55fc263 100644
  @pytest.mark.platforms('linux')
  def test_orphan_sweep_never_follows_a_redirected_media_root(home):
      db = storage_handle(home)
+diff --git a/tests/hermes_cli/test_empty_session_hygiene.py b/tests/hermes_cli/test_empty_session_hygiene.py
+index 95bf47c..2a817be 100644
+--- a/tests/hermes_cli/test_empty_session_hygiene.py
++++ b/tests/hermes_cli/test_empty_session_hygiene.py
+@@ -59,16 +59,17 @@ class TestDeleteSessionIfEmpty:
+ 
+ 
+     def test_removes_on_disk_transcripts(self, store, tmp_path):
++        from session_rescue import divert_session_transcript_jsonl
++
+         sessions_dir = tmp_path / "sessions"
+-        sessions_dir.mkdir()
++        rescue = divert_session_transcript_jsonl("empty", [None], sessions_dir=sessions_dir)
+         (sessions_dir / "empty.json").write_text("{}", encoding="utf-8")
+-        (sessions_dir / "empty.jsonl").write_text("", encoding="utf-8")
+ 
+         seed_session(store, "empty", "cli", model="test", end_reason="cli_close")
+ 
+         assert _delete_if_empty(store, "empty", sessions_dir=sessions_dir)
+         assert not (sessions_dir / "empty.json").exists()
+-        assert not (sessions_dir / "empty.jsonl").exists()
++        assert not rescue.exists()
+ 
+     def test_no_file_cleanup_when_kept(self, store, tmp_path):
+         sessions_dir = tmp_path / "sessions"
+diff --git a/tests/hermes_cli/test_profile_export_credentials.py b/tests/hermes_cli/test_profile_export_credentials.py
+index 012bfc3..170a35f 100644
+--- a/tests/hermes_cli/test_profile_export_credentials.py
++++ b/tests/hermes_cli/test_profile_export_credentials.py
+@@ -290,6 +290,25 @@ class TestExportSecretScrub:
+         assert _LEAKED_KEY in skill.read_text()
+         assert _LEAKED_KEY in memory.read_text()
+ 
++    def test_export_redacts_a_large_rescued_transcript_without_touching_the_source(self, tmp_path, monkeypatch):
++        from session_rescue import divert_session_transcript_jsonl
++
++        profiles_root = tmp_path / "profiles"
++        profile_dir = profiles_root / "scrubme"
++        rescue = divert_session_transcript_jsonl(
++            "notes", [{"content": " " * (1 << 20)}, {"content": f"Saved turn {_LEAKED_KEY}"}],
++            sessions_dir=profile_dir / "sessions",
++        )
++        _patch_named_profile(monkeypatch, profiles_root, profile_dir)
++
++        result = export_profile("scrubme", str(tmp_path / "scrubme.tar.gz"))
++
++        with tarfile.open(result, "r:gz") as archive:
++            archived = archive.extractfile(f"scrubme/{rescue.relative_to(profile_dir).as_posix()}").read()
++        assert b"Saved turn" in archived
++        assert _LEAKED_KEY.encode() not in archived
++        assert _LEAKED_KEY in rescue.read_text(encoding="utf-8")
++
+     @pytest.mark.require_symlinks
+     def test_export_redacts_through_symlink_without_touching_source(
+         self, tmp_path, monkeypatch
+diff --git a/tests/hermes_cli/test_web_server.py b/tests/hermes_cli/test_web_server.py
+index eb01cbb..71bde9d 100644
+--- a/tests/hermes_cli/test_web_server.py
++++ b/tests/hermes_cli/test_web_server.py
+@@ -3887,13 +3887,13 @@ class TestDeleteSessionEndpoint:
+         # The canonical delete retires rows; the endpoint must also remove the secret-bearing
+         # session_<id>.json snapshots and request dumps the CLI delete path removes (#60207).
+         from hermes_constants import get_hermes_home
++        from session_rescue import divert_session_transcript_jsonl
+ 
+         self._seed(["disk-scrub"])
+         sessions_dir = get_hermes_home() / "sessions"
+-        sessions_dir.mkdir(parents=True, exist_ok=True)
++        rescue = divert_session_transcript_jsonl("disk-scrub", [{}], sessions_dir=sessions_dir)
+         for name, body in (
+             ("session_disk-scrub.json", '{"messages": [{"content": "secret-token"}]}'),
+-            ("disk-scrub.jsonl", "{}\n"),
+             ("request_dump_disk-scrub_001.json", "{}"),
+         ):
+             (sessions_dir / name).write_text(body, encoding="utf-8")
+@@ -3906,7 +3906,7 @@ class TestDeleteSessionEndpoint:
+         assert resp.json().get("ok") is True
+         assert not self._exists("disk-scrub")
+         assert not (sessions_dir / "session_disk-scrub.json").exists()
+-        assert not (sessions_dir / "disk-scrub.jsonl").exists()
++        assert not rescue.exists()
+         assert not (sessions_dir / "request_dump_disk-scrub_001.json").exists()
+         assert (sessions_dir / "session_disk-scrub-neighbour.json").exists()
+ 
 diff --git a/tests/neutral/test_neutral_helpers.py b/tests/neutral/test_neutral_helpers.py
-index fc2a5594c..07b2b1ea3 100644
+index fc2a559..0bc7526 100644
 --- a/tests/neutral/test_neutral_helpers.py
 +++ b/tests/neutral/test_neutral_helpers.py
-@@ -213,9 +213,9 @@ def test_a_rescued_transcript_of_a_path_shaped_id_stays_in_the_directory(tmp_pat
-     divert_session_transcript_jsonl("s1", [{"role": "user"}], sessions_dir=sessions_dir)
-     kept = (sessions_dir / "s1.jsonl").read_bytes()
+@@ -190,12 +190,19 @@ def test_an_operand_taking_option_is_read_past_to_the_program(options):
+ 
+ def test_a_rescued_transcript_appends_under_the_callers_directory(tmp_path):
+     sessions_dir = tmp_path / "rescue"
+-    assert divert_session_transcript_jsonl(" ", [{"role": "user"}], sessions_dir=sessions_dir) is None
++    assert divert_session_transcript_jsonl("", [{"role": "user"}], sessions_dir=sessions_dir) is None
+     assert divert_session_transcript_jsonl("s1", [], sessions_dir=sessions_dir) is None
+     assert not sessions_dir.exists()
+-    path = divert_session_transcript_jsonl(" s1 ", [{"role": "user", "content": "é"}, None, "plain"], sessions_dir=sessions_dir)
+-    assert path == sessions_dir / "s1.jsonl"
+-    divert_session_transcript_jsonl("s1", [{"role": "assistant"}], sessions_dir=sessions_dir)
++    path = divert_session_transcript_jsonl(
++        " s1 ", [{"role": "user", "content": "é"}, None, "plain"], sessions_dir=sessions_dir,
++    )
++    assert divert_session_transcript_jsonl(" s1 ", [{"role": "assistant"}], sessions_dir=sessions_dir) == path
++    bare = divert_session_transcript_jsonl("s1", [{"content": "bare"}], sessions_dir=sessions_dir)
++    space = divert_session_transcript_jsonl(" ", [{"content": "space"}], sessions_dir=sessions_dir)
++    assert len({path, bare, space}) == 3
++    assert all(rescue.is_relative_to(sessions_dir) for rescue in (path, bare, space))
++    assert json.loads(bare.read_bytes()) == {"content": "bare"}
++    assert json.loads(space.read_bytes()) == {"content": "space"}
+     assert [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] == [
+         {"role": "user", "content": "é"}, {"content": "plain"}, {"role": "assistant"}]
+ 
+@@ -210,12 +217,12 @@ def test_a_rescued_transcript_of_a_path_shaped_id_stays_in_the_directory(tmp_pat
+     root = tmp_path / "root"  # the harness keeps its HERMES_HOME in tmp_path itself
+     sid = sid.replace("/{root}", root.as_posix())
+     sessions_dir = root / "sessions"
+-    divert_session_transcript_jsonl("s1", [{"role": "user"}], sessions_dir=sessions_dir)
+-    kept = (sessions_dir / "s1.jsonl").read_bytes()
++    other = divert_session_transcript_jsonl("s1", [{"role": "user"}], sessions_dir=sessions_dir)
++    kept = other.read_bytes()
      path = divert_session_transcript_jsonl(sid, [{"role": "user", "content": "kept"}], sessions_dir=sessions_dir)
 -    assert path.parent == sessions_dir and "kept" in path.read_text(encoding="utf-8")
-+    assert path.is_relative_to(sessions_dir) and "kept" in path.read_text(encoding="utf-8")
-     assert (sessions_dir / "s1.jsonl").read_bytes() == kept
+-    assert (sessions_dir / "s1.jsonl").read_bytes() == kept
 -    assert _tree(root) == {"sessions/s1.jsonl", f"sessions/{path.name}"}
-+    assert _tree(root) == {"sessions/s1.jsonl", path.relative_to(root).as_posix()}
++    assert path.is_relative_to(sessions_dir) and "kept" in path.read_text(encoding="utf-8")
++    assert other.read_bytes() == kept
++    assert _tree(root) == {other.relative_to(root).as_posix(), path.relative_to(root).as_posix()}
      # Deleting the session finds the rescue under the name it was written to.
      remove_session_files(sessions_dir, [sid])
      assert not path.exists()
-@@ -225,4 +225,5 @@ def test_a_rescued_transcript_of_a_path_shaped_id_stays_in_the_directory(tmp_pat
+@@ -225,4 +232,5 @@ def test_a_rescued_transcript_of_a_path_shaped_id_stays_in_the_directory(tmp_pat
  def test_a_rescued_transcript_of_an_id_with_colons_is_a_file_in_the_directory(tmp_path):
      root = tmp_path / "root"
      path = divert_session_transcript_jsonl("a:b:c", [{"role": "user", "content": "kept"}], sessions_dir=root / "sessions")
 -    assert _tree(root) == {f"sessions/{path.name}"}
 +    assert path.is_relative_to(root / "sessions")
 +    assert _tree(root) == {path.relative_to(root).as_posix()}
+diff --git a/tests/persistence_sqlite/conversation_store/test_session_delete.py b/tests/persistence_sqlite/conversation_store/test_session_delete.py
+index 04b5e81..75e4094 100644
+--- a/tests/persistence_sqlite/conversation_store/test_session_delete.py
++++ b/tests/persistence_sqlite/conversation_store/test_session_delete.py
+@@ -109,13 +109,15 @@ class TestBulkDeleteSessions:
+         CLI / web flows don't leak files."""
+         create_session(db, session_id="s1", source="cli")
+         create_session(db, session_id="s2", source="cli")
+-        (tmp_path / "s1.jsonl").write_text("")
++        from session_rescue import divert_session_transcript_jsonl
++
++        rescue = divert_session_transcript_jsonl("s1", [None], sessions_dir=tmp_path)
+         (tmp_path / "s2.json").write_text("{}")
+ 
+         deleted, removed = delete_sessions(db, ["s1", "s2"], media_root=media_root)
+         after_sessions_removed(store, store.holder().db_path.parent, removed, reason="delete", sessions_dir=tmp_path)
+         assert deleted == 2
+-        assert not (tmp_path / "s1.jsonl").exists()
++        assert not rescue.exists()
+         assert not (tmp_path / "s2.json").exists()
+ 
+ 
+@@ -162,8 +164,8 @@ class TestDeleteEmptySessions:
+     def test_cleans_up_on_disk_transcript_files(self, db, store, tmp_path, media_root):
+         """With a ``sessions_dir``, transcript files left
+         behind by a crashed gateway (``request_dump_*.json``) are swept
+-        too. Empty sessions rarely have ``{id}.json`` / ``.jsonl``
+-        transcripts, but the request-dump path is real — the gateway
++        too. Empty sessions rarely have transcript artifacts,
++        but the request-dump path is real — the gateway
+         writes one before the first reply lands, so a crash mid-reply
+         produces an empty session with a non-empty dump file."""
+         create_session(db, session_id="empty_with_dump", source="cli")
+@@ -171,8 +173,9 @@ class TestDeleteEmptySessions:
+ 
+         dump = tmp_path / "request_dump_empty_with_dump_0.json"
+         dump.write_text("{}")
+-        transcript = tmp_path / "empty_with_dump.jsonl"
+-        transcript.write_text("")
++        from session_rescue import divert_session_transcript_jsonl
++
++        transcript = divert_session_transcript_jsonl("empty_with_dump", [None], sessions_dir=tmp_path)
+ 
+         removed = delete_empty_sessions(db, media_root=media_root)
+         after_sessions_removed(store, store.holder().db_path.parent, removed, reason="empty_sweep", sessions_dir=tmp_path)
+diff --git a/tests/persistence_sqlite/housekeeping/test_auto_prune_and_vacuum.py b/tests/persistence_sqlite/housekeeping/test_auto_prune_and_vacuum.py
+index 93b1b43..323f565 100644
+--- a/tests/persistence_sqlite/housekeeping/test_auto_prune_and_vacuum.py
++++ b/tests/persistence_sqlite/housekeeping/test_auto_prune_and_vacuum.py
+@@ -273,12 +273,14 @@ class TestAutoMaintenance:
+         self._make_old_ended(db, "old2", days_old=100)
+         create_session(db, session_id="new", source="cli")  # active
+ 
+-        # Transcript files mimicking real gateway/CLI layout
++        from session_rescue import divert_session_transcript_jsonl
++
+         (sessions_dir / "old1.json").write_text("{}")
+-        (sessions_dir / "old1.jsonl").write_text("{}\n")
+-        (sessions_dir / "old2.jsonl").write_text("{}\n")
+         (sessions_dir / "request_dump_old1_001.json").write_text("{}")
+-        (sessions_dir / "new.jsonl").write_text("{}\n")  # active, must survive
++        old1, old2, new = (
++            divert_session_transcript_jsonl(sid, [{}], sessions_dir=sessions_dir)
++            for sid in ("old1", "old2", "new")
++        )
+ 
+         result = _maintain(store, admin,
+             retention_days=90, sessions_dir=sessions_dir
+@@ -287,8 +289,8 @@ class TestAutoMaintenance:
+ 
+         # Pruned transcript files are gone
+         assert not (sessions_dir / "old1.json").exists()
+-        assert not (sessions_dir / "old1.jsonl").exists()
+-        assert not (sessions_dir / "old2.jsonl").exists()
++        assert not old1.exists()
++        assert not old2.exists()
+         assert not (sessions_dir / "request_dump_old1_001.json").exists()
+         # Active session's transcript is untouched
+-        assert (sessions_dir / "new.jsonl").exists()
++        assert new.exists()
+diff --git a/tests/persistence_sqlite/housekeeping/test_delete_compression_chain.py b/tests/persistence_sqlite/housekeeping/test_delete_compression_chain.py
+index e633be2..92a09de 100644
+--- a/tests/persistence_sqlite/housekeeping/test_delete_compression_chain.py
++++ b/tests/persistence_sqlite/housekeeping/test_delete_compression_chain.py
+@@ -159,9 +159,10 @@ def test_chain_transcript_files_cleaned(db, store, tmp_path):
+     """On-disk transcripts of every expanded chain member are swept, not just the
+     selected row's: the removed ids go through ``session_retention.after_sessions_removed``."""
+     _make_chain(db)
++    from session_rescue import divert_session_transcript_jsonl
++
+     sessions_dir = tmp_path / "sessions"
+-    sessions_dir.mkdir()
+-    (sessions_dir / "root.jsonl").write_text("")
++    rescue = divert_session_transcript_jsonl("root", [None], sessions_dir=sessions_dir)
+     (sessions_dir / "tip.json").write_text("{}")
+     # Another session's artifacts must survive.
+     (sessions_dir / "session_other.json").write_text("{}")
+@@ -170,7 +171,7 @@ def test_chain_transcript_files_cleaned(db, store, tmp_path):
+                                        include_compression_chain=True, media_root=MEDIA_ROOT)
+     after_sessions_removed(store, db.db_path.parent, removed, reason="delete", sessions_dir=sessions_dir)
+     assert deleted == 1
+-    assert not (sessions_dir / "root.jsonl").exists()
++    assert not rescue.exists()
+     assert not (sessions_dir / "tip.json").exists()
+     assert (sessions_dir / "session_other.json").exists()
+ 
 diff --git a/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py b/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
 index 28632a1..2508752 100644
 --- a/tests/persistence_sqlite/housekeeping/test_prune_conversation_fixed_point.py
@@ -1104,11 +1615,24 @@ index 28632a1..2508752 100644
      old = time.time() - 3 * 86400
      assert store.maintenance.import_sessions([
          _ghost("comp-parent", old, end_reason="compression"),
+diff --git a/tests/test_hermes_state_standin.py b/tests/test_hermes_state_standin.py
+index 7f825f7..0a162f8 100644
+--- a/tests/test_hermes_state_standin.py
++++ b/tests/test_hermes_state_standin.py
+@@ -298,7 +298,7 @@ def test_the_backend_writer_and_read_pool_helpers_are_their_homes_objects(quiet)
+ 
+ def test_a_diverted_transcript_lands_in_the_profiles_sessions_folder(quiet):
+     path = hermes_state.divert_session_transcript_jsonl("s9", [{"role": "user", "content": "kept"}, None, "plain"])
+-    assert path == hermes_constants.get_hermes_home() / "sessions" / "s9.jsonl"
++    assert path.is_relative_to(hermes_constants.get_hermes_home() / "sessions")
+     assert [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] == [
+         {"role": "user", "content": "kept"}, {"content": "plain"}]
+     assert hermes_state.divert_session_transcript_jsonl("s9", []) is None
 diff --git a/tests/test_session_retention.py b/tests/test_session_retention.py
-index 3c08aaece..32d1127fc 100644
+index 3c08aae..33fe3de 100644
 --- a/tests/test_session_retention.py
 +++ b/tests/test_session_retention.py
-@@ -6,17 +6,33 @@ a PATTERN: its own dumps were left behind and another session's could be matched
+@@ -6,30 +6,48 @@ a PATTERN: its own dumps were left behind and another session's could be matched
  
  from __future__ import annotations
  
@@ -1142,10 +1666,28 @@ index 3c08aaece..32d1127fc 100644
 -from session_rules.session_files import session_file_stem
 +from session_retention import remove_session_files, retry_prune_cleanup, run_auto_prune_and_vacuum
 +from session_rules.session_files import safe_session_filename_component, session_file_stem
++from tests.fixtures.storage_holder import raw_holder
  
  
  def test_remove_session_files_escapes_glob_metacharacters(tmp_path):
-@@ -53,44 +69,67 @@ def _request_dump(directory, sid):
+     tricky, neighbour = "sess-[ab]-1", "sess-a-1"
++    rescues = {}
+     for session_id in (tricky, neighbour):
+-        (tmp_path / f"{session_id}.jsonl").write_text("{}\n", encoding="utf-8")
++        rescues[session_id] = divert_session_transcript_jsonl(session_id, [{}], sessions_dir=tmp_path)
+         (tmp_path / f"request_dump_{session_id}_0.json").write_text("{}", encoding="utf-8")
+ 
+     remove_session_files(tmp_path, [tricky])
+ 
+-    assert not (tmp_path / f"{tricky}.jsonl").exists()
++    assert not rescues[tricky].exists()
+     assert not (tmp_path / f"request_dump_{tricky}_0.json").exists(), "own dump was not matched"
+-    assert (tmp_path / f"{neighbour}.jsonl").exists()
++    assert rescues[neighbour].exists()
+     assert (tmp_path / f"request_dump_{neighbour}_0.json").exists(), "neighbour's dump was removed"
+ 
+ 
+@@ -53,42 +71,72 @@ def _request_dump(directory, sid):
      return dump_api_request_debug(agent, {"model": "test", "messages": []}, reason="test")
  
  
@@ -1196,69 +1738,86 @@ index 3c08aaece..32d1127fc 100644
 +    dumps = {sid: _request_dump(sessions_dir, sid) for sid in (gone, kept)}
 +    rescues = {sid: divert_session_transcript_jsonl(sid, [{"content": sid}], sessions_dir=sessions_dir)
 +               for sid in (gone, kept)}
- 
++
 +    remove_session_files(sessions_dir, [gone])
++
++    assert not dumps[gone].exists()
++    assert dumps[kept].exists()
++    assert not rescues[gone].exists()
++    assert json.loads(rescues[kept].read_bytes()) == {"content": kept}
+ 
  
 -def test_removing_a_padded_id_keeps_the_files_of_the_bare_id(tmp_path):
 -    # Both ids can name a stored session.
 -    names = {"s1.jsonl", "session_s1.json", "request_dump_s1_0.json"}
 -    for name in names:
 -        (tmp_path / name).write_text("{}", encoding="utf-8")
-+    assert not dumps[gone].exists()
-+    assert dumps[kept].exists()
-+    assert not rescues[gone].exists()
-+    assert json.loads(rescues[kept].read_bytes()) == {"content": kept}
- 
--    remove_session_files(tmp_path, ["s1 ", " s1"])
- 
--    assert {path.name for path in tmp_path.iterdir() if path.is_file()} == names
 +@pytest.mark.parametrize("padding", [" {}", "{} "], ids=["leading", "trailing"])
-+@pytest.mark.parametrize("reverse", [False, True])
-+def test_removing_a_padded_id_keeps_the_files_of_the_bare_id(tmp_path, padding, reverse):
-+    bare, padded = SessionId("s1"), SessionId(padding.format("s1"))
++@pytest.mark.parametrize("reverse", [False, True], ids=["delete-bare", "delete-padded"])
++def test_deleting_an_exact_id_keeps_the_other_id_and_ambiguous_legacy_rescue(tmp_path, padding, reverse):
++    bare, padded = SessionId("notes"), SessionId(padding.format("notes"))
 +    gone, kept = (padded, bare) if reverse else (bare, padded)
 +    directory = tmp_path / "sessions"
++    directory.mkdir()
++    legacy = directory / "notes.jsonl"
++    original = b'{"content": "rescued with the old trimming writer"}\n'
++    legacy.write_bytes(original)
++    rescues = {}
 +    with open_persistence(profile_scope(home=tmp_path)) as store:
 +        for sid in (gone, kept):
 +            store.sessions.create(NewSession(session_id=sid, source="cli"))
-+            divert_session_transcript_jsonl(sid, [{"content": sid}], sessions_dir=directory)
++            rescues[sid] = divert_session_transcript_jsonl(sid, [{"content": sid}], sessions_dir=directory)
 +            (directory / f"session_{sid}.json").write_text("{}", encoding="utf-8")
 +            (directory / f"request_dump_{sid}_0.json").write_text("{}", encoding="utf-8")
-+        deleted = store.sessions.delete(gone, media_root=str(tmp_path / "media"))
-+        assert deleted == (gone,)
-+        remove_session_files(directory, deleted)
++        removed = store.sessions.delete(gone, media_root=str(tmp_path / "media"))
++        assert removed == (gone,)
++        session_retention.after_sessions_removed(store, tmp_path, removed, reason="delete", sessions_dir=directory)
 +        assert store.sessions.get(kept) is not None
  
-+    assert {path.name for path in directory.iterdir()} == {
-+        f"{kept}.jsonl", f"session_{kept}.json", f"request_dump_{kept}_0.json",
+-    remove_session_files(tmp_path, ["s1 ", " s1"])
+-
+-    assert {path.name for path in tmp_path.iterdir() if path.is_file()} == names
++    assert legacy.read_bytes() == original
++    assert not rescues[gone].exists()
++    assert json.loads(rescues[kept].read_bytes()) == {"content": kept}
++    assert {path.name for path in directory.iterdir() if path.is_file()} == {
++        legacy.name, f"session_{kept}.json", f"request_dump_{kept}_0.json",
 +    }
-+    assert json.loads((directory / f"{kept}.jsonl").read_bytes()) == {"content": kept}
  
-+
+ 
  def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
-     # A bulk prune of N sessions rescanned the whole transcript directory N times
-     # (one request_dump glob per id); on a large backlog that is N full listings.
-@@ -100,7 +139,8 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
+@@ -98,9 +146,12 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
+     sessions_dir.mkdir()
+     removed = [f"cron_job{i}_20261130_0800" for i in range(40)]
      kept = [f"cron_job{i}_20261130_0900" for i in range(40)]
++    rescues = {}
++    dumps = {}
      for sid in removed + kept:
-         (sessions_dir / f"{sid}.jsonl").write_text("{}\n", encoding="utf-8")
+-        (sessions_dir / f"{sid}.jsonl").write_text("{}\n", encoding="utf-8")
 -        (sessions_dir / f"request_dump_{sid}_20261130_080001_000001.json").write_text("{}", encoding="utf-8")
-+        (sessions_dir / f"request_dump_{sid}_20261130_080001_000001.json").write_text(
-+            json.dumps({"session_id": sid}), encoding="utf-8")
++        rescues[sid] = divert_session_transcript_jsonl(sid, [{}], sessions_dir=sessions_dir)
++        dumps[sid] = sessions_dir / f"request_dump_{sid}_20261130_080001_000001.json"
++        dumps[sid].write_text(json.dumps({"session_id": sid}), encoding="utf-8")
      scans = []
      watching = [True]
  
-@@ -118,3 +158,479 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
+@@ -116,5 +167,486 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
+         watching[0] = False
+ 
      assert len(scans) == 1
-     assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
-         [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])
+-    assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
+-        [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])
++    assert {path for path in sessions_dir.rglob("*") if path.is_file()} == {
++        path for sid in kept for path in (rescues[sid], dumps[sid])
++    }
 +
 +
 +@pytest.mark.parametrize("character", ["a", "é"])
 +def test_retry_acknowledges_impossible_legacy_snapshot(tmp_path, character):
 +    if not hasattr(os, "pathconf") or (name_max := os.pathconf(tmp_path, "PC_NAME_MAX")) < 20:
 +        pytest.skip("directory does not expose a usable NAME_MAX")
-+    sid = SessionId(character * ((name_max - len(".jsonl")) // len(os.fsencode(character))))
++    # The untrimmed historical filename has an exact owner, unlike its bare alias.
++    sid = SessionId(" " + character * ((name_max - len(" .jsonl")) // len(os.fsencode(character))))
 +    transcript = tmp_path / f"{sid}.jsonl"
 +    transcript.write_text("{}\n", encoding="utf-8")
 +    assert len(os.fsencode(f"session_{sid}.json")) > name_max
@@ -1269,8 +1828,7 @@ index 3c08aaece..32d1127fc 100644
 +
 +def test_retry_keeps_receipt_when_name_error_does_not_prove_an_impossible_leaf(tmp_path, monkeypatch):
 +    sid = SessionId("blocked")
-+    blocked = tmp_path / f"{sid}.jsonl"
-+    blocked.write_text("{}\n", encoding="utf-8")
++    blocked = divert_session_transcript_jsonl(sid, [{}], sessions_dir=tmp_path)
 +    unlink = Path.unlink
 +
 +    def unlink_until_path_is_reachable(path, *args, **kwargs):
@@ -1309,11 +1867,9 @@ index 3c08aaece..32d1127fc 100644
 +    profile.mkdir()
 +    scope = profile_scope(home=profile)
 +    directory = (tmp_path if external else profile) / "transcripts"
-+    directory.mkdir()
-+    transcript = directory.resolve() / "stale-cron.jsonl"
-+    transcript.write_text("{}\n", encoding="utf-8")
 +    media_root = str(profile / "media")
 +    sid = SessionId("stale-cron")
++    transcript = divert_session_transcript_jsonl(sid, [{}], sessions_dir=directory.resolve())
 +    write_entry(profile, sid, {"version": 1, "revision": "r", "items": []})
 +    assert read_entry(profile, sid, version=1, revision="r") is not None
 +    unlink = Path.unlink
@@ -1375,35 +1931,44 @@ index 3c08aaece..32d1127fc 100644
 +        assert not retry_prune_cleanup(store, tmp_path)
 +
 +
-+@pytest.mark.parametrize("legacy_writer", ["literal-id", "generated-stem"])
-+def test_prune_preserves_ambiguous_rescue_from_older_writer(tmp_path, legacy_writer):
++@pytest.mark.parametrize("layout", ["literal-id", "generated-stem", "trimmed-bare", "trimmed-padded"])
++@pytest.mark.parametrize("stale_open", [False, True], ids=["prune", "reap"])
++def test_prune_preserves_ambiguous_rescue_from_older_writer(tmp_path, layout, stale_open):
 +    scope = profile_scope(home=tmp_path)
 +    directory = tmp_path / "transcripts"
 +    directory.mkdir()
 +    path_id = "../outside"
 +    literal_id = session_file_stem(path_id)
-+    gone, kept = (path_id, literal_id) if legacy_writer == "literal-id" else (literal_id, path_id)
++    gone, kept, legacy_stem = {
++        "literal-id": (path_id, literal_id, literal_id),
++        "generated-stem": (literal_id, path_id, literal_id),
++        "trimmed-bare": ("notes", " notes", "notes"),
++        "trimmed-padded": (" notes", "notes", "notes"),
++    }[layout]
 +
-+    # Both pre-upgrade layouts wrote bare message records, without recording an owner.
-+    legacy_stem = kept if legacy_writer == "literal-id" else session_file_stem(kept)
++    # Historical writers stored rows without a verified owner. A file may hold
++    # messages from both sessions, so neither should claim or migrate its bytes.
 +    legacy = directory / f"{legacy_stem}.jsonl"
-+    with legacy.open("a", encoding="utf-8") as handle:
-+        handle.write(json.dumps({"role": "user", "content": "from the surviving session"}) + "\n")
-+    original = legacy.read_bytes()
++    original = b'{"content": "first historical turn"}\n{"content": "second historical turn"}\n'
++    legacy.write_bytes(original)
 +    doomed = divert_session_transcript_jsonl(gone, [{"content": "delete"}], sessions_dir=directory)
 +    surviving = divert_session_transcript_jsonl(kept, [{"content": "retain"}], sessions_dir=directory)
 +
 +    now = time.time()
 +    with open_persistence(scope) as store:
-+        assert store.maintenance.import_sessions([
-+            {"id": gone, "source": "cron", "started_at": now - 3 * 86400, "ended_at": None, "messages": []},
-+            {"id": kept, "source": "cli", "started_at": now, "ended_at": None, "messages": []},
-+        ]).ok
++        # The import API trims IDs. Use exact-ID creation to model existing rows.
++        store.sessions.create(NewSession(session_id=SessionId(gone), source="cron"))
++        store.sessions.create(NewSession(session_id=SessionId(kept), source="cli"))
++        started = now - 100 * 86400
++        raw_holder(store)._write_sql(
++            "UPDATE sessions SET started_at = ?, last_activity_at = ?, ended_at = ? WHERE id = ?",
++            (started, started, None if stale_open else now - 99 * 86400, gone),
++        )
 +        outcome = run_auto_prune_and_vacuum(
 +            store, None, store_home=tmp_path, media_root=str(tmp_path / "media"),
 +            retention_days=90, sessions_dir=directory,
 +        )
-+        assert outcome["reaped_open_empty"] == 1
++        assert outcome["reaped_open_empty" if stale_open else "pruned"] == 1
 +        assert store.sessions.get(SessionId(gone)) is None
 +        assert store.sessions.get(SessionId(kept)) is not None
 +        assert legacy.read_bytes() == original
@@ -1419,10 +1984,10 @@ index 3c08aaece..32d1127fc 100644
 +        assert surviving.exists()
 +
 +
-+def test_prune_retries_generated_rescue_after_unlink_failure(tmp_path, monkeypatch):
++@pytest.mark.parametrize("sid", [SessionId("notes"), SessionId("../outside")], ids=["literal", "path-shaped"])
++def test_prune_retries_exact_rescue_after_unlink_failure(tmp_path, monkeypatch, sid):
 +    scope = profile_scope(home=tmp_path)
 +    directory = tmp_path / "transcripts"
-+    sid = SessionId("../outside")
 +    transcript = divert_session_transcript_jsonl(sid, [{"content": "recover"}], sessions_dir=directory)
 +    unlink = Path.unlink
 +
@@ -1458,8 +2023,7 @@ index 3c08aaece..32d1127fc 100644
 +    directory = tmp_path / "transcripts"
 +    directory.mkdir()
 +    sid = SessionId("stale-cron")
-+    transcript = directory / f"{sid}.jsonl"
-+    transcript.write_text("{}\n", encoding="utf-8")
++    transcript = divert_session_transcript_jsonl(sid, [{}], sessions_dir=directory)
 +    archive = tmp_path / "retired.spillover"
 +    archive.write_text("archive", encoding="utf-8")
 +    now = time.time()
@@ -1512,8 +2076,7 @@ index 3c08aaece..32d1127fc 100644
 +    directory = tmp_path / "transcripts"
 +    directory.mkdir()
 +    sid = SessionId("ended")
-+    transcript = directory / f"{sid}.jsonl"
-+    transcript.write_text("{}\n", encoding="utf-8")
++    transcript = divert_session_transcript_jsonl(sid, [{}], sessions_dir=directory)
 +    interrupt = KeyboardInterrupt()
 +    with open_persistence(scope) as store:
 +        now = time.time()
@@ -1545,8 +2108,7 @@ index 3c08aaece..32d1127fc 100644
 +    directory = tmp_path / "transcripts"
 +    directory.mkdir()
 +    sid = SessionId("old-cron")
-+    transcript = directory / f"{sid}.jsonl"
-+    transcript.write_text("{}\n", encoding="utf-8")
++    transcript = divert_session_transcript_jsonl(sid, [{}], sessions_dir=directory)
 +    first, second = KeyboardInterrupt(), KeyboardInterrupt()
 +    with open_persistence(scope) as store:
 +        now = time.time()
@@ -1728,3 +2290,52 @@ index 3c08aaece..32d1127fc 100644
 +    monkeypatch.setattr(media, "_held_file_identities", lambda held, media_root: None)
 +    assert media.release_unheld_media(store, [candidate], on_failure=lambda: calls.append(1)) == 0
 +    assert calls == [1]
+diff --git a/tests/tui_gateway/test_onboarding_fresh_launch.py b/tests/tui_gateway/test_onboarding_fresh_launch.py
+index 08a619e..11cb419 100644
+--- a/tests/tui_gateway/test_onboarding_fresh_launch.py
++++ b/tests/tui_gateway/test_onboarding_fresh_launch.py
+@@ -70,6 +70,8 @@ def _run_flag(root: Path) -> bool:
+ 
+ 
+ def test_a_new_launch_deletes_the_unfinished_chat_and_starts_over_at_the_name_beat(root, client, ended):
++    from session_rescue import divert_session_transcript_jsonl
++
+     first = _start({"fresh_launch": True})
+     old = first["stored_session_id"]
+     db = server._get_db()
+@@ -78,9 +80,7 @@ def test_a_new_launch_deletes_the_unfinished_chat_and_starts_over_at_the_name_be
+     onboarding_record.advance(db, old, Shown("name"), persistence=db)
+     onboarding_record.advance(db, old, Answered("name", {"name": "Sid"}), persistence=db)
+     assert onboarding_record.load(db, old, persistence=db)["beats"]["name"] != PENDING
+-    transcript = root / "sessions" / f"{old}.jsonl"
+-    transcript.parent.mkdir(exist_ok=True)
+-    transcript.write_text("{}\n", encoding="utf-8")
++    transcript = divert_session_transcript_jsonl(old, [{}], sessions_dir=root / "sessions")
+ 
+     again = _start({"fresh_launch": True})
+     new = again["stored_session_id"]
+diff --git a/tests/tui_gateway/test_onboarding_session.py b/tests/tui_gateway/test_onboarding_session.py
+index be63704..aceffec 100644
+--- a/tests/tui_gateway/test_onboarding_session.py
++++ b/tests/tui_gateway/test_onboarding_session.py
+@@ -468,16 +468,17 @@ def test_a_writer_handle_delete_ends_the_run_on_every_copy(root, writer):
+ def test_a_writer_handle_deletes_the_chat_and_its_files_after_the_commit(root, writer, monkeypatch):
+     db = server._get_db()
+     _create(db, "gone")
++    from session_rescue import divert_session_transcript_jsonl
++
+     sessions_dir = root / "sessions"
+-    sessions_dir.mkdir(exist_ok=True)
+-    (sessions_dir / "gone.jsonl").write_text("{}\n", encoding="utf-8")
++    rescue = divert_session_transcript_jsonl("gone", [{}], sessions_dir=sessions_dir)
+     removed = []
+     monkeypatch.setattr("session_retention.emit_session_deleted",
+                         lambda home, ids, **kw: removed.append((list(ids), kw["reason"], kw["primary"])))
+ 
+     assert server._delete_unfinished_chat(db, "gone", sessions_dir=sessions_dir, media_root=str(root / "media"),
+                                           persistence=writer) is True
+-    assert db.sessions.get("gone") is None and not (sessions_dir / "gone.jsonl").exists()
++    assert db.sessions.get("gone") is None and not rescue.exists()
+     assert removed == [(["gone"], "delete", "gone")]
+     assert server._delete_unfinished_chat(db, "gone", sessions_dir=sessions_dir, media_root=str(root / "media"),
+                                           persistence=writer) is False

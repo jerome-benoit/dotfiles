@@ -1,4 +1,4 @@
-# base: NousResearch/hermes-agent 1d9b2d23e73d62144fd0242435a1d01eabaa5c7e
+# base: NousResearch/hermes-agent 882443639a2fe75fae28b8794b49f4c6c23ba086
 # prerequisites: none
 # intent: preserve keep-alive admission, credential attribution and cache timing across retries; bound video replay and retire oversized clips.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/165389 proposes the admission fix and captures the request identity before sending. Full 401 attribution, cache timing and video replay remain outside that proposal. https://github.com/NousResearch/hermes-agent/pull/178495 serializes .env adoption in the pin; the carried path narrows that lock to eligible routes and preserves the keep-alive checks on both sends.

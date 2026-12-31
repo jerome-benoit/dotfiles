@@ -74,8 +74,6 @@ let
           # Workaround: Preserve whole conversations and retained attachments,
           # and retry incomplete prune cleanup.
           ../../../patches/hermes-agent-prune-consistency.patch
-          # Workaround: TinyASR can ignore an explicit script or dialect in a regional tag.
-          ../../../patches/hermes-agent-tinyasr-language-tags.patch
         ]
         ++ lib.optionals miseEnabled [
           # Workaround: local login profiles can put their tools ahead of inherited shims.

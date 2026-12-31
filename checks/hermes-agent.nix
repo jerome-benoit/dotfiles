@@ -433,12 +433,24 @@ pkgs.runCommand "check-hermes-agent"
             "test_a_rescued_transcript_appends_under_the_callers_directory",
             "test_a_rescued_transcript_of_a_path_shaped_id_stays_in_the_directory",
         ],
+        "agent/test_flush_diverts_on_corrupt_state_db.py": [
+            "test_flush_diverts_batch_to_jsonl_when_handle_is_quarantined",
+        ],
+        "gateway/test_session_db_replaced_fallback.py": [
+            "test_replaced_state_db_diverts_pending_without_fts_rebuild",
+        ],
+        "gateway/test_session_db_corrupt_fallback.py": [
+            "test_corrupt_state_db_diverts_pending_without_fts_rebuild",
+        ],
+        "hermes_cli/test_profile_export_credentials.py": [
+            "TestExportSecretScrub::test_export_redacts_a_large_rescued_transcript_without_touching_the_source",
+        ],
         "test_session_retention.py": [
             "test_removal_finds_the_request_dump_of_an_id_with_other_characters",
             "test_removing_a_session_keeps_the_files_of_one_with_a_similar_id",
-            "test_removing_a_padded_id_keeps_the_files_of_the_bare_id",
+            "test_deleting_an_exact_id_keeps_the_other_id_and_ambiguous_legacy_rescue",
             "test_prune_preserves_ambiguous_rescue_from_older_writer",
-            "test_prune_retries_generated_rescue_after_unlink_failure",
+            "test_prune_retries_exact_rescue_after_unlink_failure",
             "test_removing_many_sessions_lists_the_transcript_directory_once",
             "test_retry_acknowledges_impossible_legacy_snapshot",
             "test_retry_keeps_receipt_when_name_error_does_not_prove_an_impossible_leaf",
@@ -528,11 +540,23 @@ pkgs.runCommand "check-hermes-agent"
             "contracts/_scopes.py",
             "contracts/_reference/housekeeping/maintenance.py",
             "contracts/housekeeping/test_session_retention.py",
-            "hermes_cli/test_auth_nous_provider.py",
+            "contracts/test_seam_verbs.py",
             "fixtures/__init__.py",
+            "fixtures/storage_holder.py",
             "fixtures/storage_read.py",
             "fixtures/storage_seed.py",
             "gateway/fixtures/storage_handles.py",
+            "gateway/test_housekeeping_profile_scope.py",
+            "gateway/test_multiplex_session_db_profile_scope.py",
+            "hermes_cli/test_auth_nous_provider.py",
+            "hermes_cli/test_empty_session_hygiene.py",
+            "hermes_cli/test_web_server.py",
+            "persistence_sqlite/conversation_store/test_session_delete.py",
+            "persistence_sqlite/housekeeping/test_auto_prune_and_vacuum.py",
+            "persistence_sqlite/housekeeping/test_delete_compression_chain.py",
+            "test_hermes_state_standin.py",
+            "tui_gateway/test_onboarding_fresh_launch.py",
+            "tui_gateway/test_onboarding_session.py",
         )
 
         def copy_source(relative):
