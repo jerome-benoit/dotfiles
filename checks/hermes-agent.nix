@@ -432,6 +432,7 @@ pkgs.runCommand "check-hermes-agent"
         "neutral/test_neutral_helpers.py": [
             "test_a_rescued_transcript_appends_under_the_callers_directory",
             "test_a_rescued_transcript_of_a_path_shaped_id_stays_in_the_directory",
+            "test_an_existing_rescue_without_identity_is_not_attributed_retroactively",
         ],
         "agent/test_flush_diverts_on_corrupt_state_db.py": [
             "test_flush_diverts_batch_to_jsonl_when_handle_is_quarantined",
@@ -444,6 +445,12 @@ pkgs.runCommand "check-hermes-agent"
         ],
         "hermes_cli/test_profile_export_credentials.py": [
             "TestExportSecretScrub::test_export_redacts_a_large_rescued_transcript_without_touching_the_source",
+        ],
+        "hermes_cli/test_library_items_cache.py": [
+            "test_a_library_put_across_prune_cannot_leave_a_retired_entry",
+        ],
+        "hermes_cli/test_web_server.py": [
+            "test_prune_http_keeps_manual_status_and_cleanup_never_reselects",
         ],
         "test_session_retention.py": [
             "test_removal_finds_the_request_dump_of_an_id_with_other_characters",
@@ -461,6 +468,7 @@ pkgs.runCommand "check-hermes-agent"
             "test_prune_hook_can_read_transcript_before_concurrent_replay",
             "test_partial_prune_keeps_original_interrupt_when_notification_fails",
             "test_second_interrupt_during_prune_cleanup_retains_committed_ids",
+            "test_prune_distinguishes_selection_contention_from_cleanup",
             "test_expired_prune_fence_survives_until_its_receipt_is_acknowledged",
             "test_prune_retries_linked_spillover_from_its_original",
             "test_retired_video_candidate_survives_failed_encode_unlink",
@@ -551,7 +559,7 @@ pkgs.runCommand "check-hermes-agent"
             "gateway/test_multiplex_session_db_profile_scope.py",
             "hermes_cli/test_auth_nous_provider.py",
             "hermes_cli/test_empty_session_hygiene.py",
-            "hermes_cli/test_web_server.py",
+            "hermes_cli/serve_handler_ledger.json",
             "persistence_sqlite/conversation_store/test_session_delete.py",
             "persistence_sqlite/housekeeping/test_auto_prune_and_vacuum.py",
             "persistence_sqlite/housekeeping/test_delete_compression_chain.py",

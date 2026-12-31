@@ -2,11 +2,11 @@
 # prerequisites: hermes-agent-prune-consistency.patch (Python service)
 # intent: publish the generated TypeScript and OpenRPC contract for the carried prune fix.
 # removal: remove with the local prune RPC changes.
-diff --git a/apps/shared/src/gateway-contract.generated.ts b/apps/shared/src/gateway-contract.generated.ts
-index a20b3de..f4b107d 100644
---- a/apps/shared/src/gateway-contract.generated.ts
-+++ b/apps/shared/src/gateway-contract.generated.ts
-@@ -5453,18 +5453,20 @@ export interface SessionMutateResult {
+diff --git c/apps/shared/src/gateway-contract.generated.ts w/apps/shared/src/gateway-contract.generated.ts
+index a20b3de8..0dffb376 100644
+--- c/apps/shared/src/gateway-contract.generated.ts
++++ w/apps/shared/src/gateway-contract.generated.ts
+@@ -5453,18 +5453,22 @@ export interface SessionMutateResult {
    revision?: number | null
    [key: string]: unknown
  }
@@ -25,10 +25,12 @@ index a20b3de..f4b107d 100644
    skipped?: number | null
    skipped_ids?: string[] | null
 +  incomplete?: boolean | null
++  manual_cleanup_only?: boolean | null
++  selection_interrupted?: boolean | null
  }
  /** Newest first, unique, at most 1000: the owner's typed prompts from every surface. */
  export interface PromptHistoryListResult {
-@@ -8299,7 +8301,7 @@ export interface CanonicalRpcMethods {
+@@ -8299,7 +8303,7 @@ export interface CanonicalRpcMethods {
    'session.list': { params: CanonicalListParams; result: CanonicalListResult }
    /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
    'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
@@ -37,10 +39,10 @@ index a20b3de..f4b107d 100644
    'session.prune': { params: SessionPruneParams; result: SessionPruneResult }
    'session.redirect': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
    'session.resume': { params: CanonicalResumeParams; result: CanonicalSnapshot }
-diff --git a/apps/shared/src/gateway-contract.openrpc.json b/apps/shared/src/gateway-contract.openrpc.json
-index 362b491..592f378 100644
---- a/apps/shared/src/gateway-contract.openrpc.json
-+++ b/apps/shared/src/gateway-contract.openrpc.json
+diff --git c/apps/shared/src/gateway-contract.openrpc.json w/apps/shared/src/gateway-contract.openrpc.json
+index 362b4917..ae3fdd2c 100644
+--- c/apps/shared/src/gateway-contract.openrpc.json
++++ w/apps/shared/src/gateway-contract.openrpc.json
 @@ -46679,7 +46679,7 @@
        },
        "SessionPruneParams": {
@@ -69,7 +71,7 @@ index 362b491..592f378 100644
            }
          },
          "title": "SessionPruneParams",
-@@ -46782,6 +46794,18 @@
+@@ -46782,6 +46794,42 @@
              ],
              "default": null,
              "title": "Skipped Ids"
@@ -85,10 +87,34 @@ index 362b491..592f378 100644
 +            ],
 +            "default": null,
 +            "title": "Incomplete"
++          },
++          "manual_cleanup_only": {
++            "anyOf": [
++              {
++                "type": "boolean"
++              },
++              {
++                "type": "null"
++              }
++            ],
++            "default": null,
++            "title": "Manual Cleanup Only"
++          },
++          "selection_interrupted": {
++            "anyOf": [
++              {
++                "type": "boolean"
++              },
++              {
++                "type": "null"
++              }
++            ],
++            "default": null,
++            "title": "Selection Interrupted"
            }
          },
          "required": [
-@@ -59454,7 +59478,7 @@
+@@ -59454,7 +59502,7 @@
      },
      {
        "name": "session.prune",

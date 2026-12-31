@@ -1,56 +1,313 @@
 # base: NousResearch/hermes-agent 882443639a2fe75fae28b8794b49f4c6c23ba086
 # prerequisites: hermes-agent-prune-consistency.patch (Python service)
-# intent: report partial pruning and keep the dashboard dialog open for retry.
+# intent: distinguish interrupted selection, cleanup retry, and manual artifact review.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/167936 proposes reporting incomplete pruning.
 # issues: https://github.com/NousResearch/hermes-agent/issues/167631
-# removal: remove when the dashboard reports incomplete pruning without closing the retry dialog.
-diff --git a/web/src/lib/api.ts b/web/src/lib/api.ts
-index 9051ce7..d903270 100644
---- a/web/src/lib/api.ts
-+++ b/web/src/lib/api.ts
-@@ -504,7 +504,7 @@ export const api = {
+# removal: remove when the dashboard reports the prune outcome and retries cleanup without selecting new sessions.
+diff --git c/web/src/lib/api.ts w/web/src/lib/api.ts
+index 9051ce7a..051c16a6 100644
+--- c/web/src/lib/api.ts
++++ w/web/src/lib/api.ts
+@@ -5,6 +5,7 @@ import {
+ } from "@hermes/shared";
+ import type { MemoryProviderInfo } from "./memory-provider-setup";
+ import { createDashboardSessionMutations } from "./session-mutations";
++import type { SessionPruneResult } from "./session-prune";
+ import { createConditionalGet, HTTP_NOT_MODIFIED } from "./api-conditional";
+ import {
+   appendProfileParam,
+@@ -504,7 +505,7 @@ export const api = {
      source?: string,
      profile = getManagementProfile(),
    ) =>
 -    fetchJSON<{ ok: boolean; removed: number; skipped_open: number }>(
-+    fetchJSON<{ ok: boolean; removed: number; skipped_open: number; incomplete?: boolean }>(
++    fetchJSON<SessionPruneResult>(
        "/api/sessions/prune",
        {
          method: "POST",
-diff --git a/web/src/lib/session-prune.ts b/web/src/lib/session-prune.ts
-index 5d45139..62ccbcb 100644
---- a/web/src/lib/session-prune.ts
-+++ b/web/src/lib/session-prune.ts
-@@ -1,11 +1,14 @@
- interface SessionPruneResult {
+@@ -516,6 +517,11 @@ export const api = {
+         }),
+       },
+     ),
++  retryPruneCleanup: (profile = getManagementProfile()) =>
++    fetchJSON<SessionPruneResult>(
++      appendProfileParam("/api/sessions/prune/cleanup", profile),
++      { method: "POST" },
++    ),
+   listFiles: (path?: string) => {
+     const query = path ? `?path=${encodeURIComponent(path)}` : "";
+     return fetchJSON<ManagedFilesResponse>(`/api/files${query}`);
+diff --git c/web/src/lib/session-prune.ts w/web/src/lib/session-prune.ts
+index 5d45139c..d4438e52 100644
+--- c/web/src/lib/session-prune.ts
++++ w/web/src/lib/session-prune.ts
+@@ -1,11 +1,27 @@
+-interface SessionPruneResult {
++export interface SessionPruneResult {
++  ok: boolean
    removed: number
    skipped_open: number
 +  incomplete?: boolean
++  manual_cleanup_only?: boolean
++  selection_interrupted?: boolean
  }
  
- export function formatSessionPruneResult(result: SessionPruneResult): string {
-   const removed = `Pruned ${result.removed} session${result.removed === 1 ? '' : 's'}`
+-export function formatSessionPruneResult(result: SessionPruneResult): string {
+-  const removed = `Pruned ${result.removed} session${result.removed === 1 ? '' : 's'}`
 -  if (!result.skipped_open) return removed
 -
 -  return `${removed}. Skipped ${result.skipped_open} open session${result.skipped_open === 1 ? '' : 's'}; prune only removes ended sessions.`
++export function formatSessionPruneResult(result: SessionPruneResult, cleanupOnly = false): string {
++  const summary = cleanupOnly
++    ? 'No sessions were selected.'
++    : `Pruned ${result.removed} session${result.removed === 1 ? '' : 's'}.`
 +  const skipped = result.skipped_open
-+    ? `. Skipped ${result.skipped_open} open session${result.skipped_open === 1 ? '' : 's'}; prune only removes ended sessions.`
++    ? ` Skipped ${result.skipped_open} open session${result.skipped_open === 1 ? '' : 's'}; prune only removes ended sessions.`
 +    : ''
-+  const retry = result.incomplete ? `${skipped ? '' : '.'} Prune incomplete; retry to finish.` : ''
-+  return removed + skipped + retry
++  if (result.selection_interrupted) {
++    return `${summary}${skipped} Prune incomplete: selection was interrupted. Resume pruning to run the same selection again.`
++  }
++  if (result.manual_cleanup_only) {
++    return `${summary}${skipped} Prune incomplete: manual cleanup required. In this profile's sessions directory, review legacy transcripts and request dumps with unverified ownership. Only move or remove files whose ownership you can verify.`
++  }
++  if (result.incomplete) {
++    return `${summary}${skipped} Prune incomplete: retry cleanup without selecting more sessions.`
++  }
++  return cleanupOnly ? 'Prune cleanup finished. No sessions were selected.' : summary + skipped
  }
-diff --git a/web/src/pages/SessionsPage.tsx b/web/src/pages/SessionsPage.tsx
-index df6d293..3d22692 100644
---- a/web/src/pages/SessionsPage.tsx
-+++ b/web/src/pages/SessionsPage.tsx
-@@ -1460,8 +1460,8 @@ export default function SessionsPage() {
+diff --git c/web/src/pages/SessionsPage.test.tsx w/web/src/pages/SessionsPage.test.tsx
+index ba95c66a..01c57b28 100644
+--- c/web/src/pages/SessionsPage.test.tsx
++++ w/web/src/pages/SessionsPage.test.tsx
+@@ -25,6 +25,7 @@ const apiMocks = vi.hoisted(() => ({
+   exportSessionUrl: vi.fn(),
+   renameSession: vi.fn(),
+   pruneSessions: vi.fn(),
++  retryPruneCleanup: vi.fn(),
+   deleteSession: vi.fn(),
+   deleteEmptySessions: vi.fn(),
+   bulkDeleteSessions: vi.fn(),
+@@ -193,6 +194,53 @@ describe("SessionsPage per-row profile routing (#99387)", () => {
+   });
+ });
+ 
++describe("SessionsPage prune recovery", () => {
++  const pruneButton = (label: string, scope: ParentNode = document) =>
++    Array.from(scope.querySelectorAll("button")).find((b) => b.textContent?.trim() === label) ?? null;
++
++  it.each([
++    { mode: "manual", flags: { manual_cleanup_only: true }, action: "Close", detail: "unverified ownership" },
++    { mode: "cleanup", flags: {}, action: "Retry cleanup", detail: "without selecting more sessions" },
++    { mode: "selection", flags: { selection_interrupted: true }, action: "Resume pruning", detail: "selection was interrupted" },
++  ])("separates $mode after incomplete prune", async ({ mode, flags, action, detail }) => {
++    apiMocks.pruneSessions
++      .mockResolvedValueOnce({ ok: true, removed: 1, skipped_open: 0, incomplete: true, ...flags })
++      .mockResolvedValueOnce({ ok: true, removed: 2, skipped_open: 0 });
++    apiMocks.retryPruneCleanup.mockResolvedValueOnce({ ok: true, removed: 0, skipped_open: 0 });
++    await renderSessionsPage([
++      { id: "kept", source: "cli", model: null, title: "Kept", started_at: 1, ended_at: null,
++        last_active: 1, is_active: false, message_count: 2, tool_call_count: 0, input_tokens: 1, output_tokens: 1, preview: "hi" },
++    ]);
++
++    await act(async () => click(pruneButton("Prune old sessions")));
++    const dialog = () => document.querySelector('[role="dialog"]')!;
++    await act(async () => click(pruneButton("Prune", dialog())));
++
++    expect(dialog().textContent).toContain("Prune incomplete");
++    expect(dialog().textContent).toContain(detail);
++    expect(dialog().querySelector("input")).toBeNull();
++    expect(pruneButton("Prune", dialog())).toBeNull();
++    if (mode === "manual") {
++      expect(pruneButton("Retry cleanup", dialog())).toBeNull();
++      expect(pruneButton("Resume pruning", dialog())).toBeNull();
++    }
++    await act(async () => click(pruneButton(action, dialog())));
++
++    if (mode === "selection") {
++      expect(apiMocks.pruneSessions.mock.calls).toEqual([[90, undefined, ""], [90, undefined, ""]]);
++    } else {
++      expect(apiMocks.pruneSessions).toHaveBeenCalledTimes(1);
++    }
++    if (mode === "cleanup") {
++      expect(apiMocks.retryPruneCleanup.mock.calls).toEqual([[""]]);
++      expect(document.body.textContent).toContain("Prune cleanup finished. No sessions were selected.");
++    } else {
++      expect(apiMocks.retryPruneCleanup).not.toHaveBeenCalled();
++    }
++    expect(dialog()).toBeNull();
++  });
++});
++
+ describe("structured reasoning rendering (#59957)", () => {
+   const reasoningSession = () => {
+     apiMocks.getSessionMessages.mockResolvedValue({
+diff --git c/web/src/pages/SessionsPage.tsx w/web/src/pages/SessionsPage.tsx
+index df6d2930..a94edc0f 100644
+--- c/web/src/pages/SessionsPage.tsx
++++ w/web/src/pages/SessionsPage.tsx
+@@ -29,8 +29,8 @@ import {
+   Check,
+   Archive,
+ } from "lucide-react";
+-import { api } from "@/lib/api";
+-import { formatSessionPruneResult } from "@/lib/session-prune";
++import { api, getManagementProfile } from "@/lib/api";
++import { formatSessionPruneResult, type SessionPruneResult } from "@/lib/session-prune";
+ import { shouldRefreshSessions } from "@/lib/session-refresh";
+ import {
+   importSummary,
+@@ -793,6 +793,11 @@ export default function SessionsPage() {
+   const [pruneOpen, setPruneOpen] = useState(false);
+   const [pruneDays, setPruneDays] = useState("90");
+   const [pruning, setPruning] = useState(false);
++  const [pendingPrune, setPendingPrune] = useState<{
++    profile: string;
++    result: SessionPruneResult;
++    cleanupOnly: boolean;
++  } | null>(null);
+   const [importingSessions, setImportingSessions] = useState(false);
+   const { toast, showToast } = useToast();
+   const { t } = useI18n();
+@@ -1451,26 +1456,39 @@ export default function SessionsPage() {
+     [rowProfile, showToast],
+   );
+ 
++  const manualPruneCleanup = pendingPrune?.result.manual_cleanup_only;
++  const changePruneOpen = (open: boolean) => {
++    if (pruning) return;
++    if (!open) setPendingPrune(null);
++    setPruneOpen(open);
++  };
++
+   const handlePrune = useCallback(async () => {
++    if (manualPruneCleanup) return;
++    const cleanupOnly = pendingPrune !== null && !pendingPrune.result.selection_interrupted;
++    const profile = pendingPrune?.profile ?? getManagementProfile();
+     const days = parseInt(pruneDays, 10);
+-    if (!Number.isFinite(days) || days < 0) {
++    if (!cleanupOnly && (!Number.isFinite(days) || days < 0)) {
+       showToast("Enter a valid number of days", "error");
+       return;
+     }
      setPruning(true);
      try {
-       const resp = await api.pruneSessions(days);
+-      const resp = await api.pruneSessions(days);
 -      showToast(formatSessionPruneResult(resp), "success");
 -      setPruneOpen(false);
-+      showToast(formatSessionPruneResult(resp), resp.incomplete ? "error" : "success");
-+      if (!resp.incomplete) setPruneOpen(false);
++      const result = cleanupOnly
++        ? await api.retryPruneCleanup(profile)
++        : await api.pruneSessions(days, undefined, profile);
++      showToast(formatSessionPruneResult(result, cleanupOnly), result.incomplete ? "error" : "success");
++      setPendingPrune(result.incomplete ? { profile, result, cleanupOnly } : null);
++      if (!result.incomplete) setPruneOpen(false);
        loadSessions(0);
        setPage(0);
        loadStats();
+     } catch {
+-      showToast("Failed to prune sessions", "error");
++      showToast(cleanupOnly ? "Failed to retry prune cleanup" : "Failed to prune sessions", "error");
+     } finally {
+       setPruning(false);
+     }
+-  }, [pruneDays, showToast, loadSessions, loadStats]);
++  }, [pruneDays, manualPruneCleanup, pendingPrune, showToast, loadSessions, loadStats]);
+ 
+   const pendingSession = sessionDelete.pendingId
+     ? sessions.find((s) => s.id === sessionDelete.pendingId)
+@@ -1583,56 +1601,58 @@ export default function SessionsPage() {
+         loading={deletingSelected}
+       />
+ 
+-      <Dialog
+-        open={pruneOpen}
+-        onOpenChange={(open) => {
+-          if (!pruning) setPruneOpen(open);
+-        }}
+-      >
++      <Dialog open={pruneOpen} onOpenChange={changePruneOpen}>
+         <DialogContent className="max-w-sm">
+           <DialogHeader>
+             <DialogTitle>Prune old sessions</DialogTitle>
+             <DialogDescription>
+-              Permanently remove archived sessions whose last activity is older
+-              than the given number of days. Active sessions are never pruned.
++              {pendingPrune
++                ? formatSessionPruneResult(pendingPrune.result, pendingPrune.cleanupOnly)
++                : "Permanently remove archived sessions whose last activity is older than the given number of days. Active sessions are never pruned."}
+             </DialogDescription>
+           </DialogHeader>
+-          <div className="flex flex-col gap-1.5">
+-            <label
+-              htmlFor="prune-days"
+-              className="text-xs font-medium text-muted-foreground"
+-            >
+-              Older than (days)
+-            </label>
+-            <Input
+-              id="prune-days"
+-              type="number"
+-              min={0}
+-              value={pruneDays}
+-              onChange={(e) => setPruneDays(e.target.value)}
+-              onKeyDown={(e) => {
+-                if (e.key === "Enter") void handlePrune();
+-              }}
+-              disabled={pruning}
+-            />
+-          </div>
++          {!pendingPrune && (
++            <div className="flex flex-col gap-1.5">
++              <label
++                htmlFor="prune-days"
++                className="text-xs font-medium text-muted-foreground"
++              >
++                Older than (days)
++              </label>
++              <Input
++                id="prune-days"
++                type="number"
++                min={0}
++                value={pruneDays}
++                onChange={(e) => setPruneDays(e.target.value)}
++                onKeyDown={(e) => {
++                  if (e.key === "Enter") void handlePrune();
++                }}
++                disabled={pruning}
++              />
++            </div>
++          )}
+           <DialogFooter>
+             <Button
+               outlined
+-              onClick={() => setPruneOpen(false)}
++              onClick={() => changePruneOpen(false)}
+               disabled={pruning}
+             >
+-              {t.common.cancel}
+-            </Button>
+-            <Button
+-              destructive
+-              onClick={() => void handlePrune()}
+-              disabled={pruning}
+-              className="gap-1.5"
+-            >
+-              {pruning && <Spinner className="text-sm" />}
+-              Prune
++              {manualPruneCleanup ? t.common.close : t.common.cancel}
+             </Button>
++            {!manualPruneCleanup && (
++              <Button
++                destructive={!pendingPrune || pendingPrune.result.selection_interrupted}
++                onClick={() => void handlePrune()}
++                disabled={pruning}
++                className="gap-1.5"
++              >
++                {pruning && <Spinner className="text-sm" />}
++                {pendingPrune
++                  ? pendingPrune.result.selection_interrupted ? "Resume pruning" : "Retry cleanup"
++                  : "Prune"}
++              </Button>
++            )}
+           </DialogFooter>
+         </DialogContent>
+       </Dialog>
