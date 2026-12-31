@@ -1,3 +1,10 @@
+# base: agent-of-empires/agent-of-empires 5d5a36cbfd13a266eb7b26954a3db2cdba5c3a9d
+# prerequisites: apply agent-of-empires-nix-plugin-catalog.patch first.
+# intent: order session alerts and lifecycle clears at their source, qualify live native wakes by receipt time independently of transcript delivery, and retry failed sequence reservations. Recheck queued wakes before Web Push or Expo sends and serialize Expo submissions per recipient and tag.
+# compatibility: the private protocol version rejects stock v9 peers before attach. On first upgrade after clock rollback, without a saved sequence ceiling, a browser service worker may reject alerts older than a retained legacy timestamp.
+# upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7970#pullrequestreview-6501485443 reports the ordering defect. https://github.com/agent-of-empires/agent-of-empires/pull/8114 tracks original recipients in the pin, but sequencing still uses wall time.
+# removal: remove when the pinned daemon orders status, wake and sandbox-login alerts against lifecycle clears, qualifies live wakes by receipt time even with transcript lag, suppresses cleared wakes before both transports, orders Expo submissions, and retries sequence reservations without reordering alerts across restarts.
+# wake delivery: pending sends are in memory; journal replay does not resume a wake push.
 diff --git a/src/acp/acp_client/control.rs b/src/acp/acp_client/control.rs
 index f0c67a93d3ee284dec8e5d40f605699d56b60143..a0f11094fa6c2e1172de0c2324626414f17325fe 100644
 --- a/src/acp/acp_client/control.rs
