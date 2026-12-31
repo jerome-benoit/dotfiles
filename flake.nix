@@ -181,10 +181,46 @@
           ) input.packages;
         };
 
+      opencodeInput =
+        let
+          input = withUnzipPkgs inputs.opencode;
+          # Workaround: this pin retains hashes from before its dependency changes.
+          # Remove when the selected source's hash table matches its frozen Bun install.
+          nodeModulesHashes =
+            nixpkgs.lib.optionalAttrs ((input.rev or null) == "50c886a41f9b559290ed779ad8bf5e076d32f646")
+              {
+                x86_64-linux = "sha256-QIPmiZAkWNkSEDJFVuOkNVRmThgvSB9qfJ4cypdreeM=";
+                aarch64-darwin = "sha256-O5bB0tIFW2TCnCK7Knvsd1YjIK0cnRYMby4ozCRy+jA=";
+                aarch64-linux = "sha256-fZU6Q1cMgriVEdEPRuVlGCHOeOBZDh7sU1tNKhQ1ZU8=";
+              };
+        in
+        input
+        // {
+          packages = nixpkgs.lib.mapAttrs (
+            arch: packages:
+            if nodeModulesHashes ? ${arch} then
+              let
+                cli = packages.default.override {
+                  node_modules = packages.default.node_modules.override { hash = nodeModulesHashes.${arch}; };
+                };
+                desktop = packages.desktop.override { opencode = cli; };
+              in
+              packages
+              // {
+                default = cli;
+                opencode = cli;
+                inherit desktop;
+                opencode-desktop = desktop;
+              }
+            else
+              packages
+          ) input.packages;
+        };
+
       packageInputs = inputs // {
         agent-of-empires = withUnzipPkgs inputs.agent-of-empires;
         hermes-agent = withUnzipPkgs inputs.hermes-agent;
-        opencode = withUnzipPkgs inputs.opencode;
+        opencode = opencodeInput;
         openspec = withPackageOverlay inputs.openspec "openspec";
         pi = withPackageOverlay inputs.pi "pi";
         qmd = withUnzipPkgs inputs.qmd;

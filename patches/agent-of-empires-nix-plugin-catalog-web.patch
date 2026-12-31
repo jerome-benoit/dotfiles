@@ -1,12 +1,12 @@
-# base: agent-of-empires/agent-of-empires a7c5ca3ce4c121f32943f971ceb054f7495f8263
+# base: agent-of-empires/agent-of-empires 5d5a36cbfd13a266eb7b26954a3db2cdba5c3a9d
 # prerequisites: no prior web patches; the daemon needs agent-of-empires-nix-plugin-catalog.patch and agent-of-empires-plugin-update-identity.patch.
 # intent: show Nix-managed plugin ownership and capability approval in the dashboard, and keep Marketplace discovery independent of the installed list.
 # removal: retire the catalog UI when the pinned dashboard shows package ownership and capability approval, protects package-managed installs from update or removal, and keeps Marketplace discovery independent of the installed list. Retire the update identity hunks with agent-of-empires-plugin-update-identity.patch.
 diff --git a/src/components/SettingsView.tsx b/src/components/SettingsView.tsx
-index 5c29f8c2f585b9c11e943c5d8ab40919692ba27b..441c48d24a278d8569e1595bd431c4a12e5677f5 100644
+index e138d7196b4c23aefe93257f5585e128e470bc82..cd3543817338cdc9e30e2595f607fd83485aa3c7 100644
 --- a/src/components/SettingsView.tsx
 +++ b/src/components/SettingsView.tsx
-@@ -362,7 +362,8 @@ export function SettingsView({
+@@ -363,7 +363,8 @@ export function SettingsView({
    }
    const wideViewport = useIsWideViewport();
    // Under the phone's section list a wide screen still shows the last page.
@@ -16,7 +16,7 @@ index 5c29f8c2f585b9c11e943c5d8ab40919692ba27b..441c48d24a278d8569e1595bd431c4a1
    const plugins = pluginList.data?.plugins;
    const pluginId = activeTab === "plugins" ? routePlugin : null;
    const openPlugin = pluginId === null ? undefined : plugins?.find((p) => p.id === pluginId);
-@@ -950,6 +951,8 @@ export function SettingsView({
+@@ -951,6 +952,8 @@ export function SettingsView({
          return (
            <PluginsSettings
              list={pluginList}
@@ -26,7 +26,7 @@ index 5c29f8c2f585b9c11e943c5d8ab40919692ba27b..441c48d24a278d8569e1595bd431c4a1
              initialMarketplaceFilter={
                new URLSearchParams(window.location.search).get("marketplace") === "suggestions"
 diff --git a/src/components/settings/PluginBadges.tsx b/src/components/settings/PluginBadges.tsx
-index f789085be794705454641d689375246644c1a215..d72d432875d3cda307071ace1a530b9d0a8bcfdd 100644
+index 0197f381a9cade40e1a052ddc00f62c1ec5c14c2..15322dba4099138ff852a1cb4050ce657f5cddc7 100644
 --- a/src/components/settings/PluginBadges.tsx
 +++ b/src/components/settings/PluginBadges.tsx
 @@ -2,7 +2,7 @@ import type { PluginUpdateStatus, PluginView } from "../../lib/api";
@@ -35,7 +35,7 @@ index f789085be794705454641d689375246644c1a215..d72d432875d3cda307071ace1a530b9d
  export const PILL = "rounded px-1.5 py-0.5 font-mono text-[11px] md:text-meta leading-4";
 -const ACCENT = `${PILL} bg-accent-500/20 text-accent-500`;
 +export const ACCENT_PILL = `${PILL} bg-accent-500/20 text-accent-500`;
- export const WARNING_PILL = `${PILL} bg-status-warning/20 text-status-warning`;
+ export const WARNING_PILL = `${PILL} bg-[color-mix(in_srgb,var(--color-status-warning)_15%,var(--color-surface-900))] text-status-warning-text`;
  
  /** A plugin's version, who vouches for it, and what waits on the user. */
 @@ -11,18 +11,19 @@ export function PluginBadges({ plugin, update }: { plugin: PluginView; update: P
@@ -62,7 +62,7 @@ index f789085be794705454641d689375246644c1a215..d72d432875d3cda307071ace1a530b9d
          </span>
        )}
 diff --git a/src/components/settings/PluginDetailModal.tsx b/src/components/settings/PluginDetailModal.tsx
-index ea0f889e8402e3a3a4cdd83c31d31d70691079ac..96c75f79e8c3ec355cbc56c052a228d375fd6081 100644
+index 1afff28b6e7d47b55a17f96406043bc1713378c6..de81f20164cdfe7a07c5e963a5d0f45b9b151b7a 100644
 --- a/src/components/settings/PluginDetailModal.tsx
 +++ b/src/components/settings/PluginDetailModal.tsx
 @@ -22,11 +22,12 @@ interface Props {
@@ -268,10 +268,10 @@ index beef3997037fdf097b42c0a360a2e85eb54c2eda..7de0e3d0107828aaf3dcf3446c358a3a
                  </div>
                );
 diff --git a/src/components/settings/PluginModal.tsx b/src/components/settings/PluginModal.tsx
-index 5b09e38ddaba00f15196fe7251d7edd5c3325c7c..faf8b9f3ddec17f40a1d62ca50c558b74823980c 100644
+index e5d822880a958d0fdb197b7acf466796e96b3b6a..acbef8540feb38e764445e0773c645dba4ae3469 100644
 --- a/src/components/settings/PluginModal.tsx
 +++ b/src/components/settings/PluginModal.tsx
-@@ -157,6 +157,8 @@ function Commands({ label, commands, testId }: { label: string; commands: string
+@@ -163,6 +163,8 @@ function Commands({ label, commands, testId }: { label: string; commands: string
  /** The footer's cancel/confirm pair; both disable while `busy`. */
  export function ModalActions(p: {
    busy: boolean;
@@ -280,7 +280,7 @@ index 5b09e38ddaba00f15196fe7251d7edd5c3325c7c..faf8b9f3ddec17f40a1d62ca50c558b7
    cancelLabel: string;
    cancelTestId: string;
    onCancel: () => void;
-@@ -166,8 +168,13 @@ export function ModalActions(p: {
+@@ -172,8 +174,13 @@ export function ModalActions(p: {
  }) {
    return (
      <>
@@ -592,7 +592,7 @@ index 3d937bef053339cca2dce2a79a6d8791c13f20b8..0076a42b011d84e89a91ad7fc3597788
            />
            {/* A row with nothing in its menu keeps the ⋯ slot, so the switches stay in line. */}
 diff --git a/src/components/settings/PluginUpdateConsentModal.tsx b/src/components/settings/PluginUpdateConsentModal.tsx
-index 86703f8f24e2ed9e2de3903569782d30d399d185..235730d714badc3a7d27034fd06b4196841f38e7 100644
+index 3a35fbd7d23c80bf524751c4e63d23c75e36112a..9aae2e685c5d15077ae54251e56cf0ae007daac4 100644
 --- a/src/components/settings/PluginUpdateConsentModal.tsx
 +++ b/src/components/settings/PluginUpdateConsentModal.tsx
 @@ -10,6 +10,7 @@ interface Props {
@@ -3431,7 +3431,7 @@ index f9fb07d293a1917c9134f3e37bf1e8daa8227c69..d6aae8376c3c497645e8e861d9805a38
      approveInstall,
      closeConsent: () => setConsent(null),
 diff --git a/src/lib/api.test.ts b/src/lib/api.test.ts
-index 5130f72cd6d48c03b11b16bf4f474cb9186408d0..e9e153fbf0d23959c4297163c97debfc9c36b022 100644
+index feda0e7d7e09c58d7155e5791aa5f85656d39042..431303cfc66e8fb21c9116034a5f9d07250e0e7a 100644
 --- a/src/lib/api.test.ts
 +++ b/src/lib/api.test.ts
 @@ -61,6 +61,7 @@ const skill = {
@@ -3491,10 +3491,10 @@ index 5130f72cd6d48c03b11b16bf4f474cb9186408d0..e9e153fbf0d23959c4297163c97debfc
    const rows = (mcpAccess?: string) => runtimeJson({ sessions: [{ id: "s1", mcp_access: mcpAccess }] });
  
 diff --git a/src/lib/api.ts b/src/lib/api.ts
-index 2db66b2a5f519641067cb63e33aa836c0c8f8fa7..ba6a41b9c7507d1c65bedecfd06a003ae6cfaa05 100644
+index 7ec62a50bccb9d6c43c7eaa8996511e4c4e29cc7..e61d3936a9bc1a6005a5ce3f872e5cdd33a2e80f 100644
 --- a/src/lib/api.ts
 +++ b/src/lib/api.ts
-@@ -906,9 +906,16 @@ export interface PluginView {
+@@ -910,9 +910,16 @@ export interface PluginView {
    icon_asset_url: string | null;
    enabled: boolean;
    builtin: boolean;
@@ -3511,7 +3511,7 @@ index 2db66b2a5f519641067cb63e33aa836c0c8f8fa7..ba6a41b9c7507d1c65bedecfd06a003a
    capabilities: string[];
    /** UI slots the plugin declares it will render into (#2366), disclosed so the
     *  user sees the plugin modifies the dashboard. Not a capability (needs no
-@@ -967,6 +974,8 @@ export function fetchPluginCommands(): Promise<PluginCommandsResponse | null> {
+@@ -971,6 +978,8 @@ export function fetchPluginCommands(): Promise<PluginCommandsResponse | null> {
  export interface PluginUpdateStatus {
    id: string;
    source: string;
@@ -3520,7 +3520,7 @@ index 2db66b2a5f519641067cb63e33aa836c0c8f8fa7..ba6a41b9c7507d1c65bedecfd06a003a
    current: string;
    available: string | null;
    needs_update: boolean;
-@@ -991,14 +1000,17 @@ export async function fetchPluginUpdates(): Promise<PluginUpdatesResult> {
+@@ -995,14 +1004,17 @@ export async function fetchPluginUpdates(): Promise<PluginUpdatesResult> {
    }
  }
  
@@ -3541,7 +3541,7 @@ index 2db66b2a5f519641067cb63e33aa836c0c8f8fa7..ba6a41b9c7507d1c65bedecfd06a003a
    /** The featured index marks the manifest as declaring `[suggestions]`. */
    suggestions: boolean;
    install_command: string;
-@@ -1288,9 +1300,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
+@@ -1306,9 +1318,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
   *  remote moved since the preview) surfaces as a failed job, which the UI
   *  recovers from by re-previewing. */
  export async function applyPluginUpdate(id: string, expectedFingerprint: string | null): Promise<PluginJobStartResult> {
@@ -3555,7 +3555,7 @@ index 2db66b2a5f519641067cb63e33aa836c0c8f8fa7..ba6a41b9c7507d1c65bedecfd06a003a
  }
  
  /** Structured install disclosure (`POST /api/plugins/install/preview`),
-@@ -1340,28 +1353,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
+@@ -1358,28 +1371,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
   *  read_only / elevation_required is handled by the fetch interceptor). */
  export type PluginJobStartResult = { kind: "ok"; jobId: string } | { kind: "error"; message: string };
  
@@ -3629,10 +3629,10 @@ index 2db66b2a5f519641067cb63e33aa836c0c8f8fa7..ba6a41b9c7507d1c65bedecfd06a003a
  
  /** A lifecycle job's status, mirroring the Rust `PluginJobStatus` tag. */
 diff --git a/tests/coverage-matrix.json b/tests/coverage-matrix.json
-index a4f529e6691d4599907841aa1906814ebe09c162..866766b3d583d87193532c9f54f9fc6d9f70740e 100644
+index f92145488e2d02570d63a015bd7bcc5fcba5646a..49f4cdb05b66720babc235f2f6994ef46ab39f51 100644
 --- a/tests/coverage-matrix.json
 +++ b/tests/coverage-matrix.json
-@@ -128,6 +128,14 @@
+@@ -168,6 +168,14 @@
        ],
        "notes": "Marketplace install and installed-plugin update previews display agent declarations and terminal view commands, spaces included, and escape hostile text before approval."
      },
@@ -3647,7 +3647,7 @@ index a4f529e6691d4599907841aa1906814ebe09c162..866766b3d583d87193532c9f54f9fc6d
      {
        "id": "trash.unfinished-recovery",
        "kind": "live-playwright",
-@@ -7317,6 +7325,7 @@
+@@ -7483,6 +7491,7 @@
        "kind": "vitest",
        "risk": "high",
        "specs": ["src/components/settings/__tests__/PluginsSettings.test.tsx"],
@@ -3655,7 +3655,7 @@ index a4f529e6691d4599907841aa1906814ebe09c162..866766b3d583d87193532c9f54f9fc6d
        "components": [
          "web/src/components/settings/PluginsSettings.tsx",
          "web/src/components/settings/PluginDetailModal.tsx",
-@@ -7324,6 +7333,9 @@
+@@ -7490,6 +7499,9 @@
          "web/src/components/settings/PluginInstallConsentModal.tsx",
          "web/src/components/settings/PluginJobProgressModal.tsx",
          "web/src/components/settings/PluginIdentityIcon.tsx",

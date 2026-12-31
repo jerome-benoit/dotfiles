@@ -1,14 +1,14 @@
-# base: NousResearch/hermes-agent 17208a11b08b4384fb31b3b427b75d8b66556cff
+# base: NousResearch/hermes-agent 1d9b2d23e73d62144fd0242435a1d01eabaa5c7e
 # prerequisites: none
 # intent: preserve keep-alive admission, credential attribution and cache timing across retries; bound video replay and retire oversized clips.
-# upstream: https://github.com/NousResearch/hermes-agent/pull/165389 proposes the admission fix and captures the request identity before sending. Full 401 attribution, cache timing and video replay remain outside that proposal. https://github.com/NousResearch/hermes-agent/pull/178495 fixes .env adoption outside the pin.
+# upstream: https://github.com/NousResearch/hermes-agent/pull/165389 proposes the admission fix and captures the request identity before sending. Full 401 attribution, cache timing and video replay remain outside that proposal. https://github.com/NousResearch/hermes-agent/pull/178495 serializes .env adoption in the pin; the carried path narrows that lock to eligible routes and preserves the keep-alive checks on both sends.
 # issues: https://github.com/NousResearch/hermes-agent/issues/163794 (admission); https://github.com/NousResearch/hermes-agent/issues/164087 (401 attribution); https://github.com/NousResearch/hermes-agent/issues/164088 (.env adoption); https://github.com/NousResearch/hermes-agent/issues/164089 (retry timing); https://github.com/NousResearch/hermes-agent/issues/164090 (Nous bearer recovery).
-# removal: remove admission and credential hunks when upstream preserves keep-alive admission and budgets, adopts .env credentials atomically, attributes 401s to the sending client before pool recovery, replays requests rejected with a superseded Nous bearer without consulting the pool, passes the transport retirement case in patches/README.md, and uses per-attempt cache timing. Retire replay hunks separately when upstream bounds saved frame parsing and removes oversized clips after path shortening.
+# removal: remove admission and credential hunks when upstream preserves keep-alive admission and budgets, publishes .env client/key changes atomically without blocking unrelated routes, attributes 401s to the sending client before pool recovery, replays requests rejected with a superseded Nous bearer without consulting the pool, passes the transport retirement case in patches/README.md, and uses per-attempt cache timing. Retire replay hunks separately when upstream bounds saved frame parsing and removes oversized clips after path shortening.
 diff --git a/agent/client_lifecycle.py b/agent/client_lifecycle.py
-index 6f15872cb41cd1e8acaa98dc1d26d0364a24754b..6a78d478adabbf8d919ceae6c6a2241a420ffe1c 100644
+index 132622b..77a7f42 100644
 --- a/agent/client_lifecycle.py
 +++ b/agent/client_lifecycle.py
-@@ -829,6 +829,16 @@ class ClientLifecycleMixin:
+@@ -839,6 +839,16 @@ class ClientLifecycleMixin:
          if self.api_mode == "anthropic_messages":
              self._try_refresh_anthropic_client_credentials()
  
@@ -25,7 +25,7 @@ index 6f15872cb41cd1e8acaa98dc1d26d0364a24754b..6a78d478adabbf8d919ceae6c6a2241a
      def _resolve_env_credentials(self) -> Optional[tuple]:
          """Current ``.env``-sourced ``(api_key, base_url, default_base)`` for this provider, or ``None``.
  
-@@ -836,11 +846,10 @@ class ClientLifecycleMixin:
+@@ -846,11 +856,10 @@ class ClientLifecycleMixin:
          """
          try:
              from agent.credential_pool import get_env_prefer_dotenv
@@ -39,7 +39,15 @@ index 6f15872cb41cd1e8acaa98dc1d26d0364a24754b..6a78d478adabbf8d919ceae6c6a2241a
              # First non-empty env var wins (lazy: later vars are not read).
              api_key = next((k for k in (get_env_prefer_dotenv(v).strip() for v in pconfig.api_key_env_vars) if k), "")
              if not api_key:
-@@ -907,6 +916,14 @@ class ClientLifecycleMixin:
+@@ -912,7 +921,6 @@ class ClientLifecycleMixin:
+         # Adopt only while the session still runs on the registry default or the previously-seen env value.
+         return (base_url, api_key) != prev and current_base in {default_base, prev[0]} and not unchanged
+ 
+-    @_credential_locked
+     def _try_refresh_env_client_credentials(self) -> bool:
+         """Adopt ``~/.hermes/.env`` credential/base-url edits at the turn boundary (a Settings save updates ``.env``
+         but a live worker keeps init-time values). Adoption rule: ``_should_adopt_env_credentials``.
+@@ -921,6 +929,14 @@ class ClientLifecycleMixin:
          latter resolve to ``provider="custom"`` with no registry entry, so they are matched through the
          runtime provider's config lookup instead.
          """
@@ -54,7 +62,7 @@ index 6f15872cb41cd1e8acaa98dc1d26d0364a24754b..6a78d478adabbf8d919ceae6c6a2241a
          if self.api_mode != "chat_completions" or getattr(self, "_fallback_activated", False):
              return False
          resolved = self._resolve_env_credentials()
-@@ -1241,36 +1258,38 @@ class ClientLifecycleMixin:
+@@ -1255,36 +1271,38 @@ class ClientLifecycleMixin:
              if not anthropic_foundry_entry_ok(entry, stripped_base):  # an OAuth/unbound row never reaches Foundry (#154242)
                  logger.info("Credential %s skipped: not a key bound to this Foundry endpoint", getattr(entry, "id", "?"))
                  return False
@@ -121,10 +129,10 @@ index 6f15872cb41cd1e8acaa98dc1d26d0364a24754b..6a78d478adabbf8d919ceae6c6a2241a
      def _reapply_route_client_config(self, *, route_changed: bool) -> None:
          """Recompute route-derived client kwargs (TLS material, default headers) for ``self.base_url``.
 diff --git a/agent/credential_auth_recovery.py b/agent/credential_auth_recovery.py
-index 697dbd8cb674ddea4fde2f01e10e3dfe71426040..c66172e7c5eb9667179ad65d7fa60f708f517728 100644
+index dc33785..2e8f23e 100644
 --- a/agent/credential_auth_recovery.py
 +++ b/agent/credential_auth_recovery.py
-@@ -30,6 +30,7 @@ _MAX_AUTH_REFRESH_ATTEMPTS = 2
+@@ -33,6 +33,7 @@ _MAX_AUTH_REFRESH_ATTEMPTS = 2
  # Immediate retries with a peer-rotated key per Nous 401 episode; past it, the bounded backoff.
  _MAX_FAST_ADOPTIONS = 2
  _ACTIVITY_TOUCH_S = 30.0
@@ -132,7 +140,7 @@ index 697dbd8cb674ddea4fde2f01e10e3dfe71426040..c66172e7c5eb9667179ad65d7fa60f70
  # A 401 this long after the episode's last one starts a new episode (one more refresh allowed):
  # hour-long turns must still recover from a key revoked later in the same turn.
  _EPISODE_IDLE_S = 120.0
-@@ -60,7 +61,54 @@ _NOT_A_CREDENTIAL_VERDICT = frozenset({
+@@ -63,7 +64,54 @@ _NOT_A_CREDENTIAL_VERDICT = frozenset({
  })
  
  
@@ -188,7 +196,7 @@ index 697dbd8cb674ddea4fde2f01e10e3dfe71426040..c66172e7c5eb9667179ad65d7fa60f70
      """Per-provider one-shot credential refresh on a 401 (codex/xai, vertex, nous, a profile's
      ``refresh_runtime_credentials``, anthropic) and xAI's stale-token 403. ``retry`` is the attempt's
      ``TurnRetryState``: each provider's guard fires once per attempt. Runs under the agent's
-@@ -71,6 +119,10 @@ def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code:
+@@ -74,6 +122,10 @@ def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code:
      if status_code != 401 and not _is_xai_bad_credentials_403(agent.provider, status_code, api_error):
          return AuthRefresh(False)
      with credential_refresh_lock(agent):
@@ -200,7 +208,7 @@ index 697dbd8cb674ddea4fde2f01e10e3dfe71426040..c66172e7c5eb9667179ad65d7fa60f70
  
  
 diff --git a/agent/image_replay.py b/agent/image_replay.py
-index c8b8bd7146c4410267131ae504c3488e6a923c32..2bb14e71fa5ac285071f5e4dc80d75bf75b5b65b 100644
+index d086e6c..865f272 100644
 --- a/agent/image_replay.py
 +++ b/agent/image_replay.py
 @@ -169,8 +169,20 @@ def native_image_handles(content: list) -> list[tuple[int, int, str]]:
@@ -261,7 +269,7 @@ index c8b8bd7146c4410267131ae504c3488e6a923c32..2bb14e71fa5ac285071f5e4dc80d75bf
      return found
  
  
-@@ -537,6 +558,7 @@ def replay_newest_clips(agent: Any, api_messages: list[dict[str, Any]]) -> None:
+@@ -538,6 +559,7 @@ def replay_newest_clips(agent: Any, api_messages: list[dict[str, Any]]) -> None:
      attached = _attached_in_chat(agent, held)
      too_large = held.setdefault("too_large", set())
      earlier, held["parts"] = held.get("parts", {}), {}
@@ -269,7 +277,7 @@ index c8b8bd7146c4410267131ae504c3488e6a923c32..2bb14e71fa5ac285071f5e4dc80d75bf
      newest = True
      for msg in reversed(users):
          text = _row_text(msg.get("content"))
-@@ -572,9 +594,12 @@ def recover_replay_too_large(agent: Any, status_code: Any, api_messages: Any) ->
+@@ -573,9 +595,12 @@ def recover_replay_too_large(agent: Any, status_code: Any, api_messages: Any) ->
          hint = video or _AUDIO_HINT_RE.fullmatch(saved)
          if not parts or not hint:
              continue
@@ -283,7 +291,7 @@ index c8b8bd7146c4410267131ae504c3488e6a923c32..2bb14e71fa5ac285071f5e4dc80d75bf
              if at is not None:
                  note = (video_marker if video else audio_marker)(_NOT_VISIBLE, hint["path"])
                  msg["content"] = [*content[:at], note, *content[at + len(parts):]]
-@@ -585,13 +610,16 @@ def recover_replay_too_large(agent: Any, status_code: Any, api_messages: Any) ->
+@@ -586,13 +611,16 @@ def recover_replay_too_large(agent: Any, status_code: Any, api_messages: Any) ->
      return dropped
  
  
@@ -302,7 +310,7 @@ index c8b8bd7146c4410267131ae504c3488e6a923c32..2bb14e71fa5ac285071f5e4dc80d75bf
  
  
 diff --git a/agent/prompt_cache_lifecycle/warmer.py b/agent/prompt_cache_lifecycle/warmer.py
-index adb6cef66d5db34165ce6a086386bdc1782e0797..5abe0826f11ed7ffad2f85c3d21e3091ceeefcca 100644
+index 00aea96..5abe082 100644
 --- a/agent/prompt_cache_lifecycle/warmer.py
 +++ b/agent/prompt_cache_lifecycle/warmer.py
 @@ -3,6 +3,7 @@ warming, the first-miss stop), the cache-edge claim, and the agent-facing seams.
@@ -462,7 +470,7 @@ index adb6cef66d5db34165ce6a086386bdc1782e0797..5abe0826f11ed7ffad2f85c3d21e3091
          self._announce()
          if miss is not None and not miss.startswith("cache refresh missed"):
              self._stop_if_current(run, miss)
-@@ -743,26 +789,68 @@ class PromptCacheWarmer:
+@@ -743,29 +789,68 @@ class PromptCacheWarmer:
              _remember_missed_route(b["session_id"], self._missed_route)
          logger.info("%sprompt cache warming disabled for session: keep-alive missed", self._prefix())
  
@@ -479,7 +487,9 @@ index adb6cef66d5db34165ce6a086386bdc1782e0797..5abe0826f11ed7ffad2f85c3d21e3091
 +    def _prepare_send(
 +        self, run: _Run, decision: CacheWarmingDecision, clients: contextlib.ExitStack,
 +    ) -> Optional[tuple[Any, tuple[Any, Any, Any]]]:
-+        from agent.client_lifecycle import credential_refresh_lock
+         from agent.client_lifecycle import credential_refresh_lock
+-        with credential_refresh_lock(self.agent):  # never the new key beside the client a refresh still replaces
+-            client, issued = self._follow_credential(run), self._credential_identity()
 +
 +        with credential_refresh_lock(self.agent):
 +            if not self._may_prepare(run, decision):
@@ -490,8 +500,7 @@ index adb6cef66d5db34165ce6a086386bdc1782e0797..5abe0826f11ed7ffad2f85c3d21e3091
 +            return self._warm_client(run, clients), self._credential_identity()
 +
 +    def _warm_client(self, run: _Run, clients: contextlib.ExitStack) -> Any:
-         client = self._follow_credential(run)
--        issued = self._credential_identity()
++        client = self._follow_credential(run)
 +        if run.api_mode != "anthropic_messages":
 +            return client
 +        if run.billing["provider"] == "bedrock":
@@ -531,7 +540,9 @@ index adb6cef66d5db34165ce6a086386bdc1782e0797..5abe0826f11ed7ffad2f85c3d21e3091
 +                            if self._still_admitted(run) else None)
 +            if retry_client is None or not self._admit_retry(run, decision):
                  raise
--        return self._send_with(run, self._follow_credential(run))
+-        with credential_refresh_lock(self.agent):
+-            client = self._follow_credential(run)
+-        return self._send_with(run, client)
 +        return self._send_attempt(run, retry_client)
 +
 +    def _send_attempt(self, run: _Run, client: Any) -> tuple[Any, float]:
@@ -545,7 +556,7 @@ index adb6cef66d5db34165ce6a086386bdc1782e0797..5abe0826f11ed7ffad2f85c3d21e3091
  
      def _still_admitted(self, run: _Run) -> bool:
          with self._lock:
-@@ -776,7 +864,10 @@ class PromptCacheWarmer:
+@@ -779,7 +864,10 @@ class PromptCacheWarmer:
          agent, b = self.agent, run.billing
          if _route_key(agent.provider, agent.base_url, b["model"]) != _route_key(b["provider"], b["base_url"], b["model"]):
              raise RuntimeError("credential renewal moved the route off the cached prefix")
@@ -557,7 +568,7 @@ index adb6cef66d5db34165ce6a086386bdc1782e0797..5abe0826f11ed7ffad2f85c3d21e3091
          b["api_key"] = getattr(agent, "api_key", b["api_key"])
          return run.client
  
-@@ -786,8 +877,11 @@ class PromptCacheWarmer:
+@@ -789,8 +877,11 @@ class PromptCacheWarmer:
          return (getattr(agent, "api_key", None), getattr(agent, "_anthropic_api_key", None),
                  getattr(agent, "_credential_pool_entry_id", None))
  
@@ -571,7 +582,7 @@ index adb6cef66d5db34165ce6a086386bdc1782e0797..5abe0826f11ed7ffad2f85c3d21e3091
          classifier (a relayed connect failure never judged the key) and acted on only for the
          credential that sent it (``issued``): a late 401 for a key the turn rotated away meanwhile
          resends on the current key without renewing it again. Otherwise the turn loop's renewals of
-@@ -800,17 +894,21 @@ class PromptCacheWarmer:
+@@ -803,17 +894,21 @@ class PromptCacheWarmer:
  
          agent = self.agent
          if getattr(exc, "status_code", None) != 401 or not key_was_judged(classify_api_error(
@@ -601,7 +612,7 @@ index adb6cef66d5db34165ce6a086386bdc1782e0797..5abe0826f11ed7ffad2f85c3d21e3091
  
      def _renew_pool_row(self) -> bool:
          """A pool-bound Anthropic agent's 401: force-refresh the row that sent it, as the turn's pool
-@@ -821,7 +919,8 @@ class PromptCacheWarmer:
+@@ -824,7 +919,8 @@ class PromptCacheWarmer:
  
      def _send_with(self, run: _Run, client: Any) -> Any:
          with_options = getattr(client, "with_options", None)
@@ -612,7 +623,7 @@ index adb6cef66d5db34165ce6a086386bdc1782e0797..5abe0826f11ed7ffad2f85c3d21e3091
          kwargs = dict(run.api_kwargs)
          kwargs.pop("stream", None)
 diff --git a/agent/relay_llm.py b/agent/relay_llm.py
-index d68c75706d1050908abdaf89ba8d8a487352ac40..0765202de10b60147f282e012947ab112db10678 100644
+index d68c757..0765202 100644
 --- a/agent/relay_llm.py
 +++ b/agent/relay_llm.py
 @@ -436,8 +436,10 @@ class ManagedLlmStream(Iterator[Any]):
@@ -643,10 +654,10 @@ index d68c75706d1050908abdaf89ba8d8a487352ac40..0765202de10b60147f282e012947ab11
              raise
          finally:
 diff --git a/agent/turn_api_call.py b/agent/turn_api_call.py
-index 5c0a42324f5be097c9267da7c6bb61647f94e5fe..767896bd53aba89a6f0808c829e1818037d2f59d 100644
+index a4d6ec7..4cead76 100644
 --- a/agent/turn_api_call.py
 +++ b/agent/turn_api_call.py
-@@ -104,6 +104,16 @@ def perform_api_call(
+@@ -105,6 +105,16 @@ def perform_api_call(
          thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
  
      _use_streaming = _should_stream(agent)
@@ -663,7 +674,7 @@ index 5c0a42324f5be097c9267da7c6bb61647f94e5fe..767896bd53aba89a6f0808c829e18180
  
      def _perform_api_call(next_api_kwargs):
          from hermes_cli.middleware import llm_execution_middleware_active
-@@ -118,6 +128,8 @@ def perform_api_call(
+@@ -119,6 +129,8 @@ def perform_api_call(
              )
          _observe_sent_request(agent, next_api_kwargs, untouched=untouched)
          if _use_streaming:
@@ -672,7 +683,7 @@ index 5c0a42324f5be097c9267da7c6bb61647f94e5fe..767896bd53aba89a6f0808c829e18180
              return agent._interruptible_streaming_api_call(
                  next_api_kwargs, on_first_delta=_stop_spinner
              )
-@@ -125,7 +137,7 @@ def perform_api_call(
+@@ -126,7 +138,7 @@ def perform_api_call(
  
          return relay_llm.execute(
              next_api_kwargs,
@@ -681,7 +692,7 @@ index 5c0a42324f5be097c9267da7c6bb61647f94e5fe..767896bd53aba89a6f0808c829e18180
              session_id=str(agent.session_id or ""),
              name=str(agent.provider or "provider"),
              model_name=str(agent.model or ""),
-@@ -159,6 +171,15 @@ def perform_api_call(
+@@ -160,6 +172,15 @@ def perform_api_call(
              provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
              api_call_count=api_call_count, middleware_trace=list(_llm_middleware_trace),
          )
@@ -698,10 +709,10 @@ index 5c0a42324f5be097c9267da7c6bb61647f94e5fe..767896bd53aba89a6f0808c829e18180
          with _bracket:
              if _model_request_active is not None:
 diff --git a/agent/turn_api_error.py b/agent/turn_api_error.py
-index af1fbf350ec59d22f22f6a50bdf43d18a1ef51f8..748711ee53d287eb3a160a5274222f28ecddccd2 100644
+index 45061a6..4561104 100644
 --- a/agent/turn_api_error.py
 +++ b/agent/turn_api_error.py
-@@ -175,6 +175,7 @@ def handle_api_error(
+@@ -178,6 +178,7 @@ def handle_api_error(
      _recovered, recovered_with_pool = recover_after_classification(
          agent, api_error, classified, _retry, status_code=status_code, error_context=error_context,
          messages=messages, api_messages=api_messages,
@@ -710,18 +721,18 @@ index af1fbf350ec59d22f22f6a50bdf43d18a1ef51f8..748711ee53d287eb3a160a5274222f28
      if _recovered:
          return _verdict("continue")
 diff --git a/agent/turn_recovery.py b/agent/turn_recovery.py
-index c1c43bedd746952598bd1f73e083581b919fa25c..6190633f2c8df0b1a8d3b465ddfed9abd3973937 100644
+index b830de0..1d46d8d 100644
 --- a/agent/turn_recovery.py
 +++ b/agent/turn_recovery.py
-@@ -14,6 +14,7 @@ import locale
- import math
+@@ -15,6 +15,7 @@ import math
+ import os
  import re
  import time
 +from contextlib import nullcontext
  from dataclasses import dataclass
  from typing import Any, Dict, List, Optional, Tuple
  
-@@ -21,7 +22,7 @@ from agent.compaction.conversation_compression import COMPRESSION_RETRY_CONTEXT_
+@@ -22,7 +23,7 @@ from agent.compaction.conversation_compression import COMPRESSION_RETRY_CONTEXT_
  from agent.audio_eviction_policy import recover_audio_too_large
  from agent.image_replay import recover_replay_too_large
  from agent.native_video import recover_video_refused
@@ -730,7 +741,7 @@ index c1c43bedd746952598bd1f73e083581b919fa25c..6190633f2c8df0b1a8d3b465ddfed9ab
  from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
  from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
  from agent.compaction.modes.native import is_native_compaction_rejection, native_compaction_enabled
-@@ -421,11 +422,12 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
+@@ -426,11 +427,12 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
  
  
  def _refresh_credentials_after_401(
@@ -745,7 +756,7 @@ index c1c43bedd746952598bd1f73e083581b919fa25c..6190633f2c8df0b1a8d3b465ddfed9ab
      for kind, text in outcome.notes:
          _AUTH_REFRESH_NOTES[kind](agent, api_error, text)
      return outcome.refreshed
-@@ -714,13 +716,15 @@ def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bo
+@@ -724,13 +726,15 @@ def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bo
  def recover_after_classification(
      agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *,
      status_code: Optional[int], error_context: Any, messages: list[dict[str, Any]],
@@ -765,7 +776,7 @@ index c1c43bedd746952598bd1f73e083581b919fa25c..6190633f2c8df0b1a8d3b465ddfed9ab
      format-recovery strips.
      Returns ``(retry_now, recovered_with_pool)``; the latter feeds the Nous rate-limit guard."""
      from agent.conversation_loop import _is_nous_inference_route
-@@ -758,10 +762,18 @@ def recover_after_classification(
+@@ -768,10 +772,18 @@ def recover_after_classification(
              _vlines(agent, "🔐 Nous paid access verified — refreshed runtime credentials and retrying request...")
              return True, False
  
@@ -787,7 +798,7 @@ index c1c43bedd746952598bd1f73e083581b919fa25c..6190633f2c8df0b1a8d3b465ddfed9ab
      if recovered_with_pool:
          return True, recovered_with_pool
  
-@@ -827,7 +839,9 @@ def recover_after_classification(
+@@ -837,7 +849,9 @@ def recover_after_classification(
              _vlines(agent, "🔕 OAuth subscription doesn't support the 1M-context beta — disabled for this session and retrying...")
              return True, recovered_with_pool
  
@@ -799,20 +810,20 @@ index c1c43bedd746952598bd1f73e083581b919fa25c..6190633f2c8df0b1a8d3b465ddfed9ab
  
      if _recover_format_errors(agent, api_error, classified, _retry, messages, api_messages):
 diff --git a/agent/turn_request_assembly.py b/agent/turn_request_assembly.py
-index e9797a6f2ea3b05d870ac572b987c42a8bf52ba0..5c6f4bcac8b06ecadd25a446ae9daffbec1a9934 100644
+index 2cf186a..2e26363 100644
 --- a/agent/turn_request_assembly.py
 +++ b/agent/turn_request_assembly.py
-@@ -166,7 +166,7 @@ def assemble_api_request(
-         logger.debug("sanitizer heal notice delivery failed", exc_info=True)
+@@ -205,7 +205,7 @@ def project_wire_messages(
  
      # Pair each turn's own hints and media before merging destroys its part boundaries.
--    shorten_attachment_notes(api_messages)
-+    shorten_attachment_notes(api_messages, agent=agent)
+     if policy.shorten_attachment_notes:
+-        shorten_attachment_notes(api_messages)
++        shorten_attachment_notes(api_messages, agent=agent)
  
      # Drop thinking-only assistant turns + merge adjacent users, API copy only:
      # Anthropic-style backends 400 on a trailing `thinking` block; history keeps it.
 diff --git a/agent/turn_retry_state.py b/agent/turn_retry_state.py
-index 812a5a3b5c545ecb43d5642f2339b52a9ce8a821..eaf52508a2f38896c96bc2c470d84cc0e3cfb959 100644
+index 812a5a3..eaf5250 100644
 --- a/agent/turn_retry_state.py
 +++ b/agent/turn_retry_state.py
 @@ -37,6 +37,7 @@ class TurnRetryState:

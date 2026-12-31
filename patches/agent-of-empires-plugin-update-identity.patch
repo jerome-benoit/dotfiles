@@ -1,4 +1,4 @@
-# base: agent-of-empires/agent-of-empires a7c5ca3ce4c121f32943f971ceb054f7495f8263
+# base: agent-of-empires/agent-of-empires 5d5a36cbfd13a266eb7b26954a3db2cdba5c3a9d
 # prerequisites: apply agent-of-empires-nix-plugin-catalog.patch first.
 # intent: prevent stale update badges when an in-flight check overlaps plugin publication or a reinstall keeps the same revision.
 # upstream: https://github.com/agent-of-empires/agent-of-empires/pull/7916 fixes issue #7898 by dropping dashboard results when the installed revision changes. The stale-list case is tracked in https://github.com/agent-of-empires/agent-of-empires/pull/7916#pullrequestreview-6485092495.
@@ -146,7 +146,7 @@ index 62924d37d2f35705e7ed6e12eccafeba345c34c2..dad814bcc458d912cdc18c287a342fa4
          assert!(!error.contains("hunter2"), "{error}");
          assert!(error.contains("reading plugins.lock"), "{error}");
 diff --git a/src/server/api/plugins.rs b/src/server/api/plugins.rs
-index 34b288339e81c71fff2ddde5dcb4e5301c99f297..6f0f3819f7e6c93723833aea226f348f90a0cf34 100644
+index 8bed3905419a55196d815660442810f13bc0c7d6..0fd535de344f541976f2e379924c0fcf09f9d327 100644
 --- a/src/server/api/plugins.rs
 +++ b/src/server/api/plugins.rs
 @@ -143,6 +143,9 @@ struct ListedPlugin {

@@ -1,14 +1,14 @@
-# base: NousResearch/hermes-agent 17208a11b08b4384fb31b3b427b75d8b66556cff
+# base: NousResearch/hermes-agent 1d9b2d23e73d62144fd0242435a1d01eabaa5c7e
 # prerequisites: hermes-agent-prune-consistency.patch (Python service)
 # intent: report partial pruning and keep the dashboard dialog open for retry.
 # upstream: https://github.com/NousResearch/hermes-agent/pull/167936 proposes reporting incomplete pruning.
 # issues: https://github.com/NousResearch/hermes-agent/issues/167631
 # removal: remove when the dashboard reports incomplete pruning without closing the retry dialog.
 diff --git a/web/src/lib/api.ts b/web/src/lib/api.ts
-index b69be6d5e23a9328a84a233460805d8cd47e7a8d..7929a14af11efb15e81eba9d076957a21bdd0bd1 100644
+index 9051ce7..d903270 100644
 --- a/web/src/lib/api.ts
 +++ b/web/src/lib/api.ts
-@@ -503,7 +503,7 @@ export const api = {
+@@ -504,7 +504,7 @@ export const api = {
      source?: string,
      profile = getManagementProfile(),
    ) =>
@@ -18,7 +18,7 @@ index b69be6d5e23a9328a84a233460805d8cd47e7a8d..7929a14af11efb15e81eba9d076957a2
        {
          method: "POST",
 diff --git a/web/src/lib/session-prune.ts b/web/src/lib/session-prune.ts
-index 5d45139c3754c2559e24dc5483d885b31aa9ba2e..62ccbcbe9bbefc19979b277f8b430c278a7c4313 100644
+index 5d45139..62ccbcb 100644
 --- a/web/src/lib/session-prune.ts
 +++ b/web/src/lib/session-prune.ts
 @@ -1,11 +1,14 @@
@@ -40,7 +40,7 @@ index 5d45139c3754c2559e24dc5483d885b31aa9ba2e..62ccbcbe9bbefc19979b277f8b430c27
 +  return removed + skipped + retry
  }
 diff --git a/web/src/pages/SessionsPage.tsx b/web/src/pages/SessionsPage.tsx
-index 6aadfcd221adea10b85b8ee209577962e8520a34..1f84ab61fa2639ca815d113f83f617ca3c147c8a 100644
+index df6d293..3d22692 100644
 --- a/web/src/pages/SessionsPage.tsx
 +++ b/web/src/pages/SessionsPage.tsx
 @@ -1460,8 +1460,8 @@ export default function SessionsPage() {

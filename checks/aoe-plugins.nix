@@ -201,6 +201,12 @@ let
             update_check_uses_refreshed_embedded_registry discovery_uses_refreshed_embedded_registry \
             telemetry::plugins::tests server::plugin_status::tests \
             provider_call_endpoint_serves_only_active_declared_calls \
+            a_search_asks_the_plugin_of_a_page_that_is_shown \
+            cli_command_selects_structured_identity_even_when_the_fqid_collides \
+            cli_command_refusals_do_not_queue_worker_frames \
+            stale_cli_selection_does_not_queue_to_a_matching_live_worker \
+            writer_refuses_a_cli_request_disabled_after_enqueue \
+            writer_skips_an_expired_request_still_registered_by_its_caller \
             bundle_plugin_job_holds_admission_and_settles_after_disconnect \
             cityhall_preserves_only_an_active_nix_plugin_for_an_unpinned_source \
             a_non_featured_source_needs_a_full_commit_in_its_ref \

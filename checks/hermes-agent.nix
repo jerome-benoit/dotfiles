@@ -318,6 +318,9 @@ pkgs.runCommand "check-hermes-agent"
             "test_a_session_switch_on_a_reused_agent_starts_the_new_chats_ledger_and_resume_restores_the_old",
             "test_the_miss_ledger_observes_the_request_execution_middleware_sent",
         ],
+        "agent/test_run_agent.py": [
+            "TestSessionFilenameSafety::test_safe_session_filename_component_contains_traversal",
+        ],
         "agent/test_request_dump_structured_redaction.py": [
             "test_request_dump_keeps_no_attached_media",
         ],
@@ -367,6 +370,10 @@ pkgs.runCommand "check-hermes-agent"
             "TestGenerateCommandTts::test_writes_output_file",
             "TestGenerateCommandTts::test_model_chosen_output_path_never_reaches_the_shell",
         ],
+        "speech/test_tinyasr.py": [
+            "test_an_update_moves_only_the_old_default",
+            "test_using_only_what_is_installed_never_installs_ffmpeg",
+        ],
         "hermes_cli/test_sessions_removed_cost_filters.py": [
             "test_script_args_with_a_removed_cost_bound_are_refused",
             "test_http_prune_refuses_a_removed_cost_field",
@@ -409,6 +416,9 @@ pkgs.runCommand "check-hermes-agent"
             "test_an_encode_v1_1_1_left_beside_a_clip_goes_with_it_and_blocks_no_attachment",
         ],
         "test_session_retention.py": [
+            "test_removal_finds_the_request_dump_of_an_id_with_other_characters",
+            "test_removing_a_session_keeps_the_files_of_one_with_a_similar_id",
+            "test_removing_a_padded_id_keeps_the_files_of_the_bare_id",
             "test_removing_many_sessions_lists_the_transcript_directory_once",
             "test_retry_acknowledges_impossible_legacy_snapshot",
             "test_retry_keeps_receipt_when_name_error_does_not_prove_an_impossible_leaf",
@@ -494,7 +504,6 @@ pkgs.runCommand "check-hermes-agent"
             "agent/__init__.py",
             "agent/prompt_cache_lifecycle/__init__.py",
             "agent/test_image_replay.py",
-            "agent/test_run_agent.py",
             "agent/test_session_reset_fix.py",
             "contracts/_scopes.py",
             "contracts/_reference/housekeeping/maintenance.py",
