@@ -157,8 +157,11 @@ let
       (previousAttrs: {
         patches = package.aoeUnwrapped.patches;
         env = (previousAttrs.env or { }) // (package.aoeUnwrapped.env or { });
-        nativeBuildInputs = previousAttrs.nativeBuildInputs ++ [ pkgs.tmux ];
-        # The HTTP client error-header regression binds a loopback listener.
+        nativeBuildInputs = previousAttrs.nativeBuildInputs ++ [
+          pkgs.tmux
+          pkgs.nodejs-slim_22
+        ];
+        # The HTTP client and native wake push tests use loopback listeners.
         __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
         checkPhase = ''
           runHook preCheck
@@ -193,6 +196,13 @@ let
             session_events_reach_only_the_published_copy_after_nix_fallback \
             same_manifest_update_is_reconciled_once \
             plugin::page_terminal::tests::a_view_runs_only_for_an_approved_plugin_and_ends_with_it \
+            a_plugin_gets_a_link_only_once_its_view_is_open \
+            a_blocked_terminal_open_settles_before_the_latest_selected_link_dispatches \
+            terminal_links_stay_ordered_when_the_first_caller_disconnects \
+            an_updated_plugin_gets_no_link_of_before_and_its_new_worker_another_name \
+            only_the_search_producer_can_receive_its_result_after_worker_replacement \
+            search_frame_calls_do_not_retarget_after_a_worker_restart \
+            a_frame_without_the_token_cookie_loads_its_page_once_through_a_ticket \
             installed_selection_follows_nix_fallback_then_clamps_when_id_disappears \
             committed_disable_recovers_crashed_worker_during_another_restart \
             legacy_dev_install_unlinks_only_a_corroborated_entry \
@@ -201,6 +211,14 @@ let
             update_check_uses_refreshed_embedded_registry discovery_uses_refreshed_embedded_registry \
             telemetry::plugins::tests server::plugin_status::tests \
             provider_call_endpoint_serves_only_active_declared_calls \
+            a_search_asks_the_plugin_of_a_page_that_is_shown \
+            cli_command_selects_structured_identity_even_when_the_fqid_collides \
+            cli_command_refusals_do_not_queue_worker_frames \
+            stale_cli_selection_does_not_queue_to_a_matching_live_worker \
+            writer_refuses_a_cli_request_disabled_after_enqueue \
+            writer_refuses_a_waiting_request_replaced_after_enqueue \
+            writer_refuses_search_calls_after_worker_respawn \
+            writer_skips_an_expired_request_still_registered_by_its_caller \
             bundle_plugin_job_holds_admission_and_settles_after_disconnect \
             cityhall_preserves_only_an_active_nix_plugin_for_an_unpinned_source \
             a_non_featured_source_needs_a_full_commit_in_its_ref \
@@ -209,6 +227,23 @@ let
             delivery_rechecks_login_and_generation_after_the_recipient_snapshot \
             a_new_pid_is_not_published_if_the_old_address_cannot_be_removed \
             queued_session_wakes_keep_their_order_across_a_status_clear \
+            an_incompatible_runner_refusal_retains_its_owner_without_admitting_attach \
+            upstream_v9_attach_cannot_use_the_patched_runner \
+            pending_and_fired_wakeups_follow_the_latest_schedule \
+            migrated_prompts_only_block_wakes_they_could_already_have_consumed \
+            unreadable_prompts_do_not_mask_a_valid_wake_signal \
+            native_wake_without_push_order_consumes_the_schedule \
+            a_native_prompt_received_before_its_deadline_does_not_consume_the_wake \
+            intermediate_native_wake_migration_preserves_malformed_qualifications \
+            an_unreserved_clear_blocks_a_queued_expo_wake_and_its_retry \
+            a_clear_blocks_a_web_wake_waiting_for_its_subscription \
+            native_wake_push_uses_the_first_live_signal_and_respects_a_newer_clear \
+            concurrent_initial_submissions_are_ordered_per_tag_and_phone \
+            queued_initial_submission_rechecks_the_login \
+            queued_initial_expo_submission_respects_a_new_mute \
+            queued_expo_plugin_submissions_do_not_exhaust_the_phone_budget \
+            an_older_message_does_not_follow_a_newer_one_about_the_same_thing \
+            a_second_try_goes_only_to_a_signed_in_phone_while_it_may \
             a_wakeup_outlives_the_clear_of_the_status_notification_it_replaces \
             a_status_notification_is_remembered_and_withdrawn_only_where_it_was_sent \
             a_trashed_session_takes_its_notifications_along \
@@ -229,6 +264,7 @@ let
     buildPhase = ''
       runHook preBuild
       npm run test:unit -- \
+        src/components/command-palette/__tests__/CommandPalette.test.tsx \
         src/components/settings/__tests__/PluginsSettings.test.tsx \
         src/components/settings/installedPlugins.test.ts \
         src/components/plugin/__tests__/PluginPageView.test.tsx \

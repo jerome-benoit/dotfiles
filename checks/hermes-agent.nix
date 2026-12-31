@@ -42,6 +42,23 @@ let
       ];
     };
   configuration = mkConfiguration pkgs;
+  dashboard =
+    configuration.config.services.hermes-agent.package.hermesWeb.overrideAttrs
+      (previousAttrs: {
+        pname = "${previousAttrs.pname}-test";
+        patches = (previousAttrs.patches or [ ]) ++ [ ../patches/hermes-agent-prune-dashboard-tests.patch ];
+        # The dashboard's production source filters test files and omits the Vitest runner helper.
+        prePatch = (previousAttrs.prePatch or "") + ''
+          install -Dm644 ${inputs.hermes-agent}/web/src/pages/SessionsPage.test.tsx web/src/pages/SessionsPage.test.tsx
+          install -Dm644 ${inputs.hermes-agent}/scripts/vitest-worker-slots.mjs scripts/vitest-worker-slots.mjs
+        '';
+        buildPhase = ''
+          runHook preBuild
+          pnpm --dir web test src/pages/SessionsPage.test.tsx --maxWorkers=1
+          runHook postBuild
+        '';
+        installPhase = ''touch "$out"'';
+      });
   evaluate = settings: configuration.extendModules { modules = [ settings ]; };
   accepts = settings: (builtins.tryEval (evaluate settings).activationPackage.drvPath).success;
   externalHomes = [
@@ -238,6 +255,7 @@ pkgs.runCommand "check-hermes-agent"
     ];
     # The warmer race regressions bind a loopback HTTP server.
     __darwinAllowLocalNetworking = pkgs.stdenv.hostPlatform.isDarwin;
+    passthru.tests = { inherit dashboard; };
     setup = smokeActivation.hermesAgentSetup.data;
     environment = smokeActivation.hermesAgentEnvironment.data;
     passAsFile = [
@@ -246,6 +264,7 @@ pkgs.runCommand "check-hermes-agent"
     ];
   }
   ''
+    test -f ${dashboard}
     ${configuration.config.services.hermes-agent.package.hermesVenv}/bin/python -I -B \
       ${./hermes-provider.py} ${plugin}
     ${configuration.config.services.hermes-agent.package.hermesVenv}/bin/python -I -B - <<'PY'
@@ -253,6 +272,19 @@ pkgs.runCommand "check-hermes-agent"
 
     assert files("persistence.core").joinpath("io_guard_allowlist.txt").is_file(), \
         "The installed wheel lost the storage I/O guard allowlist"
+    PY
+    ${configuration.config.services.hermes-agent.package.hermesVenv}/bin/python -I -B - <<'PY'
+    from speech.transcription.languages import language_code
+
+    for tag, expected in {
+        "zh-Hans-HK": "zh-Hans",
+        "zh-HK": "zh-Hant",
+        "uz_Cyrl_UZ.UTF-8": "uz-Cyrl",
+        "ja-Kana-JP": "ja-Kana",
+        "uz-Latin-Russian": "uz-Latin-Russian",
+    }.items():
+        actual = language_code(tag)
+        assert actual == expected, (tag, actual, expected)
     PY
     # Run selected upstream regressions, one fresh installed process per selector.
     # Copy fixtures and the contract renderer, never the source Python package.
@@ -269,6 +301,9 @@ pkgs.runCommand "check-hermes-agent"
     interpreter, pytest_path, source = sys.argv[1:]
     source = Path(source)
     warmer_test = "agent/prompt_cache_lifecycle/test_warmer_credential_refresh.py"
+    artifact_contract = "contracts/core/test_literal_artifacts.py"
+    retention_contract = "contracts/housekeeping/test_session_retention.py"
+    routing_contract = "contracts/gateway/test_routing.py"
     cases = {
         "agent/test_prompt_cache_clock.py": [
             "test_nous_ceiling_is_data_on_the_wire_and_in_the_clock",
@@ -317,6 +352,9 @@ pkgs.runCommand "check-hermes-agent"
         "agent/prompt_cache_lifecycle/test_miss.py": [
             "test_a_session_switch_on_a_reused_agent_starts_the_new_chats_ledger_and_resume_restores_the_old",
             "test_the_miss_ledger_observes_the_request_execution_middleware_sent",
+        ],
+        "agent/test_run_agent.py": [
+            "TestSessionFilenameSafety::test_safe_session_filename_component_contains_traversal",
         ],
         "agent/test_request_dump_structured_redaction.py": [
             "test_request_dump_keeps_no_attached_media",
@@ -367,6 +405,11 @@ pkgs.runCommand "check-hermes-agent"
             "TestGenerateCommandTts::test_writes_output_file",
             "TestGenerateCommandTts::test_model_chosen_output_path_never_reaches_the_shell",
         ],
+        "speech/test_tinyasr.py": [
+            "test_an_update_moves_only_the_old_default",
+            "test_language_tags_map_to_a_model",
+            "test_using_only_what_is_installed_never_installs_ffmpeg",
+        ],
         "hermes_cli/test_sessions_removed_cost_filters.py": [
             "test_script_args_with_a_removed_cost_bound_are_refused",
             "test_http_prune_refuses_a_removed_cost_field",
@@ -388,7 +431,15 @@ pkgs.runCommand "check-hermes-agent"
         "tools/test_hermes_subprocess_env.py": [
             "TestInternalDynamicSecrets::test_osc7577_token_scrubbed_from_subprocesses",
         ],
-        "contracts/housekeeping/test_session_retention.py": [
+        artifact_contract: [
+            "test_delete_removes_only_the_addressed_session_artifacts",
+        ],
+        routing_contract: [
+            "test_prune_never_active_removes_the_artifacts_of_every_id_it_deleted",
+        ],
+        retention_contract: [
+            "test_delete_runs_hook_then_media_collection_then_transcript_removal",
+            "test_nothing_removed_still_collects_media",
             "test_unlink_unheld_keeps_file_when_alias_lookup_fails",
             "test_unlink_unheld_removes_file_when_alias_parent_is_not_a_directory",
             "test_unlink_unheld_removes_encodes_before_the_last_source",
@@ -408,18 +459,65 @@ pkgs.runCommand "check-hermes-agent"
             "test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name",
             "test_an_encode_v1_1_1_left_beside_a_clip_goes_with_it_and_blocks_no_attachment",
         ],
+        "neutral/test_neutral_helpers.py": [
+            "test_a_rescued_transcript_appends_under_the_callers_directory",
+            "test_a_rescued_transcript_of_a_path_shaped_id_stays_in_the_directory",
+            "test_rescue_keeps_private_transcript_when_identity_write_fails",
+            "test_an_existing_rescue_without_identity_is_not_attributed_retroactively",
+        ],
+        "agent/test_flush_diverts_on_corrupt_state_db.py": [
+            "test_flush_diverts_batch_to_jsonl_when_handle_is_quarantined",
+        ],
+        "gateway/test_session_db_replaced_fallback.py": [
+            "test_replaced_state_db_diverts_pending_without_fts_rebuild",
+        ],
+        "gateway/test_session_db_corrupt_fallback.py": [
+            "test_corrupt_state_db_diverts_pending_without_fts_rebuild",
+        ],
+        "hermes_cli/test_profile_export_credentials.py": [
+            "TestExportSecretScrub::test_export_redacts_a_large_rescued_transcript_without_touching_the_source",
+        ],
+        "hermes_cli/test_library_items_cache.py": [
+            "test_a_library_put_across_prune_cannot_leave_a_retired_entry",
+            "test_a_library_put_across_delete_is_cleaned_up_without_blocking",
+        ],
+        "hermes_cli/test_sessions_delete.py": [
+            "test_sessions_delete_accepts_unique_id_prefix",
+            "test_delete_cli_reports_ambiguous_cleanup_and_replay_does_not_select",
+        ],
+        "hermes_cli/test_sessions_prune_via_owner.py": [
+            "test_prune_cli_distinguishes_manual_review_and_selection_from_cleanup_only",
+            "test_never_active_prune_cli_can_retry_failed_rescue_unlink_without_selecting",
+            "test_never_active_prune_cli_reports_commits_when_checkpoint_is_interrupted",
+            "test_prune_cli_rejects_cleanup_only_with_selection",
+        ],
+        "hermes_cli/test_web_server.py": [
+            "test_direct_delete_http_reports_retry_and_manual_without_reselecting",
+            "test_prune_http_keeps_manual_status_and_cleanup_never_reselects",
+            "test_prune_http_cleanup_drains_only_named_profile_media_receipts",
+        ],
         "test_session_retention.py": [
+            "test_removal_finds_the_request_dump_of_an_id_with_other_characters",
+            "test_removing_a_session_keeps_the_files_of_one_with_a_similar_id",
+            "test_deleting_an_exact_id_keeps_the_other_id_and_ambiguous_legacy_rescue",
+            "test_prune_preserves_ambiguous_rescue_from_older_writer",
+            "test_prune_retries_exact_rescue_after_unlink_failure",
             "test_removing_many_sessions_lists_the_transcript_directory_once",
             "test_retry_acknowledges_impossible_legacy_snapshot",
             "test_retry_keeps_receipt_when_name_error_does_not_prove_an_impossible_leaf",
             "test_retry_removes_hashed_dump_when_fixed_filename_is_impossible",
             "test_reap_replays_only_profile_local_transcript_cleanup",
-            "test_unverified_legacy_dump_keeps_prune_receipt_until_manual_cleanup",
+            "test_unverified_legacy_dump_keeps_receipt_without_blocking_auto_prune_cadence",
+            "test_prune_replay_forgets_only_retired_library_entries_in_its_profile",
             "test_prune_hook_can_read_transcript_before_concurrent_replay",
             "test_partial_prune_keeps_original_interrupt_when_notification_fails",
             "test_second_interrupt_during_prune_cleanup_retains_committed_ids",
+            "test_prune_distinguishes_selection_contention_from_cleanup",
             "test_expired_prune_fence_survives_until_its_receipt_is_acknowledged",
             "test_prune_retries_linked_spillover_from_its_original",
+            "test_cleanup_retires_both_media_layouts_without_releasing_held_aliases",
+            "test_cleanup_does_not_follow_redirected_media_root_or_digest",
+            "test_direct_delete_receipt_never_authorizes_redirected_transcripts",
             "test_retired_video_candidate_survives_failed_encode_unlink",
             "test_retired_video_candidate_with_nondirectory_parent_needs_no_retry",
             "test_release_unheld_media_reports_failure_when_identities_are_unavailable",
@@ -431,6 +529,8 @@ pkgs.runCommand "check-hermes-agent"
             "test_cleanup_error_after_a_clean_prune_still_retires_the_deleted_ids",
             "test_cleanup_error_after_a_partial_prune_still_retires_the_committed_ids",
             "test_a_prune_that_deleted_nothing_still_collects_retired_media",
+            "test_never_active_prune_retries_parent_and_delegate_rescues_without_selecting",
+            "test_never_active_cleanup_does_not_follow_a_redirected_sessions_directory",
             "test_video_scratch_survives_live_prune_then_cleans_up",
             "test_native_video_sweep_keeps_live_publish_and_removes_abandoned_stages",
             "test_video_sweep_lists_cache_directories_without_the_lease_lock",
@@ -494,16 +594,32 @@ pkgs.runCommand "check-hermes-agent"
             "agent/__init__.py",
             "agent/prompt_cache_lifecycle/__init__.py",
             "agent/test_image_replay.py",
-            "agent/test_run_agent.py",
             "agent/test_session_reset_fix.py",
+            "contracts/__init__.py",
+            "contracts/_concurrency.py",
             "contracts/_scopes.py",
-            "contracts/_reference/housekeeping/maintenance.py",
-            "contracts/housekeeping/test_session_retention.py",
-            "hermes_cli/test_auth_nous_provider.py",
+            "contracts/_sqlite_backend.py",
+            "contracts/_sqlite_seams.py",
+            "contracts/_waiting.py",
+            "contracts/conftest.py",
+            "contracts/test_seam_verbs.py",
             "fixtures/__init__.py",
+            "fixtures/storage_holder.py",
             "fixtures/storage_read.py",
             "fixtures/storage_seed.py",
             "gateway/fixtures/storage_handles.py",
+            "gateway/test_housekeeping_profile_scope.py",
+            "gateway/test_multiplex_session_db_profile_scope.py",
+            "hermes_cli/test_auth_nous_provider.py",
+            "hermes_cli/test_empty_session_hygiene.py",
+            "hermes_cli/serve_handler_ledger.json",
+            "persistence_sqlite/conversation_store/test_session_delete.py",
+            "persistence_sqlite/housekeeping/test_auto_prune_and_vacuum.py",
+            "persistence_sqlite/housekeeping/test_delete_compression_chain.py",
+            "test_hermes_state_standin.py",
+            "tui_gateway/test_onboarding_fresh_launch.py",
+            "tui_gateway/test_onboarding_session.py",
+            "waiting.py",
         )
 
         def copy_source(relative):
@@ -544,6 +660,8 @@ pkgs.runCommand "check-hermes-agent"
         # The wheel source excludes tests. Patch only this isolated test copy.
         for relative in (*cases, *helpers):
             copy_source(Path("tests") / relative)
+        for fixture in (source / "tests/contracts/_reference").rglob("*.py"):
+            copy_source(fixture.relative_to(source))
         for test_patch in (
             "${../patches/hermes-agent-cache-warm-admission-tests.patch}",
             "${../patches/hermes-agent-prune-consistency-tests.patch}",
@@ -551,12 +669,14 @@ pkgs.runCommand "check-hermes-agent"
             apply_pinned_patch(test_patch)
         for relative, selectors in cases.items():
             test = root / "tests" / relative
+            # Load only the contract backend fixtures, not the global upstream conftest.
+            plugins = ["-p", "tests.contracts.conftest"] if relative in (artifact_contract, retention_contract, routing_contract) else []
             # Upstream conftest resets process-global state; isolate each selector instead.
             for selector in selectors:
                 subprocess.run(
                     [interpreter, "-I", "-B", "-c", runner, pytest_path, str(root),
                      "-c", os.devnull, "--noconftest", "--import-mode=importlib", "-p", "no:cacheprovider",
-                     "-p", "pytest_asyncio.plugin",
+                     "-p", "pytest_asyncio.plugin", *plugins,
                      "-o", "markers=platforms(*ids): supported platforms\nrequire_symlinks: requires POSIX symlinks",
                      "-q", str(test) + "::" + selector],
                     cwd=root, env=environment, check=True, timeout=120,

@@ -1,12 +1,12 @@
-# base: NousResearch/hermes-agent 17208a11b08b4384fb31b3b427b75d8b66556cff
+# base: NousResearch/hermes-agent 882443639a2fe75fae28b8794b49f4c6c23ba086
 # prerequisites: hermes-agent-prune-consistency.patch (Python service)
 # intent: publish the generated TypeScript and OpenRPC contract for the carried prune fix.
 # removal: remove with the local prune RPC changes.
-diff --git a/apps/shared/src/gateway-contract.generated.ts b/apps/shared/src/gateway-contract.generated.ts
-index 5c8da0986339b7e8964940e9bce5a53e55bcbb80..d0edd499c9a87dbaa6ade67442a006e27cde96c0 100644
---- a/apps/shared/src/gateway-contract.generated.ts
-+++ b/apps/shared/src/gateway-contract.generated.ts
-@@ -5429,18 +5429,20 @@ export interface SessionMutateResult {
+diff --git c/apps/shared/src/gateway-contract.generated.ts w/apps/shared/src/gateway-contract.generated.ts
+index a20b3de8..0dffb376 100644
+--- c/apps/shared/src/gateway-contract.generated.ts
++++ w/apps/shared/src/gateway-contract.generated.ts
+@@ -5453,18 +5453,22 @@ export interface SessionMutateResult {
    revision?: number | null
    [key: string]: unknown
  }
@@ -25,10 +25,12 @@ index 5c8da0986339b7e8964940e9bce5a53e55bcbb80..d0edd499c9a87dbaa6ade67442a006e2
    skipped?: number | null
    skipped_ids?: string[] | null
 +  incomplete?: boolean | null
++  manual_cleanup_only?: boolean | null
++  selection_interrupted?: boolean | null
  }
  /** Newest first, unique, at most 1000: the owner's typed prompts from every surface. */
  export interface PromptHistoryListResult {
-@@ -8253,7 +8255,7 @@ export interface CanonicalRpcMethods {
+@@ -8299,7 +8303,7 @@ export interface CanonicalRpcMethods {
    'session.list': { params: CanonicalListParams; result: CanonicalListResult }
    /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
    'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
@@ -37,11 +39,11 @@ index 5c8da0986339b7e8964940e9bce5a53e55bcbb80..d0edd499c9a87dbaa6ade67442a006e2
    'session.prune': { params: SessionPruneParams; result: SessionPruneResult }
    'session.redirect': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
    'session.resume': { params: CanonicalResumeParams; result: CanonicalSnapshot }
-diff --git a/apps/shared/src/gateway-contract.openrpc.json b/apps/shared/src/gateway-contract.openrpc.json
-index 361e780942e77965bec03543d297c95a775f05d1..eb8c9c79a16ae04f4529304df4dfa0cb357101c8 100644
---- a/apps/shared/src/gateway-contract.openrpc.json
-+++ b/apps/shared/src/gateway-contract.openrpc.json
-@@ -46319,7 +46319,7 @@
+diff --git c/apps/shared/src/gateway-contract.openrpc.json w/apps/shared/src/gateway-contract.openrpc.json
+index 362b4917..ae3fdd2c 100644
+--- c/apps/shared/src/gateway-contract.openrpc.json
++++ w/apps/shared/src/gateway-contract.openrpc.json
+@@ -46679,7 +46679,7 @@
        },
        "SessionPruneParams": {
          "additionalProperties": false,
@@ -50,7 +52,7 @@ index 361e780942e77965bec03543d297c95a775f05d1..eb8c9c79a16ae04f4529304df4dfa0cb
          "properties": {
            "filters": {
              "anyOf": [
-@@ -46372,6 +46372,18 @@
+@@ -46732,6 +46732,18 @@
              ],
              "default": null,
              "title": "Empty"
@@ -69,7 +71,7 @@ index 361e780942e77965bec03543d297c95a775f05d1..eb8c9c79a16ae04f4529304df4dfa0cb
            }
          },
          "title": "SessionPruneParams",
-@@ -46422,6 +46434,18 @@
+@@ -46782,6 +46794,42 @@
              ],
              "default": null,
              "title": "Skipped Ids"
@@ -85,10 +87,34 @@ index 361e780942e77965bec03543d297c95a775f05d1..eb8c9c79a16ae04f4529304df4dfa0cb
 +            ],
 +            "default": null,
 +            "title": "Incomplete"
++          },
++          "manual_cleanup_only": {
++            "anyOf": [
++              {
++                "type": "boolean"
++              },
++              {
++                "type": "null"
++              }
++            ],
++            "default": null,
++            "title": "Manual Cleanup Only"
++          },
++          "selection_interrupted": {
++            "anyOf": [
++              {
++                "type": "boolean"
++              },
++              {
++                "type": "null"
++              }
++            ],
++            "default": null,
++            "title": "Selection Interrupted"
            }
          },
          "required": [
-@@ -59028,7 +59052,7 @@
+@@ -59454,7 +59502,7 @@
      },
      {
        "name": "session.prune",

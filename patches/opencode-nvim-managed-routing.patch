@@ -1,6 +1,7 @@
-# base: NickvanDyke/opencode.nvim 68aede422dfe223db5f5f17cb5770afd325d6da1
-# intent: send mentions to the managed client only and subscribe to the endpoint it actually uses.
-# removal: drop when opencode.nvim supports explicit client and endpoint routing scoped to a launch workspace.
+# base: NickvanDyke/opencode.nvim 27c77a34599bff884b4e7f28bd1239bd90fdae23
+# prerequisites: none for application; managed launches use the Neovim launcher and an OpenCode CLI with opencode-neovim-editor-lock.patch.
+# intent: send workspace-scoped mentions only to the paired TUI and subscribe to the daemon endpoint it reports.
+# removal: remove when upstream routes mentions and daemon events through the paired TUI within its launch workspace, including after reconnect.
 --- i/lua/opencode/editor/init.lua
 +++ w/lua/opencode/editor/init.lua
 @@ -166,9 +166,12 @@ function M.start()

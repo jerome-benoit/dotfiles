@@ -1,6 +1,7 @@
-# base: anomalyco/opencode 970b8e7a32ed4846141088e528a2eba61fc5fb0a
-# intent: pin the managed TUI to its Neovim editor lock and report the active server over that authenticated link.
-# removal: drop when OpenCode supports explicit editor pairing and endpoint handoff on reconnect.
+# base: anomalyco/opencode 50c886a41f9b559290ed779ad8bf5e076d32f646
+# prerequisites: none for application; managed launches use the Neovim launcher and opencode-nvim-managed-routing.patch.
+# intent: bind the managed TUI to its launching Neovim lock, report the active daemon on reconnect, and guard editor operations against stale session locations.
+# removal: remove when upstream pairs the TUI with the launching editor, reports endpoint changes, and rejects editor actions on moved sessions.
 --- i/packages/cli/src/commands/handlers/default.ts
 +++ w/packages/cli/src/commands/handlers/default.ts
 @@ -19,6 +19,19 @@
@@ -1061,7 +1062,7 @@
  import { useRenderer } from "@opentui/solid"
  import { useTerminalDimensions } from "../../util/terminal-dimensions"
  import { Locale } from "../../util/locale"
-@@ -126,6 +128,7 @@
+@@ -127,6 +129,7 @@
    focused: boolean
    current: PromptInfo
    mode: "normal" | "shell"
@@ -1069,7 +1070,7 @@
    setMode(mode: "normal" | "shell"): void
    set(prompt: PromptInfo): void
    reset(): void
-@@ -210,15 +213,3 @@
+@@ -211,15 +214,3 @@
 -function argumentSlash(input: string, commands: readonly KeymapCommand[]) {
 -  const head = parseSlashHead(input, /\s/)
 -  if (!head) return
@@ -1085,7 +1086,7 @@
  export function Prompt(props: PromptProps) {
    let input: TextareaRenderable
    let anchor: BoxRenderable
-@@ -769,7 +760,14 @@
+@@ -772,7 +763,14 @@
      ],
    }))
  
@@ -1100,7 +1101,7 @@
      get focused() {
        return !disabled() && input.focused
      },
-@@ -1324,9 +1322,17 @@
+@@ -1327,9 +1325,17 @@
        return true
      }
      if (slash) {
@@ -1121,7 +1122,7 @@
      }
      const slashHead = parseSlashHead(inputText, /\s/)
      const isCommand =
-@@ -1422,7 +1428,7 @@
+@@ -1425,7 +1431,7 @@
        // The location context is where the next session is created: seeded by the home
        // route (launch cwd, inherited session location, or picked project) and updated
        // by /cd before a session exists.
@@ -1130,7 +1131,7 @@
  
        // Optimistic create: the data layer mints the ID client-side and admits
        // a local session record synchronously, so the navigation below happens
-@@ -2222,6 +2228,9 @@
+@@ -2225,6 +2231,9 @@
        </box>
        <Autocomplete
          sessionID={props.sessionID}

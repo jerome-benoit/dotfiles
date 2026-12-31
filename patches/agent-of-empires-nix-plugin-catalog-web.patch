@@ -1,12 +1,38 @@
-# base: agent-of-empires/agent-of-empires a7c5ca3ce4c121f32943f971ceb054f7495f8263
+# base: agent-of-empires/agent-of-empires 5d5a36cbfd13a266eb7b26954a3db2cdba5c3a9d
 # prerequisites: no prior web patches; the daemon needs agent-of-empires-nix-plugin-catalog.patch and agent-of-empires-plugin-update-identity.patch.
 # intent: show Nix-managed plugin ownership and capability approval in the dashboard, and keep Marketplace discovery independent of the installed list.
 # removal: retire the catalog UI when the pinned dashboard shows package ownership and capability approval, protects package-managed installs from update or removal, and keeps Marketplace discovery independent of the installed list. Retire the update identity hunks with agent-of-empires-plugin-update-identity.patch.
+diff --git a/src/App.tsx b/src/App.tsx
+index 72508a57e3cbba6536480147fa5628dac4f5c0fc..8110c6be41fc979c8a1125e4c235e75ec6eabc41 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -3322,16 +3322,19 @@ function AppContent({
+ 
+   const renderContent = () => {
+     if (pluginPageMatch) {
++      const link = searchParams.get("link");
++      const searchWorker = searchParams.get("search_worker");
+       return (
+         <PluginPageView
+-          key={pluginPageMatch.pathname}
++          key={JSON.stringify([pluginPageMatch.pathname, searchWorker, searchWorker === null ? null : link])}
+           pluginId={pluginPageMatch.params.pluginId ?? ""}
+           pageId={pluginPageMatch.params.pageId ?? ""}
+           onBack={handleClosePluginPage}
+           readOnly={caps.readOnly}
+           cityhall={caps.cityhall}
+           theme={resolvedTheme}
+-          link={searchParams.get("link")}
++          link={link}
++          searchWorker={searchWorker}
+           selectedSessionId={searchParams.get("session")}
+           onSelectSession={selectPluginPageSession}
+           renderSession={() => {
 diff --git a/src/components/SettingsView.tsx b/src/components/SettingsView.tsx
-index 5c29f8c2f585b9c11e943c5d8ab40919692ba27b..441c48d24a278d8569e1595bd431c4a12e5677f5 100644
+index e138d7196b4c23aefe93257f5585e128e470bc82..cd3543817338cdc9e30e2595f607fd83485aa3c7 100644
 --- a/src/components/SettingsView.tsx
 +++ b/src/components/SettingsView.tsx
-@@ -362,7 +362,8 @@ export function SettingsView({
+@@ -363,7 +363,8 @@ export function SettingsView({
    }
    const wideViewport = useIsWideViewport();
    // Under the phone's section list a wide screen still shows the last page.
@@ -16,7 +42,7 @@ index 5c29f8c2f585b9c11e943c5d8ab40919692ba27b..441c48d24a278d8569e1595bd431c4a1
    const plugins = pluginList.data?.plugins;
    const pluginId = activeTab === "plugins" ? routePlugin : null;
    const openPlugin = pluginId === null ? undefined : plugins?.find((p) => p.id === pluginId);
-@@ -950,6 +951,8 @@ export function SettingsView({
+@@ -951,6 +952,8 @@ export function SettingsView({
          return (
            <PluginsSettings
              list={pluginList}
@@ -25,8 +51,248 @@ index 5c29f8c2f585b9c11e943c5d8ab40919692ba27b..441c48d24a278d8569e1595bd431c4a1
              readOnly={cityhall}
              initialMarketplaceFilter={
                new URLSearchParams(window.location.search).get("marketplace") === "suggestions"
+diff --git a/src/components/command-palette/__tests__/CommandPalette.test.tsx b/src/components/command-palette/__tests__/CommandPalette.test.tsx
+index a219d1eba16cbce044f71f8a0b9c058bdbca64d0..b3c6920a3dbafb377ffcfdac3564b04120c4edcf 100644
+--- a/src/components/command-palette/__tests__/CommandPalette.test.tsx
++++ b/src/components/command-palette/__tests__/CommandPalette.test.tsx
+@@ -146,10 +146,10 @@ describe("CommandPalette", () => {
+   });
+ 
+   describe("a plugin's results while the user types on", () => {
+-    const page = { plugin_id: "acme.notes", id: "notes", title: "Notes" } as PluginPage;
++    const page = { plugin_id: "acme.notes", id: "notes", title: "Notes", search_worker: "polled.1" } as PluginPage;
+     const answer = (links: string[], stale: boolean) => {
+       const results = links.map((link) => ({ title: "Zebra", link }));
+-      return { plugins: buildPluginSearchGroups([{ page, found: { total: 1, results }, stale }]) };
++      return { plugins: buildPluginSearchGroups([{ page, found: { total: 1, results, search_worker: "producer.2" }, stale }]) };
+     };
+     const selected = () => screen.queryByRole("option", { selected: true })?.textContent;
+     const press = (key: string, init = {}) =>
+@@ -177,7 +177,7 @@ describe("CommandPalette", () => {
+       expect(selected()).toBe("Zebra");
+       press("Enter");
+       await Promise.resolve();
+-      expect(JSON.stringify(went.mock.calls)).toContain("/plugins/acme.notes/notes?link=n.901");
++      expect(went).toHaveBeenCalledWith({ path: "/plugins/acme.notes/notes?link=n.901&search_worker=producer.2" });
+     });
+ 
+     it("puts only the settings whose title has the typed word above a plugin's results", () => {
+diff --git a/src/components/plugin/PluginPageView.tsx b/src/components/plugin/PluginPageView.tsx
+index fa17e4c13d29fc79e8450f66a6504783eccb4fb1..4663e3f28fecc17f6dff1dcf996fa16e96e2f709 100644
+--- a/src/components/plugin/PluginPageView.tsx
++++ b/src/components/plugin/PluginPageView.tsx
+@@ -50,6 +50,8 @@ interface Props {
+   theme: ResolvedTheme | null;
+   /** The `?link=` value of the dashboard URL; forwarded only to a page that declares `deep_link`. */
+   link: string | null;
++  /** Search result links must load the frame through their producing worker's check. */
++  searchWorker?: string | null;
+   /** The split pane's pending session, `?session=`; the pane may not show it, such as on a page without split view. */
+   selectedSessionId: string | null;
+   onSelectSession: (id: string | null) => void;
+@@ -219,6 +221,7 @@ export function PluginPageView({
+   cityhall,
+   theme,
+   link: rawLink,
++  searchWorker = null,
+   selectedSessionId,
+   onSelectSession,
+   renderSession,
+@@ -259,6 +262,8 @@ export function PluginPageView({
+   const loads = useRef(0);
+   // Transferred by the page with `ready`; a later document can never reach it, so nothing crosses a navigation.
+   const port = useRef<MessagePort | null>(null);
++  // The search producer belongs to the ready document, not a later poll's worker.
++  const portWorker = useRef<string | null>(null);
+   // The modes the page last heard in `context`, so a re-render with the same ones sends nothing.
+   const pushedModes = useRef<string | null>(null);
+   // Rides the frame URL's fragment, which never reaches the server; `ready` must echo it, so a document the page navigates to cannot take its identity unless the page hands it the nonce.
+@@ -271,6 +276,10 @@ export function PluginPageView({
+   const [besidePref, toggleBeside] = usePersistedFlag(`aoe-plugin-page-split-beside:${pluginId}/${pageId}`, false);
+   const side: SplitSide = roomForBeside && besidePref ? "beside" : "below";
+   const ticket = page && minted?.url === page.url && minted.attempt === attempt ? minted : null;
++  let frameUrl = ticket?.src;
++  if (frameUrl && searchWorker !== null) {
++    frameUrl += `${frameUrl.includes("?") ? "&" : "?"}search_worker=${encodeURIComponent(searchWorker)}`;
++  }
+   const webLinks = ticket?.webLinks ?? false;
+   const loadsImages = page?.web_images ?? false;
+   const webImages = ticket?.webImages ?? false;
+@@ -373,13 +382,17 @@ export function PluginPageView({
+       const { path } = (event as CustomEvent<{ path: string }>).detail;
+       const target = new URL(path, window.location.origin);
+       const here = target.pathname === pluginPagePath({ plugin_id: pluginId, id: pageId });
+-      if (link && here && target.searchParams.get("link") === link) {
+-        port.current?.postMessage(bridgePush("link", { link }));
++      if (
++        link && here && target.searchParams.get("link") === link
++        && target.searchParams.get("search_worker") === searchWorker
++      ) {
++        if (searchWorker === null) port.current?.postMessage(bridgePush("link", { link }));
++        else setAttempt((a) => a + 1);
+       }
+     };
+     window.addEventListener(NAVIGATE_EVENT, openedAgain);
+     return () => window.removeEventListener(NAVIGATE_EVENT, openedAgain);
+-  }, [link, pluginId, pageId]);
++  }, [link, pluginId, pageId, searchWorker]);
+ 
+   // The tabs the open channel asked for; closing it drops them.
+   const [tabs, setTabs] = useState<PageTabList | null>(null);
+@@ -497,7 +510,7 @@ export function PluginPageView({
+   useEffect(() => {
+     if (!page) return;
+     const grants = { capabilities: page.capabilities, readOnly, cityhall, origin: window.location.origin };
+-    const serve = (channel: MessagePort) => (e: MessageEvent) => {
++    const serve = (channel: MessagePort, worker: string | null) => (e: MessageEvent) => {
+       const call = parseRequest(e.data);
+       if (!call) return;
+       const reply = (message: (id: BridgeId) => unknown) => {
+@@ -518,6 +531,7 @@ export function PluginPageView({
+       }
+       // A call that outlives its frame must not open a menu over the next one.
+       const live: PageHost = {
++        searchWorker: worker,
+         workerRequests: host.workerRequests,
+         readUiState,
+         openSession: host.openSession,
+@@ -541,7 +555,7 @@ export function PluginPageView({
+       );
+     };
+     // An open channel resolves against the current modes, not those at its handshake.
+-    if (port.current) port.current.onmessage = serve(port.current);
++    if (port.current) port.current.onmessage = serve(port.current, portWorker.current);
+     const onMessage = (event: MessageEvent) => {
+       // `event.origin` is "null" for the sandboxed frame; only the window identifies it.
+       const frame = frameRef.current?.contentWindow;
+@@ -549,7 +563,9 @@ export function PluginPageView({
+       const req = parseRequest(event.data);
+       if (port.current) {
+         // The page script's way for a tap to reach getUserMedia, which must run before anything is awaited.
+-        if (req?.method.startsWith("speech.") && event.data.tapNonce === tapNonce.current) serve(port.current)(event);
++        if (req?.method.startsWith("speech.") && event.data.tapNonce === tapNonce.current) {
++          serve(port.current, portWorker.current)(event);
++        }
+         return;
+       }
+       // Sent by the Daemon's 401 page, whose status the dashboard cannot read.
+@@ -567,8 +583,9 @@ export function PluginPageView({
+       )
+         return;
+       port.current = channel;
++      portWorker.current = searchWorker;
+       tapNonce.current = newNonce();
+-      channel.onmessage = serve(channel);
++      channel.onmessage = serve(channel, portWorker.current);
+       channel.postMessage({ ...bridgeReply(req.id, null), tapNonce: tapNonce.current });
+       pushedModes.current = null;
+       pushChangedModes(port, pushedModes, {
+@@ -601,6 +618,7 @@ export function PluginPageView({
+     speech,
+     speechCalls,
+     readUiState,
++    searchWorker,
+   ]);
+ 
+   useEffect(
+@@ -669,7 +687,7 @@ export function PluginPageView({
+             key={ticket.nonce}
+             ref={attachFrame}
+             title={page.title}
+-            src={`${ticket.src}#${ticket.nonce}`}
++            src={`${frameUrl}#${ticket.nonce}`}
+             sandbox={webLinks ? `${SANDBOX} ${LINK_TOKENS}` : SANDBOX}
+             // For a video's full-screen button. Not `allow="fullscreen"`: WebKit ignores it on this sandboxed frame.
+             allowFullScreen
+diff --git a/src/components/plugin/__tests__/PluginPageView.test.tsx b/src/components/plugin/__tests__/PluginPageView.test.tsx
+index 0d884a9eb940b829af94539ee368955f68f1aede..a85a9d6ae6f51e359ff3d5e61a1c4ba7d3bdd55d 100644
+--- a/src/components/plugin/__tests__/PluginPageView.test.tsx
++++ b/src/components/plugin/__tests__/PluginPageView.test.tsx
+@@ -72,11 +72,13 @@ const board: PluginPage = {
+ function Host({
+   readOnly = false,
+   link = null,
++  searchWorker = null,
+   onBack = () => {},
+   initial = null,
+ }: {
+   readOnly?: boolean;
+   link?: string | null;
++  searchWorker?: string | null;
+   onBack?: () => void;
+   initial?: string | null;
+ }) {
+@@ -90,6 +92,7 @@ function Host({
+       cityhall={false}
+       theme={null}
+       link={link}
++      searchWorker={searchWorker}
+       selectedSessionId={selected}
+       onSelectSession={setSelected}
+       renderSession={() => h.renderSession(selected!)}
+@@ -304,7 +307,7 @@ describe("PluginPageView", () => {
+     h.worker.mockResolvedValueOnce({ ok: true, result: { data: "AA==" } });
+     await request(workerRequest(1, { name: "picture", params: { id: 7 }, pluginId: "other.kit" }));
+     await waitFor(() => expect(replyTo(port, 1)).toEqual({ aoeBridge: 1, id: 1, result: { data: "AA==" } }));
+-    expect(h.worker.mock.calls).toEqual([["acme.kit", "picture", { id: 7 }]]);
++    expect(h.worker.mock.calls).toEqual([["acme.kit", "picture", { id: 7 }, null]]);
+ 
+     h.worker.mockResolvedValueOnce({ ok: false, message: "timed out" });
+     await request(workerRequest(2, { name: "picture" }));
+@@ -317,6 +320,26 @@ describe("PluginPageView", () => {
+     );
+   });
+ 
++  it("keeps a search frame's requests and actions bound to its producer after a worker poll", async () => {
++    h.pages = [{ ...board, deep_link: true, search_worker: "producer.1" }];
++    const opening = <Host link="n.1" searchWorker="producer.1" />;
++    const { port, request, rerender } = await readyFrame(opening);
++    h.pages = [{ ...board, deep_link: true, search_worker: "producer.2" }];
++    rerender(<Host link="n.1" searchWorker="producer.1" />);
++
++    h.worker.mockResolvedValue({ ok: false, message: "worker no longer matches the requested plugin" });
++    h.action.mockResolvedValue(null);
++    const params = { link: "n.1" };
++    await request(workerRequest(1, { name: "notes.read", params }));
++    await request({ aoeBridge: 1, id: 2, method: "action", params: { method: "notes.open", params } });
++    await waitFor(() => {
++      expect(replyTo(port, 1)).toMatchObject({ error: { code: "failed" } });
++      expect(replyTo(port, 2)).toMatchObject({ error: { code: "failed" } });
++    });
++    expect(h.worker).toHaveBeenCalledExactlyOnceWith("acme.kit", "notes.read", params, "producer.1");
++    expect(h.action).toHaveBeenCalledExactlyOnceWith("acme.kit", "notes.open", undefined, params, "producer.1");
++  });
++
+   it("runs at most four worker requests at a time, also across a poll, and frees a place however one ends", async () => {
+     const { port, request, rerender } = await readyFrame();
+     const settle: ((reply: object) => void)[] = [];
+@@ -380,6 +403,24 @@ describe("PluginPageView", () => {
+     }
+   });
+ 
++  it("reopens a search link through a new producer-checked frame ticket", async () => {
++    h.pages = [{ ...board, deep_link: true, search_worker: "polled.2" }];
++    h.mint.mockResolvedValueOnce(`${board.url}?ticket=first`).mockResolvedValueOnce(`${board.url}?ticket=second`);
++    const { frame, port } = await readyFrame(<Host link="n.1" searchWorker="producer.1" />);
++    const initial = new URL(frame.src);
++    expect(initial.search).toBe("?ticket=first&search_worker=producer.1");
++    expect(pushes(port, "context")[0].link).toBe("n.1");
++
++    const path = "/plugins/acme.kit/board?link=n.1&search_worker=producer.1";
++    act(() => window.dispatchEvent(new CustomEvent("aoe-navigate", { detail: { path } })));
++    await waitFor(() => {
++      const replacement = screen.getByTestId("plugin-page-frame") as HTMLIFrameElement;
++      expect(replacement).not.toBe(frame);
++      expect(new URL(replacement.src).search).toBe("?ticket=second&search_worker=producer.1");
++    });
++    expect(pushes(port, "link")).not.toContainEqual({ link: "n.1" });
++  });
++
+   it("pushes a changed link to an open page without reloading it", async () => {
+     h.pages = [{ ...board, deep_link: true }];
+     h.mint.mockResolvedValue(board.url);
 diff --git a/src/components/settings/PluginBadges.tsx b/src/components/settings/PluginBadges.tsx
-index f789085be794705454641d689375246644c1a215..d72d432875d3cda307071ace1a530b9d0a8bcfdd 100644
+index 0197f381a9cade40e1a052ddc00f62c1ec5c14c2..15322dba4099138ff852a1cb4050ce657f5cddc7 100644
 --- a/src/components/settings/PluginBadges.tsx
 +++ b/src/components/settings/PluginBadges.tsx
 @@ -2,7 +2,7 @@ import type { PluginUpdateStatus, PluginView } from "../../lib/api";
@@ -35,7 +301,7 @@ index f789085be794705454641d689375246644c1a215..d72d432875d3cda307071ace1a530b9d
  export const PILL = "rounded px-1.5 py-0.5 font-mono text-[11px] md:text-meta leading-4";
 -const ACCENT = `${PILL} bg-accent-500/20 text-accent-500`;
 +export const ACCENT_PILL = `${PILL} bg-accent-500/20 text-accent-500`;
- export const WARNING_PILL = `${PILL} bg-status-warning/20 text-status-warning`;
+ export const WARNING_PILL = `${PILL} bg-[color-mix(in_srgb,var(--color-status-warning)_15%,var(--color-surface-900))] text-status-warning-text`;
  
  /** A plugin's version, who vouches for it, and what waits on the user. */
 @@ -11,18 +11,19 @@ export function PluginBadges({ plugin, update }: { plugin: PluginView; update: P
@@ -62,7 +328,7 @@ index f789085be794705454641d689375246644c1a215..d72d432875d3cda307071ace1a530b9d
          </span>
        )}
 diff --git a/src/components/settings/PluginDetailModal.tsx b/src/components/settings/PluginDetailModal.tsx
-index ea0f889e8402e3a3a4cdd83c31d31d70691079ac..96c75f79e8c3ec355cbc56c052a228d375fd6081 100644
+index 1afff28b6e7d47b55a17f96406043bc1713378c6..de81f20164cdfe7a07c5e963a5d0f45b9b151b7a 100644
 --- a/src/components/settings/PluginDetailModal.tsx
 +++ b/src/components/settings/PluginDetailModal.tsx
 @@ -22,11 +22,12 @@ interface Props {
@@ -268,10 +534,10 @@ index beef3997037fdf097b42c0a360a2e85eb54c2eda..7de0e3d0107828aaf3dcf3446c358a3a
                  </div>
                );
 diff --git a/src/components/settings/PluginModal.tsx b/src/components/settings/PluginModal.tsx
-index 5b09e38ddaba00f15196fe7251d7edd5c3325c7c..faf8b9f3ddec17f40a1d62ca50c558b74823980c 100644
+index e5d822880a958d0fdb197b7acf466796e96b3b6a..acbef8540feb38e764445e0773c645dba4ae3469 100644
 --- a/src/components/settings/PluginModal.tsx
 +++ b/src/components/settings/PluginModal.tsx
-@@ -157,6 +157,8 @@ function Commands({ label, commands, testId }: { label: string; commands: string
+@@ -163,6 +163,8 @@ function Commands({ label, commands, testId }: { label: string; commands: string
  /** The footer's cancel/confirm pair; both disable while `busy`. */
  export function ModalActions(p: {
    busy: boolean;
@@ -280,7 +546,7 @@ index 5b09e38ddaba00f15196fe7251d7edd5c3325c7c..faf8b9f3ddec17f40a1d62ca50c558b7
    cancelLabel: string;
    cancelTestId: string;
    onCancel: () => void;
-@@ -166,8 +168,13 @@ export function ModalActions(p: {
+@@ -172,8 +174,13 @@ export function ModalActions(p: {
  }) {
    return (
      <>
@@ -592,7 +858,7 @@ index 3d937bef053339cca2dce2a79a6d8791c13f20b8..0076a42b011d84e89a91ad7fc3597788
            />
            {/* A row with nothing in its menu keeps the ⋯ slot, so the switches stay in line. */}
 diff --git a/src/components/settings/PluginUpdateConsentModal.tsx b/src/components/settings/PluginUpdateConsentModal.tsx
-index 86703f8f24e2ed9e2de3903569782d30d399d185..235730d714badc3a7d27034fd06b4196841f38e7 100644
+index 3a35fbd7d23c80bf524751c4e63d23c75e36112a..9aae2e685c5d15077ae54251e56cf0ae007daac4 100644
 --- a/src/components/settings/PluginUpdateConsentModal.tsx
 +++ b/src/components/settings/PluginUpdateConsentModal.tsx
 @@ -10,6 +10,7 @@ interface Props {
@@ -3431,7 +3697,7 @@ index f9fb07d293a1917c9134f3e37bf1e8daa8227c69..d6aae8376c3c497645e8e861d9805a38
      approveInstall,
      closeConsent: () => setConsent(null),
 diff --git a/src/lib/api.test.ts b/src/lib/api.test.ts
-index 5130f72cd6d48c03b11b16bf4f474cb9186408d0..e9e153fbf0d23959c4297163c97debfc9c36b022 100644
+index feda0e7d7e09c58d7155e5791aa5f85656d39042..d793d7709a0218ee65276dcf6eb315beb8c891c8 100644
 --- a/src/lib/api.test.ts
 +++ b/src/lib/api.test.ts
 @@ -61,6 +61,7 @@ const skill = {
@@ -3442,7 +3708,28 @@ index 5130f72cd6d48c03b11b16bf4f474cb9186408d0..e9e153fbf0d23959c4297163c97debfc
  
  describe("project container override serialization", () => {
    it.each([true, false, undefined])("serializes %s without turning inherit into false", async (override) => {
-@@ -806,7 +807,11 @@ const requestCases: RequestCase[] = [
+@@ -744,6 +745,20 @@ const requestCases: RequestCase[] = [
+     () => api.callPluginWorker("p", "picture.get", {}),
+     { body: {}, respond: json(null), result: { ok: true, result: null } },
+   ],
++  [
++    "POST /api/plugins/p/action?search_worker=host.1",
++    () => api.invokePluginAction("p", "notes.open", undefined, { link: "n.1" }, "host.1"),
++    { body: { method: "notes.open", params: { link: "n.1" }, session_id: null }, respond: empty(409), result: null },
++  ],
++  [
++    "POST /api/plugins/p/provider-calls/notes.read?search_worker=host.1",
++    () => api.callPluginWorker("p", "notes.read", { link: "n.1" }, "host.1"),
++    {
++      body: { link: "n.1" },
++      respond: json({ message: "worker no longer matches the requested plugin" }, 409),
++      result: { ok: false, message: "worker no longer matches the requested plugin" },
++    },
++  ],
+   [
+     "POST /api/plugins/acme.cron/settings/options/resolve",
+     () => api.resolvePluginOptions("acme.cron", "acp_agents", ["x"]),
+@@ -806,7 +821,11 @@ const requestCases: RequestCase[] = [
        result: { kind: "ok", jobId: "j" },
      },
    ],
@@ -3455,7 +3742,7 @@ index 5130f72cd6d48c03b11b16bf4f474cb9186408d0..e9e153fbf0d23959c4297163c97debfc
    [
      "GET /api/plugins/jobs/j%2F1?tail=200",
      () => api.fetchPluginJob("j/1"),
-@@ -874,6 +879,34 @@ describe("request shapes", () => {
+@@ -874,6 +893,34 @@ describe("request shapes", () => {
    });
  });
  
@@ -3491,10 +3778,10 @@ index 5130f72cd6d48c03b11b16bf4f474cb9186408d0..e9e153fbf0d23959c4297163c97debfc
    const rows = (mcpAccess?: string) => runtimeJson({ sessions: [{ id: "s1", mcp_access: mcpAccess }] });
  
 diff --git a/src/lib/api.ts b/src/lib/api.ts
-index 2db66b2a5f519641067cb63e33aa836c0c8f8fa7..ba6a41b9c7507d1c65bedecfd06a003ae6cfaa05 100644
+index 7ec62a50bccb9d6c43c7eaa8996511e4c4e29cc7..1637625ba016300edae78eb0eb9e768dbdc5b501 100644
 --- a/src/lib/api.ts
 +++ b/src/lib/api.ts
-@@ -906,9 +906,16 @@ export interface PluginView {
+@@ -910,9 +910,16 @@ export interface PluginView {
    icon_asset_url: string | null;
    enabled: boolean;
    builtin: boolean;
@@ -3511,7 +3798,7 @@ index 2db66b2a5f519641067cb63e33aa836c0c8f8fa7..ba6a41b9c7507d1c65bedecfd06a003a
    capabilities: string[];
    /** UI slots the plugin declares it will render into (#2366), disclosed so the
     *  user sees the plugin modifies the dashboard. Not a capability (needs no
-@@ -967,6 +974,8 @@ export function fetchPluginCommands(): Promise<PluginCommandsResponse | null> {
+@@ -971,6 +978,8 @@ export function fetchPluginCommands(): Promise<PluginCommandsResponse | null> {
  export interface PluginUpdateStatus {
    id: string;
    source: string;
@@ -3520,7 +3807,7 @@ index 2db66b2a5f519641067cb63e33aa836c0c8f8fa7..ba6a41b9c7507d1c65bedecfd06a003a
    current: string;
    available: string | null;
    needs_update: boolean;
-@@ -991,14 +1000,17 @@ export async function fetchPluginUpdates(): Promise<PluginUpdatesResult> {
+@@ -995,14 +1004,17 @@ export async function fetchPluginUpdates(): Promise<PluginUpdatesResult> {
    }
  }
  
@@ -3541,7 +3828,7 @@ index 2db66b2a5f519641067cb63e33aa836c0c8f8fa7..ba6a41b9c7507d1c65bedecfd06a003a
    /** The featured index marks the manifest as declaring `[suggestions]`. */
    suggestions: boolean;
    install_command: string;
-@@ -1288,9 +1300,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
+@@ -1306,9 +1318,10 @@ export async function previewPluginUpdate(id: string): Promise<PluginUpdatePrevi
   *  remote moved since the preview) surfaces as a failed job, which the UI
   *  recovers from by re-previewing. */
  export async function applyPluginUpdate(id: string, expectedFingerprint: string | null): Promise<PluginJobStartResult> {
@@ -3555,7 +3842,7 @@ index 2db66b2a5f519641067cb63e33aa836c0c8f8fa7..ba6a41b9c7507d1c65bedecfd06a003a
  }
  
  /** Structured install disclosure (`POST /api/plugins/install/preview`),
-@@ -1340,28 +1353,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
+@@ -1358,28 +1371,57 @@ export async function previewPluginInstall(source: string): Promise<PluginInstal
   *  read_only / elevation_required is handled by the fetch interceptor). */
  export type PluginJobStartResult = { kind: "ok"; jobId: string } | { kind: "error"; message: string };
  
@@ -3628,11 +3915,101 @@ index 2db66b2a5f519641067cb63e33aa836c0c8f8fa7..ba6a41b9c7507d1c65bedecfd06a003a
  }
  
  /** A lifecycle job's status, mirroring the Rust `PluginJobStatus` tag. */
+@@ -1527,6 +1569,8 @@ export interface PluginPage {
+ export interface PluginSearchResults {
+   /** How many the plugin has, which can be more than `results`. */
+   total: number;
++  /** The worker that produced these links, rather than the one last polled by the dashboard. */
++  search_worker?: string;
+   results: {
+     title: string;
+     /** The page's `?link=` value. */
+@@ -1611,6 +1655,10 @@ export async function setPluginEnabled(id: string, enabled: boolean): Promise<Pl
+   }
+ }
+ 
++function searchWorkerQuery(worker: string | null): string {
++  return worker === null ? "" : `?${new URLSearchParams({ search_worker: worker })}`;
++}
++
+ /** A worker accepted an action. `baselineRevision` is the scope's UI mutation
+  *  counter the host read before forwarding; the UI action can hold its spinner
+  *  until the polled counter moves off this value. `null` means the daemon did
+@@ -1633,10 +1681,11 @@ export async function invokePluginAction(
+   method: string,
+   sessionId?: string,
+   params: Record<string, unknown> = {},
++  searchWorker: string | null = null,
+ ): Promise<PluginActionAccepted | null> {
+   try {
+     // The Daemon answers without waiting for the worker, so a slow action never runs into this.
+-    const res = await fetch(`/api/plugins/${encodeURIComponent(pluginId)}/action`, {
++    const res = await fetch(`/api/plugins/${encodeURIComponent(pluginId)}/action${searchWorkerQuery(searchWorker)}`, {
+       ...jsonInit("POST", { method, params, session_id: sessionId ?? null }),
+       signal: AbortSignal.timeout(WRITE_RECEIPT_DEADLINE_MS),
+     });
+@@ -1659,12 +1708,16 @@ export async function callPluginWorker(
+   pluginId: string,
+   name: string,
+   params: Record<string, unknown>,
++  searchWorker: string | null = null,
+ ): Promise<{ ok: true; result: unknown } | { ok: false; message?: string }> {
+   try {
+-    const res = await fetch(`/api/plugins/${encodeURIComponent(pluginId)}/provider-calls/${encodeURIComponent(name)}`, {
+-      ...jsonInit("POST", params),
+-      signal: AbortSignal.timeout(PLUGIN_WORKER_CALL_TIMEOUT_MS),
+-    });
++    const res = await fetch(
++      `/api/plugins/${encodeURIComponent(pluginId)}/provider-calls/${encodeURIComponent(name)}${searchWorkerQuery(searchWorker)}`,
++      {
++        ...jsonInit("POST", params),
++        signal: AbortSignal.timeout(PLUGIN_WORKER_CALL_TIMEOUT_MS),
++      },
++    );
+     if (res.ok) return { ok: true, result: await res.json() };
+     return { ok: false, message: stringField((await res.json()) as Payload | null, "message") };
+   } catch {
+diff --git a/src/lib/pluginPages.tsx b/src/lib/pluginPages.tsx
+index 5271c67ec62fd8d3f120532b8781b76192c2d021..baa76a6006ee43ee32a1b5322a24b52c70b81b1e 100644
+--- a/src/lib/pluginPages.tsx
++++ b/src/lib/pluginPages.tsx
+@@ -73,15 +73,16 @@ const TONE_ICON: Record<PluginUiTone, string> = {
+ export function buildPluginSearchGroups(answers: PluginSearchAnswer[]): PluginSearchGroup[] {
+   return answers.map(({ page, found, stale }) => {
+     const id = `plugin:${page.plugin_id}/${page.id}` as const;
++    const worker = found?.search_worker;
+     const links = new Map<string, number>();
+     return {
+       id,
+       title: page.title,
+       pluginId: page.plugin_id,
+       total: found?.total ?? 0,
+-      failed: !found,
++      failed: !found || (found.results.length > 0 && !worker),
+       stale,
+-      actions: (found?.results ?? []).map(({ title, link, detail, meta, status, at }) => {
++      actions: worker && found ? found.results.map(({ title, link, detail, meta, status, at }) => {
+         // Two results may have the same link.
+         const nth = links.get(link) ?? 0;
+         links.set(link, nth + 1);
+@@ -95,9 +96,10 @@ export function buildPluginSearchGroups(answers: PluginSearchAnswer[]): PluginSe
+           state: status || at ? { text: status?.text ?? "", className: toneText(tone), at } : undefined,
+           group: id,
+           icon: Icon ? <Icon className={`size-4 ${toneText(tone) ?? ""}`} /> : <PluginIdentityIcon icon={page.icon} />,
+-          perform: () => requestNavigate(`${pluginPagePath(page)}?link=${encodeURIComponent(link)}`),
++          perform: () =>
++            requestNavigate(`${pluginPagePath(page)}?${new URLSearchParams({ link, search_worker: worker })}`),
+         };
+-      }),
++      }) : [],
+     };
+   });
+ }
 diff --git a/tests/coverage-matrix.json b/tests/coverage-matrix.json
-index a4f529e6691d4599907841aa1906814ebe09c162..866766b3d583d87193532c9f54f9fc6d9f70740e 100644
+index f92145488e2d02570d63a015bd7bcc5fcba5646a..49f4cdb05b66720babc235f2f6994ef46ab39f51 100644
 --- a/tests/coverage-matrix.json
 +++ b/tests/coverage-matrix.json
-@@ -128,6 +128,14 @@
+@@ -168,6 +168,14 @@
        ],
        "notes": "Marketplace install and installed-plugin update previews display agent declarations and terminal view commands, spaces included, and escape hostile text before approval."
      },
@@ -3647,7 +4024,7 @@ index a4f529e6691d4599907841aa1906814ebe09c162..866766b3d583d87193532c9f54f9fc6d
      {
        "id": "trash.unfinished-recovery",
        "kind": "live-playwright",
-@@ -7317,6 +7325,7 @@
+@@ -7483,6 +7491,7 @@
        "kind": "vitest",
        "risk": "high",
        "specs": ["src/components/settings/__tests__/PluginsSettings.test.tsx"],
@@ -3655,7 +4032,7 @@ index a4f529e6691d4599907841aa1906814ebe09c162..866766b3d583d87193532c9f54f9fc6d
        "components": [
          "web/src/components/settings/PluginsSettings.tsx",
          "web/src/components/settings/PluginDetailModal.tsx",
-@@ -7324,6 +7333,9 @@
+@@ -7490,6 +7499,9 @@
          "web/src/components/settings/PluginInstallConsentModal.tsx",
          "web/src/components/settings/PluginJobProgressModal.tsx",
          "web/src/components/settings/PluginIdentityIcon.tsx",
@@ -4372,3 +4749,155 @@ index 23a4801820f9bbb5dfc0b641e971f8f5a5f4e679..c30b2b3b74e28217b212c214162d0d41
 +  await expect(dialog.getByText(/Nix-managed copy takes over/)).toBeHidden();
 +  expect(await publishedRequests(page, UNINSTALL_PATH, "PUT")).toHaveLength(1);
 +});
+diff --git a/src/components/plugin/pageBridgeCalls.ts b/src/components/plugin/pageBridgeCalls.ts
+index 4c3a0c326d5b84b6529646d2912df61bb6f3723e..744c8ec2aad169d60d803ce5cdcfe788cd5c1298 100644
+--- a/src/components/plugin/pageBridgeCalls.ts
++++ b/src/components/plugin/pageBridgeCalls.ts
+@@ -20,6 +20,8 @@ export type MenuArgs = Omit<SessionMenuRequest, "key" | "onClose">;
+ const MAX_WORKER_REQUESTS = 4;
+ 
+ export interface PageHost {
++  /** The search producer bound to this document, or null for a direct link. */
++  searchWorker: string | null;
+   /** The page's running `request` calls. One object per open page, so a poll does not reset the count. */
+   workerRequests: { running: number };
+   readUiState: () => Promise<PluginUiState | null>;
+@@ -55,7 +57,7 @@ export async function runCall(call: BridgeCall, pluginId: string, host: PageHost
+     }
+     case "action": {
+       // Always the frame's own plugin: a page can never reach another plugin's worker.
+-      const reply = await invokePluginAction(pluginId, call.action, call.sessionId, call.params);
++      const reply = await invokePluginAction(pluginId, call.action, call.sessionId, call.params, host.searchWorker);
+       if (!reply) throw new Error("action refused");
+       return reply;
+     }
+@@ -67,7 +69,7 @@ export async function runCall(call: BridgeCall, pluginId: string, host: PageHost
+       workerRequests.running += 1;
+       try {
+         // As with `action`, always the frame's own plugin.
+-        const reply = await callPluginWorker(pluginId, call.name, call.params);
++        const reply = await callPluginWorker(pluginId, call.name, call.params, host.searchWorker);
+         if (!reply.ok) throw new BridgeRefusal("failed", reply.message ?? "request failed.");
+         return reply.result;
+       } finally {
+diff --git a/tests/plugin-pages.spec.ts b/tests/plugin-pages.spec.ts
+index 13891ac2f139c406c6d0a48d6616e9e704aa0578..d6f40e9d01ea7525beb6849c3456485fdc013dd3 100644
+--- a/tests/plugin-pages.spec.ts
++++ b/tests/plugin-pages.spec.ts
+@@ -1310,12 +1310,15 @@ parent.postMessage({ kind: "referrer", value: document.referrer }, "*");
+   test("a search result and a tapped notification each open their card once in the page that is open", async ({
+     page,
+   }) => {
+-    await mockApis(page, [{ ...PAGE, deep_link: true, search: true }]);
+-    await page.route(`**${PAGE.url}`, (r) =>
++    const producer = "host.1";
++    await mockApis(page, [{ ...PAGE, deep_link: true, search: true, search_worker: producer }]);
++    let tickets = 0;
++    await page.route(`**${PAGE.url}/ticket`, (r) => r.fulfill({ json: { ticket: `frame-${++tickets}` } }));
++    await page.route(`**${PAGE.url}?ticket=*`, (r) =>
+       r.fulfill({ contentType: "text/html", headers: { "content-security-policy": PAGE_CSP }, body: LINK_FIXTURE }),
+     );
+     await page.route(`**${PAGE.url}/search?*`, (r) =>
+-      r.fulfill({ json: { results: [{ title: "Card one", link: "one" }], total: 1 } }),
++      r.fulfill({ json: { results: [{ title: "Card one", link: "one" }], total: 1, search_worker: producer } }),
+     );
+     const found = page.getByRole("option", { name: /Card one/ });
+     const search = async () => {
+@@ -1330,27 +1333,66 @@ parent.postMessage({ kind: "referrer", value: document.referrer }, "*");
+       );
+     };
+ 
+-    await page.goto("/plugins/acme.kit/board");
+-    const seen = ["context:null"];
+-    const entries = () => page.evaluate(() => window.history.length);
+-    const before = await entries();
+-    await expect.poll(() => linkReports(page)).toEqual(seen);
++    const address = "/plugins/acme.kit/board";
++    await page.goto(address);
++    const frame = page.getByTestId("plugin-page-frame");
+     const shown = page.frameLocator('[data-testid="plugin-page-frame"]').locator("p");
+-    for (const open of ["search", "tap", "tap", "search"]) {
+-      // The page moved on inside, which the address does not show.
+-      await shown.evaluate((card) => (card.textContent = "another card"));
+-      if (open === "tap") await page.evaluate(`(${tap})("one")`);
+-      else {
+-        await search();
+-        await found.click();
+-      }
+-      seen.push("link:one");
+-      await expect(shown).toHaveText("card one");
++    const entries = () => page.evaluate(() => window.history.length);
++    const seen: string[] = [];
++    const opened = async (event: "context" | "link", link: string | null) => {
++      seen.push(`${event}:${link}`);
++      await expect(shown).toHaveText(`card ${link}`);
+       await expect.poll(() => linkReports(page)).toEqual(seen);
++    };
++    const away = () => shown.evaluate((card) => (card.textContent = "another card"));
++    const frameSrc = async () => {
++      const src = await frame.getAttribute("src");
++      return new URL(src!, page.url());
++    };
++
++    await opened("context", null);
++    let activeFrame = await frameSrc();
++    expect(activeFrame.searchParams.has("search_worker")).toBe(false);
++    const before = await entries();
++
++    for (let open = 0; open < 2; open++) {
++      await away();
++      await search();
++      await found.click();
++      await expect(page).toHaveURL(`${address}?link=one&search_worker=${producer}`);
++      await opened("context", "one");
++      const replacement = await frameSrc();
++      expect(replacement.searchParams.get("search_worker")).toBe(producer);
++      expect(replacement.searchParams.get("ticket")).not.toBe(activeFrame.searchParams.get("ticket"));
++      activeFrame = replacement;
++      expect(await entries(), "reopening the same search result adds no history entry").toBe(before + 1);
+     }
+-    expect(await entries(), "the same address again adds nothing for Back").toBe(before + 1);
+-    await page.evaluate(`(${tap})("two")`);
+-    await expect.poll(() => linkReports(page)).toEqual([...seen, "link:two"]);
++
++    // Leaving the search result mounts an ordinary frame. Its later links stay on its open channel.
++    await away();
++    await page.evaluate(tap, "one");
++    await expect(page).toHaveURL(`${address}?link=one`);
++    await opened("context", "one");
++    const direct = await frameSrc();
++    expect(direct.searchParams.has("search_worker")).toBe(false);
++    expect(direct.searchParams.get("ticket")).not.toBe(activeFrame.searchParams.get("ticket"));
++    expect(await entries()).toBe(before + 2);
++
++    await away();
++    await page.evaluate(tap, "one");
++    await expect(page).toHaveURL(`${address}?link=one`);
++    await opened("link", "one");
++    expect((await frameSrc()).href).toBe(direct.href);
++    expect(await entries(), "tapping the same notification adds no history entry").toBe(before + 2);
++
++    await page.evaluate(tap, "two");
++    await expect(page).toHaveURL(`${address}?link=two`);
++    await opened("link", "two");
++    expect((await frameSrc()).href).toBe(direct.href);
++    await page.goBack();
++    await expect(page).toHaveURL(`${address}?link=one`);
++    await opened("link", "one");
++    expect((await frameSrc()).href).toBe(direct.href);
+ 
+     // Right after one another: the later one opens, and the search does not stay over it.
+     await search();
+@@ -1358,9 +1400,10 @@ parent.postMessage({ kind: "referrer", value: document.referrer }, "*");
+       (option as HTMLElement).click();
+       window.eval(`(${tap})("three")`);
+     }, tap.toString());
+-    await expect.poll(() => linkReports(page)).toEqual([...seen, "link:two", "link:three"]);
+-    await expect(page).toHaveURL(/link=three/);
++    await expect(page).toHaveURL(`${address}?link=three`);
++    await opened("link", "three");
++    expect((await frameSrc()).href).toBe(direct.href);
+     await expect(page.getByRole("dialog")).toHaveCount(0);
+   });
+ 
+   test("a danger notification with a link goes to the error bar and opens the page on that item", async ({ page }) => {
