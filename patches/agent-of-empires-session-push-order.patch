@@ -403,7 +403,7 @@ index 88c19fce45484d0474362051c756afd4295dbfcb..0f0f6b19402bc8dacdf24fafe1e72a92
              let identical: Option<bool> = tx
                  .query_row(
 diff --git a/src/acp/event_store/wakeups.rs b/src/acp/event_store/wakeups.rs
-index 23e7de736bb5be677b570ec689a8e77add9f9399..1602c83261524cb2c51688c5b696124be4a3bec7 100644
+index 23e7de736bb5be677b570ec689a8e77add9f9399..16ec46717bc9ac6feb23084f77e3b3490e32fad6 100644
 --- a/src/acp/event_store/wakeups.rs
 +++ b/src/acp/event_store/wakeups.rs
 @@ -3,13 +3,54 @@
@@ -520,7 +520,7 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..1602c83261524cb2c51688c5b696124b
                  |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
              )
              .optional()
-@@ -165,60 +191,72 @@ impl EventStore {
+@@ -165,60 +191,73 @@ impl EventStore {
              trace!(
                  target: "acp.event_store",
                  session = %session_id,
@@ -609,13 +609,14 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..1602c83261524cb2c51688c5b696124b
 +                "SELECT seq FROM acp_events INDEXED BY idx_acp_events_session_discriminant_seq
 +                 WHERE session_id = ?1 AND discriminant = 'UserPromptSent'
 +                   AND seq > ?2 AND seq <= ?3 AND created_at >= ?4
-+                   AND (
++                   AND CASE WHEN json_valid(event_json) THEN (
 +                     (seq < ?3 AND scope = ?7 AND qualification_json IS NULL)
 +                     OR (
 +                       json_extract(event_json, '$.UserPromptSent.origin') IS NOT 'history'
-+                       AND (scope IN (?5, ?6) OR json_extract(qualification_json, '$.host_action') = 1)
++                       AND (scope IN (?5, ?6) OR CASE WHEN json_valid(qualification_json)
++                           THEN json_extract(qualification_json, '$.host_action') = 1 ELSE 0 END)
 +                     )
-+                   )
++                   ) ELSE 0 END
 +                 ORDER BY seq LIMIT 1",
 +                params![
 +                    session_id,
@@ -635,7 +636,7 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..1602c83261524cb2c51688c5b696124b
      }
  }
  
-@@ -491,41 +529,196 @@ mod tests {
+@@ -491,41 +530,235 @@ mod tests {
              .unwrap();
          assert!(store.latest_pending_wakeup("s-2").is_none());
  
@@ -772,6 +773,42 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..1602c83261524cb2c51688c5b696124b
 +    }
 +
 +    #[test]
++    fn unreadable_prompts_do_not_mask_a_valid_wake_signal() {
++        use crate::acp::event_sender::{EventMetadata, EventScope};
++
++        let (_tmp, store) = open_store(1000);
++        let id = "unreadable-wake-prompts";
++        let wake = wakeup(-60, None);
++        let prompt = user_prompt("live wake");
++        let host = EventMetadata::host(&prompt);
++        store
++            .record(id, 1, &wake, &EventMetadata::host(&wake))
++            .unwrap();
++        for seq in 2..=4 {
++            store.record(id, seq, &prompt, &host).unwrap();
++        }
++
++        let conn = store.test_conn();
++        conn.execute(
++            "UPDATE acp_events SET event_json = '{', scope = ?2, qualification_json = NULL
++             WHERE session_id = ?1 AND seq = 2",
++            params![id, EventScope::LegacyUnqualified as i64],
++        )
++        .unwrap();
++        conn.execute(
++            "UPDATE acp_events SET scope = ?2, qualification_json = '{'
++             WHERE session_id = ?1 AND seq = 3",
++            params![id, EventScope::HistoryOnly as i64],
++        )
++        .unwrap();
++        drop(conn);
++
++        assert!(store.fired_wakeup_for_event(id, 2).is_none());
++        assert!(store.fired_wakeup_for_event(id, 3).is_none());
++        assert!(store.fired_wakeup_for_event(id, 4).is_some());
++    }
++
++    #[test]
 +    fn intermediate_native_wake_migration_preserves_malformed_qualifications() {
 +        use crate::acp::event_sender::EventMetadata;
 +        use crate::acp::protocol::AcpPromptObservation;
@@ -835,7 +872,10 @@ index 23e7de736bb5be677b570ec689a8e77add9f9399..1602c83261524cb2c51688c5b696124b
 +        assert!(store.fired_wakeup_for_event(id, 3).is_none());
 +        store
 +            .test_conn()
-+            .execute("DELETE FROM acp_events WHERE session_id = ?1 AND seq = 2", [id])
++            .execute(
++                "DELETE FROM acp_events WHERE session_id = ?1 AND seq = 2",
++                [id],
++            )
 +            .unwrap();
 +        assert!(store.fired_wakeup_for_event(id, 3).is_some());
 +
@@ -3460,7 +3500,7 @@ index fa7ef12f56d99b977bdb16f782b7872dcd9a456e..0577364d2bdfb29a7ae0a45cea850cfe
                      boot_seed: false,
                  };
 diff --git a/src/server/sandbox_login.rs b/src/server/sandbox_login.rs
-index 433662623c79e46a159736d40d7d4421c63171bf..ad2430ac413b4a8f1efe27495f8155e3513f8a0b 100644
+index 433662623c79e46a159736d40d7d4421c63171bf..6f190833522f30d6fa6dee14d8b5c667ff0062d6 100644
 --- a/src/server/sandbox_login.rs
 +++ b/src/server/sandbox_login.rs
 @@ -12,8 +12,9 @@ use tokio::sync::mpsc;
@@ -3559,7 +3599,7 @@ index 433662623c79e46a159736d40d7d4421c63171bf..ad2430ac413b4a8f1efe27495f8155e3
                      },
                  );
                  true
-@@ -525,18 +550,80 @@ impl SandboxLoginService {
+@@ -525,18 +550,84 @@ impl SandboxLoginService {
              state.end_episode_if_unused(&old);
          }
          // Under the lock, so a concurrent `release` cannot reset the episode in between.
@@ -3588,7 +3628,10 @@ index 433662623c79e46a159736d40d7d4421c63171bf..ad2430ac413b4a8f1efe27495f8155e3
      }
  
 +    /// Retry sequencing only while an eligible session still waits on the credential file.
-+    pub(super) async fn retry_pending_notices(&self, instances: &tokio::sync::RwLock<Vec<Instance>>) {
++    pub(super) async fn retry_pending_notices(
++        &self,
++        instances: &tokio::sync::RwLock<Vec<Instance>>,
++    ) {
 +        if self.state().pending.is_empty() {
 +            return;
 +        }
@@ -3613,7 +3656,8 @@ index 433662623c79e46a159736d40d7d4421c63171bf..ad2430ac413b4a8f1efe27495f8155e3
 +                    && hold.origin == LaunchOrigin::Unattended
 +                    && instances.iter().any(|row| {
 +                        row.id == id
-+                            && !matches!(row.status, Status::Stopped | Status::Deleting)
++                            // A relaunch can wait for login before its status leaves Stopped.
++                            && row.status != Status::Deleting
 +                            && !row.is_archived()
 +                            && !row.is_snoozed()
 +                            && !row.is_trashed()
@@ -3648,7 +3692,7 @@ index 433662623c79e46a159736d40d7d4421c63171bf..ad2430ac413b4a8f1efe27495f8155e3
      pub(crate) fn is_held(&self, session_id: &str) -> bool {
          self.state().held.contains_key(session_id)
      }
-@@ -562,11 +649,18 @@ impl SandboxLoginService {
+@@ -562,11 +653,18 @@ impl SandboxLoginService {
      /// Ends the episode of the session's credential file when no other held session waits
      /// on it.
      pub(crate) fn release(&self, session_id: &str) {
@@ -3671,7 +3715,7 @@ index 433662623c79e46a159736d40d7d4421c63171bf..ad2430ac413b4a8f1efe27495f8155e3
      }
  
      /// The notice stream, holding every notice since the service was made. There is one
-@@ -1014,11 +1108,9 @@ mod tests {
+@@ -1014,11 +1112,9 @@ mod tests {
          }
      }
  
@@ -3686,7 +3730,7 @@ index 433662623c79e46a159736d40d7d4421c63171bf..ad2430ac413b4a8f1efe27495f8155e3
      }
  
      /// More notices than a bounded buffer holds queue up while the consumer is busy, and none
-@@ -1037,6 +1129,10 @@ mod tests {
+@@ -1037,6 +1133,10 @@ mod tests {
              ));
          }
  
@@ -3697,7 +3741,7 @@ index 433662623c79e46a159736d40d7d4421c63171bf..ad2430ac413b4a8f1efe27495f8155e3
          let shutdown = tokio_util::sync::CancellationToken::new();
          let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
          let consumer = tokio::spawn({
-@@ -1049,8 +1145,15 @@ mod tests {
+@@ -1049,8 +1149,15 @@ mod tests {
                  .await;
              }
          });
@@ -3714,7 +3758,7 @@ index 433662623c79e46a159736d40d7d4421c63171bf..ad2430ac413b4a8f1efe27495f8155e3
          }
  
          // The episodes are still running: re-holding pushes nothing.
-@@ -1067,6 +1170,61 @@ mod tests {
+@@ -1067,6 +1174,67 @@ mod tests {
          assert_eq!(seen.recv().await, None, "no duplicate notice");
      }
  
@@ -3733,6 +3777,7 @@ index 433662623c79e46a159736d40d7d4421c63171bf..ad2430ac413b4a8f1efe27495f8155e3
 +            row("waiting", Status::Error),
 +            row("released", Status::Error),
 +            row("stopped", Status::Error),
++            row("relaunching", Status::Stopped),
 +        ];
 +
 +        for (id, tool, credential) in [
@@ -3740,6 +3785,7 @@ index 433662623c79e46a159736d40d7d4421c63171bf..ad2430ac413b4a8f1efe27495f8155e3
 +            ("waiting", "wrapper", "/same-credential"),
 +            ("released", "claude", "/released-credential"),
 +            ("stopped", "claude", "/stopped-credential"),
++            ("relaunching", "claude", "/relaunching-credential"),
 +        ] {
 +            assert!(service.hold_with_reservation(
 +                id,
@@ -3754,14 +3800,18 @@ index 433662623c79e46a159736d40d7d4421c63171bf..ad2430ac413b4a8f1efe27495f8155e3
 +        service.release("original");
 +        service.release("released");
 +        instances[3].status = Status::Stopped;
++        service.release("stopped");
 +        let clear = super::super::push::status_push_order(Status::Stopped, "stopped").unwrap();
 +        let clear = crate::session::push_order::reserve_session_push_order(clear)
 +            .unwrap()
 +            .sequence(clear);
 +        service.retry_with_reservation(&instances, next_session_push_seq);
-+        let notice = notices.try_recv().unwrap();
-+        assert!(notice.seq > clear);
-+        assert_notice(notice, "waiting", "wrapper");
++        let mut retried = [notices.try_recv().unwrap(), notices.try_recv().unwrap()];
++        retried.sort_unstable_by(|a, b| a.session_id.cmp(&b.session_id));
++        assert!(retried.iter().all(|notice| notice.seq > clear));
++        let [relaunching, waiting] = retried;
++        assert_notice(relaunching, "relaunching", "claude");
++        assert_notice(waiting, "waiting", "wrapper");
 +
 +        instances[3].status = Status::Error;
 +        service.retry_with_reservation(&instances, next_session_push_seq);
@@ -3776,7 +3826,7 @@ index 433662623c79e46a159736d40d7d4421c63171bf..ad2430ac413b4a8f1efe27495f8155e3
      #[test]
      fn sandbox_login_episodes_are_keyed_by_credential_file() {
          let service = SandboxLoginService::default();
-@@ -1076,9 +1234,9 @@ mod tests {
+@@ -1076,9 +1244,9 @@ mod tests {
  
          // Two sessions of the same tool waiting on different files: one push each.
          assert!(service.hold("a", LaunchOrigin::Unattended, &blocked("claude", main)));
@@ -3788,7 +3838,7 @@ index 433662623c79e46a159736d40d7d4421c63171bf..ad2430ac413b4a8f1efe27495f8155e3
  
          // Two tools sharing one file: the second hold is the same episode.
          assert!(service.hold("b", LaunchOrigin::Unattended, &blocked("wrapper", main)));
-@@ -1093,7 +1251,7 @@ mod tests {
+@@ -1093,7 +1261,7 @@ mod tests {
          assert_eq!(fresh_notices.try_recv(), Err(TryRecvError::Empty));
          assert_eq!(fresh.held_origin("c"), Some(LaunchOrigin::Interactive));
          assert!(fresh.hold("d", LaunchOrigin::Unattended, &blocked("claude", main)));
@@ -3797,7 +3847,7 @@ index 433662623c79e46a159736d40d7d4421c63171bf..ad2430ac413b4a8f1efe27495f8155e3
  
          // The episode of a file lasts while any session waits on it.
          service.release("a");
-@@ -1102,17 +1260,13 @@ mod tests {
+@@ -1102,17 +1270,13 @@ mod tests {
          service.release("e");
          service.release("b");
          assert!(service.hold("f", LaunchOrigin::Unattended, &blocked("claude", main)));
@@ -3817,7 +3867,7 @@ index 433662623c79e46a159736d40d7d4421c63171bf..ad2430ac413b4a8f1efe27495f8155e3
          assert!(!service.hold("g", LaunchOrigin::Unattended, &blocked("claude", work)));
          assert_eq!(
              notices.try_recv(),
-@@ -1120,10 +1274,12 @@ mod tests {
+@@ -1120,10 +1284,12 @@ mod tests {
              "work's episode runs"
          );
          assert!(service.hold("h", LaunchOrigin::Unattended, &blocked("claude", main)));

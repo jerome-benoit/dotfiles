@@ -3,7 +3,7 @@
 # intent: verify dashboard prune recovery actions and profile-scoped cleanup results.
 # removal: keep until equivalent tests run for the packaged dashboard.
 diff --git c/web/src/pages/SessionsPage.test.tsx w/web/src/pages/SessionsPage.test.tsx
-index ba95c66..4a08e4a 100644
+index ba95c66..4980f96 100644
 --- c/web/src/pages/SessionsPage.test.tsx
 +++ w/web/src/pages/SessionsPage.test.tsx
 @@ -1,5 +1,5 @@
@@ -83,7 +83,7 @@ index ba95c66..4a08e4a 100644
 +  it.each([
 +    { mode: "manual", flags: { manual_cleanup_only: true }, action: "Close", detail: "unverified ownership" },
 +    { mode: "cleanup", flags: {}, action: "Retry cleanup", detail: "without selecting more sessions" },
-+    { mode: "selection", flags: { selection_interrupted: true }, action: "Resume pruning", detail: "selection was interrupted" },
++    { mode: "selection", flags: { selection_interrupted: true }, action: "Resume pruning", detail: "More sessions may now qualify." },
 +  ])("separates $mode after incomplete prune", async ({ mode, flags, action, detail }) => {
 +    apiMocks.pruneSessions
 +      .mockResolvedValueOnce({ ok: true, removed: 1, skipped_open: 0, incomplete: true, ...flags })

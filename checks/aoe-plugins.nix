@@ -229,6 +229,7 @@ let
             queued_session_wakes_keep_their_order_across_a_status_clear \
             pending_and_fired_wakeups_follow_the_latest_schedule \
             migrated_prompts_only_block_wakes_they_could_already_have_consumed \
+            unreadable_prompts_do_not_mask_a_valid_wake_signal \
             native_wake_without_push_order_consumes_the_schedule \
             intermediate_native_wake_migration_preserves_malformed_qualifications \
             an_unreserved_clear_blocks_a_queued_expo_wake_and_its_retry \

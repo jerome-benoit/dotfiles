@@ -71,7 +71,7 @@ index 9051ce7..051c16a 100644
      const query = path ? `?path=${encodeURIComponent(path)}` : "";
      return fetchJSON<ManagedFilesResponse>(`/api/files${query}`);
 diff --git c/web/src/lib/session-prune.ts w/web/src/lib/session-prune.ts
-index 5d45139..145e99c 100644
+index 5d45139..d29b482 100644
 --- c/web/src/lib/session-prune.ts
 +++ w/web/src/lib/session-prune.ts
 @@ -1,11 +1,32 @@
@@ -102,7 +102,7 @@ index 5d45139..145e99c 100644
 +    ? ` Skipped ${result.skipped_open} open session${result.skipped_open === 1 ? '' : 's'}; prune only removes ended sessions.`
 +    : ''
 +  if (result.selection_interrupted) {
-+    return `${summary}${skipped} Prune incomplete: selection was interrupted. Resume pruning to run the same selection again.`
++    return `${summary}${skipped} Prune incomplete: selection was interrupted. Resume pruning to run a new selection with the same filters. More sessions may now qualify.`
 +  }
 +  if (result.manual_cleanup_only) {
 +    return `${summary}${skipped} Prune incomplete: manual cleanup required. Review legacy transcripts and request dumps with unverified ownership in the target profile's sessions directory. Only move or remove files whose ownership you can verify, then use Retry cleanup in that profile.`
