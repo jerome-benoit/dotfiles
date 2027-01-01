@@ -111,7 +111,10 @@ let
                   patches =
                     (frontendArgs.patches or [ ])
                     ++ lib.optional (builtins.elem "apps/shared" frontendArgs.dirs) ../../../patches/hermes-agent-prune-rpc-contract.patch
-                    ++ lib.optional (builtins.elem "web" frontendArgs.dirs) ../../../patches/hermes-agent-prune-dashboard.patch;
+                    ++ lib.optional (builtins.elem "web" frontendArgs.dirs) ../../../patches/hermes-agent-prune-dashboard.patch
+                    # Workaround: the desktop renderer typecheck OOMs at Node's ~2 GiB default heap.
+                    # Remove when upstream bounds the desktop typecheck heap.
+                    ++ lib.optional (builtins.elem "scripts/build/desktop.mjs" frontendArgs.dirs) ../../../patches/hermes-agent-desktop-tsc-heap.patch;
                 }
               );
           }

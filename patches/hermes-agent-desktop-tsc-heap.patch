@@ -1,0 +1,28 @@
+# base: NousResearch/hermes-agent 882443639a2fe75fae28b8794b49f4c6c23ba086
+# intent: raise the JS tsc child heap to 4096 MB during the desktop renderer typecheck; it OOMs at Node's ~2 GiB default heap.
+# removal: remove when upstream bounds the desktop typecheck heap (scripts/build/desktop.mjs or nix/desktop.nix).
+diff --git c/scripts/build/desktop.mjs w/scripts/build/desktop.mjs
+--- c/scripts/build/desktop.mjs
++++ w/scripts/build/desktop.mjs
+@@ -81,8 +81,20 @@
+     cpSync(publicIcons, publicDir, { recursive: true })
+     if (typecheck) {
+       const ts = workspaceTool(source, app, 'typescript')
++      // Workaround: the JS tsc child OOMs at Node's ~2 GiB default heap on
++      // this project; raise its old-space ceiling unless the caller set one.
++      // Remove when upstream bounds the desktop typecheck heap.
++      const nodeOptions = process.env.NODE_OPTIONS ?? ''
+       execFileSync(process.execPath, [join(dirname(ts), 'tsc.js'), '-p', join(source, app, 'tsconfig.json'),
+-        '--noEmit', '--incremental', '--tsBuildInfoFile', join(scratch, 'renderer.tsbuildinfo')], { cwd: join(source, app), stdio: 'inherit' })
++        '--noEmit', '--incremental', '--tsBuildInfoFile', join(scratch, 'renderer.tsbuildinfo')], {
++        cwd: join(source, app), stdio: 'inherit',
++        env: {
++          ...process.env,
++          NODE_OPTIONS: nodeOptions.split(/\s+/).some(token => token.startsWith('--max-old-space-size='))
++            ? nodeOptions
++            : `${nodeOptions} --max-old-space-size=4096`.trim(),
++        },
++      })
+     }
+     const { build } = await import(pathToFileURL(workspaceTool(source, app, 'vite')).href)
+     await build({
