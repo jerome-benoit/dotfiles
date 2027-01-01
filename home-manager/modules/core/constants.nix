@@ -240,7 +240,7 @@ in
         hyperlinks = true;
         hyperlinks-file-link-format = "file://{path}#{line}";
         dark = true;
-        syntax-theme = "Visual Studio Dark+";
+        syntax-theme = "Nord";
         true-color = "always";
         max-line-length = 0;
         features = "decorations";
